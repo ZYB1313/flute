@@ -1,0 +1,292 @@
+"""Celery application instance and sync/async bridge.
+
+Why this module exists
+----------------------
+Celery workers run in synchronous processes, but every database operation in
+this project uses async SQLAlchemy (``asyncpg`` driver). The two worlds cannot
+share an event loop or a connection pool:
+
+* A Celery worker has **no running asyncio loop** at task execution time.
+* Even if one were started, the request-scoped ``AsyncSession`` from
+  :func:`app.db.session.get_db` is bound to the FastAPI event loop and would
+  raise ``RuntimeError`` on a different thread.
+
+The solution implemented here is deliberately simple:
+
+1. Each task function creates its **own** ``AsyncEngine`` and
+   ``async_sessionmaker`` via :func:`_get_task_engine`. This engine is
+   process-global within the worker (created once, reused across tasks) so
+   connection pooling still works, but it is completely independent of the
+   web server's engine.
+2. Tasks call :func:`run_async` which wraps ``asyncio.run()`` to execute an
+   async coroutine in a fresh event loop. Each call gets its own loop, which
+   is fine because ``asyncio.run()`` tears down the loop cleanly.
+3. The session created inside ``run_async`` is always committed/rolled back
+   within the same ``asyncio.run()`` call, so no session leaks across loops.
+
+Dead-letter recording
+---------------------
+When a task exhausts its retries, the ``on_failure`` handler logs the failure
+with full context. A future enhancement could write these to a persistent
+dead-letter table; for now structured logging is sufficient because the
+worker's log aggregator captures them.
+
+Configuration
+-------------
+Broker and result backend URLs come from
+:attr:`app.core.config.Settings.broker_dsn` and
+:attr:`app.core.config.Settings.result_backend_dsn`, both defaulting to the
+cache Redis instance when not explicitly set.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncGenerator, Coroutine
+from contextlib import asynccontextmanager
+from typing import Any, TypeVar
+
+from celery import Celery
+from celery.signals import task_failure
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from app.core.config import get_settings
+
+__all__ = ["app", "get_task_session_factory", "run_async", "task_session"]
+
+logger = logging.getLogger("kbsite.celery")
+
+T = TypeVar("T")
+
+# ---------------------------------------------------------------------------
+# Celery instance
+# ---------------------------------------------------------------------------
+
+_cfg = get_settings()
+
+app = Celery(
+    "kbsite",
+    broker=_cfg.broker_dsn,
+    backend=_cfg.result_backend_dsn,
+)
+
+app.conf.update(
+    # Serialisation: JSON is safe and debuggable; avoid pickle.
+    task_serializer="json",
+    accept_content=["json"],
+    result_serializer="json",
+    # Timezone awareness.
+    timezone=_cfg.timezone,
+    enable_utc=True,
+    # Retry policy for transient broker failures.
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+    # Result expiry: keep results for 24 h, then let Redis evict.
+    result_expires=86400,
+    # Worker prefetch: one task at a time per worker process, so a long
+    # import does not starve mail delivery.
+    worker_prefetch_multiplier=1,
+    # Task routes: separate queues so maintenance never blocks mail.
+    task_routes={
+        "app.tasks.mail_tasks.*": {"queue": "mail"},
+        "app.tasks.import_tasks.*": {"queue": "import"},
+        "app.tasks.maintenance_tasks.*": {"queue": "maintenance"},
+        "app.tasks.index_tasks.*": {"queue": "index"},
+        # AI gateway usage flush. Routed to `maintenance` — a queue entrypoint.sh's
+        # worker actually consumes (default,mail,import,index,maintenance). A
+        # task routed to a queue nobody listens on sits pending forever with no
+        # error anywhere; reusing a live queue avoids inventing a dead one.
+        "app.tasks.ai_gateway_tasks.*": {"queue": "maintenance"},
+    },
+    # Default queue for anything unrouted.
+    task_default_queue="default",
+)
+
+#: Modules imported when a worker or the beat scheduler starts.
+#:
+#: Importing a module is what RUNS its ``@app.task`` decorators, so this list is
+#: the difference between a worker that can execute tasks and one that starts
+#: cleanly with an empty registry. It replaced ``autodiscover_tasks(["app.tasks"])``,
+#: which looked for a module literally named ``tasks.py`` INSIDE each listed
+#: package -- i.e. ``app/tasks/tasks.py``, which has never existed. That call
+#: therefore registered nothing at all: the worker booted, printed an empty
+#: ``[tasks]`` section, and silently refused every task it was sent.
+#:
+#: ``app.tasks.beat`` is listed too, not because it defines tasks, but because
+#: importing it is what assigns ``app.conf.beat_schedule``. Without it the
+#: scheduler starts with an EMPTY schedule and no periodic task ever fires --
+#: again with no error anywhere.
+#:
+#: Kept as strings (not imports) so this module stays import-cycle-free: several
+#: of these modules import ``app`` back from here.
+app.conf.imports = (
+    "app.tasks.mail_tasks",
+    "app.tasks.import_tasks",
+    "app.tasks.index_tasks",
+    "app.tasks.maintenance_tasks",
+    "app.tasks.ai_gateway_tasks",
+    "app.tasks.beat",
+)
+
+
+# ---------------------------------------------------------------------------
+# Sync / async bridge
+# ---------------------------------------------------------------------------
+
+_task_engine: AsyncEngine | None = None
+_task_session_factory: async_sessionmaker[AsyncSession] | None = None
+
+
+def _get_task_engine() -> AsyncEngine:
+    """Return a worker-process-global async engine.
+
+    Created lazily on first use within a worker process. Independent of the
+    web server's engine so the two never share connections or event loops.
+
+    Returns:
+        AsyncEngine: engine configured for the task worker.
+    """
+    global _task_engine
+    if _task_engine is None:
+        cfg = get_settings()
+        _task_engine = create_async_engine(
+            cfg.sqlalchemy_url,
+            echo=cfg.db_echo,
+            future=True,
+            pool_pre_ping=True,
+            # Sized from configuration, not literals. Every process that touches
+            # the database holds its OWN pool -- each uvicorn worker and each
+            # celery child process -- and the sum has to stay under postgres
+            # ``max_connections``. A 2GB host runs few of both; with these numbers
+            # hardcoded there was no way to keep the total down without editing
+            # source, which is how a pool that is individually reasonable becomes
+            # collectively fatal.
+            pool_size=cfg.task_db_pool_size,
+            max_overflow=cfg.task_db_max_overflow,
+            pool_recycle=1800,
+        )
+        # Logged with the resolved values: when a deployment hits "too many
+        # clients", the first question is what each process thinks its pool is,
+        # and the answer should be in the log rather than inferred from config.
+        logger.info(
+            "task worker engine created (pool_size=%d max_overflow=%d)",
+            cfg.task_db_pool_size,
+            cfg.task_db_max_overflow,
+        )
+    return _task_engine
+
+
+def get_task_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Return a session factory bound to the task worker engine.
+
+    Returns:
+        async_sessionmaker[AsyncSession]: factory for task-scoped sessions.
+    """
+    global _task_session_factory
+    if _task_session_factory is None:
+        _task_session_factory = async_sessionmaker(
+            bind=_get_task_engine(),
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autoflush=False,
+        )
+    return _task_session_factory
+
+
+@asynccontextmanager
+async def task_session(
+    session: AsyncSession | None = None,
+) -> AsyncGenerator[AsyncSession, None]:
+    """Yield the session a unit of task work should use.
+
+    Two callers, two lifetimes, one code path:
+
+    * **A Celery worker** passes ``None`` and gets a fresh session bound to the
+      worker's own engine, closed when the block exits.
+    * **A test** passes the session from its own fixture, so the task sees the
+      rows the test just inserted inside the fixture's transaction. The session
+      is *not* closed on exit -- the caller owns it.
+
+    Passing a session explicitly rather than monkey-patching the factory is
+    deliberate. A factory override would hand the task a SECOND session bound to
+    the same underlying connection as the test's, and asyncpg connections do not
+    tolerate two concurrent users; the failure would surface as an opaque
+    "connection is closed" rather than as the ownership problem it is.
+
+    Args:
+        session: an existing session to reuse, or None to open a new one.
+
+    Yields:
+        AsyncGenerator[AsyncSession, None]: the session to use. Commits are the
+        caller's business; this wrapper never commits or rolls back, because a
+        task that has already committed part of its work must not have that
+        undone on the way out.
+    """
+    if session is not None:
+        yield session
+        return
+    factory = get_task_session_factory()
+    async with factory() as owned:
+        yield owned
+
+
+def run_async(coro: Coroutine[Any, Any, T]) -> T:
+    """Execute an async coroutine from synchronous Celery task code.
+
+    Creates a fresh event loop via ``asyncio.run()``, executes the coroutine,
+    and tears the loop down. Each call is self-contained: no loop or session
+    state leaks between calls.
+
+    Args:
+        coro: the coroutine to execute.
+
+    Returns:
+        T: the coroutine's return value.
+
+    Raises:
+        Exception: re-raises whatever the coroutine raises.
+    """
+    return asyncio.run(coro)
+
+
+# ---------------------------------------------------------------------------
+# Dead-letter / failure logging
+# ---------------------------------------------------------------------------
+
+
+@task_failure.connect
+def _log_task_failure(
+    sender: Any,
+    task_id: str,
+    exception: BaseException,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    traceback: str,
+    **extra: Any,
+) -> None:
+    """Log exhausted retries as a structured dead-letter record.
+
+    Args:
+        sender: the task instance.
+        task_id: Celery task id.
+        exception: the final exception.
+        args: positional arguments the task was called with.
+        kwargs: keyword arguments the task was called with.
+        traceback: formatted traceback string.
+        extra: additional signal kwargs (unused).
+    """
+    logger.error(
+        "DEAD_LETTER task=%s id=%s exc=%s args=%s kwargs=%s\n%s",
+        sender.name,
+        task_id,
+        exception,
+        args,
+        kwargs,
+        traceback,
+    )

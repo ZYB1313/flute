@@ -1,0 +1,57 @@
+# =====================================================================
+# Line-ending policy
+#
+# CRITICAL on Windows: a .sh file with CRLF endings fails inside the
+# Linux container with errors like
+#     /app/entrypoint.sh: no such file or directory
+# or  `set: Illegal option -o pipefail`
+# because bash reads the trailing \r as part of the command.
+#
+# This file forces LF for anything the containers execute, regardless of
+# what the developer's git config says.
+# =====================================================================
+
+* text=auto eol=lf
+
+# --- executed inside Linux containers: MUST be LF ---------------------
+*.sh          text eol=lf
+*.bash        text eol=lf
+entrypoint.sh text eol=lf
+Makefile      text eol=lf
+Dockerfile    text eol=lf
+*.sql         text eol=lf
+*.conf        text eol=lf
+*.template    text eol=lf
+*.yml         text eol=lf
+*.yaml        text eol=lf
+*.env         text eol=lf
+.env.example  text eol=lf
+*.py          text eol=lf
+*.ts          text eol=lf
+*.vue         text eol=lf
+*.js          text eol=lf
+*.css         text eol=lf
+*.html        text eol=lf
+*.json        text eol=lf
+*.toml        text eol=lf
+*.md          text eol=lf
+
+# --- Windows-only helper: CRLF is correct here ------------------------
+*.ps1         text eol=crlf
+*.bat         text eol=crlf
+*.cmd         text eol=crlf
+
+# --- binary: never touch ---------------------------------------------
+*.png         binary
+*.jpg         binary
+*.jpeg        binary
+*.gif         binary
+*.webp        binary
+*.ico         binary
+*.woff        binary
+*.woff2       binary
+*.ttf         binary
+*.eot         binary
+*.pdf         binary
+*.zip         binary
+*.gz          binary

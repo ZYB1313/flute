@@ -1,0 +1,233 @@
+<script setup lang="ts">
+/**
+ * 用户账号管理页。
+ *
+ * 补的是一个**界面缺口**，不是新功能：后端 `admin/users.py` 的四个端点一直都在，
+ * 但控制台从来没有对应页面，《管理员使用指南》§3.3 写的「后台 → 用户管理 →
+ * 强制登出」在界面上根本点不到。管理员只能去 curl 或改数据库。
+ *
+ * 三个破坏性操作全部二次确认
+ * ------------------------
+ * 禁用、强制登出、延长许可都会立刻影响一个真实用户，且都会写审计。确认文案里
+ * 带上邮箱而不是只说「该用户」—— 表格翻页后点错行是这类页面最常见的事故，
+ * 把邮箱念一遍能让操作者自己发现点错了。
+ *
+ * 不提供「删除账号」
+ * ----------------
+ * 后端 status 端点接受 deleted，但本页刻意不暴露：删除不可逆，而禁用已经能达到
+ * 「不让这个人再用」的全部效果。需要真删时走后端接口，那应该是一次有意的操作。
+ */
+import { computed, onMounted, ref } from "vue";
+import { NButton, NInputNumber, NSpin, NTag, useMessage } from "naive-ui";
+
+import {
+  extendUserLicense,
+  forceLogoutUser,
+  listUsers,
+  setUserStatus,
+} from "@/api/adminConsole";
+import type { AdminUserRow } from "@/api/adminConsoleTypes";
+import { toApiError } from "@/api/client";
+
+const message = useMessage();
+
+const users = ref<AdminUserRow[]>([]);
+const loading = ref(false);
+const page = ref(1);
+const size = ref(20);
+const total = ref(0);
+const pages = ref(1);
+
+/** 每个用户各自的天数输入，避免共用一个值导致改 A 却填了 B 的天数。 */
+const extendDays = ref<Record<string, number>>({});
+
+const hasPrev = computed(() => page.value > 1);
+const hasNext = computed(() => page.value < pages.value);
+
+async function refresh(): Promise<void> {
+  loading.value = true;
+  try {
+    const data = await listUsers(page.value, size.value);
+    users.value = data.items;
+    total.value = data.meta.total;
+    pages.value = data.meta.pages;
+    for (const u of data.items) {
+      if (extendDays.value[u.id] === undefined) extendDays.value[u.id] = 30;
+    }
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(refresh);
+
+async function goPage(delta: number): Promise<void> {
+  page.value += delta;
+  await refresh();
+}
+
+async function onToggle(row: AdminUserRow): Promise<void> {
+  const disabling = row.status === "active";
+  const verb = disabling ? "禁用" : "启用";
+  const effect = disabling ? "禁用后该账号将无法登录。" : "启用后该账号可以重新登录。";
+  if (!window.confirm(`确定${verb}账号 ${row.email}？${effect}`)) return;
+  try {
+    await setUserStatus(row.id, disabling ? "disabled" : "active");
+    message.success(`已${verb}`);
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  }
+}
+
+async function onExtend(row: AdminUserRow): Promise<void> {
+  const days = extendDays.value[row.id] ?? 30;
+  if (!Number.isFinite(days) || days < 1) {
+    message.warning("天数至少为 1");
+    return;
+  }
+  if (
+    !window.confirm(
+      `确定给 ${row.email} 延长 ${days} 天访问权限？这等于免费赠送，会记入审计日志。`,
+    )
+  ) {
+    return;
+  }
+  try {
+    const result = await extendUserLicense(row.id, days);
+    message.success(`已延长至 ${fmtDate(result.new_expire_at)}`);
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  }
+}
+
+async function onForceLogout(row: AdminUserRow): Promise<void> {
+  if (!window.confirm(`确定强制 ${row.email} 下线？该账号所有设备都需要重新登录。`)) return;
+  try {
+    const result = await forceLogoutUser(row.id);
+    // 0 也照实说：说明这次处置针对的怀疑并没有实际会话支撑，这本身是信息。
+    message.success(`已撤销 ${result.sessions_revoked} 个会话`);
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  }
+}
+
+function fmtDate(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleDateString("zh-CN") : "—";
+}
+
+/** 到期日已过期的标红，让「谁掉权限了」一眼可见。 */
+function isExpired(iso: string | null): boolean {
+  return iso !== null && new Date(iso).getTime() < Date.now();
+}
+</script>
+
+<template>
+  <div class="us-view">
+    <header class="us-head">
+      <h1 class="us-title">用户管理</h1>
+      <p class="us-sub">
+        共 {{ total }} 个账号。禁用、强制下线、延长权限都会记入审计日志。
+      </p>
+    </header>
+
+    <NSpin :show="loading">
+      <table class="us-table">
+        <thead>
+          <tr>
+            <th>邮箱</th>
+            <th>角色</th>
+            <th>账号状态</th>
+            <th>访问权限</th>
+            <th>到期</th>
+            <th>最近登录</th>
+            <th>登录次数</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="u in users" :key="u.id" data-test="user-row">
+            <td class="us-email">{{ u.email }}</td>
+            <td>{{ u.role === "admin" ? "管理员" : "读者" }}</td>
+            <td>
+              <NTag size="small" :type="u.status === 'active' ? 'success' : 'error'">
+                {{ u.status === "active" ? "正常" : "已禁用" }}
+              </NTag>
+            </td>
+            <td>{{ u.license_status ?? "未开通" }}</td>
+            <td :class="{ 'us-expired': isExpired(u.license_expire_at) }">
+              {{ fmtDate(u.license_expire_at) }}
+            </td>
+            <td>{{ fmtDate(u.last_login_at) }}</td>
+            <td>{{ u.login_count }}</td>
+            <td class="us-ops">
+              <NButton
+                size="tiny"
+                :type="u.status === 'active' ? 'error' : 'primary'"
+                secondary
+                data-test="user-toggle"
+                @click="onToggle(u)"
+              >
+                {{ u.status === "active" ? "禁用" : "启用" }}
+              </NButton>
+              <NButton size="tiny" secondary data-test="user-force-logout" @click="onForceLogout(u)">
+                强制下线
+              </NButton>
+              <span class="us-extend">
+                <NInputNumber
+                  v-model:value="extendDays[u.id]"
+                  size="tiny"
+                  :min="1"
+                  :max="3650"
+                  :style="{ width: '84px' }"
+                  data-test="user-extend-days"
+                />
+                <NButton size="tiny" secondary data-test="user-extend" @click="onExtend(u)">
+                  延长天数
+                </NButton>
+              </span>
+            </td>
+          </tr>
+          <tr v-if="users.length === 0">
+            <td colspan="8" class="us-empty">还没有注册用户。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="us-pager">
+        <NButton size="small" :disabled="!hasPrev" data-test="user-prev" @click="goPage(-1)">
+          上一页
+        </NButton>
+        <span class="us-page-num">第 {{ page }} / {{ pages }} 页</span>
+        <NButton size="small" :disabled="!hasNext" data-test="user-next" @click="goPage(1)">
+          下一页
+        </NButton>
+      </div>
+    </NSpin>
+  </div>
+</template>
+
+<style scoped>
+.us-view { padding: var(--sp-5); overflow-y: auto; height: 100%; }
+.us-head { padding-bottom: var(--sp-3); border-bottom: 1px solid var(--c-border); }
+.us-title { margin: 0; font-size: var(--fs-xl); }
+.us-sub { margin: var(--sp-1) 0 0; font-size: var(--fs-sm); color: var(--c-text-muted); }
+
+.us-table { width: 100%; margin-top: var(--sp-4); font-size: var(--fs-sm); border-collapse: collapse; }
+.us-table th,
+.us-table td { padding: var(--sp-2); text-align: left; border-bottom: 1px solid var(--c-border); }
+.us-table th { color: var(--c-text-muted); font-weight: 600; white-space: nowrap; }
+.us-email { word-break: break-all; }
+.us-expired { color: var(--c-danger); }
+.us-empty { color: var(--c-text-faint); text-align: center; }
+
+.us-ops { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.us-extend { display: inline-flex; gap: var(--sp-1); align-items: center; }
+
+.us-pager { display: flex; gap: var(--sp-3); align-items: center; justify-content: center; margin-top: var(--sp-4); }
+.us-page-num { font-size: var(--fs-sm); color: var(--c-text-muted); }
+</style>

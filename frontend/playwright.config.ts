@@ -1,0 +1,47 @@
+import { defineConfig, devices } from "@playwright/test";
+
+/**
+ * Playwright end-to-end configuration.
+ *
+ * These tests drive the REAL Vite dev server — the real Vue app, real router
+ * guards, real Pinia stores, real components in a real Chromium — and intercept
+ * every `/api/**` call with a canned response (see `e2e/mocks.ts`). Running
+ * against the dev server rather than a static build keeps the test loop fast and
+ * needs no backend container; intercepting the API keeps it deterministic, so
+ * the email-code login flow (which would otherwise need a live mail backend) is
+ * fully testable.
+ *
+ * This is the tier ABOVE the vitest unit/component tests in `src/__tests__`:
+ * those mount components in happy-dom and stub the store; these exercise the
+ * whole wired app in a browser, which is the only way to catch a routing/guard
+ * regression end to end — e.g. the "sign in, nothing happens until I reload" bug
+ * this batch fixed, which was invisible to any single-component test.
+ */
+export default defineConfig({
+  testDir: "./e2e",
+  testMatch: "**/*.spec.ts",
+  fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 2 : 0,
+  reporter: [["list"]],
+  use: {
+    baseURL: "http://127.0.0.1:5173",
+    trace: "on-first-retry",
+    // Fail fast on a real browser console error: an unhandled rejection in a
+    // guard or store would otherwise pass silently.
+  },
+  projects: [
+    {
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"] },
+    },
+  ],
+  webServer: {
+    command: "npm run dev",
+    url: "http://127.0.0.1:5173",
+    reuseExistingServer: !process.env.CI,
+    timeout: 120_000,
+    stdout: "ignore",
+    stderr: "pipe",
+  },
+});

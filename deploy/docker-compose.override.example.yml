@@ -1,0 +1,60 @@
+# =====================================================================
+# kb-site -- compose override EXAMPLE
+#
+# docker compose automatically merges `docker-compose.override.yml` on
+# top of the base file. That makes this the right place for machine-
+# specific tweaks you do NOT want to commit.
+#
+# To use:
+#   cp deploy/docker-compose.override.example.yml docker-compose.override.yml
+#   # then edit it
+#
+# The real file is gitignored (see .gitignore).
+#
+# NOTE: compose looks for the override next to the file you pass with -f.
+# Because we run `docker compose -f deploy/docker-compose.core.yml`, put
+# your override at deploy/docker-compose.override.yml, or pass both files
+# explicitly:
+#   docker compose -f deploy/docker-compose.core.yml \
+#                  -f deploy/docker-compose.override.yml up -d
+# =====================================================================
+
+services:
+
+  # ---- expose the API on a non-default host port --------------------
+  app:
+    ports:
+      - "18000:8000"
+    # environment:
+    #   UVICORN_WORKERS: 1        # lighter on RAM during development
+
+  # ---- move postgres off the default host port ----------------------
+  postgres:
+    ports:
+      - "127.0.0.1:15432:5432"
+
+  # ---- move redis off the default host port -------------------------
+  redis:
+    ports:
+      - "127.0.0.1:16379:6379"
+
+  # ---- keep data OUTSIDE the project directory ----------------------
+  # Useful if the project lives on a slow or synced folder (OneDrive,
+  # Dropbox, a network share). Never put a postgres data dir in a folder
+  # that a sync client rewrites: it will corrupt the database.
+  #
+  # Uncomment and edit, then run `down -v` once to recreate volumes.
+  # volumes:
+  #   pgdata:
+  #     driver: local
+  #     driver_opts:
+  #       type: none
+  #       device: /srv/kbsite/pgdata
+  #       o: bind
+
+# ---- drop container logs to a sane size ------------------------------
+# Without this, a chatty container can fill the disk over months.
+# Compose has no top-level "apply to all" for logging, so set it per
+# service, or globally via the daemon config in Docker Desktop:
+#   Settings -> Docker Engine -> {"log-driver":"json-file",
+#     "log-opts":{"max-size":"10m","max-file":"3"}}

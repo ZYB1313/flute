@@ -1,0 +1,85 @@
+# J3: rotate EVERY log on the box — daily, gzip, keep 14 days.
+#
+# The 3GB hard cap is NOT expressible in logrotate. `size` rotates when a file
+# grows past a threshold; `maxsize` rotates early; neither bounds the TOTAL of
+# all rotated files. `rotate 14` bounds the count, not the bytes — fourteen
+# 1GB days is 14GB, which blows the J10 log budget three times over.
+#
+# So the cap is enforced by a companion job: `scripts/prune_logs.py`, driven by
+# the same resource_guard.plan_log_prune() the app uses. It runs in postrotate
+# so the total is re-checked immediately after every rotation, and again daily
+# from the maintenance task in case a rotation was missed.
+#
+# Install (host):
+#   sudo cp deploy/logrotate/kbsite /etc/logrotate.d/kbsite
+#   sudo logrotate -d /etc/logrotate.d/kbsite   # dry run, prints what it would do
+#
+# Paths below are the HOST paths of the bind mounts. Inside containers the
+# same directories appear as /app/logs and /var/log/nginx.
+
+# ---- application: uvicorn / celery / beat --------------------------------
+# These write JSON lines to stdout, which Docker captures. The files here are
+# the ones the app writes itself (app/core/logging.py file handler).
+/data/kbsite/logs/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    notifempty
+    missingok
+    # copytruncate, NOT create: the app holds the file open. With `create`,
+    # logrotate renames the file and the process keeps writing to the old
+    # inode — the new file stays empty and the old one grows without bound.
+    # copytruncate copies then zeroes in place, so the handle stays valid.
+    # The tiny race (lines written between copy and truncate) is acceptable
+    # for application logs and is the standard trade for this pattern.
+    copytruncate
+    dateext
+    dateformat -%Y-%m-%d
+    su root root
+    postrotate
+        # Enforce the 3GB total immediately after rotating.
+        /usr/bin/python3 /opt/kbsite/scripts/prune_logs.py --dir /data/kbsite/logs || true
+    endscript
+}
+
+# ---- nginx (edge) ---------------------------------------------------------
+# The edge nginx writes to files in a volume; the frontend nginx uses stdout.
+/data/kbsite/nginx-logs/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    notifempty
+    missingok
+    dateext
+    dateformat -%Y-%m-%d
+    su root root
+    sharedscripts
+    postrotate
+        # USR1 makes nginx reopen its log files. Without it nginx keeps
+        # writing to the rotated inode and the new file stays empty.
+        # `docker kill --signal` is used because nginx runs in a container.
+        /usr/bin/docker kill --signal=USR1 kbsite-nginx 2>/dev/null || true
+        /usr/bin/python3 /opt/kbsite/scripts/prune_logs.py --dir /data/kbsite/nginx-logs || true
+    endscript
+}
+
+# ---- postgres -------------------------------------------------------------
+# postgres logs to stderr, captured by Docker's json-file driver (bounded by
+# max-size/max-file in the compose file). This block covers the case where
+# logging_collector is turned on and it writes real files.
+/data/kbsite/pg-logs/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    notifempty
+    missingok
+    dateext
+    dateformat -%Y-%m-%d
+    su root root
+    postrotate
+        /usr/bin/python3 /opt/kbsite/scripts/prune_logs.py --dir /data/kbsite/pg-logs || true
+    endscript
+}

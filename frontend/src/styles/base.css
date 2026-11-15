@@ -1,0 +1,724 @@
+/**
+ * Reset and global typography.
+ *
+ * Kept deliberately small: Naive UI styles its own components, so the only
+ * global rules that earn their place here are the ones that affect
+ * server-authored content (the markdown body) or the document shell.
+ *
+ * The prose block is the one place with real typographic rules, because that is
+ * the one surface whose markup we do not control -- it comes from whatever an
+ * admin wrote in a `.md` file.
+ */
+
+@import "./tokens.css";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+/* The page itself NEVER scrolls vertically.
+
+   Every view is a fixed-height shell that owns one or more inner scroll regions
+   (the note body, the graph canvas, a list). Letting the document scroll as well
+   would mean two competing scrollers: the header would slide away, a floating
+   button would drift out of place, and a reader scrolling a long note would drag
+   the sidebar with it. `overscroll-behavior: none` additionally stops the
+   browser's own pull-to-refresh / rubber-band from firing when an inner region
+   hits its end.
+
+   Horizontal overflow stays visible rather than hidden: a wide table inside a
+   note scrolls within `.prose`, and clipping it here would hide content with no
+   scrollbar to recover it. */
+html,
+body {
+  overflow-y: hidden;
+  overscroll-behavior: none;
+}
+
+#app {
+  overflow: hidden;
+}
+
+/* Naive UI's `n-config-provider` renders a plain block wrapper between `#app` and
+   the routed view, and it has no height of its own. A `height: 100%` on the view
+   then resolves against that auto-height parent and falls back to its CONTENT
+   height -- so the layout grows past the viewport instead of fitting it.
+
+   Before the page was scroll-locked that overflow was reachable (the document
+   scrolled); now that `#app` clips, the overflowed tail -- the footer and the
+   bottom of every view -- is permanently unreachable. Handing the wrapper the
+   full height keeps the chain definite all the way down to the view, which is
+   what lets each view own a real inner scroll region. */
+#app > * {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans SC",
+    "Noto Sans CJK SC", sans-serif;
+  font-size: var(--fs-base);
+  line-height: var(--lh-tight);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* A visible focus ring is a requirement, not decoration: keyboard users have
+   no other way to know where they are. */
+:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* Thin, theme-aware scrollbars. `scrollbar-color` handles Firefox; the
+   `::-webkit-scrollbar` rules cover Chromium and Safari. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--c-border-strong);
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--c-text-faint);
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+code,
+kbd,
+pre,
+samp {
+  font-family:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+  font-size: 0.92em;
+}
+
+/* ------------------------------------------------------------------ prose */
+
+/**
+ * Server-authored markdown. The `:where()` wrapper keeps every selector at
+ * zero specificity, so a component that needs to override one rule can do so
+ * with a single class instead of a specificity war.
+ */
+:where(.prose) {
+  font-size: var(--prose-size, 17px);
+  line-height: var(--lh-prose);
+  color: var(--c-text);
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+:where(.prose) > *:first-child {
+  margin-top: 0;
+}
+
+:where(.prose) h1,
+:where(.prose) h2,
+:where(.prose) h3,
+:where(.prose) h4 {
+  line-height: 1.35;
+  font-weight: 650;
+  margin: 1.7em 0 0.6em;
+  scroll-margin-top: calc(var(--h-header) + var(--sp-4));
+}
+
+:where(.prose) h1 {
+  font-size: 1.62em;
+  letter-spacing: -0.01em;
+}
+:where(.prose) h2 {
+  font-size: 1.3em;
+  padding-bottom: 0.28em;
+  border-bottom: 1px solid var(--c-border);
+}
+:where(.prose) h3 {
+  font-size: 1.12em;
+}
+:where(.prose) h4 {
+  font-size: 1em;
+}
+
+:where(.prose) p,
+:where(.prose) ul,
+:where(.prose) ol,
+:where(.prose) blockquote,
+:where(.prose) table {
+  margin: 0.95em 0;
+}
+
+:where(.prose) ul,
+:where(.prose) ol {
+  padding-left: 1.5em;
+}
+
+:where(.prose) li + li {
+  margin-top: 0.32em;
+}
+
+:where(.prose) blockquote {
+  padding: 0.15em 1em;
+  border-left: 3px solid var(--c-accent);
+  background: var(--c-bg-sunken);
+  color: var(--c-text-muted);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+:where(.prose) a {
+  color: var(--c-accent);
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--c-accent) 35%, transparent);
+}
+
+:where(.prose) a:hover {
+  border-bottom-color: var(--c-accent);
+}
+
+/* A `[[wikilink]]` that resolves to a visible document. The unresolved state
+   is styled by WikilinkAnchor.vue, which knows whether the target exists. */
+:where(.prose) a.wikilink {
+  color: var(--c-accent);
+  border-bottom-style: dashed;
+  cursor: pointer;
+}
+
+:where(.prose) a.external-link::after {
+  content: "↗";
+  font-size: 0.78em;
+  margin-left: 0.18em;
+  opacity: 0.65;
+}
+
+:where(.prose) code {
+  padding: 0.16em 0.4em;
+  background: var(--c-bg-sunken);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-sm);
+}
+
+:where(.prose) pre {
+  padding: var(--sp-4);
+  background: var(--c-bg-sunken);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  overflow-x: auto;
+  line-height: 1.62;
+}
+
+:where(.prose) pre code {
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
+:where(.prose) table {
+  width: 100%;
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+  font-size: 0.94em;
+}
+
+:where(.prose) th,
+:where(.prose) td {
+  padding: 0.5em 0.75em;
+  border: 1px solid var(--c-border);
+  text-align: left;
+}
+
+:where(.prose) th {
+  background: var(--c-bg-sunken);
+  font-weight: 620;
+}
+
+:where(.prose) hr {
+  border: 0;
+  border-top: 1px solid var(--c-border);
+  margin: 2em 0;
+}
+
+:where(.prose) img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--r-md);
+}
+
+:where(.prose) mark {
+  background: var(--c-mark);
+  color: inherit;
+  padding: 0.08em 0.22em;
+  border-radius: 2px;
+}
+
+/* Maths-heavy notes carry long inline expressions; let them wrap rather than
+   forcing a horizontal scroll on the whole document. */
+:where(.prose) .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: var(--sp-2) 0;
+}
+
+/* --------------------------------------------------------------- callout */
+/* F2/F3。折叠用原生 <details>：键盘可达、无脚本依赖、净化后仍工作。
+   五档色调由 data-callout-tone 驱动，未知类型在解析阶段就归一到 neutral，
+   所以这里不需要 :not() 兜底选择器 —— 兜底发生在数据侧而非样式侧，
+   新增类型不会意外继承某一档语义色。 */
+
+.callout {
+  --co-edge: var(--co-neutral-edge);
+  --co-bg: var(--co-neutral-bg);
+  --co-title: var(--co-neutral-title);
+
+  margin: 1.15em 0;
+  border: 1px solid var(--c-border);
+  border-left: 3px solid var(--co-edge);
+  border-radius: var(--r-md);
+  background: var(--co-bg);
+  /* 折叠框自身不横向滚动：内部宽表格由 .prose table 的 overflow 承担，
+     两层都滚会让读者不知道该拖哪一条。 */
+  overflow: hidden;
+}
+
+.callout[data-callout-tone="answer"] {
+  --co-edge: var(--co-answer-edge);
+  --co-bg: var(--co-answer-bg);
+  --co-title: var(--co-answer-title);
+}
+
+.callout[data-callout-tone="hint"] {
+  --co-edge: var(--co-hint-edge);
+  --co-bg: var(--co-hint-bg);
+  --co-title: var(--co-hint-title);
+}
+
+.callout[data-callout-tone="summary"] {
+  --co-edge: var(--co-summary-edge);
+  --co-bg: var(--co-summary-bg);
+  --co-title: var(--co-summary-title);
+}
+
+.callout[data-callout-tone="notice"] {
+  --co-edge: var(--co-notice-edge);
+  --co-bg: var(--co-notice-bg);
+  --co-title: var(--co-notice-title);
+}
+
+.callout[data-callout-tone="danger"] {
+  --co-edge: var(--co-danger-edge);
+  --co-bg: var(--co-danger-bg);
+  --co-title: var(--co-danger-title);
+}
+
+.callout > details > summary,
+.callout__title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0.6em 0.9em;
+  color: var(--co-title);
+  font-size: 0.95em;
+  font-weight: 620;
+  line-height: var(--lh-tight);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  transition: background var(--t-fast);
+}
+
+/* 去掉两套引擎的默认三角，改用自绘的：默认三角在不同浏览器里大小与基线都不同，
+   而这里的标题行需要和正文首行严格对齐。 */
+.callout > details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.callout > details > summary::before {
+  content: "";
+  flex: none;
+  width: 0;
+  height: 0;
+  border-left: 5px solid currentcolor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform var(--t-fast);
+}
+
+.callout > details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.callout > details > summary:hover {
+  background: color-mix(in srgb, var(--co-edge) 10%, transparent);
+}
+
+.callout > details > summary:focus-visible {
+  outline: 2px solid var(--co-edge);
+  outline-offset: -2px;
+}
+
+.callout__body {
+  padding: 0.15em 0.9em 0.75em;
+  /* 折叠框内正文比外层略小半档，形成层级；行高沿用正文，公式才不会挤。 */
+  font-size: 0.97em;
+}
+
+.callout__body > *:first-child {
+  margin-top: 0.35em;
+}
+
+.callout__body > *:last-child {
+  margin-bottom: 0;
+}
+
+/* 折叠框内的表格：边框借用本档色调，避免整块灰边把颜色层级冲淡。 */
+.callout__body th,
+.callout__body td {
+  border-color: color-mix(in srgb, var(--co-edge) 26%, var(--c-border));
+}
+
+.callout__body th {
+  background: color-mix(in srgb, var(--co-edge) 12%, transparent);
+}
+
+/* 嵌套折叠框：底色不再叠加（否则三层下去就糊成一片），只留边线与标题色。 */
+.callout .callout {
+  background: transparent;
+  margin: 0.7em 0;
+}
+
+/* 折叠框内的引用块去掉左边线，避免和折叠框自己的左边线形成双线。 */
+.callout__body blockquote {
+  border-left-color: color-mix(in srgb, var(--co-edge) 40%, var(--c-border));
+}
+
+/* ------------------------------------------------------- 公式与任务列表 */
+/* 写错的公式就地显示成可读的错误态，而不是抛异常拖垮整页（F2 的「不白屏」）。 */
+.katex-error {
+  color: var(--c-danger);
+  background: color-mix(in srgb, var(--c-danger) 10%, transparent);
+  border-radius: var(--r-sm);
+  padding: 0 0.2em;
+}
+
+/* KaTeX 极端输入下的兜底：显示源码，读者至少能看到原意。 */
+.math-fallback {
+  color: var(--c-danger);
+  font-size: 0.9em;
+}
+
+/* 行内公式不参与断行压缩，长公式宁可让整段换行也不截断分子分母。 */
+:where(.prose) .katex {
+  white-space: nowrap;
+}
+
+/* 公式占位骨架（大文档懒渲染）。
+   宽度由 --math-w 按源码长度估算，让 hydration 前后排版不大幅跳动；
+   不显示 LaTeX 源码，避免读者看到一闪而过的 \frac{...}。
+   呼吸动画只在占位期间跑，渲染完成即随节点一起消失，不长期占 CPU。 */
+.math-pending {
+  display: inline-block;
+  vertical-align: baseline;
+  width: var(--math-w, 3ch);
+  height: 1em;
+  border-radius: var(--r-sm);
+  background: linear-gradient(
+    90deg,
+    var(--c-bg-sunken) 0%,
+    var(--c-bg-hover) 50%,
+    var(--c-bg-sunken) 100%
+  );
+  background-size: 200% 100%;
+  animation: math-pending-shimmer 1.4s ease-in-out infinite;
+}
+
+.math-pending--display {
+  display: block;
+  width: min(var(--math-w, 12ch), 100%);
+  height: 2.4em;
+  margin: 0.7em auto;
+}
+
+@keyframes math-pending-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+/* 尊重系统的减少动效设置：骨架保留，但不再闪动。 */
+@media (prefers-reduced-motion: reduce) {
+  .math-pending {
+    animation: none;
+  }
+}
+
+/* 任务列表（F7）：语料里是阅读清单而非判分题，勾选不入库、刷新即复位。 */
+:where(.prose) .task-list-item {
+  list-style: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5em;
+}
+
+:where(.prose) .task-list-item-checkbox {
+  margin: 0.42em 0 0;
+  accent-color: var(--c-accent);
+  cursor: pointer;
+  flex: none;
+}
+
+:where(.prose) .task-list-item label {
+  cursor: pointer;
+}
+
+/* 已勾选项淡化但不加删除线：教材清单里「已完成」不等于「作废」。 */
+:where(.prose) .task-list-item:has(.task-list-item-checkbox:checked) {
+  color: var(--c-text-muted);
+}
+
+/* ---------------------------------------------------------------------------
+ * 画线与批注（I1 / I2 / I3）
+ *
+ * 全部走 CSS 变量，不写死颜色：门禁一要求「切深浅色后锚点仍准确」，而锚点
+ * 是纯文本、与样式无关；这里要保证的是切主题后高亮**仍然看得见**——写死
+ * 浅黄色在深色主题下会糊成一片。
+ * ------------------------------------------------------------------------- */
+
+:where(.prose) mark.hl-mark {
+  padding: 0.05em 0.1em;
+  color: inherit;
+  background: var(--c-mark);
+  border-radius: 2px;
+  /* 不用 box-decoration-break 之外的几何属性：高亮不参与锚点计算。 */
+  box-decoration-break: clone;
+}
+
+/* I2 失配态：标灰 + 明确文案。数据保留，只是诚实地告诉用户原文变了。 */
+:where(.prose) mark.hl-mark[data-status="mismatch"] {
+  color: var(--c-text-faint);
+  background: var(--c-bg-sunken);
+  border-bottom: 1px dashed var(--c-border-strong);
+}
+
+/* 乐观项：后端确认前用半透明表示「还没落库」，失败回滚后自然消失。 */
+:where(.prose) mark.hl-mark[data-pending="true"] {
+  opacity: 0.55;
+}
+
+/* I1 点击红点后的 2 秒闪烁。用动画而不是 transition：transition 需要属性
+   变化来驱动，连点同一条时不会再播；animation 每次加 class 都重新跑。 */
+@keyframes hl-flash-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  25%,
+  75% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-accent) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--c-accent) 25%, transparent);
+  }
+}
+
+:where(.prose) mark.hl-mark.hl-flash {
+  animation: hl-flash-pulse 1s ease-in-out 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(.prose) mark.hl-mark.hl-flash {
+    animation: none;
+    outline: 2px solid var(--c-accent);
+  }
+}
+
+/* I1 行首红点 + 条数徽标。
+   本体不带任何文字：它若带字，下一轮取纯文本时会把自己的字符算进正文，
+   让锚点凭空多出一段不存在的内容。数字与预览走 data 属性 + 伪元素。 */
+:where(.prose) .hl-dot {
+  position: relative;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 0.45em;
+  vertical-align: middle;
+  cursor: pointer;
+  background: var(--c-danger);
+  border-radius: 50%;
+}
+
+:where(.prose) .hl-dot::after {
+  content: attr(data-count);
+  position: absolute;
+  top: -7px;
+  left: 7px;
+  min-width: 14px;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--c-text-inverse);
+  text-align: center;
+  background: var(--c-danger);
+  border-radius: 7px;
+}
+
+/* I1 悬浮预览批注全文。用伪元素而不是 title 属性：title 的原生提示有延迟、
+   不能换行、样式不可控，长批注会被截断。 */
+:where(.prose) .hl-dot::before {
+  content: attr(data-preview);
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: var(--z-overlay);
+  display: none;
+  width: max-content;
+  max-width: min(360px, 70vw);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  line-height: 1.6;
+  color: var(--c-text);
+  white-space: pre-wrap;
+  background: var(--c-bg-elev);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+}
+
+:where(.prose) .hl-dot:hover::before,
+:where(.prose) .hl-dot:focus-visible::before {
+  display: block;
+}
+
+/* I3：callout 折叠框内不做划词高亮，避免与展开点击抢手势。
+   只关用户选择，不动 pointer-events —— 框内的链接与公式仍要能点。 */
+:where(.prose) .callout {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 答案类 callout 是 I3 的例外：允许选中，也允许长按整段收藏。 */
+:where(.prose) .callout[data-callout-type="answer"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* K5 触屏：红点的可点区域撑到 44px，视觉大小不变。 */
+@media (pointer: coarse) {
+  :where(.prose) .hl-dot::after {
+    font-size: 11px;
+  }
+
+  :where(.prose) .hl-dot {
+    /* 用伪元素扩大热区，不改变红点本身的视觉尺寸。 */
+    outline: 18px solid transparent;
+    outline-offset: 0;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * K5 · 触屏长按收藏的防误触（门禁一）
+ *
+ * 三条 CSS 是「不误触系统菜单」的另一半，与 HighlightToolbar 的事件处理配套：
+ * 事件层负责取消与压制 contextmenu，CSS 层负责不让系统先一步进入选择态。
+ * ------------------------------------------------------------------------- */
+
+/* `-webkit-touch-callout: none` 关掉 iOS 长按弹出的系统气泡（拷贝/查询/分享）。
+   只在被标记为「长按收藏区」的正文上关，不影响输入框与链接。 */
+:where(.prose)[data-touch-favourite="on"] {
+  -webkit-touch-callout: none;
+}
+
+/* 触屏下正文默认不可选：长按由我们接管为「收藏整段」。
+   桌面（fine pointer）不受影响，仍可正常划词高亮。 */
+@media (pointer: coarse) {
+  :where(.prose)[data-touch-favourite="on"] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* 输入类元素必须恢复可选可编辑，否则批注框在手机上打不了字。 */
+  :where(.prose)[data-touch-favourite="on"] input,
+  :where(.prose)[data-touch-favourite="on"] textarea,
+  :where(.prose)[data-touch-favourite="on"] code,
+  :where(.prose)[data-touch-favourite="on"] pre {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * K5 · 底部抽屉的滚动锁
+ *
+ * BottomSheet 打开时给 body 加 .sheet-open。用 class 而不是内联 style，
+ * 这样多个抽屉靠计数共享同一个 class，先关的那个不会提前解锁。
+ * ------------------------------------------------------------------------- */
+body.sheet-open {
+  overflow: hidden;
+  /* iOS Safari 上 overflow:hidden 不足以阻止橡皮筋滚动，需要 touch-action。 */
+  touch-action: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * K5 · 触控区基线（门禁二：所有可点选项不小于 44px）
+ *
+ * 用 min-height/min-width 而不是 padding 撑：padding 撑出来的盒子在
+ * flex 收缩时会被压回去，而 min-* 是硬下限。只对 coarse pointer 生效，
+ * 桌面保持紧凑的视觉密度。
+ * ------------------------------------------------------------------------- */
+@media (pointer: coarse) {
+  button,
+  [role="button"],
+  summary,
+  input[type="checkbox"],
+  input[type="radio"],
+  select {
+    min-height: 44px;
+  }
+
+  /* 复选框与单选框的视觉尺寸不该被撑成 44px 的大方块，
+     用透明 outline 扩大命中区，视觉不变。 */
+  input[type="checkbox"],
+  input[type="radio"] {
+    min-height: 20px;
+    min-width: 20px;
+    outline: 12px solid transparent;
+    outline-offset: 0;
+  }
+
+  /* 行内文本链接不强制 44px 高（会把正文行距撑烂），
+     改为给它足够的行内 padding 形成命中区。 */
+  a:not(.hl-dot) {
+    padding-block: 6px;
+  }
+}

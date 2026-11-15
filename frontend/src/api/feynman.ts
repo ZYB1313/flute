@@ -1,0 +1,326 @@
+/**
+ * 费曼模式（D 组）的 API 层：**每轮一条 SSE**（A10）+ 学习数据面。
+ *
+ * 与命题 API 的根本差别：一个请求 = 一轮
+ * ------------------------------------
+ * `streamFeynmanTurn` 每次调用只跑**一轮**（提一题，或判定+讲解），流结束即返回。
+ * 用户思考、打字的几十秒里**没有任何请求开着**，通道槽已释放（A10）。这不是靠
+ * 前端「记得关流」，而是契约本身不存在「跨轮长连接」这种调用方式——想霸槽也写不出来。
+ *
+ * 状态在客户端，靠 history 重放
+ * ----------------------------
+ * 服务端不保存轮次会话对象，所以每次请求把此前对话作为 `history` 带上（C5 只留最近
+ * 6 轮，多余的会被裁掉）。这也让 D8 的「切换模式清空上下文」变成一次本地 reset。
+ *
+ * 传输层与 quiz.ts 同款（原生 fetch + getReader），理由见那边的 docstring：
+ * SSE 不能走 axios 的整段缓冲。两个模块各自解析自己的事件类型，互不牵动。
+ */
+
+import { apiDelete, apiGet, ApiError, BASE_URL, toApiError } from "./client";
+import { getAccessToken } from "./token";
+
+/** 熟练度三档（F23：入门/进阶/精通）。 */
+export type FeynmanLevel = "beginner" | "intermediate" | "advanced";
+
+/** 熟练度展示名。 */
+export const LEVEL_LABELS: Record<FeynmanLevel, string> = {
+  beginner: "入门",
+  intermediate: "进阶",
+  advanced: "精通",
+};
+
+/** 题数范围（假设④：低于 3 无法覆盖四类，高于 10 在 1 并发通道上排队过久）。 */
+export const MIN_QUESTIONS = 3;
+export const MAX_QUESTIONS = 10;
+export const DEFAULT_QUESTIONS = 6;
+
+/** D7 的四档严重度，顺序即严重程度排序（F56）。 */
+export const SEVERITY_VALUES = ["错误", "未作答", "含糊", "部分正确"] as const;
+export type Severity = (typeof SEVERITY_VALUES)[number];
+
+/** 一条薄弱点（D7 契约四字段）。 */
+export interface WeaknessItem {
+  concept_name: string;
+  severity: Severity;
+  evidence: string;
+  suggestion: string;
+}
+
+/** 看板里的一条薄弱点：契约四字段 + 原文两列（冲突②：进 payload）。 */
+export interface DashboardWeakness extends WeaknessItem {
+  chapter: string | null;
+  question_type: string | null;
+  ref_node_title: string | null;
+  created_at: string | null;
+}
+
+/** 费曼一轮的 SSE 事件。 */
+export type FeynmanStreamEvent =
+  | { type: "delta"; text: string }
+  | { type: "queued"; position: number | null }
+  | { type: "weaknesses"; round_id: string; weaknesses: WeaknessItem[] }
+  | { type: "closing_failed"; round_id: string; text: string }
+  | { type: "error"; text: string }
+  | { type: "done"; turn_index: number };
+
+/** 一轮请求的参数（全部由前端控件注入，D3）。 */
+export interface FeynmanTurnParams {
+  slug: string;
+  chapter: string;
+  level: FeynmanLevel;
+  questionCount: number;
+  turnIndex: number;
+  userText: string;
+  history: { role: string; content: string }[];
+  closing: boolean;
+  roundId: string;
+  signal?: AbortSignal;
+}
+
+/** 看板汇总（C8）。 */
+export interface Dashboard {
+  chapters: {
+    chapter: string;
+    attempts: number;
+    correct: number;
+    accuracy: number;
+    level: string;
+  }[];
+  concepts: {
+    concept_name: string;
+    chapter: string | null;
+    attempts: number;
+    correct: number;
+    status: string;
+    last_activity_at: string | null;
+  }[];
+  stats: {
+    total_attempts: number;
+    total_correct: number;
+    accuracy_pct: number;
+    weak_concept_count: number;
+    mastered_concept_count: number;
+    weakness_count: number;
+    feynman_rounds: number;
+    weakest_chapter: string | null;
+    strongest_chapter: string | null;
+  };
+  weaknesses: DashboardWeakness[];
+  review_queue: { concept_name: string; chapter: string | null }[];
+}
+
+/** 「今日待复习」卡片数据（C8）。 */
+export interface ReviewDue {
+  count: number;
+  items: { concept_name: string; chapter: string | null }[];
+}
+
+const FRAME_DELIMITER = "\n\n";
+
+/** Bearer 头（与 quiz.ts 同款；未登录时不带）。 */
+function bearerHeader(): Record<string, string> {
+  const token = getAccessToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/** 从非 2xx 响应构造 ApiError。 */
+async function errorFromResponse(response: Response): Promise<ApiError> {
+  let message = "请求失败，请稍后重试";
+  let code = -1;
+  try {
+    const body = (await response.json()) as { msg?: string; code?: number };
+    if (typeof body.msg === "string" && body.msg) {
+      message = body.msg;
+    }
+    if (typeof body.code === "number") {
+      code = body.code;
+    }
+  } catch {
+    // 响应体不是 JSON（网关 502 之类）：保留人话默认值，不把原文抛给用户（K4）。
+  }
+  return new ApiError(message, code, null, response.status);
+}
+
+/**
+ * 跑**一轮**费曼并结束流（A10）。
+ *
+ * 生成器在 `done` 后自然结束，fetch 的 body 随之关闭——这就是「答完一题即关闭该条
+ * SSE」在客户端的落点。调用方不需要（也没有办法）让它跨轮存活。
+ *
+ * Args:
+ *   params: 本轮参数与重放历史。
+ *
+ * Yields:
+ *   FeynmanStreamEvent: 本轮事件。
+ */
+export async function* streamFeynmanTurn(
+  params: FeynmanTurnParams,
+): AsyncGenerator<FeynmanStreamEvent> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `${BASE_URL}/ai/spaces/${encodeURIComponent(params.slug)}/feynman/turn`,
+      {
+        method: "POST",
+        credentials: "include",
+        signal: params.signal,
+        headers: { "Content-Type": "application/json", ...bearerHeader() },
+        body: JSON.stringify({
+          chapter: params.chapter,
+          level: params.level,
+          question_count: params.questionCount,
+          turn_index: params.turnIndex,
+          user_text: params.userText,
+          history: params.history,
+          closing: params.closing,
+          round_id: params.roundId,
+        }),
+      },
+    );
+  } catch (err) {
+    throw toApiError(err);
+  }
+
+  if (!response.ok) {
+    throw await errorFromResponse(response);
+  }
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("text/event-stream")) {
+    throw await errorFromResponse(response);
+  }
+  if (!response.body) {
+    throw new ApiError("连接中断，请重试", -1, null, response.status);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      let index: number;
+      while ((index = buffer.indexOf(FRAME_DELIMITER)) !== -1) {
+        const frame = buffer.slice(0, index);
+        buffer = buffer.slice(index + FRAME_DELIMITER.length);
+        const event = parseFrame(frame);
+        if (event !== null) {
+          yield event;
+        }
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim().length > 0) {
+      const event = parseFrame(buffer);
+      if (event !== null) {
+        yield event;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/**
+ * 解析一帧 SSE。心跳、空行、坏 JSON、未知 type 一律忽略。
+ *
+ * Args:
+ *   frame: 一帧原文。
+ *
+ * Returns:
+ *   FeynmanStreamEvent | null: 事件，或 null 表示忽略。
+ */
+function parseFrame(frame: string): FeynmanStreamEvent | null {
+  const dataLines: string[] = [];
+  for (const rawLine of frame.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith(":")) {
+      continue;
+    }
+    if (line.startsWith("data:")) {
+      dataLines.push(line.slice("data:".length).trim());
+    }
+  }
+  if (dataLines.length === 0) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(dataLines.join("\n"));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) {
+    return null;
+  }
+  const record = parsed as Record<string, unknown>;
+  switch (record.type) {
+    case "delta":
+      return { type: "delta", text: String(record.text ?? "") };
+    case "queued":
+      return {
+        type: "queued",
+        position: typeof record.position === "number" ? record.position : null,
+      };
+    case "weaknesses":
+      return {
+        type: "weaknesses",
+        round_id: String(record.round_id ?? ""),
+        weaknesses: Array.isArray(record.weaknesses)
+          ? (record.weaknesses as WeaknessItem[])
+          : [],
+      };
+    case "closing_failed":
+      return {
+        type: "closing_failed",
+        round_id: String(record.round_id ?? ""),
+        text: String(record.text ?? ""),
+      };
+    case "error":
+      return { type: "error", text: String(record.text ?? "回答中断，点击重试") };
+    case "done":
+      return {
+        type: "done",
+        turn_index: typeof record.turn_index === "number" ? record.turn_index : 0,
+      };
+    default:
+      return null;
+  }
+}
+
+/** 看板（C8：每次调用实时聚合）。 */
+export async function fetchDashboard(slug: string): Promise<Dashboard> {
+  return apiGet<Dashboard>(`/learning/spaces/${encodeURIComponent(slug)}/dashboard`);
+}
+
+/** 「今日待复习 N 条」。 */
+export async function fetchReviewDue(slug: string): Promise<ReviewDue> {
+  return apiGet<ReviewDue>(`/learning/spaces/${encodeURIComponent(slug)}/review-due`);
+}
+
+/**
+ * 导出学习数据的下载地址（C8 / 假设⑨）。
+ *
+ * 返回 URL 而不是 fetch 成 blob：让浏览器直接下载，前端内存里不留整份数据
+ * （J1）。服务端是流式产出，不落文件。
+ */
+export function exportUrl(slug: string): string {
+  return `${BASE_URL}/learning/spaces/${encodeURIComponent(slug)}/export`;
+}
+
+/**
+ * 一键清空个人学习数据（C8 / 假设⑧）。
+ *
+ * `confirm=true` 是服务端硬要求，调用前 UI 必须已二次确认。
+ */
+export async function purgeLearningData(
+  slug: string,
+): Promise<{ learning_entries: number; highlights: number }> {
+  return apiDelete<{ learning_entries: number; highlights: number }>(
+    `/learning/spaces/${encodeURIComponent(slug)}/data?confirm=true`,
+  );
+}

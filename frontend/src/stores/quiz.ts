@@ -1,0 +1,442 @@
+/**
+ * 命题模式状态机（D8：与对话模式「不同的前端 UI 与对话状态机」，两套完全区分）。
+ *
+ * 七个状态（setup store，与 ai/reader 同一形状）
+ * ----------------------------------------
+ * `idle`（未开始）→ `choosing`（前置条选会话类型，D3）→ `generating`（出题中，
+ * K2 位次）→ `active`（逐题作答，E5 题号进度）→ `submitted`（结果 + 讲解 +
+ * 复习队列按钮）；`degraded`（E6：出题两次失败降级普通对话，通知 + 对话正文都
+ * 在本状态里展示）；`error`（人话错误）。
+ *
+ * 防泄题在 store 的落点（E3 第三层）
+ * --------------------------------
+ * `questions`（含 correct_index / explain）**只存内存**；`results` 在 submit()
+ * 里才由本地判分产生。组件据此渲染：active 态只拿得到题干与选项，讲解与正确
+ * 答案在 `submitted` 之后才出现在数据面——DOM 层的断言由 quiz-leak-guard 钉住。
+ *
+ * 判分为什么在前端（E4）
+ * --------------------
+ * 本地比对 `selected === correct_index`，零 token、零延迟。判分产物（含后端要的
+ * selected/correct/stem）POST 给后端落 learning_entries（entry_type=quiz），
+ * 响应带回刷新后的看板（C8）。
+ *
+ * 关闭浮窗（E5）= close()：真 abort 在途请求（不烧通道槽，A5/A10），清空本次
+ * 会话的全部状态；**不动** ai store 的输入与草稿（K1 的输入不丢由 ai store 自己管）。
+ */
+
+import { defineStore } from "pinia";
+import { computed, ref } from "vue";
+
+import { ApiError } from "@/api/client";
+import {
+  addToReviewQueue,
+  newSubmissionId,
+  streamQuiz,
+  submitQuizAttempt,
+  type MasterySummary,
+  type QuizQuestion,
+  type QuizSessionType,
+} from "@/api/quiz";
+
+/** 命题模式状态机的七个状态。 */
+export type QuizStatus =
+  | "idle"
+  | "choosing"
+  | "generating"
+  | "active"
+  | "submitted"
+  | "degraded"
+  | "error";
+
+/** 一条本地判分结果（提交后的展示数据）。 */
+export interface JudgedAnswer {
+  question: QuizQuestion;
+  selected: number | null;
+  correct: boolean;
+}
+
+/** 每轮固定 4 题（E1/E2）。 */
+export const QUIZ_QUESTION_COUNT = 4;
+
+export const useQuizStore = defineStore("quiz", () => {
+  const status = ref<QuizStatus>("idle");
+  /** 当前书的 slug（由打开浮窗的调用方注入，与 ai store 的 setSpace 同源）。 */
+  const spaceSlug = ref<string | null>(null);
+  /** 当前阅读章节（T31：服务端固化章节归属，前端只负责传上下文）。 */
+  const chapter = ref<string | null>(null);
+  const sessionType = ref<QuizSessionType | null>(null);
+  /** 题目（含 correct_index/explain——只存内存，绝不进提交前的 DOM）。 */
+  const questions = ref<QuizQuestion[]>([]);
+  /** 每题的选择（null=未答）。 */
+  const answers = ref<(number | null)[]>([]);
+  /** 当前展示的题号（0 起，E5 的「第 N/4 题」）。 */
+  const currentIndex = ref(0);
+  /** 本地判分结果（submit 时产生）。 */
+  const results = ref<JudgedAnswer[] | null>(null);
+  /**
+   * 本轮提交标识（幂等键）。首次 submit 时生成，重试复用，换轮由 clearSession 清空。
+   * 后端据此识别重复提交，避免网络重试把同一轮作答写两遍。
+   */
+  const submissionId = ref<string | null>(null);
+  /** 看板（提交/复习队列响应带回的刷新值）。 */
+  const mastery = ref<MasterySummary | null>(null);
+  /** 已加入复习队列的题号（按钮点过即置灰）。 */
+  const reviewAdded = ref<number[]>([]);
+  /** 排队位次（A5：null = 算不出，只显示「正在排队」）。 */
+  const queuePosition = ref<number | null>(null);
+  const error = ref<string | null>(null);
+  /** 降级通知（E6 的人话提示）。 */
+  const notice = ref<string | null>(null);
+  /** 降级后普通对话的正文。 */
+  const degradedReply = ref<string>("");
+
+  let activeController: AbortController | null = null;
+
+  /** 全部 4 题都已作答（提交按钮的开关，E1）。 */
+  const allAnswered = computed(
+    () => answers.value.filter((a) => a !== null).length === QUIZ_QUESTION_COUNT,
+  );
+
+  /** E5 的「第 N/4 题」展示文案（1 起）。 */
+  const progressLabel = computed(
+    () => `第 ${Math.min(currentIndex.value + 1, QUIZ_QUESTION_COUNT)}/${QUIZ_QUESTION_COUNT} 题`,
+  );
+
+  /**
+   * 打开浮窗：进入会话类型选择（D3 的前置条）。
+   *
+   * Args:
+   *   slug: 当前书的 slug。
+   *   currentChapter: 当前阅读章节。
+   */
+  function open(slug: string, currentChapter: string): void {
+    spaceSlug.value = slug;
+    chapter.value = currentChapter;
+    sessionType.value = null;
+    status.value = "choosing";
+  }
+
+  /**
+   * 选定会话类型（前置条的点选，不立即出题）。
+   *
+   * Args:
+   *   next: 会话类型。
+   */
+  function choose(next: QuizSessionType): void {
+    if (status.value !== "choosing") {
+      return;
+    }
+    sessionType.value = next;
+  }
+
+  /**
+   * 开始出题：SSE 消费循环。连接层失败静默重试一次（A9 的同一纪律——尚未向
+   * 用户展示任何内容）；业务拒答与流内 error 帧不重试。
+   */
+  async function start(): Promise<void> {
+    const slug = spaceSlug.value;
+    const currentChapter = chapter.value;
+    const type = sessionType.value;
+    if (!slug || !currentChapter || !type || status.value !== "choosing") {
+      return;
+    }
+
+    status.value = "generating";
+    error.value = null;
+    queuePosition.value = null;
+
+    let attempt = 0;
+    let terminalError: string | null = null;
+    // 终态用**局部旗标**跟踪而不用 `status.value === "active"` 比较：TS 的控制流
+    // 分析会把 `status.value = "generating"` 之后的读取收窄到字面量类型，跨
+    // await/循环边界看不出 acceptQuestions/status 赋值的副作用，从而把比较判成
+    // 「永假」（TS2367）。旗标是本函数内的普通布尔，分析准确。
+    let gotQuestions = false;
+    let degraded = false;
+    const controller = new AbortController();
+    activeController = controller;
+
+    while (attempt < 2) {
+      let streamError: unknown = null;
+      let sawErrorFrame = false;
+      try {
+        for await (const event of streamQuiz({
+          slug,
+          sessionType: type,
+          chapter: currentChapter,
+          signal: controller.signal,
+        })) {
+          if (controller.signal.aborted) {
+            break;
+          }
+          if (event.type === "questions") {
+            acceptQuestions(event.questions);
+            gotQuestions = true;
+            break;
+          }
+          if (event.type === "degraded") {
+            notice.value = event.text;
+            degradedReply.value = "";
+            degraded = true;
+            status.value = "degraded";
+            continue;
+          }
+          if (event.type === "delta") {
+            if (degraded) {
+              degradedReply.value += event.text;
+            }
+            continue;
+          }
+          if (event.type === "queued") {
+            queuePosition.value = event.position;
+            continue;
+          }
+          if (event.type === "error") {
+            sawErrorFrame = true;
+            terminalError = event.text;
+            break;
+          }
+          // usage/done：done 意味着流自然结束；questions 前的 done 属异常静默流，
+          // 按未产出处理（落到「本次没有出成题」的人话错误）。
+          if (event.type === "done" && !gotQuestions && !degraded) {
+            terminalError = "本次没有出成题，请稍后重试";
+            break;
+          }
+        }
+      } catch (err) {
+        streamError = err;
+      }
+
+      if (controller.signal.aborted) {
+        break; // 关闭浮窗：按取消处理，close() 已复位状态，下面的收尾不再覆盖。
+      }
+      if (gotQuestions || degraded) {
+        break; // 已经拿到终态，成功。
+      }
+      if (sawErrorFrame) {
+        break; // 流内 error 帧：终态，不重试（与 ai store 同一区分）。
+      }
+      if (streamError !== null) {
+        const business = streamError instanceof ApiError && streamError.code !== -1;
+        if (business) {
+          terminalError = (streamError as ApiError).message;
+          break;
+        }
+        attempt += 1;
+        if (attempt < 2) {
+          continue; // 连接层失败：静默重试一次（A9）。
+        }
+        terminalError = "出题中断，请重试";
+        break;
+      }
+      // 流自然结束但既没有 questions 也没有 degraded：视为一次未产出的失败，
+      // 不再重试（上游说了 done）。
+      if (terminalError === null) {
+        terminalError = "本次没有出成题，请稍后重试";
+      }
+      break;
+    }
+
+    const cancelled = controller.signal.aborted;
+    activeController = null;
+    queuePosition.value = null;
+
+    if (cancelled) {
+      // E5：关闭浮窗即中断。close() 已经把状态复位成 idle —— 这里绝不能把
+      // 「用户主动取消」改写成 error（与 ai store 取消路径同一纪律）。
+      return;
+    }
+    if (gotQuestions || degraded) {
+      return;
+    }
+    status.value = "error";
+    error.value = terminalError ?? "出题失败，请稍后重试";
+  }
+
+  /**
+   * 接收校验通过的题目：切到 active 态并初始化作答数组。
+   *
+   * Args:
+   *   payload: 后端校验后的题目（恰好 4 题；防御性裁剪到 4）。
+   */
+  function acceptQuestions(payload: QuizQuestion[]): void {
+    questions.value = payload.slice(0, QUIZ_QUESTION_COUNT);
+    answers.value = questions.value.map(() => null);
+    currentIndex.value = 0;
+    results.value = null;
+    reviewAdded.value = [];
+    status.value = "active";
+  }
+
+  /**
+   * 点选当前题的一个选项（E1：点选即高亮）。
+   *
+   * Args:
+   *   optionIndex: 选项下标。
+   */
+  function select(optionIndex: number): void {
+    if (status.value !== "active") {
+      return;
+    }
+    answers.value[currentIndex.value] = optionIndex;
+  }
+
+  /** 下一题（E5 的题号进度推进；越界即停）。 */
+  function next(): void {
+    if (currentIndex.value < QUIZ_QUESTION_COUNT - 1) {
+      currentIndex.value += 1;
+    }
+  }
+
+  /** 上一题。 */
+  function prev(): void {
+    if (currentIndex.value > 0) {
+      currentIndex.value -= 1;
+    }
+  }
+
+  /**
+   * 本地判分 + 提交落库（E4）。判分是纯同步比对；POST 失败转 error 态并保留
+   * 判分结果（可再次 submit 重试；注意重试可能产生重复记录，见交接文档已知偏差）。
+   */
+  async function submit(): Promise<void> {
+    const slug = spaceSlug.value;
+    const type = sessionType.value;
+    if (status.value !== "active" || !slug || !type || !allAnswered.value) {
+      return;
+    }
+    // 一轮一个标识，**重试复用**。生成放在 try 之外并且只在为空时赋值：
+    // 失败后 status 变 error，用户点重试会再次走到这里，此时必须沿用同一个值，
+    // 否则后端认不出是同一轮，照样重复落库。换轮时由 reset 清空。
+    if (!submissionId.value) submissionId.value = newSubmissionId();
+    // 本地判分（零 token、零延迟，E4）。
+    const judged: JudgedAnswer[] = questions.value.map((question, index) => ({
+      question,
+      selected: answers.value[index],
+      correct: answers.value[index] === question.correct_index,
+    }));
+    results.value = judged;
+
+    try {
+      const response = await submitQuizAttempt(slug, {
+        chapter: chapter.value ?? "",
+        session_type: type,
+        submission_id: submissionId.value,
+        answers: judged.map((item, index) => ({
+          question_index: index + 1,
+          stem: item.question.stem,
+          concept_name: item.question.concept_name,
+          difficulty: item.question.difficulty,
+          selected_index: item.selected,
+          correct_index: item.question.correct_index,
+        })),
+      });
+      mastery.value = response.mastery;
+      status.value = "submitted";
+    } catch (err) {
+      status.value = "error";
+      error.value =
+        err instanceof ApiError ? err.message : "提交失败，请检查网络后重试";
+    }
+  }
+
+  /**
+   * 答错题一键加入复习队列（E5）：写一条 weakness 记录并刷新看板。
+   *
+   * Args:
+   *   questionIndex: 题号（0 起）。
+   */
+  async function addReview(questionIndex: number): Promise<void> {
+    const slug = spaceSlug.value;
+    if (status.value !== "submitted" || !slug) {
+      return;
+    }
+    const judged = results.value?.[questionIndex];
+    if (!judged || judged.correct || reviewAdded.value.includes(questionIndex)) {
+      return;
+    }
+    try {
+      const response = await addToReviewQueue(slug, {
+        concept_name: judged.question.concept_name,
+        chapter: chapter.value,
+      });
+      reviewAdded.value = [...reviewAdded.value, questionIndex];
+      mastery.value = response.mastery;
+    } catch (err) {
+      status.value = "error";
+      error.value =
+        err instanceof ApiError ? err.message : "加入复习队列失败，请稍后重试";
+    }
+  }
+
+  /**
+   * 关闭浮窗（E5）：真中止在途请求 + 清空本次会话状态。不动 ai store 的输入。
+   * 降级态关闭时，调用方（组件）先把通知转给对话面板，再调这里。
+   */
+  function close(): void {
+    activeController?.abort();
+    activeController = null;
+    clearSession();
+    status.value = "idle";
+  }
+
+  /** 清空本次会话的会话内状态（题目/作答/结果/通知），保留章节上下文。 */
+  function clearSession(): void {
+    questions.value = [];
+    answers.value = [];
+    currentIndex.value = 0;
+    results.value = null;
+    reviewAdded.value = [];
+    error.value = null;
+    notice.value = null;
+    degradedReply.value = "";
+    queuePosition.value = null;
+    sessionType.value = null;
+    // 换轮才换标识。留在 clearSession 而不是 submit 里，是为了让「同一轮重试」
+    // 与「开新一轮」走两条不同的路径——前者不经过这里，标识得以保留。
+    submissionId.value = null;
+  }
+
+  /**
+   * 全量复位（模式切换 / 切书时由 ai store 调用，D8：清空上下文与状态机）。
+   * 连章节与 slug 一起清——换书后旧章节没有意义。
+   */
+  function reset(): void {
+    activeController?.abort();
+    activeController = null;
+    clearSession();
+    spaceSlug.value = null;
+    chapter.value = null;
+    mastery.value = null;
+    status.value = "idle";
+  }
+
+  return {
+    status,
+    spaceSlug,
+    chapter,
+    sessionType,
+    questions,
+    answers,
+    currentIndex,
+    results,
+    mastery,
+    reviewAdded,
+    queuePosition,
+    error,
+    notice,
+    degradedReply,
+    allAnswered,
+    progressLabel,
+    open,
+    choose,
+    start,
+    select,
+    next,
+    prev,
+    submit,
+    addReview,
+    close,
+    reset,
+  };
+});

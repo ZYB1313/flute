@@ -1,0 +1,1161 @@
+# kb-site
+
+托管式 Markdown 知识库网站：管理员上传资料，用户凭**激活码**注册、用**邮箱验证码**登录，然后浏览、检索、多维筛选。
+
+只读内容分发型产品。没有支付入口、没有用户自建库、没有评论、没有多人协作编辑。
+
+---
+
+## 目录
+
+- [交付进度](#交付进度)
+- [环境要求](#环境要求)
+- [5 分钟跑起来](#5-分钟跑起来)
+- [项目结构](#项目结构)
+- [环境变量](#环境变量)
+- [默认账号](#默认账号)
+- [虎皮椒售卖激活码](#虎皮椒售卖激活码)
+- [爱发电售卖激活码（暂不启用）](#爱发电售卖激活码暂不启用)
+- [API 简要说明](#api-简要说明)
+- [常用命令](#常用命令)
+- [备份与恢复](#备份与恢复)
+- [常见报错](#常见报错)
+- [安全说明与能力边界](#安全说明与能力边界)
+- [升级步骤](#升级步骤)
+
+---
+
+## 交付进度
+
+项目分 17 批交付。当前状态：
+
+| 批次 | 内容 | 状态 |
+|---|---|---|
+| 1 | 项目骨架、Docker 编排、nginx、环境变量、Makefile/脚本、备份脚本 | ✅ 已交付 |
+| 2 | 后端 core（配置/安全/异常/trace/日志/缓存/限流）+ 中间件 | ✅ 已交付 |
+| 3 | 数据模型（22 张表）+ 公共 schema | ✅ 已交付 |
+| 4 | Alembic 迁移（含中文 bigram 检索函数与 GIN 索引） | ✅ 已交付 |
+| 5 | 邮件通道 + 认证服务（发码/注册/登录/刷新/登出） | ✅ 已交付 |
+| 6 | 行级权限 scope | ✅ 已交付（提前） |
+| 7 | Markdown/.base 解析管线（frontmatter/标签/wikilink/TOC/属性索引） | ✅ 已交付（`parse_pipeline`/`base_file_service`，导入时调用） |
+| 8 | 存储抽象 + 签名 URL + 版本历史 + zip 增量导入 | ✅ 已交付（`minio` 后端为设计内存根，默认 `local`） |
+| 9 | 文档树与文档详情接口 | ✅ 已交付（提前，ETag 缓存待做） |
+| 10 | 搜索引擎 | ✅ 已交付（提前，筛选服务 `filter_service` 已实现） |
+| 11 | 图谱聚合 + 视图保存共享 + 水印参数 | ✅ 已交付（路由已挂载；`_coerce_result_view` 缺失缺陷已修） |
+| 12 | Celery 任务 + Git 同步 + 后台剩余接口 | ✅ 已交付（异步导入签名不匹配缺陷已修） |
+| 13 | 后端全部单测 + 种子数据 + 管理员脚本 | ✅ 单测 + 种子数据 + `create_admin.py` 已交付 |
+| 14 | 前端基建 + 设计系统 + 登录注册页 + 错误页 | ✅ 已交付（提前） |
+| 15 | 文件树 + Markdown 渲染 + 属性面板 + 反链 | 🔶 文件树/渲染/反链已交付，.base 视图渲染待做 |
+| 16 | 搜索面板 + 图谱 + 标签云 | ✅ 阅读端已交付；管理端筛选页面待做 |
+| 17 | 防盗层（水印/禁复制）+ 合规页 + 文档收尾 | 🔶 水印与禁复制已交付，合规页待做 |
+
+> **批次已压缩**：应用户要求「尽快做出图形界面和可用产品」，批次 6/9/10/11/14/15/16/17 中与「可浏览的只读知识库网站」直接相关的部分被合并提前交付，形成一个可用的端到端产品；上表中 🔶 表示该批次部分完成。**管理端后台已随本批次交付**（站点配置、告示板、爱发电订单），导入管线、版本历史、Celery 任务仍待后续批次。
+
+完整文件清单见 [docs/00-文件清单与交付计划.md](docs/00-文件清单与交付计划.md)。
+
+**批次 2 能验证的东西**：后端核心层已就位——统一异常格式 `{code,msg,trace_id}`、全链路 trace_id（日志与响应头一致）、结构化日志、Redis 缓存降级、限流、四个中间件（trace/安全头/请求体限制/访问日志）、`/health` 与 `/ready` 真正探测数据库和 Redis。
+
+**批次 3 能验证的东西**：22 张表的 ORM 模型全部就位，且**真的能建表**——mapper 配置通过、SQLite 可完整建表（证明没有 PG 专有类型泄漏）、PostgreSQL DDL 可编译（`JSONB`/`TSVECTOR`/`UUID`/`BIGSERIAL` 都用对了）。业务规则（A2 一邮箱一码、A3 座位耗尽/吊销、A4 踢最老会话、A6 过期与吊销优先级、D4 分享链接四种失效条件、B5 嵌套标签）均有断言覆盖。
+
+**批次 4 能验证的东西**：`make migrate` / `dev.ps1 migrate` 现在能真正建库了。两个迁移对**真实 PostgreSQL** 验证过：全新库 `upgrade head` 建出 23 表 / 95 索引 / 14 枚举 CHECK 约束 / 4 个检索函数，`downgrade base` 完整回滚且可重复往返。中文检索已实测：搜「数学」能命中含「高等数学」的正文、搜「导数」命中、搜「物理」不误报、纯英文检索不受影响；`search_vector` 是数据库自动维护的 STORED 生成列，插入即自动填充。26 个非空列已下推数据库端默认值，因此 zip 批量导入等**绕过 ORM 的写入路径**也能正常工作。
+
+**批次 5 能验证的东西**：认证全流程对**真实 PostgreSQL** 跑通，分 service 层（直连数据库、无 HTTP）与 HTTP 层（真实 FastAPI over ASGI）两层，共 75 项。覆盖：验证码存的是摘要而非明文且绑定邮箱、用完即焚、错误 3 次锁死、登录码不能用于注册；注册消耗激活码并生成许可、一邮箱只能绑一码、座位耗尽/吊销/过期各返回专属错误码；audience 隔离（用户令牌进不了管理员路由）；令牌轮换后旧令牌失效、设备超限踢最老会话；登出后 access token 立即失效；过期与篡改签名的令牌被拒；A6 过期许可仍可登录但不给内容；用户投影不含任何密钥字段。邮件走 `dev` 后端（验证码打印到日志，A8），生产切 `smtp`/`resend`。
+
+**本批次（管理端 + 爱发电售卖 + 告示板 + AI 预留）能验证的东西**：
+
+- **登录不刷新的缺陷已修复**。根因是 `stores/auth.ts` 的 `isSignedIn` 把 `user.value` 写在 `&&` 右侧：冷启动时无令牌，`&&` 短路导致 `user.value` 从未被读取，这个 computed 因此**没有注册任何响应式依赖**，而 Vue 对无依赖的 computed 只求值一次并永久缓存——登录成功改了 `user.value`，`isSignedIn` 却仍是 `false`，路由守卫把人弹回登录页，只有刷新（重建 store，此时令牌已在存储里）才恢复。改为只依赖 `user.value` 即根治，由单元测试与端到端测试共同锁定。
+- **管理端后台可用**。`/admin/login` 独立登录（邮箱 + 密码，admin audience），`/admin/config` 站点配置与告示板编辑，`/admin/orders` 爱发电订单管理。管理员与读者的令牌**分开存储**、互不顶替：站长登录后台不会把同浏览器里的阅读会话踢掉，反之亦然。
+- **爱发电激活码闭环**。买家在爱发电下单 → 平台回调（或后台「从爱发电拉取」）→ 本站生成激活码并与邮箱绑定 → 买家在登录页「已购买？点此查询激活码」凭邮箱自助复制。平台**不给回调签名**，回调因此是公开端点：路径密钥 + 默认用签名接口回查平台核实，未核实不发码。
+- **激活码加密存储而非明文**。买家要能凭邮箱反查自己的码，摘要不可逆做不到，所以爱发电渠道的码额外存一份 Fernet 密文（密钥由 `SECRET_KEY` 派生）；库泄露得到的是密文而非可用的码。线下发放的普通激活码仍只存摘要，不受影响。
+- **AI 接入已预留但未启用**。`ai_*` 配置项与 OpenAI 兼容 provider 已就位，`ai_enabled` 默认关闭；关闭时调用会**明确报错**而不是静默返回空串——一个看着能用却返回空内容的功能比直接报错更难查。日后启用是改配置，不需要改代码或迁移数据库。
+- **迁移与模型的一致性现在有测试兜底**。本批次新增 4 个 `AuditAction` 成员时踩到一个真实缺陷：`audit_logs.action` 是 VARCHAR + CHECK，允许值在**建表时就被写死进约束**，迁移 0001 里仍是旧的 29 个值，于是写审计被数据库拒绝，整条爱发电发码链路返回 409。而 138 项测试全绿——因为测试库用 `create_all` 按**当前模型**建表，真实库由**迁移脚本**建表，两条路径没人比对过。`tests/test_migration_model_parity.py` 现在会真跑一遍 `alembic upgrade head`，逐个枚举列比对约束与模型，**任何新增枚举成员漏配迁移都会立刻失败**。
+
+后端 `pytest` 141 项、前端单元测试 23 项、端到端 13 项全部通过，`ruff` 与 `mypy --strict`（64 个文件）零告警。
+
+自检脚本见 [scripts/](scripts/)，每个批次的校验器都会随交付累加，可随时重跑：
+
+```powershell
+python scripts\_validate_batch1.py   # 147 项：配置/nginx/脚本/文件完整性
+.\scripts\_check_batch1.ps1          #  93 项：编码/行尾/挂载路径/文档一致性
+python scripts\_validate_batch2.py   # 322 项：核心层导入、加密原语、中间件实测
+python scripts\_validate_batch3.py   # 158 项：建表、DDL、索引约束、业务规则
+python scripts\_validate_batch4.py   #  55 项：迁移对真实 PostgreSQL 升级/回滚往返
+python scripts\_validate_batch5.py   #  75 项：认证全流程对真实 PostgreSQL（service + HTTP 两层）
+python scripts\seed_demo.py          # 写入演示知识库（高等数学，8 篇已发布 + 1 篇草稿）
+python scripts\_validate_content.py  #  57 项：内容接口对真实 PostgreSQL（文档树/正文/反链/搜索/标签/图谱 + F2 行级权限）
+python scripts\_probe_live.py        #  30 项：对正在运行的容器发真实 HTTP 请求，验证已部署接口
+```
+
+批次 1–3 只读文件与内存数据库，不启动服务、不改动数据，以退出码 0 表示通过。**批次 4、5 需要 PostgreSQL 正在运行**——它们各自在同一实例里新建一个一次性测试库，跑完即删，不碰你的业务数据：
+
+```powershell
+.\scripts\dev.ps1 up                                  # 先起 postgres
+python scripts\_validate_batch4.py                    # 默认连 compose 里的库
+python scripts\_validate_batch5.py                    # 认证流程；同样自建自删测试库
+python scripts\_validate_batch4.py --dsn "postgresql+asyncpg://user:pw@host:5432/db"  # 或指定别的库
+```
+
+> 批次 5 会把测试邮箱指向 `127.0.0.1` 而非 `localhost`：在 Windows 上 `localhost` 可能优先解析到 IPv6 `::1`，而 compose 的 Redis 只映射 IPv4，用 `localhost` 会让限流/缓存连接超时并静默降级。批次 5 的校验因此会真正执行限流路径，而不是绕过它。
+
+---
+
+## 环境要求
+
+| 依赖 | 版本 | 说明 |
+|---|---|---|
+| Docker Desktop | 24+ | Windows/macOS 必装。含 Docker Engine 与 Compose V2 |
+| 磁盘 | ≥ 5 GB | 镜像 + 数据库卷 |
+| 内存 | ≥ 4 GB 可用 | postgres + redis + api 三个容器 |
+| 端口 | 5432、6379、8000 空闲 | 被占用见[常见报错](#常见报错) |
+
+**只有 Docker 是必须的。** Python、Node.js 都不需要装在你机器上——它们跑在容器里。
+
+Windows 用户注意：
+- 需要开启 WSL2 后端（Docker Desktop 安装时会引导）。
+- 本项目提供 `scripts/dev.ps1`（PowerShell 版任务入口）和 `Makefile`（Linux/macOS/WSL/Git Bash 版）两套，功能等价，任选其一。
+
+验证 Docker 可用：
+
+```powershell
+docker --version
+docker compose version
+docker info
+```
+
+三条都不报错才算就绪。`docker info` 报错通常意味着 Docker Desktop 没启动，等托盘图标停止动画再试。
+
+---
+
+## 5 分钟跑起来
+
+以下命令都在项目根目录（`kb-site/`）执行。
+
+### 步骤 1：创建配置文件
+
+**Windows（PowerShell）**
+
+```powershell
+cd "C:\kb-site"
+.\scripts\dev.ps1 env
+```
+
+**Linux / macOS / WSL / Git Bash**
+
+```bash
+cd kb-site
+make env
+```
+
+这会从 `.env.example` 复制出 `.env`。
+
+### 步骤 2：改两个值
+
+用记事本或 VS Code 打开 `.env`，改这两行（**上生产前必须改，本地体验可以先跳过**）：
+
+```ini
+SECRET_KEY=这里粘贴一串随机字符
+SEED_ADMIN_PASSWORD=这里换成你自己的密码
+```
+
+生成随机密钥：
+
+```powershell
+python -c "import secrets;print(secrets.token_urlsafe(48))"
+```
+
+没装 Python 就在任意在线密码生成器要 48 位随机串，或者手敲一长串乱字符——本地开发够用。
+
+### 步骤 3：启动
+
+**Windows**
+
+```powershell
+.\scripts\dev.ps1 up
+```
+
+**Linux / macOS / WSL**
+
+```bash
+make up
+```
+
+首次运行会拉取 postgres/redis 镜像并构建后端镜像，需要几分钟。看到 `Container kbsite-app Started` 就成功了。
+
+### 步骤 4：验证
+
+```powershell
+.\scripts\dev.ps1 health
+```
+
+或直接浏览器打开 <http://localhost:8000/health>，应该看到：
+
+```json
+{
+  "status": "ok",
+  "service": "kb-site",
+  "version": "0.1.0",
+  "environment": "development",
+  "dev_mode": true,
+  "uptime_seconds": 12.34,
+  "checks": { "database": "ok", "redis": "ok" },
+  "access_queue": { "queued": 0, "enqueued": 3, "dropped": 0, "consumers": 0 },
+  "startup_error": null
+}
+```
+
+> 批次 2 起 `checks` 里两项会**真正探测数据库和 Redis**：全栈起来且依赖正常时是 `ok`；连不上时显示 `fail:<原因>`，同时顶层 `status` 变为 `degraded`。`/health` 永远返回 200（表示进程活着），需要给编排器做「就绪门禁」的是 `/ready`——依赖不可用时它返回 503。
+> `access_queue.consumers` 为 0 是正常的：落库消费者由批次 12 的审计服务注册。
+
+另外可以用 `<http://localhost:8000/>` 看服务横幅，用 `<http://localhost:8000/api/v1/site/robots.txt>` 看 robots 规则（`ROBOTS_NOINDEX=true` 时返回 `Disallow: /`）。
+
+### 步骤 5：确认扩展与数据表都就位
+
+```powershell
+.\scripts\dev.ps1 dbshell
+```
+
+进入 psql 后执行：
+
+```sql
+SELECT extname, extversion FROM pg_extension;
+```
+
+应该看到 `pg_trgm` 和 `unaccent` 两行。
+
+```sql
+SELECT count(*) AS tables FROM pg_tables WHERE schemaname='public';
+```
+
+应该是 **26**（25 张业务表 + `alembic_version`；虎皮椒支付新增 `payment_orders`、`payment_callbacks`）。
+
+```sql
+SELECT version_num FROM alembic_version;
+```
+
+应该是 `0006_audit_action_payment`。输入 `\q` 退出。
+
+> **批次 4 起容器启动会自动迁移**：`entrypoint.sh` 在 uvicorn 之前执行 `alembic upgrade head`。批次 1~3 期间因为 `backend/alembic/` 还不存在，这一步会被跳过（日志里显示 `alembic.ini not found, skipping migrations`），所以那时数据库是空的——这是预期行为，不是故障。现在迁移存在了，`dev.ps1 up` 之后表就自动建好。
+>
+> 想手动重跑或回滚：
+> ```powershell
+> .\scripts\dev.ps1 migrate        # 等价于容器内 alembic upgrade head
+> ```
+
+### 看日志 / 停止
+
+```powershell
+.\scripts\dev.ps1 logs     # 实时日志，Ctrl+C 退出（不会停容器）
+.\scripts\dev.ps1 ps       # 查看容器状态
+.\scripts\dev.ps1 down     # 停止（数据保留）
+.\scripts\dev.ps1 clean    # 停止并删除全部数据（会二次确认）
+```
+
+### 步骤 6：写入演示数据并打开网页界面
+
+后端容器起来后，库里还是空的。先写入一个演示知识库（高等数学：3 个文件夹、8 篇已发布文档、1 篇草稿、9 条互相引用、5 个标签），再启动前端：
+
+```powershell
+python scripts\seed_demo.py            # 写入演示数据（已存在则跳过）
+python scripts\seed_demo.py --reset    # 或：先清掉演示行再重建
+
+cd frontend
+npm install                            # 首次需要
+npm run dev                            # 打开 http://127.0.0.1:5173
+```
+
+`npm run dev` 的 Vite 已把 `/api` 代理到 `127.0.0.1:8000`，所以前后端分属两个端口也能正常联调。
+
+登录用**邮箱验证码、无密码**（A4）：在登录页输入 `demo@example.com`，点「获取验证码」。因为开发环境用 `MAIL_BACKEND=dev`，验证码会直接返回并自动填入（页面上也会显示那串数字），点「登录」即可。`seed_demo.py` 结束时还会打印一个未使用的激活码，可用于注册新账号。
+
+> 想跳过登录页直接进主界面（本地开发或自动化验证用），访问
+> `http://127.0.0.1:5173/?autologin=demo@example.com`：路由守卫会在跳转前自动完成验证码登录。
+> 该入口由 `import.meta.env.DEV` 门控，生产构建里整个分支会被折叠掉，不存在登录捷径。
+
+界面已验证可用的能力：文档树浏览、Markdown 正文渲染、`Ctrl+K` 全文搜索（中文命中并高亮）、反链面板、标签云、知识图谱、收藏、深色/浅色与字号切换、防盗水印与禁复制。
+
+---
+
+## 项目结构
+
+```
+kb-site/
+├── backend/                      # FastAPI 后端
+│   ├── app/
+│   │   ├── main.py               # 应用入口（批次 1：仅 /health）
+│   │   ├── core/                 # 配置/安全/异常/缓存/限流（批次 2）
+│   │   ├── db/                   # 会话与 SQL 函数（批次 2）
+│   │   ├── models/               # ORM 模型（批次 3）
+│   │   ├── schemas/              # Pydantic 校验（批次 3）
+│   │   ├── services/             # 业务逻辑（批次 5-12）
+│   │   ├── api/                  # 路由（批次 5-12）
+│   │   ├── middleware/           # 中间件（批次 2）
+│   │   └── tasks/                # Celery（批次 12）
+│   ├── alembic/                  # 数据库迁移（批次 4）
+│   ├── tests/                    # 单测（批次 13）
+│   ├── requirements.txt
+│   ├── pyproject.toml            # ruff / mypy / pytest 配置
+│   ├── Dockerfile
+│   └── entrypoint.sh
+├── frontend/                     # Vue 3 + Vite + TS + Pinia + Naive UI（批次 14+，已提前交付）
+│   ├── src/
+│   │   ├── api/                  # 类型、令牌存取、axios 客户端（401 自动刷新）、按模块封装的接口
+│   │   ├── stores/               # Pinia：auth / reader / ui
+│   │   ├── router/               # 路由表 + 守卫（鉴权、A6 许可门禁、dev 自动登录）
+│   │   ├── composables/          # useMarkdown：markdown-it 渲染 + DOMPurify 清洗 + wikilink
+│   │   ├── components/           # layout / tree / doc / search / common
+│   │   ├── views/                # 登录、首页、知识库、文档、标签、图谱、到期、404
+│   │   └── styles/               # tokens.css（唯一设计变量源）+ base.css
+│   ├── vite.config.ts            # 别名、/api 代理、分包
+│   ├── tsconfig*.json
+│   ├── index.html
+│   └── package.json
+├── deploy/
+│   ├── docker-compose.core.yml   # 后端栈：postgres + redis + api
+│   ├── docker-compose.yml        # 生产全栈：+ nginx + worker + beat + frontend
+│   ├── nginx/
+│   │   ├── nginx.conf            # 主配置：限流区、upstream、gzip
+│   │   ├── templates/app.conf.template  # 站点配置（envsubst 渲染）
+│   │   ├── snippets/security-headers.conf
+│   │   └── conf.d/README.md      # 为什么真实配置在 templates/
+│   ├── postgres/init-extensions.sql
+│   └── certbot/README.md         # HTTPS 证书申请全流程
+├── scripts/
+│   ├── dev.ps1                   # Windows 任务入口
+│   ├── backup.sh                 # 备份（库 + 附件卷 + 保留 7 天）
+│   ├── restore.sh                # 恢复（强制二次确认 + 先做安全备份）
+│   ├── cron.example              # 定时任务示例
+│   ├── seed_demo.py              # 写入演示知识库（高等数学）
+│   ├── _validate_batch1..5.py    # 各批次自检校验器
+│   ├── _validate_content.py      # 内容接口 + F2 行级权限校验（57 项）
+│   ├── _probe_live.py            # 对运行中容器发真实 HTTP 请求（30 项）
+│   └── _check_batch1.ps1         # 编码/行尾/挂载路径检查
+├── docs/
+│   ├── 00-文件清单与交付计划.md
+│   ├── API.md                    # 批次 5 起补充
+│   ├── SECURITY.md               # 批次 17
+│   └── BACKUP.md                 # 批次 13
+├── Makefile                      # Linux/macOS/WSL 任务入口
+├── .env.example
+├── .gitattributes                # 强制 LF，Windows 必需
+└── README.md
+```
+
+---
+
+## 环境变量
+
+完整清单见 [.env.example](.env.example)，每一项都有注释。关键项：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `APP_ENV` | `development` | `production` 时自动关闭 API 文档、收紧安全策略 |
+| `DEV_MODE` | `true` | **本地调试开关**：为 `true` 时验证码不发邮件，直接打印到容器日志（`dev.ps1 logs` 就能看到）。`APP_ENV=production` 且 `DEV_MODE=true` 会**启动失败**，防止误上线 |
+| `SECRET_KEY` | 占位符 | JWT 签名密钥，必须 ≥32 字符，泄露等于全部会话可伪造 |
+| `MAIL_BACKEND` | `dev` | `dev`（打日志）/ `smtp` / `resend`。上线改成 `smtp` 并填 `SMTP_*` |
+| `SEARCH_BACKEND` | `pg` | `pg`（内置，开箱可用）/ `meilisearch`（存根，需自行实现） |
+| `STORAGE_BACKEND` | `local` | `local` / `minio`（存根） |
+| `MAX_ACTIVE_SESSIONS` | `3` | 同一账号最多几台设备在线，超出踢掉最老的 |
+| `VERIFY_CODE_TTL_SECONDS` | `300` | 验证码有效期 5 分钟 |
+| `VERIFY_CODE_MAX_ATTEMPTS` | `3` | 验证码最多试 3 次 |
+| `VERIFY_CODE_RESEND_INTERVAL_SECONDS` | `60` | 同邮箱 60 秒只能发一次 |
+| `SIGNED_URL_TTL_SECONDS` | `300` | 附件签名链接有效期 5 分钟 |
+| `WATERMARK_ENABLED` | `true` | 正文水印总开关 |
+| `ROBOTS_NOINDEX` | `true` | 未完成备案前保持 `true`，告诉搜索引擎不要收录 |
+| `ICP_NUMBER` | 空 | 备案号，填了会在页脚显示 |
+| `RATE_LIMIT_PAYMENT_CREATE` | `5/minute` | 下单频率。每笔订单会从码池锁走一个码，因此比轮询更严 |
+| `RATE_LIMIT_PAYMENT_QUERY` | `20/minute` | 支付结果轮询频率。购买页每几秒查一次 |
+| `ACTIVATION_MAX_FAILURES` | `5` | 激活码/注册连续失败多少次后临时封禁 |
+| `ACTIVATION_BLOCK_MINUTES` | `30` | 触发封禁后的封禁时长（分钟），存 Redis，到期自动解封 |
+| `HUPIJIAO_APPID` / `HUPIJIAO_APPSECRET` | 空 | **仅作兜底**。正式值在后台「虎皮椒支付」里配置（数据库优先），`appsecret` 掩码存储、不下发前端、不进日志 |
+| `HUPIJIAO_NOTIFY_URL` | 空 | 必须公网可达，且与虎皮椒商户后台登记的域名一致 |
+| `HUPIJIAO_PRICE` | 空 | 元为单位的十进制字符串。**留空则拒绝下单**，避免误按 0 元收款 |
+| `HUPIJIAO_ORDER_TTL_MINUTES` | `30` | 订单有效期。超时未付款由每日任务取消并释放锁定的激活码 |
+
+---
+
+## 默认账号
+
+管理员账号由 `scripts/create_admin.py` 创建（**已交付**）。凭 `.env` 里的：
+
+```ini
+SEED_ADMIN_EMAIL=admin@example.com
+SEED_ADMIN_PASSWORD=Replace-Me-Before-Launch
+```
+
+> ⚠️ 上面是**占位值**，公开在本仓库中，上线前必须替换。`APP_ENV=production` 会拒绝以该占位值启动。
+
+**密码强度要求**：人工提供的密码须满足——长度 12~64 位、至少 6 种不同字符，且不含易猜内容（`password`、`admin`、`flute`、`123456` 等）。不满足时脚本会拒绝执行并说明原因，且不会写入任何数据。按 NIST SP 800-63B，策略只强制长度与熵，不强制大小写数字符号组合——那样只会催生 `Password1!`。
+
+嫌麻烦就用 `--generate`，它会生成一个强随机密码并只打印一次（生成密码不受上述策略校验，其熵值远高于策略要求）：
+
+创建方式：
+
+```powershell
+# Windows
+.\scripts\dev.ps1 admin
+```
+```bash
+# Linux / macOS / WSL
+make admin
+```
+
+两者都等价于进容器执行 `python -m scripts.create_admin`。脚本是幂等的：账号已存在且已是管理员时不做任何改动。忘记管理员密码、或要为线下收款单独建账号时，可用这些选项：
+
+```bash
+python -m scripts.create_admin --email me@example.com --password '...'   # 指定邮箱与密码
+python -m scripts.create_admin --reset-password                          # 重置既有管理员的密码
+python -m scripts.create_admin --generate                                # 生成强密码并打印一次
+python -m scripts.create_admin --promote                                 # 把既有普通账号提升为管理员
+```
+
+> ⚠️ **上线前务必修改这两个值。** 默认凭据写在公开的 README 里，任何人都能登进去。
+
+普通用户不能用密码登录，只能走「邮箱验证码 + 激活码」注册；激活码可由站长在管理后台手动发放，或通过虎皮椒售卖自动发放（见[虎皮椒售卖](#虎皮椒售卖激活码)）。
+
+---
+
+## 虎皮椒售卖激活码
+
+当前启用的支付渠道。买家付完款即自动开通，**不需要**再手动输入激活码：
+
+```
+买家在购买页填邮箱 → 收邮箱验证码 → 下单
+   → 本站从码池锁一个激活码 → 调虎皮椒下单 → 展示二维码
+   → 买家扫码付款 → 虎皮椒回调本站
+   → 验签 + 核对金额 + 核对状态 → 激活码置 used 并绑定该邮箱
+   → 自动为该邮箱创建/更新账号与访问许可
+   → 买家用「邮箱验证码」登录即可阅读
+```
+
+### 1. 在虎皮椒侧准备
+
+到虎皮椒商户后台取得 `appid` 与 `appsecret`，并**登记回调域名**（平台按域名区分 http/https 审核）。
+
+### 2. 在本站后台配置
+
+进入后台 → 「站点配置」→「虎皮椒支付」分组：
+
+| 配置项 | 说明 |
+|---|---|
+| 启用虎皮椒支付 | 总开关。关闭时购买页与登录页入口都不显示 |
+| 测试模式 | `true` 时用测试网关，联调完成务必关闭 |
+| appid / appsecret | 商户凭据。`appsecret` 保存后只显示掩码，不下发前端、不写日志 |
+| 支付网关 / 查询网关 | 默认官方地址，一般无需修改 |
+| 回调地址 | 必须公网可达，形如 `https://你的域名/api/v1/payments/hupijiao/notify` |
+| 默认价格 | 元为单位。**留空则拒绝下单**，避免误按 0 元收款 |
+| 订单有效期 | 默认 30 分钟。超时未付款由每日任务取消并释放激活码 |
+
+> 后台配置优先于环境变量；`HUPIJIAO_*` 环境变量只作兜底，便于容器首次启动。
+
+### 3. ⚠️ 先生成激活码入池
+
+**这是最容易漏的一步。** 虎皮椒渠道是「从预生成的码池里取码」，不是按订单现造码。池子是空的，下单就会直接失败。
+
+后台 →「支付订单」页 → 顶部「码池存量」→ 填数量与批次 → 批量生成。生成的明文码**只显示这一次**（库里只存摘要），请立刻妥善保存。
+
+### 4. 日常运营
+
+后台 →「支付订单」页可以看：
+
+- **码池存量**：可用 / 已锁定 / 已用 / 总量。可用数偏低就该补码了。
+- **订单列表**：状态、金额、邮箱、平台交易号。
+- **订单详情**：含**回调日志**（每次回调的原始报文、验签结果、金额是否匹配、处理结论）。掉单排查从这里开始。
+- **复查补单**：回调丢失时，点「向网关复查」。注意它**不是无条件发卡**——本站会向虎皮椒查单，只有网关确认已支付才结算。
+
+### 5. 安全设计（已实现，无需你配置）
+
+- **回调必验签**：按虎皮椒规则（排除 `hash`、非空参数按 key 的 ASCII 升序、`key=value&` 拼接、末尾直连 `appsecret`、MD5 小写）计算并用常量时间比对。签名不对直接拒，**不发卡**。
+- **金额必核对**：用 `Decimal` 严格比较回调金额与订单应付金额，不一致拒绝（不用浮点，避免精度误差放行）。
+- **状态必核对**：只有 `OD`（已支付）才发卡；`CD`/`RD`/`UD`（退款类）不发卡。
+- **幂等**：同一笔订单只发一张码。重复回调记为 `duplicate` 直接返回，不会重复发卡。
+- **被拒也回 `success`**：这是虎皮椒的要求（否则平台会再重试 6 次刷日志）。拒绝意图体现在回调日志与审计里，而不是响应体。
+- **码池只存摘要**：明文只在生成那一刻出现。库泄露也拿不到可用的码。
+- **并发安全**：取码用 `FOR UPDATE SKIP LOCKED`，两个订单不会抢到同一个码。
+- **下单需邮箱验证码**：否则任何人都能用任意邮箱批量下单锁码，把码池抽干造成拒绝服务。
+- **暴力破解封禁**：激活码/注册连续失败超过 `ACTIVATION_MAX_FAILURES`（默认 5）次，按 IP 与邮箱双维度临时封禁 `ACTIVATION_BLOCK_MINUTES`（默认 30）分钟，并记审计。
+- **每日清理**：回调日志超 90 天删除、过期或已用验证码删除、超 24 小时未付款订单取消并释放激活码。**已使用的激活码永久保留**。
+
+### 6. 接口
+
+| 用途 | 方法 | 路径 |
+|---|---|---|
+| 买家下单 | POST | `/api/v1/payments/orders` |
+| 买家轮询结果 | GET | `/api/v1/payments/orders/{out_trade_no}` |
+| 虎皮椒回调 | POST | `/api/v1/payments/hupijiao/notify` |
+| 后台订单列表 | GET | `/api/v1/admin/payments/orders` |
+| 后台订单详情 | GET | `/api/v1/admin/payments/orders/{order_id}` |
+| 后台复查补单 | POST | `/api/v1/admin/payments/orders/{order_id}/recheck` |
+| 后台码池存量 | GET | `/api/v1/admin/payments/pool` |
+| 后台批量生成码 | POST | `/api/v1/admin/payments/pool/generate` |
+
+### 7. 二维码有效期
+
+虎皮椒返回的 `url_qrcode` **有效期只有 5 分钟**。购买页会内嵌展示并标注倒计时，同时提供「新窗口打开」兜底。前端每 6 秒轮询一次、**10 分钟后停止**（官方建议上限），停止后提示买家刷新。
+
+### 8. 关于爱发电
+
+爱发电渠道**代码完整保留、未删除**，只是前端入口默认隐藏（`site_config` 里的 `afdian_entry_visible`，默认 `false`）。需要重新开放时，在后台「站点配置 → 爱发电售卖」把它打开即可。
+
+⚠️ **不要给爱发电 webhook 加开关**：该渠道的历史订单仍可能收到平台回调，加了开关会导致老订单掉单。目前的实现是「只隐藏入口，回调照常处理」，这是正确行为。
+
+---
+
+## 爱发电售卖激活码（暂不启用）
+
+> ⚠️ **本渠道已由虎皮椒替代，前端入口默认隐藏。** 代码与数据完整保留，历史订单可在后台「爱发电订单」页查询。以下内容仅供重新启用时参考。
+
+买家在爱发电付款后自动拿到激活码，无需你手动发码。整条链路：
+
+```
+买家在爱发电下单（填写邮箱）
+   → 平台回调本站 / 或你在后台点「从爱发电拉取」
+   → 本站核实订单已支付 → 生成激活码并与该邮箱绑定
+   → 买家在登录页「已购买？点此查询激活码」输入邮箱 → 复制激活码 → 注册
+```
+
+### 1. 在爱发电侧准备
+
+1. 到 [爱发电开发者后台](https://afdian.com/dashboard/dev) 取得 `user_id` 和 `API Token`。
+2. 在商品/方案里开启**自定义收集信息**，加入「邮箱」一项——这是买家把邮箱告诉你的唯一结构化通道。
+3. 在商品说明里写明：请填写用于注册的邮箱，购买后回到本站登录页查询激活码。
+
+### 2. 在本站后台配置
+
+进入 `/admin/config` → 「爱发电售卖」分组：
+
+| 配置项 | 说明 |
+|---|---|
+| 启用爱发电售卖 | 总开关。关闭时登录页不显示购买入口 |
+| 爱发电 user_id | 开发者后台的 user_id |
+| 爱发电 token | 开发者后台的 API Token（密钥，保存后只显示掩码） |
+| 爱发电主页地址 | 登录页「前往爱发电购买激活码」按钮的目标 |
+| 邮箱字段名 | 自定义收集信息里承载邮箱的字段名，例如 `邮箱`。**留空则退回从订单留言里正则解析** |
+| 回调密钥 | 一串随机长字符串，拼进回调 URL；防止别人伪造订单骗码 |
+| 信任回调数据 | **建议保持关闭**。关闭时本站会用签名接口回查平台核实订单，未核实不发码 |
+| 激活码类型 | `full` / `trial` / `internal` |
+| 激活码长度 | 随机字符数，8–32，默认 16 |
+| 激活码有效天数 | 兑换窗口，`0` 表示永久 |
+
+填好后点「测试连接」，返回 `user_id` 即凭据正确。
+
+### 3. 配置回调地址
+
+在爱发电开发者后台填写 Webhook URL，格式为：
+
+```
+https://你的域名/api/v1/afdian/webhook/<回调密钥>
+```
+
+`<回调密钥>` 就是上一步在后台填的那串。回调密钥不匹配时本站一律丢弃（但仍按平台要求返回 `ec:200`，否则平台会无限重试）。
+
+> **回调不是可信来源。** 爱发电官方文档没有为 Webhook 提供签名机制，也就是说这个 URL 是任何人都能 POST 的公开端点。因此本站默认把回调只当「提示」：收到后用带签名的 `query-order` 接口向平台回查，**以平台返回的数据为准**（金额、留言、邮箱都取平台的），核实不到就不发码。只有在你显式打开「信任回调数据」时才会直接采信回调内容。
+
+### 4. 日常运营
+
+进入 `/admin/orders`：
+
+- **待绑定邮箱**：买家付了款但没留下可解析的邮箱，订单会停在这个状态。点「详情」看平台原始数据，找到邮箱后用「绑定邮箱」补上，系统立即发码。
+- **从爱发电拉取**：回调漏收时的补救手段，也是核实单笔订单的方式。可指定订单号只拉一单。拉取是幂等的，重复执行不会产生第二个码。
+- **手动登记订单**：银行转账、当面收款等平台外交易。填参考号和买家邮箱即可发码，买家同样能凭邮箱自助查询。
+
+### 关于激活码的存储
+
+普通（线下发放）激活码只存 SHA-256 摘要——库泄露也不会暴露未使用的码。
+
+但爱发电渠道的码**额外存一份 Fernet 密文**（密钥由 `SECRET_KEY` 派生）。这是必须的：买家要能凭邮箱反查自己的码，而摘要不可逆。代价是 `SECRET_KEY` 一旦更换，已存的密文将无法解密——**不要随意轮换 `SECRET_KEY`**，轮换前需重新发码。
+
+明文激活码只在三个「发码」动作的返回结果里出现一次（绑定邮箱、手动登记、拉取同步），订单列表和详情页只显示前 8 位前缀。所以发码后请当场复制或转交买家；万一漏了，买家自己仍可在登录页凭邮箱查询。
+
+### 一个真实的约束
+
+爱发电订单对象里**没有买家邮箱字段**——它只有 `out_trade_no`、`user_id`、`remark`（订单留言）、金额、`status` 等。邮箱只能通过两条途径拿到：
+
+1. 你在商品里开启的**自定义收集信息**（推荐，结构化、可靠）；
+2. 买家写在**订单留言**里的邮箱（兜底，靠正则解析）。
+
+两者都拿不到时，订单停在「待绑定邮箱」等你手动处理。所以**务必在商品说明里引导买家填写邮箱**，否则你会频繁手工补绑。
+
+---
+
+## API 简要说明
+
+批次 1 只有两个端点：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/health` | 存活探针，返回服务状态与运行时长 |
+| GET | `/` | 服务横幅，方便浏览器直接访问时不看到裸 404 |
+
+```powershell
+curl http://localhost:8000/health
+curl http://localhost:8000/
+```
+
+批次 2 起会加入 `/api/v1/*` 全套接口，届时：
+
+- 交互式文档（Swagger UI）：<http://localhost:8000/api/docs>（`APP_ENV=production` 时自动关闭）
+- OpenAPI JSON：<http://localhost:8000/api/openapi.json>
+- 完整接口清单：[docs/API.md](docs/API.md)
+
+统一响应格式（批次 2 生效）：
+
+```json
+// 成功
+{ "code": 0, "msg": "ok", "data": { } }
+
+// 失败
+{ "code": 40301, "msg": "订阅已过期，请联系站长续期", "trace_id": "a1b2c3d4" }
+```
+
+报障时把 `trace_id` 一起给出来，可以在日志里精确定位这次请求。
+
+---
+
+## 常用命令
+
+### Windows（PowerShell）
+
+```powershell
+.\scripts\dev.ps1 help        # 列出全部命令
+.\scripts\dev.ps1 up          # 启动后端栈
+.\scripts\dev.ps1 down        # 停止
+.\scripts\dev.ps1 ps          # 容器状态
+.\scripts\dev.ps1 logs        # 实时日志
+.\scripts\dev.ps1 health      # 健康检查
+.\scripts\dev.ps1 build       # 只构建镜像不启动
+.\scripts\dev.ps1 migrate     # 跑数据库迁移（批次 4+）
+.\scripts\dev.ps1 seed        # 载入演示数据（批次 13+）
+.\scripts\dev.ps1 admin       # 创建管理员（批次 13+）
+.\scripts\dev.ps1 test        # 跑测试（批次 13+）
+.\scripts\dev.ps1 backup      # 备份数据库
+.\scripts\dev.ps1 shell       # 进容器 bash
+.\scripts\dev.ps1 dbshell     # 进数据库 psql
+.\scripts\dev.ps1 clean       # 停止并删除全部数据
+```
+
+如果 PowerShell 报「无法加载文件…因为在此系统上禁止运行脚本」，是执行策略拦的。临时放开当前窗口：
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+```
+
+只影响当前窗口，关掉就恢复。
+
+### Linux / macOS / WSL / Git Bash
+
+```bash
+make help        # 列出全部目标
+make up          # 启动后端栈
+make up-full     # 启动生产全栈（含 nginx + 前端，批次 14+）
+make down        # 停止
+make logs        # 全部日志
+make migrate     # 数据库迁移
+make revision m="add xxx table"   # 自动生成迁移脚本
+make downgrade   # 回滚一个版本
+make seed        # 演示数据
+make admin       # 创建管理员
+make test        # 测试
+make lint        # ruff + mypy
+make format      # ruff format
+make backup      # 备份（库 + 附件）
+make restore f=backup/xxx.sql.gz  # 恢复
+make shell       # 进容器
+make dbshell     # 进数据库
+make clean       # 停止并删数据
+```
+
+### 不启动 Docker 也能自检
+
+装了 Docker 但暂时不想拉镜像，或者只想确认配置文件没写坏，可以跑这几个静态检查脚本。它们只读文件，不启动任何容器、不修改任何东西：
+
+```powershell
+# Windows
+python scripts\_validate_batch1.py     # 146 项：YAML/nginx 语法/权限红线/文件完整性
+.\scripts\_check_batch1.ps1            #  93 项：编码/行尾/挂载路径/文档一致性
+python scripts\_validate_batch2.py     # 322 项：核心层导入、加密原语、中间件实测
+python scripts\_validate_batch3.py     # 158 项：建表、DDL、索引约束、业务规则
+.\scripts\dev.ps1 help                 # （对照：可用命令一览）
+```
+
+```bash
+# Linux / macOS / WSL
+python3 scripts/_validate_batch1.py
+python3 scripts/_validate_batch2.py
+python3 scripts/_validate_batch3.py
+```
+
+都以退出码 0 表示全部通过，失败会逐条列出具体项。后续批次会往里加检查，你可以随时重跑确认没改坏东西。
+
+`scripts\_validate_batch4.py`（55 项，迁移升级/回滚往返）是唯一的例外：它需要一个正在运行的 PostgreSQL，会新建一次性测试库、跑完即删。见[自检脚本清单](#交付进度)。
+
+它们重点验证的几件事：
+
+| 检查 | 为什么重要 |
+|---|---|
+| `.sh` 文件必须是 LF 换行 | CRLF 会让容器里的 bash 把 `\r` 当命令的一部分，报 `entrypoint.sh: not found` |
+| 无 UTF-16 BOM | Linux 容器读不了带 BOM 的脚本 |
+| `nginx.conf` 不含 `${}` 占位符 | 它不走 envsubst，写了变量 nginx 会直接启动失败 |
+| 每个 `add_header` 的 location 都 include 了安全头片段 | nginx 的 `add_header` 不继承，漏一个就等于该路由没有安全头 |
+| `nginx.conf` 不含 brotli 指令 | 标准镜像没这个模块，写了就 `unknown directive` |
+| `restore.sh` 没有 `--force`/`--yes` 绕过 | 恢复会清空数据库，必须强制人工确认 |
+| `backup.sh` 只删自己命名的文件、不用 `rm -rf` | 备份脚本不该有能力删掉你的其他东西 |
+| 生产 compose 不把 postgres/redis 映射到宿主机 | 数据库不该对公网可见 |
+| nginx 配置里没有指向附件卷的 `alias`/`root` | 这是 F1「禁用静态直链」的结构性保证 |
+
+> 这些脚本文件名带 `_` 前缀，表示它们是开发期自检工具，不属于运行时代码。它们不会被打进镜像——不是靠 `.dockerignore` 排除，而是因为镜像的构建上下文是 `backend/`（见 compose 里的 `context: ../backend`），而 `scripts/` 在上下文之外，Docker 根本看不到它。
+>
+> 副作用：如果你在 `scripts/` 下跑过校验脚本，Python 会留下 `scripts/__pycache__/`，可以直接删，不影响任何东西。
+
+---
+
+## 备份与恢复
+
+### 备份
+
+**Linux / macOS / WSL / Git Bash（完整备份：数据库 + 附件）**
+
+```bash
+make backup
+# 或直接
+./scripts/backup.sh
+```
+
+产物落在 `./backup/`：
+
+```
+backup/
+├── kbsite-db-20260927T031700Z.sql.gz       # 数据库
+├── kbsite-files-20260927T031700Z.tar.gz    # 附件卷
+└── MANIFEST.txt                            # 校验和清单，恢复时用来配对
+```
+
+脚本会自动：
+- 用 `gzip -t` 校验压缩包完整性（截断的备份比没备份更危险）；
+- 先写 `.part` 临时文件再改名，避免中途失败留下半个可用文件；
+- 删除超过 `BACKUP_RETENTION_DAYS`（默认 7 天）的旧备份——**只匹配自己生成的 `kbsite-db-*.sql.gz` / `kbsite-files-*.tar.gz`，不会碰你放在同目录的其他文件**。
+
+**Windows（仅数据库）**
+
+```powershell
+.\scripts\dev.ps1 backup
+```
+
+附件卷备份需要 `docker volume` + `tar`，Windows 下请用 WSL 或 Git Bash 跑 `./scripts/backup.sh` 拿完整备份。
+
+**定时备份**
+
+`crontab -e` 加入（详见 [scripts/cron.example](scripts/cron.example)）：
+
+```cron
+17 3 * * * cd /opt/kb-site && ./scripts/backup.sh >> /var/log/kbsite-backup.log 2>&1
+```
+
+> 备份放在和数据库同一块磁盘上，挡不住磁盘损坏和勒索软件。请另外同步一份到别处（cron.example 里有 rsync 示例）。
+
+### 恢复
+
+```bash
+./scripts/restore.sh backup/kbsite-db-20260927T031700Z.sql.gz
+# 数据库 + 附件一起恢复
+./scripts/restore.sh backup/kbsite-db-XXX.sql.gz backup/kbsite-files-XXX.tar.gz
+```
+
+不带参数运行会列出所有可用备份：
+
+```bash
+./scripts/restore.sh
+```
+
+脚本的行为，逐条说明：
+
+1. 显示将要覆盖什么，含文件大小和 SHA256，让你确认没选错；
+2. **要求手动输入 `RESTORE` 才继续**——没有 `--yes` / `--force` 参数，这是故意的；
+3. 恢复前**先给当前状态做一份备份**，万一恢复错了还能退回来；
+4. 停掉 app/worker 容器，避免有事务正在写；
+5. 用 `--single-transaction -v ON_ERROR_STOP=1` 载入，出错即整体回滚，不会留下半套数据；
+6. 重启并打印验证命令。
+
+恢复后务必验证：
+
+```bash
+curl -fsS http://localhost:8000/health
+docker exec -it kbsite-postgres psql -U kbsite -d kbsite -c 'SELECT count(*) FROM nodes;'
+```
+
+> 数据库 dump 是用 `--clean --if-exists` 导出的，载入时会先删再建每个对象，所以不需要手动 `DROP DATABASE`。这也是为什么**不会**破坏 `init-extensions.sql` 装的扩展。
+
+完整说明见 [docs/BACKUP.md](docs/BACKUP.md)（批次 13 交付）。
+
+---
+
+## 常见报错
+
+### `port is already allocated` / `bind: address already in use`
+
+5432（PostgreSQL）、6379（Redis）或 8000（API）被本机其他程序占了。
+
+先查是谁占的：
+
+```powershell
+# Windows
+netstat -ano | findstr ":5432"
+netstat -ano | findstr ":8000"
+```
+```bash
+# Linux / macOS
+lsof -i :5432
+```
+
+两种解法，任选：
+
+**A. 停掉占用者**（如果那是你不需要的旧服务）
+
+**B. 改端口映射**——编辑 `.env`：
+
+```ini
+POSTGRES_PORT=15432
+REDIS_PORT=16379
+BACKEND_PORT=18000
+```
+
+然后 `dev.ps1 down` 再 `dev.ps1 up`。注意 `.env` 里这几个变量控制的是**宿主机映射端口**，容器内部仍用 5432/6379，所以 `POSTGRES_HOST=postgres`、`POSTGRES_PORT=5432` 这些容器间通信的配置不用改。
+
+### `docker: Cannot connect to the Docker daemon`
+
+Docker Desktop 没启动，或 WSL2 后端没就绪。启动 Docker Desktop，等托盘图标停止动画。
+
+### 容器反复重启，日志里是 `entrypoint.sh: not found` 或 `set: Illegal option -o pipefail`
+
+Windows 的 CRLF 换行导致 bash 把 `\r` 当成了命令的一部分。项目已用 `.gitattributes` 强制 LF，但如果你是直接下载 zip（而非 `git clone`）拿到的代码，可能没生效。
+
+修复：
+
+```bash
+# WSL / Git Bash
+sed -i 's/\r$//' backend/entrypoint.sh scripts/*.sh
+```
+
+或 PowerShell：
+
+```powershell
+$c = Get-Content -Raw backend\entrypoint.sh
+[IO.File]::WriteAllText("$PWD\backend\entrypoint.sh", $c -replace "`r`n","`n")
+```
+
+### `psql: error: connection to server ... failed`
+
+数据库还没起来就执行了 `dbshell`。`dev.ps1 ps` 看 `kbsite-postgres` 是否 `healthy`，等到 healthy 再试。
+
+### `nginx: [emerg] host not found in upstream "app:8000"`
+
+nginx 起得比 app 早。`deploy/docker-compose.yml` 里 nginx 已配 `depends_on: app: condition: service_healthy`，如果仍出现，检查 `app` 容器是否真的健康：
+
+```bash
+docker compose -f deploy/docker-compose.yml ps
+docker compose -f deploy/docker-compose.yml logs app
+```
+
+### `nginx: [emerg] open() "/etc/nginx/snippets/security-headers.conf" failed`
+
+`./nginx/snippets` 卷没挂上。检查 `deploy/docker-compose.yml` 的 nginx `volumes:` 里这一行是否被误注释：
+
+```yaml
+      - ./nginx/snippets:/etc/nginx/snippets:ro
+```
+
+这行**不能**注释掉——`app.conf.template` 几乎每个 location 都 include 了它。
+
+### `nginx: [emerg] unknown directive "brotli"`
+
+`nginx.conf` 里出现了 brotli 指令。标准 nginx 镜像不含该模块，本项目只用 gzip。若你手动加过，删掉即可。
+
+### 构建镜像时 `pip install` 很慢或超时
+
+国内网络问题。在 `backend/Dockerfile` 的两个 `pip install` 前加镜像源：
+
+```dockerfile
+RUN /opt/venv/bin/pip config set global.index-url https://mirrors.aliyun.com/pypi/simple/ \
+    && /opt/venv/bin/pip config set install.trusted-host mirrors.aliyun.com
+```
+
+### 镜像拉取失败 `dial tcp ... i/o timeout`
+
+给 Docker Desktop 配镜像加速器：Settings → Docker Engine，加入
+
+```json
+{
+  "registry-mirrors": ["https://docker.mirrors.ustc.edu.cn"]
+}
+```
+
+Apply & Restart。
+
+### 改了代码但容器里没生效
+
+`deploy/docker-compose.core.yml` 已把 `../backend/app` 挂载进容器，所以改 Python 代码**不需要重建镜像**。但要让改动立刻生效，取决于 uvicorn 是否开了热重载：
+
+- 批次 1 的 `entrypoint.sh` 用 `--workers 2` 启动，**没有** `--reload`（多进程模式下 uvicorn 不支持 reload）。改完代码需要重启容器：
+
+  ```powershell
+  docker compose -f deploy\docker-compose.core.yml --env-file .env restart app
+  ```
+
+- 批次 2 起会在 `DEV_MODE=true` 时自动加 `--reload`，那时改代码即时生效。
+
+改 `requirements.txt` 或 `Dockerfile` 则**必须重建镜像**，挂载不管用：
+
+```powershell
+.\scripts\dev.ps1 down
+.\scripts\dev.ps1 build
+.\scripts\dev.ps1 up
+```
+
+---
+
+## 安全说明与能力边界
+
+**当前批次（1）已就位的安全措施：**
+
+- 数据库和 Redis 端口只绑 `127.0.0.1`，不对公网暴露；生产 compose 文件里两者完全不映射宿主机端口，仅容器网络内可达。
+- 后端容器以非 root 用户（uid 10001）运行。
+- nginx `server_tokens off`，不泄露版本号。
+- nginx 层限流：认证 5 次/分、搜索 30 次/分、上传 2 次/分、通用 API 30 次/秒。
+- 请求体大小限制：默认 10 MB，导入端点单独放宽到 210 MB。
+- 附件目录在 nginx 层直接 `return 403`，配置里**不存在**任何指向附件卷的 `alias`/`root`——静态直链和目录遍历在结构上就不可能。
+- 安全响应头：`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy`、`Cross-Origin-Opener-Policy`。
+- 每个请求带 `X-Request-Id`，与应用侧 `trace_id` 打通，浏览器报错能追到服务端日志。
+- `.env` 已进 `.gitignore`，不会被提交。
+
+**管理端登录加固：**
+
+- **不泄露账号是否存在。** 管理员登录的四条拒绝路径——邮箱不存在、密码错误、账号不是管理员、账号已被禁用——返回**完全相同**的状态码（401）、业务码（`40100`）与提示语（"邮箱或密码不正确"）。攻击者无法靠这个接口枚举出哪些邮箱是真实管理员。
+- **没有响应耗时侧信道。** bcrypt（cost=12）单次校验约 250ms。邮箱不存在的路径同样会做一次等量计算，因此"秒回"与"慢回"无法区分账号是否存在。用于填充耗时的占位哈希，其明文在生成时即被丢弃，**任何人（包括读到源码的人）都无法用它登录**。
+- **连续失败封禁。** 连续失败 `ADMIN_LOGIN_MAX_FAILURES`（默认 5）次后，封禁 `ADMIN_LOGIN_BLOCK_MINUTES`（默认 30）分钟，返回 429 并带 `Retry-After`。计数同时按 **IP 和邮箱**双标识累计，轮换其中任一个都不能重置进度；登录成功则两个计数都清零——正常管理员偶尔输错不会被锁。滑动窗口 `RATE_LIMIT_ADMIN_LOGIN`（默认 8/分钟）在此之上限制原始请求速率。
+- **空闲自动登出。** 管理端会话空闲超过 `ADMIN_SESSION_IDLE_MINUTES`（默认 60）分钟后被拒绝，需重新登录；设为 `0` 可关闭。读者端**不受影响**：读者只能看内容、且本就是用邮箱验证码登录的，强制每小时重登只会伤害体验而没有对等收益。该检查在**请求路径与刷新路径上都强制执行**——只查请求路径的话，等 15 分钟的 access token 过期再刷新就能拿到全新会话，7 天的 refresh token 会让这个限制永远不生效。
+- **审计不会随请求回滚丢失。** 登录失败会在审计表留下记录（含真实原因：`bad_password` / `not_admin` / `disabled` / `no_such_admin`，以及触发封禁时的 `admin_brute_force_blocked`）。这些记录写在**独立事务**中——因为登录失败会抛异常，请求会话被回滚，写在请求会话里的审计行会随之消失，导致"最需要看到的攻击恰恰没有留下痕迹"。真实原因只进审计表，**不返回给调用方**，所以既能排查又不泄露。为保护隐私，邮箱不存在时只记录**域名**（如 `example.org`）而非完整地址，提交的密码**任何情况下都不记录**。
+- **密码强度策略。** 长度 12~64 位、至少 6 种不同字符，且不含易猜内容（`password`、`admin`、`flute`、`123456` 等）。按 NIST SP 800-63B 只强制长度与熵，**不强制**大小写数字符号组合——那只会催生 `Password1!`。策略只在 `scripts/create_admin.py` 里**真正写入密码的两处**校验，所以"管理员已存在、本次为空操作"的路径不受影响，`make admin` 在老环境上照常成功。嫌麻烦就用 `--generate`，它生成的随机密码熵值远高于策略要求，因此豁免校验。
+
+  > 含站名或 `admin` 的密码一律设不进去，这正是策略的价值所在：它拦的是**形状**，不是某几个已知字符串。`.env.example` 里的公开占位值 `ChangeMe_Admin_2024` 因此既被策略拒绝、也额外列在生产启动的拒绝名单中（双保险，因为它本来就是公开的）。**不要把任何真实密码写进仓库文件**——一旦提交就等于公开，改名或轮换都追不回已经泄露的值。
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `ADMIN_SESSION_IDLE_MINUTES` | `60` | 管理端空闲登出分钟数，`0` 关闭；范围 0~1440 |
+| `ADMIN_LOGIN_MAX_FAILURES` | `5` | 触发封禁的连续失败次数 |
+| `ADMIN_LOGIN_BLOCK_MINUTES` | `30` | 封禁时长（分钟），失败计数也按此窗口老化 |
+| `RATE_LIMIT_ADMIN_LOGIN` | `8/minute` | 管理端登录的滑动窗口速率 |
+
+> 爆破封禁键存放在 Redis 的 `kbsite:rlb:admin_login:*` 与 `kbsite:rlf:admin_login:*`。如果误锁了自己，删除对应键即可立即解锁（容器内：`redis-cli --scan --pattern 'kbsite:rl*:admin_login:*'`）。
+
+**明确的能力边界（不要误解）：**
+
+| 想防的 | 能不能防 | 说明 |
+|---|---|---|
+| 未授权访问内容 | ✅ 能 | 行级权限在后端强制注入，批次 6 + 批次 13 有单测覆盖 |
+| ID 遍历爬全站 | ✅ 能 | 同上，前端隐藏菜单不承担权限职责 |
+| 附件直链盗刷 | ✅ 能 | 5 分钟签名 URL + 单次可用 nonce |
+| 泄露的截图追查到人 | ✅ 能 | 取证水印含邮箱后段 + 日期 + 用户指纹（批次 17） |
+| 复制/右键/打印 | ⚠️ 威慑 | 能拦截，但开发者工具可绕过（批次 17） |
+| **系统级截图**（Win+Shift+S、录屏软件） | ❌ **不能** | 浏览器 JS 没有权限拦截操作系统的截屏行为。唯一有效方案是 Electron 套壳调用系统级捕获排除，本项目已按你的要求**移除该方案** |
+| **手机拍屏幕** | ❌ **不能** | 物理层面，任何技术都无法阻止 |
+
+也就是说：**这个项目做不到「防截图」**。它做到的是「截了图也能查出是谁截的」。这个区别很重要，别对外承诺做不到的事。详见 [docs/SECURITY.md](docs/SECURITY.md)（批次 17 交付）。
+
+---
+
+## 升级步骤
+
+批次交付过程中（代码还在变）：
+
+```powershell
+.\scripts\dev.ps1 down
+git pull                                  # 或替换文件
+.\scripts\dev.ps1 up                      # 自动重建镜像
+.\scripts\dev.ps1 migrate                 # 批次 4 之后需要
+```
+
+上线后升级：
+
+```bash
+# 1. 先备份
+./scripts/backup.sh
+
+# 2. 拉新代码
+git pull
+
+# 3. 重建并滚动更新
+docker compose -f deploy/docker-compose.yml up -d --build
+
+# 4. 跑迁移（entrypoint.sh 在 api 启动前会自动执行 alembic upgrade head）
+
+# 5. 验证
+curl -fsS https://your-domain/health
+docker compose -f deploy/docker-compose.yml logs --tail=50 app
+
+# 6. 出问题时回滚
+docker compose -f deploy/docker-compose.yml down
+git checkout <上一个可用 tag>
+docker compose -f deploy/docker-compose.yml up -d --build
+./scripts/restore.sh backup/<升级前那份>.sql.gz
+```
+
+> 迁移脚本都实现了 `downgrade`，但**数据库回滚有风险**（可能丢列、丢数据）。优先用「代码回滚 + 备份恢复」这条路径，别依赖 `alembic downgrade`。升级前的那份备份是唯一可靠的后路。
+
+---
+
+## 从本地 Docker 到服务器上线
+
+按顺序执行。⚠️ 标记的步骤漏了会直接导致收款失败或权限泄露。
+
+### 步骤 0：本地先跑通
+
+```powershell
+.\scripts\dev.ps1 up
+.\scripts\dev.ps1 migrate
+```
+
+进后台把虎皮椒参数填好、**保持「测试模式」开启**，然后到「支付订单」页**批量生成一批测试码入池**，走一笔 0.01 元测试单，确认：
+
+- `payment_callbacks` 里出现 `result=accepted` 的记录；
+- 订单状态变 `paid`、激活码变 `used`；
+- 用该邮箱走「邮箱验证码」能登录并阅读。
+
+⚠️ **码池为空时下单必定失败**，这一步不能跳过。
+
+顺手验证迁移可逆：
+
+```bash
+docker compose -f deploy/docker-compose.yml exec app alembic downgrade -1
+docker compose -f deploy/docker-compose.yml exec app alembic upgrade head
+```
+
+### 步骤 1：服务器环境变量
+
+`.env` 不入版本库。必须设置的：
+
+```ini
+APP_ENV=production          # 关闭 API 文档、收紧安全策略
+DEV_MODE=false              # production 下为 true 会启动失败（防误上线）
+SECRET_KEY=<≥32 位强随机>
+POSTGRES_PASSWORD=<强密码>
+REDIS_PASSWORD=<强密码>
+MAIL_BACKEND=smtp           # dev 会把验证码打进日志，生产必须换
+SMTP_HOST=... SMTP_PORT=465 SMTP_USERNAME=... SMTP_PASSWORD=...
+PUBLIC_SHARE_BASE_URL=https://你的域名
+HUPIJIAO_APPID=<商户后台取>
+HUPIJIAO_APPSECRET=<商户后台取>
+HUPIJIAO_NOTIFY_URL=https://你的域名/api/v1/payments/hupijiao/notify
+HUPIJIAO_PRICE=<例如 99.00>
+HUPIJIAO_ENABLED=false      # 等域名与回调都验证好再开
+```
+
+⚠️ **`SEED_ADMIN_PASSWORD` 不要用真实密码长期留在 `.env` 里。** 它只在首次播种管理员时用一次；账号建好后立刻改成一个无意义的占位值（或清空），真实密码只存在数据库里。已播种的账号密码改动不受此变量影响。
+
+### 步骤 2：数据库迁移
+
+```bash
+# ⚠️ 必须先备份，这是唯一可靠的后路
+./scripts/backup.sh
+
+docker compose -f deploy/docker-compose.yml up -d --build
+# entrypoint.sh 会在 uvicorn 之前自动执行 alembic upgrade head
+```
+
+抽查迁移结果：
+
+```bash
+docker compose -f deploy/docker-compose.yml exec db psql -U <用户> -d <库> -c \
+  "SELECT version_num FROM alembic_version;"
+# 应为 0006_audit_action_payment
+
+docker compose -f deploy/docker-compose.yml exec db psql -U <用户> -d <库> -c \
+  "SELECT status, count(*) FROM activation_codes GROUP BY status;"
+# 确认历史码的 status 回填正确，没有该 used 的却是 available
+```
+
+### 步骤 3：后台初始配置
+
+1. 用 `.\scripts\dev.ps1 admin`（或 `scripts/create_admin.py`）创建管理员，**立刻改成强密码**。
+2. 登录后台 →「站点配置」→「虎皮椒支付」，填 appid / appsecret / 回调地址 / 价格。`appsecret` 保存后只显示掩码，这是正常的。
+3. →「支付订单」页**批量生成正式激活码入池**。明文只显示一次，导出后离线妥善保管。
+4. **关闭「测试模式」**。
+5. **打开「启用虎皮椒支付」**。
+6. 确认「爱发电售卖」里的 `afdian_entry_visible` 保持关闭（默认）。
+
+### 步骤 4：域名解析与 SSL
+
+```bash
+# DNS：把域名 A 记录指向服务器公网 IP，等待生效
+dig +short 你的域名
+
+# SSL（仓库已带 certbot 方案，见 deploy/certbot/README.md）
+NGINX_SERVER_NAME=你的域名
+LETSENCRYPT_EMAIL=you@example.com
+```
+
+nginx 侧已配置：全站 HTTPS 跳转、上传目录禁执行脚本、静态资源缓存、安全响应头。确认 `ROBOTS_NOINDEX` 在备案完成前保持 `true`。
+
+### 步骤 5：⚠️ 虎皮椒回调地址登记
+
+这是最容易漏的一步，漏了会**全部掉单**：
+
+1. 到虎皮椒商户后台登记回调域名，必须与 `HUPIJIAO_NOTIFY_URL` 的域名一致（平台按域名区分 http/https 审核）。
+2. 本站回调地址固定为 `https://你的域名/api/v1/payments/hupijiao/notify`。
+3. 确认该地址**公网可达**：
+
+```bash
+curl -i -X POST https://你的域名/api/v1/payments/hupijiao/notify -d "probe=1"
+# 期望 200 且响应体为 success —— 验签失败的请求也返回 success（虎皮椒要求），
+# 所以这里返回 success 恰恰说明端点活着；伪造请求不会发任何卡。
+```
+
+### 步骤 6：Celery 任务
+
+每日清理任务（回调日志 90 天、过期验证码、超时订单释放码池）挂在 `maintenance` 队列、每天 03:00 执行。确认 worker 与 beat 都在跑：
+
+```bash
+docker compose -f deploy/docker-compose.yml ps
+docker compose -f deploy/docker-compose.yml logs --tail=30 beat
+```
+
+手动触发一次验证：
+
+```bash
+docker compose -f deploy/docker-compose.yml exec worker \
+  celery -A app.tasks.celery_app call app.tasks.maintenance_tasks.run_daily_maintenance
+```
+
+### 步骤 7：灰度验证后再放量
+
+真实支付一笔小额，核对四处状态一致：
+
+| 检查项 | 期望 |
+|---|---|
+| `payment_callbacks.result` | `accepted` |
+| `payment_orders.status` | `paid` |
+| `activation_codes.status` | `used` |
+| 该邮箱的 `licenses` | 已生效、`space_ids` 覆盖目标知识库 |
+
+确认无误后再打开正式售卖。
+
+### 步骤 8：掉单排查
+
+买家反馈付了钱没开通时，**先看后台「支付订单 → 订单详情 → 回调日志」**：
+
+| 现象 | 原因与处置 |
+|---|---|
+| 完全没有回调记录 | 回调地址没登记或不可达 → 查步骤 5；然后点「向网关复查」补单 |
+| `result=rejected_signature` | appsecret 填错或与商户后台不一致 |
+| `result=rejected_amount` | 回调金额与订单应付不符，**必须人工核实**，可能是伪造请求 |
+| `result=rejected_status` | 平台回的是退款类状态（`CD`/`RD`/`UD`），不发卡是正确的 |
+| `result=not_found` | 回调带的订单号在本站查不到，看 `raw_payload` 核对 |
+| `result=duplicate` | 重复回调，已幂等处理，无需动作 |
+
+⚠️ **金额不符不要手动放行。** 先用「向网关复查」让本站直接向虎皮椒核实，只有网关确认已支付才结算——不要仅凭人工判断发卡。
+
+---
+
+## 许可与致谢
+
+技术栈：FastAPI · SQLAlchemy 2 · PostgreSQL · Redis · Celery · Vue 3 · Naive UI · markdown-it · Mermaid · KaTeX · ECharts · nginx · Docker
+
+文档与问题反馈：见项目仓库 issue。

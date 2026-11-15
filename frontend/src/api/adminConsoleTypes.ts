@@ -1,0 +1,270 @@
+/**
+ * I7–I19 后台管理的 wire 类型。
+ *
+ * **这些 interface 是显式白名单，不是后端模型的镜像。**
+ * 门禁一要求「前端抓包与 DOM 内不存在 Key 与 base_url」，所以 `ChannelRow`
+ * 里根本没有 `base_url` 字段，也没有任何形式的完整 Key —— 只有 `key_mask`。
+ * 后端多返回一个字段不会让它自动出现在页面上：模板只渲染这里声明过的字段。
+ *
+ * 真正的防线在后端的 `_channel_out`（它也是白名单）。两层白名单的意义是：
+ * 任何一层被误改，另一层仍然挡得住。
+ */
+
+/** 书籍列表的一行（I9 要求的全部列）。 */
+export interface SpaceRow {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  visibility: string;
+  node_count: number;
+  is_archived: boolean;
+  documents: number;
+  tags: number;
+  graph_nodes: number;
+  size_bytes: number;
+  last_import_at: string | null;
+}
+
+/** 新建书的入参。 */
+export interface SpaceCreatePayload {
+  name: string;
+  slug?: string;
+  description?: string;
+  visibility?: string;
+}
+
+/** 书籍详情。 */
+export interface SpaceDetail extends Omit<SpaceRow, "node_count"> {
+  node_count?: number;
+}
+
+/** 管理端文件树的一个节点。**含已软删节点**。 */
+export interface SpaceTreeNode {
+  id: string;
+  parent_id: string | null;
+  path: string;
+  title: string;
+  kind: string;
+  size: number;
+  published_status: string;
+  /** 非空表示已软删：前端灰显并给出「恢复」按钮（I13）。 */
+  deleted_at: string | null;
+  updated_at: string | null;
+}
+
+/** 该书的一个标签。 */
+export interface SpaceTagRow {
+  name: string;
+  slug: string;
+  node_count: number;
+}
+
+/** 标签增删改后返回的重算结果。 */
+export interface TagMutationResult {
+  name?: string;
+  removed?: number;
+  documents: number;
+  tags: number;
+  graph_nodes: number;
+}
+
+/** I12 写死的任务状态集合。 */
+export type BatchStatus = "queued" | "running" | "success" | "partial_success" | "failed";
+
+/** 四段进度（I10）。 */
+export interface BatchProgress {
+  batch_id: string;
+  status: BatchStatus;
+  stages: string[];
+  current_stage: string;
+  completed_stages: number;
+  processed: number;
+  added: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+}
+
+/** 失败清单（I12：可一键复制）。 */
+export interface BatchFailureList {
+  items: { path: string; reason: string }[];
+  /** 预先拼好的整段文本，复制按钮直接用它。 */
+  text: string;
+  /** 失败发生在哪一段：extract 或 persist。 */
+  stage: string;
+}
+
+/** 替换单文档的结果。 */
+export interface ImportReplaceResult {
+  node_id: string;
+  sha256: string;
+  bytes: number;
+}
+
+/**
+ * 通道列表的一行（I16）。
+ *
+ * 刻意**没有** base_url、没有 key_encrypted、没有 api_key。
+ */
+export interface ChannelRow {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  /** 形如 sk-****abcd。空串表示未配置。 */
+  key_mask: string;
+  key_configured: boolean;
+  weight: number;
+  upstream_max_concurrency: number;
+  upstream_max_rpm: number;
+  upstream_max_tpm: number;
+  health_score: number;
+  cooldown_until: string | null;
+  success_count: number;
+  fail_count: number;
+  enabled: boolean;
+  created_at: string | null;
+}
+
+/** 新增通道的入参。base_url 只进不出。 */
+export interface ChannelCreatePayload {
+  name: string;
+  provider: string;
+  model: string;
+  base_url: string;
+  api_key: string;
+  upstream_max_concurrency: number;
+  upstream_max_rpm: number;
+  upstream_max_tpm: number;
+  weight?: number;
+  enabled?: boolean;
+}
+
+/** 按天只读用量。 */
+export interface ChannelUsageRow {
+  date: string | null;
+  channel_id: string | null;
+  model: string;
+  requests_ok: number;
+  requests_429: number;
+  requests_fail: number;
+  requests_queued: number;
+  tokens_in: number;
+  tokens_out: number;
+  p95_first_token_ms: number | null;
+  avg_latency_ms: number | null;
+}
+
+/** 生成批次的入参（B2 四个旋钮全在）。 */
+export interface CodeBatchCreatePayload {
+  count: number;
+  label: string;
+  kind?: string;
+  seats?: number;
+  space_id?: string | null;
+  expire_days?: number;
+  valid_from_days?: number;
+}
+
+/** 生成批次的结果。**codes 是明文，只出现这一次。** */
+export interface CodeBatchResult {
+  batch: string;
+  count: number;
+  codes: string[];
+}
+
+/** 批次列表的一行。 */
+export interface ActivationBatch {
+  batch: string;
+  total: number;
+  used: number;
+  revoked: number;
+  seats: number;
+  created_at: string | null;
+  expire_at: string | null;
+}
+
+/** 单个激活码（只有前缀）。 */
+export interface ActivationCodeRow {
+  id: string;
+  code_prefix: string;
+  batch: string;
+  kind: string;
+  status: string;
+  space_id: string | null;
+  seats: number;
+  seats_used: number;
+  valid_from: string | null;
+  expire_at: string | null;
+  revoked_at: string | null;
+  created_at: string | null;
+}
+
+/** 一条水位线及其已触发的处置动作。 */
+export interface WatermarkLine {
+  threshold_percent?: number;
+  threshold_mb?: number;
+  triggered: boolean;
+  action: string;
+}
+
+/** I18 系统状态：纯数字，无图表数据、无阈值可改项。 */
+export interface SystemStatus {
+  disk: {
+    total_bytes: number | null;
+    used_bytes: number | null;
+    free_bytes: number | null;
+    used_percent: number | null;
+    watermarks: WatermarkLine[];
+  };
+  memory: {
+    total_mb: number | null;
+    available_mb: number | null;
+    watermarks: WatermarkLine[];
+  };
+  ai: {
+    global_valve: number | null;
+    in_flight: number | null;
+    queue_length: number | null;
+    degraded: boolean | null;
+    breaker_open_count: number | null;
+    alerts: unknown[];
+    enabled_channels: number;
+    requests_ok: number;
+    requests_429: number;
+    requests_fail: number;
+    requests_queued: number;
+    rate_429_percent: number;
+    p95_first_token_ms: number | null;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 用户账号管理
+// ---------------------------------------------------------------------------
+
+/**
+ * 用户列表的一行。
+ *
+ * 与后端 `admin/users.py::list_users` 的白名单逐字对应。**没有** password_hash、
+ * totp_secret 之类的字段 —— 后端不返回，这里也不声明，两层各自独立挡一次。
+ */
+export interface AdminUserRow {
+  id: string;
+  email: string;
+  role: string;
+  /** active / disabled。deleted 的用户后端已过滤掉，不会出现在列表里。 */
+  status: string;
+  /** 许可证的有效状态；没买过的用户为 null。 */
+  license_status: string | null;
+  license_expire_at: string | null;
+  last_login_at: string | null;
+  login_count: number;
+}
+
+/** 分页元信息，后端 `ok()` 包装里的 meta。 */
+export interface AdminUserPage {
+  items: AdminUserRow[];
+  meta: { page: number; size: number; total: number; pages: number };
+}

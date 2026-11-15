@@ -1,0 +1,95 @@
+# =====================================================================
+# kb-site -- site server blocks (TEMPLATE)
+#
+# Mounted read-only at /etc/nginx/templates/app.conf.template.
+#
+# The official nginx image runs /docker-entrypoint.d/20-envsubst-on-
+# templates.sh at startup: it substitutes ONLY environment variables
+# that actually exist in the container and writes the result to
+# /etc/nginx/conf.d/app.conf. nginx's own runtime variables ($host,
+# $request_id, $uri, $scheme ...) are not environment variables, so they
+# pass through untouched.
+#
+# This is why the file lives in templates/ and not conf.d/: nginx does no
+# interpolation of its own, so putting ${NGINX_SERVER_NAME} directly into
+# a conf.d file makes `nginx -t` fail.
+#
+# Environment variables consumed here:
+#   NGINX_SERVER_NAME   from .env. Default "_" = catch-all server.
+#                       Set it to your real domain in production.
+#
+# ---------------------------------------------------------------------
+# STRUCTURE: this file is deliberately SMALL
+# ---------------------------------------------------------------------
+# Every location rule lives in ONE shared file, snippets/kb-site.conf, which
+# the :80 block below includes and the optional :443 block includes too. That
+# is the whole design: there is a single copy of the routing rules, so http and
+# https cannot drift apart. (They used to be duplicated across a 200-line
+# commented :443 block; two hand-maintained copies of the same rules always
+# diverge, and the divergence shows up as "works on http, broken on https".)
+#
+# HTTPS is enabled by DROPPING A FILE, not by uncommenting this one:
+#   include /etc/nginx/servers/*.conf;   (last line below)
+# resolves to zero files by default -- which nginx accepts, verified -- so the
+# site is HTTP-only until you copy servers/tls.conf.example to servers/tls.conf
+# (after a certificate exists). See deploy/certbot/README.md.
+# =====================================================================
+
+server {
+    listen      80;
+    listen      [::]:80;
+    server_name ${NGINX_SERVER_NAME};
+
+    # ---- Let's Encrypt HTTP-01 challenge ----------------------------
+    # Must stay reachable on port 80 even after TLS is enabled, or renewal
+    # fails and the site goes dark 90 days later. It is a location block, so
+    # it keeps working whether the site below serves or redirects.
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type "text/plain";
+        try_files $uri =404;
+    }
+
+    # ---- nginx's own liveness probe ---------------------------------
+    location = /nginx-health {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # ---- HTTP behaviour ---------------------------------------------
+    # Default: serve the app over plain HTTP. This is correct for local/dev
+    # and for any deployment that has not enabled TLS -- the site works out of
+    # the box with no certificate.
+    #
+    # TO FORCE HTTPS once servers/tls.conf is in place, replace the include
+    # line below with:
+    #     return 301 https://$host$request_uri;
+    # The ACME and health locations above are unaffected either way (a
+    # location match beats a server-level return), so certificate renewal and
+    # the healthcheck keep working over port 80. Do NOT enable the redirect
+    # before tls.conf exists, or you will 301 every request to a port that is
+    # not listening yet.
+    include /etc/nginx/snippets/kb-site.conf;
+}
+
+# =====================================================================
+# Optional extra servers -- the :443 TLS block lives here.
+#
+# The glob resolves to zero files by default, which nginx treats as "nothing
+# to include" rather than an error (verified with `nginx -t` against an empty
+# directory). So the stack is HTTP-only until you add a file. To enable HTTPS:
+#
+#   1. Obtain a certificate (deploy/certbot/README.md).
+#   2. Uncomment the certbot volume mounts on the nginx service in
+#      deploy/docker-compose.yml.
+#   3. cp deploy/nginx/servers/tls.conf.example deploy/nginx/servers/tls.conf
+#      and set the domain in its certificate paths.
+#   4. (Optional) force HTTP->HTTPS per the note in the :80 block above.
+#   5. docker compose ... exec nginx nginx -t   # must pass before reload
+#
+# servers/ is bind-mounted read-only into the container (see compose). Files
+# here are NOT envsubst-processed -- only templates/*.template is -- so a
+# tls.conf must contain literal values, not ${VARS}.
+# =====================================================================
+include /etc/nginx/servers/*.conf;

@@ -1,0 +1,451 @@
+<script setup lang="ts">
+/**
+ * 费曼面板：把 feynman store 的状态机映射成 DOM（D5/D7/D8 的落地组件）。
+ *
+ * 与对话面板的根本差别：**这里没有「一条流跑到底」这回事**（A10）
+ * --------------------------------------------------------------
+ * 每答完一题，本轮 SSE 已经结束、通道槽已释放，面板进入「等你讲述」态。用户打字
+ * 的几十秒里 `store.inFlight` 是 false —— 组件据此**不显示任何「进行中」动效**，
+ * 因为确实没有请求在跑。提交讲述才重新抢槽。
+ *
+ * 组件不含业务逻辑：轮次推进、history 重放、静默重试、收尾解析失败的重试全在
+ * store 里（feynman-store.spec.ts 已钉住）。这里只做三件接线：
+ *
+ * 1. setup 态渲染三个参数控件（D3：章节/熟练度/题数由控件注入，模型不追问）。
+ * 2. awaiting 态渲染「用自己的话讲」输入区 + 进度（K3 的「第 N/M 题」）。
+ * 3. closed 态渲染 D7 四字段清单；closing_failed 态**显式告知失败并给重试**
+ *    （D7 禁止静默丢弃 —— 绝不能悄悄显示成「本轮没有薄弱点」）。
+ */
+import { computed, ref } from "vue";
+import { NButton, NInput, NInputNumber, NSelect } from "naive-ui";
+
+import { LEVEL_LABELS, MAX_QUESTIONS, MIN_QUESTIONS, type FeynmanLevel } from "@/api/feynman";
+import { useFeynmanStore } from "@/stores/feynman";
+
+const store = useFeynmanStore();
+
+/** 用户本轮的讲述草稿（组件本地态：它不是会话上下文，切模式无需保留）。 */
+const draft = ref<string>("");
+
+/** 熟练度下拉选项（三档，F23）。 */
+const levelOptions = (Object.keys(LEVEL_LABELS) as FeynmanLevel[]).map((value) => ({
+  value,
+  label: LEVEL_LABELS[value],
+}));
+
+/** 本轮是否正在跑（排队或出字）。思考期为 false —— A10 的可见证据。 */
+const busy = computed(() => store.status === "streaming");
+
+/** 排队文案：位次可知显示数字，否则只显示「正在排队」（A5：算不出不编）。 */
+const queueText = computed(() =>
+  store.queuePosition === null ? "正在排队…" : `前面约 ${store.queuePosition} 个请求…`,
+);
+
+/** 可提交讲述：非空且不在跑。 */
+const canSubmit = computed(() => draft.value.trim().length > 0 && !busy.value);
+
+/** 题数控件的绑定代理（夹取由 store 负责，组件不重复实现规则）。 */
+const countModel = computed<number>({
+  get: () => store.questionCount,
+  set: (value) => store.setQuestionCount(value ?? MIN_QUESTIONS),
+});
+
+/** 熟练度控件的绑定代理。 */
+const levelModel = computed<FeynmanLevel>({
+  get: () => store.level,
+  set: (value) => store.setLevel(value),
+});
+
+/** 开轮：参数齐备才发第一条流。 */
+function onStart(): void {
+  void store.start();
+}
+
+/** 提交讲述并清空草稿（下一轮是新的讲述，不该留着上一题的文字）。 */
+function onSubmit(): void {
+  if (!canSubmit.value) {
+    return;
+  }
+  const text = draft.value;
+  draft.value = "";
+  void store.submitAnswer(text);
+}
+
+/** 生成收尾清单（最后一题讲完后由用户主动触发）。 */
+function onClosing(): void {
+  draft.value = "";
+  void store.requestClosing();
+}
+
+/**
+ * 回车提交、Shift+回车换行。
+ *
+ * Args:
+ *   event: 键盘事件。
+ */
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    // isComposing：中文输入法选词的回车是「确认候选词」，不是提交。
+    event.preventDefault();
+    onSubmit();
+  }
+}
+</script>
+
+<template>
+  <section class="feynman" aria-label="费曼讲解">
+    <!-- setup：三个参数控件（D3）。未点开始不发任何请求。 -->
+    <div v-if="store.status === 'setup'" class="feynman__setup">
+      <p class="feynman__lead">
+        你来讲，我来问。答不上来的地方就是你的盲区 —— 讲完我会给你一份薄弱点清单。
+      </p>
+      <label class="feynman__field">
+        <span class="feynman__label">章节</span>
+        <NInput
+          class="feynman__chapter"
+          :value="store.chapter"
+          placeholder="要检验的章节或主题"
+          @update:value="store.setChapter"
+        />
+      </label>
+      <label class="feynman__field">
+        <span class="feynman__label">熟练度</span>
+        <NSelect
+          class="feynman__level"
+          v-model:value="levelModel"
+          :options="levelOptions"
+        />
+      </label>
+      <label class="feynman__field">
+        <span class="feynman__label">题数</span>
+        <NInputNumber
+          class="feynman__count"
+          v-model:value="countModel"
+          :min="MIN_QUESTIONS"
+          :max="MAX_QUESTIONS"
+        />
+      </label>
+      <NButton
+        class="feynman__start"
+        type="primary"
+        :disabled="store.chapter.trim() === ''"
+        @click="onStart"
+      >
+        开始
+      </NButton>
+    </div>
+
+    <!-- 进行中 / 等待讲述 / 收尾：共用一个正文区。 -->
+    <template v-else>
+      <header class="feynman__head">
+        <span class="feynman__progress">{{ store.progressLabel }}</span>
+        <span class="feynman__level">{{ LEVEL_LABELS[store.level] }}</span>
+        <NButton class="feynman__close" size="tiny" quaternary @click="store.close()">
+          关闭
+        </NButton>
+      </header>
+
+      <div class="feynman__log" role="log" aria-live="polite">
+        <!-- 助手本轮的提问或讲解。 -->
+        <div v-if="store.assistantText" class="feynman__turn">
+          {{ store.assistantText }}
+          <span
+            v-if="busy"
+            class="feynman__cursor"
+            aria-hidden="true"
+          />
+        </div>
+
+        <!-- 首字到达前的占位（K2）：出字后即让位给正文，不叠加显示。 -->
+        <div v-if="busy && !store.assistantText" class="feynman__queue">
+          <span class="feynman__spinner" aria-hidden="true" />
+          <span>{{ queueText }}</span>
+        </div>
+
+        <!-- 思考期提示：明确告诉用户此刻没有请求在跑（A10 的用户可见语义）。 -->
+        <p v-if="store.status === 'awaiting'" class="feynman__hint">
+          用你自己的话讲，不要背书、不要只丢结论。想好了再提交 —— 这期间不占用 AI 通道。
+        </p>
+
+        <!-- D7 收尾清单：四字段逐条展示。 -->
+        <div v-if="store.status === 'closed'" class="feynman__closing">
+          <h3 class="feynman__closing-title">本章薄弱点清单</h3>
+          <p v-if="store.weaknesses.length === 0" class="feynman__empty">
+            本轮没有发现薄弱点。
+          </p>
+          <ol v-else class="feynman__weak-list">
+            <li
+              v-for="(item, index) in store.weaknesses"
+              :key="index"
+              class="feynman__weak"
+            >
+              <div class="feynman__weak-head">
+                <span class="feynman__concept">{{ item.concept_name }}</span>
+                <span class="feynman__severity" :data-severity="item.severity">
+                  {{ item.severity }}
+                </span>
+              </div>
+              <p class="feynman__evidence">{{ item.evidence }}</p>
+              <p class="feynman__suggestion">{{ item.suggestion }}</p>
+            </li>
+          </ol>
+        </div>
+
+        <!-- D7：解析失败必须显式告知 + 可重试，绝不静默丢弃。 -->
+        <div v-if="store.status === 'closing_failed'" class="feynman__closing-failed" role="alert">
+          <p class="feynman__failed-text">
+            收尾清单没能解析成功，已记录日志。可以重试一次格式纠正。
+          </p>
+          <NButton
+            class="feynman__retry"
+            size="small"
+            type="primary"
+            secondary
+            @click="store.retryClosing()"
+          >
+            重试生成清单
+          </NButton>
+        </div>
+
+        <!-- 错误态（K4：人话）。 -->
+        <div v-if="store.status === 'error'" class="feynman__error" role="alert">
+          {{ store.error }}
+        </div>
+      </div>
+
+      <!-- 讲述输入区：只在等待讲述时出现。 -->
+      <div v-if="store.status === 'awaiting'" class="feynman__composer">
+        <NInput
+          class="feynman__input"
+          v-model:value="draft"
+          type="textarea"
+          :autosize="{ minRows: 2, maxRows: 6 }"
+          placeholder="用你自己的话讲讲…（Enter 提交，Shift+Enter 换行）"
+          @keydown="onKeydown"
+        />
+        <div class="feynman__actions">
+          <NButton
+            class="feynman__closing-btn"
+            size="small"
+            secondary
+            @click="onClosing"
+          >
+            生成收尾清单
+          </NButton>
+          <NButton
+            class="feynman__submit"
+            size="small"
+            type="primary"
+            :disabled="!canSubmit"
+            @click="onSubmit"
+          >
+            提交讲解
+          </NButton>
+        </div>
+      </div>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.feynman {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--c-bg);
+  border-left: 1px solid var(--c-border);
+}
+
+.feynman__setup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+}
+
+.feynman__lead {
+  margin: 0;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+}
+
+.feynman__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.feynman__label {
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.feynman__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-bottom: 1px solid var(--c-border);
+  font-size: var(--fs-sm);
+}
+
+.feynman__progress {
+  font-weight: 600;
+}
+
+.feynman__level {
+  color: var(--c-text-muted);
+}
+
+.feynman__close {
+  margin-left: auto;
+}
+
+.feynman__log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.feynman__turn {
+  padding: var(--sp-3);
+  border-radius: var(--sp-3);
+  background: var(--c-bg-sunken);
+  line-height: 1.8;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.feynman__cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  animation: feynman-blink 1s steps(2, start) infinite;
+}
+
+@keyframes feynman-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+.feynman__queue {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.feynman__spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--c-border);
+  border-top-color: var(--c-text-muted);
+  border-radius: 50%;
+  animation: feynman-spin 0.8s linear infinite;
+}
+
+@keyframes feynman-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.feynman__hint {
+  margin: 0;
+  color: var(--c-text-faint);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+}
+
+.feynman__closing-title {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-md);
+}
+
+.feynman__weak-list {
+  margin: 0;
+  padding-left: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.feynman__weak-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.feynman__concept {
+  font-weight: 600;
+}
+
+.feynman__severity {
+  padding: 0 var(--sp-2);
+  border-radius: var(--sp-2);
+  background: var(--c-bg-elev);
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.feynman__evidence,
+.feynman__suggestion {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+}
+
+.feynman__suggestion {
+  color: var(--c-text-muted);
+}
+
+.feynman__empty {
+  margin: 0;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.feynman__closing-failed,
+.feynman__error {
+  padding: var(--sp-3);
+  border-radius: var(--sp-3);
+  background: var(--c-bg-elev);
+  color: var(--c-danger);
+  font-size: var(--fs-sm);
+}
+
+.feynman__failed-text {
+  margin: 0 0 var(--sp-2);
+}
+
+.feynman__composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-top: 1px solid var(--c-border);
+}
+
+.feynman__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+@media (pointer: coarse) {
+  .feynman__actions :deep(button) {
+    min-height: 44px;
+  }
+}
+</style>

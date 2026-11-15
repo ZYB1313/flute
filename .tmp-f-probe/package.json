@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "dompurify": "^3.4.16",
+    "happy-dom": "^21.0.4"
+  }
+}

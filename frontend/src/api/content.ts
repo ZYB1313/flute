@@ -1,0 +1,179 @@
+/**
+ * Content read endpoints (B1-B6, B9), one function per route.
+ *
+ * Every call here requires a signed-in user; the server decides visibility
+ * from the token (F2), so the frontend never filters "forbidden" items out of
+ * a list itself and never sends a space id to widen access. Hiding a menu entry
+ * is a UX decision, not a control.
+ */
+
+import { apiGet, apiPost } from "./client";
+import type {
+  BacklinkOut,
+  GraphOut,
+  NodeDetail,
+  NodeOut,
+  SearchOut,
+  SpaceOut,
+  SpaceTree,
+  TagNodesOut,
+  TagOut,
+} from "./types";
+
+/**
+ * Libraries the caller may browse.
+ *
+ * Returns:
+ *   Promise<SpaceOut[]>: ordered by the server's sort order.
+ */
+export function listSpaces(): Promise<SpaceOut[]> {
+  return apiGet<SpaceOut[]>("/spaces");
+}
+
+/**
+ * The full document tree of one library, as a FLAT list (B1).
+ *
+ * Args:
+ *   slug: the space identifier.
+ *
+ * Returns:
+ *   Promise<SpaceTree>: the space plus every visible node carrying
+ *     `parent_id`. The browser assembles the hierarchy; one round trip instead
+ *     of one per folder expansion (G3).
+ */
+export function getSpaceTree(slug: string): Promise<SpaceTree> {
+  return apiGet<SpaceTree>(`/spaces/${encodeURIComponent(slug)}/tree`);
+}
+
+/**
+ * One document with its markdown source (B2).
+ *
+ * Args:
+ *   nodeId: the document id.
+ *
+ * Returns:
+ *   Promise<NodeDetail>: body, digest, word count and properties.
+ */
+export function getNode(nodeId: string): Promise<NodeDetail> {
+  return apiGet<NodeDetail>(`/nodes/${encodeURIComponent(nodeId)}`);
+}
+
+/**
+ * Documents referencing this one (B4).
+ *
+ * Args:
+ *   nodeId: the document being read.
+ *
+ * Returns:
+ *   Promise<BacklinkOut[]>: newest first; already scoped by the server.
+ */
+export function getBacklinks(nodeId: string): Promise<BacklinkOut[]> {
+  return apiGet<BacklinkOut[]>(`/nodes/${encodeURIComponent(nodeId)}/backlinks`);
+}
+
+/**
+ * Tags on one document (B5).
+ *
+ * Args:
+ *   nodeId: the document.
+ *
+ * Returns:
+ *   Promise<string[]>: tag names, ordered.
+ */
+export function getNodeTags(nodeId: string): Promise<string[]> {
+  return apiGet<string[]>(`/nodes/${encodeURIComponent(nodeId)}/tags`);
+}
+
+/**
+ * Pin or unpin a document for the signed-in user (B1).
+ *
+ * Args:
+ *   nodeId: the document.
+ *   starred: true to pin, false to unpin.
+ *
+ * Returns:
+ *   Promise<{node_id, starred}>: the resulting per-viewer state.
+ */
+export function setStar(
+  nodeId: string,
+  starred: boolean,
+): Promise<{ node_id: string; starred: boolean }> {
+  return apiPost<{ node_id: string; starred: boolean }>(
+    `/nodes/${encodeURIComponent(nodeId)}/star`,
+    { starred },
+  );
+}
+
+/**
+ * Chinese full-text search (B9).
+ *
+ * Args:
+ *   q: the query. The server bigram-tokenises it, so continuous Chinese text
+ *     matches without spaces.
+ *   page: 1-based page.
+ *   size: page size, clamped server-side to 100.
+ *
+ * Returns:
+ *   Promise<SearchOut>: hits with `<mark>`-highlighted, already-escaped
+ *     snippets. Sanitise with DOMPurify before injecting into the DOM.
+ */
+export function search(q: string, page = 1, size = 20): Promise<SearchOut> {
+  return apiGet<SearchOut>("/search", { q, page, size });
+}
+
+/**
+ * The tag cloud over the visible corpus (B5).
+ *
+ * Returns:
+ *   Promise<TagOut[]>: most-used first. Counts exclude anything the caller
+ *     cannot see, so a hidden collection's size never leaks.
+ */
+export function listTags(): Promise<TagOut[]> {
+  return apiGet<TagOut[]>("/tags");
+}
+
+/**
+ * Documents carrying one tag (B5).
+ *
+ * Args:
+ *   tag: the exact tag name, slash-separated names included. Sent as a QUERY
+ *     parameter, not a path segment: tags here are hierarchical (`数学/分析`), and
+ *     a slash in a path parameter is decoded before routing, so it would split
+ *     into extra segments and 404. In a query string the slash is ordinary, and
+ *     axios percent-encodes the value regardless.
+ *   space: optional library slug to narrow the list.
+ *
+ * Returns:
+ *   Promise<TagNodesOut>: the tag echoed back plus its notes, already scoped by
+ *     the server -- the frontend never filters a list for visibility itself.
+ */
+export function getTagNodes(tag: string, space?: string): Promise<TagNodesOut> {
+  return apiGet<TagNodesOut>("/tags/nodes", space ? { tag, space } : { tag });
+}
+
+/**
+ * Every document the caller has starred, across all libraries (B1).
+ *
+ * Returns:
+ *   Promise<NodeOut[]>: newest star first. Notes the caller can no longer see are
+ *     omitted by the server, so this never leaks titles the licence dropped.
+ */
+export function listStarred(): Promise<NodeOut[]> {
+  return apiGet<NodeOut[]>("/stars");
+}
+
+/**
+ * The link graph (B6).
+ *
+ * Args:
+ *   limit: maximum vertex count, clamped server-side to 500.
+ *
+ * Returns:
+ *   Promise<GraphOut>: degree-sized vertices and the edges between them.
+ */
+export function getGraph(limit = 300): Promise<GraphOut> {
+  return apiGet<GraphOut>("/graph", { limit });
+}
+
+/** Convenience re-export so views can type a tree row without a deep import. */
+export type { NodeOut };

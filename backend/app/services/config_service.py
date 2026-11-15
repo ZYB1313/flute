@@ -1,0 +1,717 @@
+"""Site configuration service (E8) -- read, write, mask, and project.
+
+This module is the ONLY place that decides which config keys exist, which of
+them are secrets, and what shape leaves the server. Keeping those decisions
+here rather than in route handlers is what makes two guarantees hold:
+
+* **whitelist enforcement** -- :data:`~app.models.site_config.CONFIG_KEYS` is
+  checked on every write. A typo cannot create an unread row, and an attacker
+  who reaches the admin endpoint cannot write an arbitrary key.
+* **secret containment** -- values for keys in
+  :data:`~app.models.site_config.SECRET_KEYS` are masked in the admin listing
+  and omitted entirely from the public payload. There is no code path that
+  returns them in cleartext to a client; :func:`get_secret` exists for
+  server-side use (e.g. handing the SMTP password to the mailer) and is never
+  wired to a response.
+
+Values round-trip through ``SiteConfig.wrap`` / ``.value`` so a bare scalar
+survives a jsonb column (see the model's docstring for why the wrap exists).
+
+Caching is deliberately NOT added here yet. Every read is one indexed
+primary-key lookup, and the login page -- the hottest consumer -- is itself
+cacheable at the HTTP layer. Adding a Redis cache in front would introduce an
+invalidation path that must be correct before the hot-reload broadcast (also
+planned for E8) can be trusted, and doing both at once is how stale-config
+bugs get shipped. When it is added, it belongs in this module so the mask and
+projection logic stays the single source of truth.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from typing import Any, Final
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.errors import BadRequest, ErrorCode, NotFound
+from app.models.enums import CodeKind
+from app.models.site_config import CONFIG_KEYS, SECRET_KEYS, SiteConfig
+
+__all__ = [
+    "MASK",
+    "HupijiaoSettings",
+    "get_config",
+    "get_secret",
+    "hupijiao_settings",
+    "list_admin",
+    "notice_board",
+    "public_payload",
+    "set_config",
+    "set_many",
+]
+
+#: Placeholder returned in place of a secret's value. A fixed, obviously-fake
+#: string rather than a redaction of the real value, so no length or prefix of
+#: the secret leaks through the admin API.
+MASK = "***set***"
+
+# ---------------------------------------------------------------------
+# value size limits
+# ---------------------------------------------------------------------
+#
+# The key whitelist stops an attacker writing an arbitrary KEY. It says nothing
+# about the VALUE, and before these limits a value could be any size at all:
+# `set_config` accepted whatever arrived and handed it to a jsonb column.
+#
+# Why that matters more than it looks: several of these keys are in PUBLIC_KEYS,
+# so `announcement`, `expiry_notice` and `contact_text` are served to EVERY
+# unauthenticated visitor by the login page. A single oversized write is
+# therefore not a storage problem, it is an amplification problem -- one request
+# in, and every subsequent visitor downloads the payload. On a 2GB host that is
+# also how the API process accumulates memory, since each of those responses is
+# built in full before being sent.
+#
+# The limits are deliberately generous. The frontend's textarea fields carry no
+# maxlength, so these are the only bound that exists; they are set well above any
+# plausible notice or site name, which means they reject abuse rather than
+# getting in an operator's way.
+
+#: Ceiling for an ordinary string value (site name, ICP number, a URL, a
+#: credential). 2,000 characters is far past any of these, and the URL-ish ones
+#: have their own practical bound in the browsers that must accept them.
+_MAX_STRING_LENGTH: Final[int] = 2_000
+
+#: Keys that legitimately hold long-form prose rather than an identifier.
+#: Membership here raises the ceiling to :data:`_MAX_LONG_TEXT_LENGTH`; it does
+#: not exempt the key from the overall byte cap below.
+_LONG_TEXT_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "announcement",
+        "expiry_notice",
+        "contact_text",
+        # The AI system prompt is a multi-paragraph instruction, not a label.
+        # It is inert until an AI feature ships, but the limit has to be right
+        # when it is not.
+        "ai_system_prompt",
+    }
+)
+_MAX_LONG_TEXT_LENGTH: Final[int] = 20_000
+
+#: Ceiling on the JSON-serialised size of ANY value, including structured ones
+#: like ``login_notice`` and ``footer_links`` that a per-string rule cannot
+#: reach. 64KB is generous for a config row and small enough that a batch write
+#: cannot balloon the table.
+_MAX_VALUE_JSON_BYTES: Final[int] = 65_536
+
+
+def _validate_value(key: str, value: Any) -> None:
+    """Reject a config value that is oversized or cannot be stored.
+
+    Called by :func:`set_config` and, ahead of any write, by :func:`set_many`.
+
+    Args:
+        key: the whitelisted key being written. Used only to pick the ceiling and
+            to name the offender in the error.
+        value: the submitted value.
+
+    Raises:
+        BadRequest: the value is a string longer than its key allows, serialises
+            to more than :data:`_MAX_VALUE_JSON_BYTES`, or cannot be serialised at
+            all.
+
+    Notes:
+        The serialisability check is not defensive padding. ``SiteConfig.wrap``
+        puts the value straight into a jsonb column, so an unserialisable object
+        would fail at the DATABASE layer -- after the request had already done its
+        work, and as an opaque driver error rather than a message naming the key.
+
+        The mask needs no exemption here. :func:`set_config` short-circuits it
+        before reaching this function, and even if one arrived it is a
+        9-character constant that passes every ceiling below. An earlier draft
+        guarded it with ``value is MASK``, which was both unnecessary and wrong:
+        identity comparison never holds for a string that came back out of JSON,
+        so the guard would not have fired for exactly the case it was written for.
+    """
+    if isinstance(value, str):
+        limit = _MAX_LONG_TEXT_LENGTH if key in _LONG_TEXT_KEYS else _MAX_STRING_LENGTH
+        if len(value) > limit:
+            raise BadRequest(
+                f"配置项 {key} 过长：{len(value)} 字符，上限 {limit}",
+                code=ErrorCode.BAD_REQUEST,
+                detail={"key": key, "length": len(value), "max": limit},
+            )
+
+    try:
+        encoded = json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError) as exc:
+        # Name the key: "配置项 ai_temperature 无法存储" is actionable, whereas a
+        # driver-level complaint about an unserialisable type is not.
+        raise BadRequest(
+            f"配置项 {key} 的值无法存储为 JSON",
+            code=ErrorCode.BAD_REQUEST,
+            detail={"key": key},
+        ) from exc
+
+    size = len(encoded.encode("utf-8"))
+    if size > _MAX_VALUE_JSON_BYTES:
+        raise BadRequest(
+            f"配置项 {key} 过大：{size} 字节，上限 {_MAX_VALUE_JSON_BYTES}",
+            code=ErrorCode.BAD_REQUEST,
+            detail={"key": key, "bytes": size, "max": _MAX_VALUE_JSON_BYTES},
+        )
+
+
+#: Keys exposed by the unauthenticated public endpoint. This is what the login
+#: and register pages render, so it must contain nothing sensitive -- notably
+#: absent are every SMTP field, the afdian token and webhook secret, and the
+#: AI key.
+#:
+#: ``login_notice`` is deliberately NOT here. The notice board is admin-authored
+#: content rendered on an unauthenticated page, so it is served through
+#: :func:`notice_board`, which sanitises the link and fills defaults. Exposing
+#: the raw key would let an unsanitised ``javascript:`` URL reach the login page.
+PUBLIC_KEYS: frozenset[str] = frozenset(
+    {
+        "site_name",
+        "site_logo_url",
+        "announcement",
+        "expiry_notice",
+        "contact_text",
+        "registration_enabled",
+        "robots_noindex",
+        "icp_number",
+        "footer_links",
+        "afdian_enabled",
+        "afdian_home_url",
+        # Frontend entry-point switches. Both are booleans the login page needs
+        # to decide which purchase button to render, and neither is sensitive.
+        # ``afdian_entry_visible`` defaults to false (afdian hidden); flipping it
+        # in the admin re-opens the afdian entry points without a deploy. The
+        # appsecret is NOT here -- see SECRET_KEYS.
+        "afdian_entry_visible",
+        "hupijiao_enabled",
+        "ai_enabled",
+    }
+)
+
+#: Defaults for the notice board, so an unconfigured site renders nothing
+#: rather than an empty frame on the login page.
+_NOTICE_DEFAULTS: dict[str, Any] = {
+    "enabled": False,
+    "title": "",
+    "body": "",
+    "link_url": "",
+    "link_text": "",
+}
+
+#: Only http(s) links are allowed on the board. It renders on the login page,
+#: which is the one surface with no authenticated user to protect but is
+#: nonetheless same-origin -- a `javascript:` href there would execute against
+#: the site's own origin on click.
+_SAFE_URL = re.compile(r"^https?://", re.IGNORECASE)
+
+
+async def _get_row(session: AsyncSession, key: str) -> SiteConfig | None:
+    """Fetch a config row by primary key.
+
+    Args:
+        session: database session.
+        key: config key.
+
+    Returns:
+        SiteConfig | None: the row, or None when unset.
+    """
+    stmt = select(SiteConfig).where(SiteConfig.key == key)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_config(
+    session: AsyncSession, key: str, *, default: Any = None, strict: bool = False
+) -> Any:
+    """Read one config value.
+
+    Args:
+        session: database session.
+        key: config key. Must be whitelisted.
+        default: returned when the key is unset.
+        strict: when True, an unset key raises NotFound instead of returning
+            ``default``. Useful for endpoints that require an explicit value.
+
+    Returns:
+        Any: the stored value, or ``default``.
+
+    Raises:
+        BadRequest: the key is not whitelisted.
+        NotFound: ``strict`` is set and the key is unset.
+    """
+    if key not in CONFIG_KEYS:
+        raise BadRequest("未知配置项", code=ErrorCode.BAD_REQUEST, detail={"key": key})
+
+    row = await _get_row(session, key)
+    if row is None:
+        if strict:
+            raise NotFound("配置项未设置", detail={"key": key})
+        return default
+    return row.value
+
+
+async def get_secret(session: AsyncSession, key: str) -> Any:
+    """Read a secret value in cleartext, for server-side use only.
+
+    Never route this to a response. Handlers that need to *display* a secret
+    must use :func:`list_admin`, which masks.
+
+    Args:
+        session: database session.
+        key: config key.
+
+    Returns:
+        Any: the raw value, or None when unset.
+    """
+    row = await _get_row(session, key)
+    return None if row is None else row.value
+
+
+async def set_config(
+    session: AsyncSession,
+    key: str,
+    value: Any,
+    *,
+    actor_id: Any | None = None,
+) -> SiteConfig:
+    """Create or update one config value.
+
+    Writing :data:`MASK` back to a secret key is a no-op on the stored value.
+    The admin form resubmits every field including masked secrets, and without
+    this rule saving an unrelated setting would blank the SMTP password -- a
+    failure that surfaces much later as "mail stopped working".
+
+    Args:
+        session: database session.
+        key: config key. Must be whitelisted.
+        value: any JSON-serialisable value.
+        actor_id: admin performing the write, for the ``is_secret`` flag only.
+
+    Returns:
+        SiteConfig: the persisted row.
+
+    Raises:
+        BadRequest: the key is not whitelisted, or the value is oversized or
+        cannot be serialised to JSON.
+    """
+    if key not in CONFIG_KEYS:
+        raise BadRequest("未知配置项", code=ErrorCode.BAD_REQUEST, detail={"key": key})
+
+    row = await _get_row(session, key)
+
+    # Resubmitted mask: keep whatever is already stored. Checked BEFORE validating
+    # so the no-op path does no serialisation work -- the admin form submits every
+    # field on every save, so this is the common case rather than an edge case.
+    if row is not None and value == MASK:
+        return row
+
+    _validate_value(key, value)
+
+    is_secret = key in SECRET_KEYS
+    if row is None:
+        row = SiteConfig(
+            key=key,
+            value_json=SiteConfig.wrap(value),
+            is_secret=is_secret,
+            description=None,
+        )
+        session.add(row)
+    else:
+        row.value_json = SiteConfig.wrap(value)
+        # The secret-ness of a key is fixed by SECRET_KEYS, but keep the flag
+        # in sync in case a key's classification ever changes.
+        row.is_secret = is_secret
+
+    await session.flush()
+    return row
+
+
+async def set_many(
+    session: AsyncSession,
+    values: dict[str, Any],
+    *,
+    actor_id: Any | None = None,
+) -> list[str]:
+    """Apply several config writes in one call.
+
+    Args:
+        session: database session.
+        values: mapping of key to value. Every key must be whitelisted; the
+            first offender raises and nothing is written, so a form cannot
+            half-apply.
+        actor_id: admin performing the write.
+
+    Returns:
+        list[str]: the keys written, in input order.
+
+    Raises:
+        BadRequest: any key is not whitelisted, or any value is oversized or
+        cannot be serialised. Nothing is written when this raises.
+    """
+    # Validate the whole batch before touching the session: a partial write on
+    # a typo is worse than no write, because the operator believes it saved.
+    # Values are validated here too, not only inside set_config, so an oversized
+    # value in the middle of a batch cannot leave the earlier keys already
+    # written -- that would break the all-or-nothing contract this function
+    # promises above.
+    for key, value in values.items():
+        if key not in CONFIG_KEYS:
+            raise BadRequest("未知配置项", code=ErrorCode.BAD_REQUEST, detail={"key": key})
+        _validate_value(key, value)
+
+    written: list[str] = []
+    for key, value in values.items():
+        await set_config(session, key, value, actor_id=actor_id)
+        written.append(key)
+    return written
+
+
+async def list_admin(session: AsyncSession) -> list[dict[str, Any]]:
+    """List every stored config row for the admin form, masking secrets.
+
+    Returns:
+        list[dict[str, Any]]: rows of ``{key, value, is_secret, updated_at}``.
+        Secret values are replaced with :data:`MASK`.
+    """
+    stmt = select(SiteConfig).order_by(SiteConfig.key)
+    rows = (await session.execute(stmt)).scalars().all()
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        secret = bool(row.is_secret) or row.key in SECRET_KEYS
+        out.append(
+            {
+                "key": row.key,
+                "value": MASK if secret else row.value,
+                "is_secret": secret,
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+        )
+    return out
+
+
+async def public_payload(session: AsyncSession) -> dict[str, Any]:
+    """Build the unauthenticated config payload for the login/register pages.
+
+    Only :data:`PUBLIC_KEYS` are included, and any of them that happens to be
+    a secret is dropped regardless -- a defence-in-depth check so that adding
+    a key to ``PUBLIC_KEYS`` by mistake cannot leak a credential.
+
+    Returns:
+        dict[str, Any]: key to value.
+    """
+    stmt = select(SiteConfig).where(SiteConfig.key.in_(PUBLIC_KEYS))
+    rows = (await session.execute(stmt)).scalars().all()
+
+    payload: dict[str, Any] = {}
+    for row in rows:
+        if row.is_secret or row.key in SECRET_KEYS:
+            continue
+        payload[row.key] = row.value
+    return payload
+
+
+async def notice_board(session: AsyncSession) -> dict[str, Any]:
+    """Return the login-page notice board, sanitised and with defaults filled.
+
+    The board is admin-authored content rendered on an unauthenticated page, so
+    it is treated as untrusted at the point of use: the link is forced to
+    http(s) and the body is returned as plain text for the frontend to escape.
+    A board that was never configured comes back disabled.
+
+    Returns:
+        dict[str, Any]: ``{enabled, title, body, link_url, link_text}``.
+    """
+    raw = await get_config(session, "login_notice")
+    if not isinstance(raw, dict):
+        return dict(_NOTICE_DEFAULTS)
+
+    board = {**_NOTICE_DEFAULTS, **raw}
+
+    link = board.get("link_url") or ""
+    if not isinstance(link, str) or not _SAFE_URL.match(link.strip()):
+        # A non-http(s) scheme (javascript:, data:, vbscript:) is dropped
+        # rather than rewritten: silently "fixing" it would hide a mistake the
+        # admin should see in their own form.
+        board["link_url"] = ""
+    else:
+        board["link_url"] = link.strip()
+
+    board["enabled"] = bool(board.get("enabled"))
+    for field in ("title", "body", "link_text"):
+        value = board.get(field) or ""
+        board[field] = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+    return board
+
+
+@dataclass(frozen=True, slots=True)
+class HupijiaoSettings:
+    """Resolved hupijiao gateway configuration for one request.
+
+    A frozen snapshot rather than a live config object: payment handling reads
+    these values several times across a single request (build the order, sign it,
+    verify the callback), and a value changing mid-request -- because an admin
+    saved the form -- would produce a signature computed against one secret and
+    verified against another. Resolving once at the top of the request removes
+    that class of bug.
+
+    ``frozen`` also makes accidental mutation a TypeError instead of a silent
+    divergence between the value used to sign and the value used to verify.
+
+    Attributes:
+        enabled: whether the gateway accepts new orders.
+        test_mode: reserved for a sandbox gateway; does not relax verification.
+        appid: public application id sent with every request.
+        appsecret: signing key. NEVER logged or returned to a client; this
+            object is the only place it is held in cleartext, and only for the
+            lifetime of one request.
+        gateway: order-creation endpoint.
+        query_gateway: order-status endpoint used by the polling fallback.
+        notify_url: where the gateway posts callbacks. Must be publicly
+            reachable and match the domain registered in the merchant console.
+        return_url: where the buyer's browser returns after paying.
+        price: the amount charged, as an exact Decimal. Empty when unset, which
+            makes ordering fail loudly rather than charging zero.
+        title: product description, sanitised at send time.
+        code_length: plaintext length of pool codes.
+        code_kind: entitlement tier the codes grant.
+        code_expire_days: redemption window; 0 means never expires.
+        order_ttl_minutes: how long an order holds its locked code before the
+            daily sweep cancels it.
+    """
+
+    enabled: bool
+    test_mode: bool
+    appid: str
+    appsecret: str
+    gateway: str
+    query_gateway: str
+    notify_url: str
+    return_url: str
+    price: Decimal | None
+    title: str
+    code_length: int
+    code_kind: CodeKind
+    code_expire_days: int
+    order_ttl_minutes: int
+
+    def __repr__(self) -> str:
+        """Return a log-safe representation.
+
+        Returns:
+            str: only the non-sensitive routing fields. ``appsecret`` is
+            deliberately absent -- repr output reaches logs, and this is the one
+            value in the whole payment flow that must never be written there.
+        """
+        return (
+            f"<HupijiaoSettings enabled={self.enabled} appid={self.appid!r} "
+            f"gateway={self.gateway!r} price={self.price}>"
+        )
+
+
+def _as_bool(value: Any, fallback: bool) -> bool:
+    """Coerce a stored config value to bool, tolerating the JSON envelope.
+
+    Config values round-trip through JSON, so a boolean written by the admin
+    form may arrive as ``true``, ``"true"`` or ``"1"`` depending on the client.
+    Anything unrecognised falls back rather than raising: a malformed flag must
+    not take the payment path down, and defaulting to the safe value (for
+    ``enabled`` that is False) is the correct failure mode.
+
+    Args:
+        value: the raw stored value, or None when unset.
+        fallback: returned when the value is absent or unparseable.
+
+    Returns:
+        bool: the coerced value.
+    """
+    if value is None:
+        return fallback
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"true", "1", "yes", "on"}:
+            return True
+        if token in {"false", "0", "no", "off", ""}:
+            return False
+    if isinstance(value, int | float):
+        return bool(value)
+    return fallback
+
+
+def _as_str(value: Any, fallback: str) -> str:
+    """Coerce a stored config value to a stripped string.
+
+    Args:
+        value: the raw stored value, or None when unset.
+        fallback: returned when the value is absent.
+
+    Returns:
+        str: the value as a string, stripped. Non-string scalars are stringified
+        so an int entered in a text field still resolves.
+    """
+    if value is None:
+        return fallback
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
+def _as_int(value: Any, fallback: int, *, minimum: int, maximum: int) -> int:
+    """Coerce a stored config value to an int clamped to a sane range.
+
+    Args:
+        value: the raw stored value, or None when unset.
+        fallback: returned when the value is absent or unparseable.
+        minimum: lowest permitted value.
+        maximum: highest permitted value.
+
+    Returns:
+        int: the coerced value, clamped to ``[minimum, maximum]``. Clamping
+        rather than raising keeps a typo in the admin form from disabling
+        payments entirely, while still bounding the effect.
+    """
+    if value is None:
+        return fallback
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    return max(minimum, min(maximum, parsed))
+
+
+def _as_price(value: Any) -> Decimal | None:
+    """Coerce a stored price to an exact Decimal, or None when unusable.
+
+    Decimal, never float: the callback compares the gateway's reported amount
+    against the order amount for equality, and float arithmetic makes that
+    comparison unreliable (``0.1 + 0.2 != 0.3``). A price that cannot be parsed
+    exactly returns None so ordering fails loudly instead of charging an amount
+    that silently differs from what the buyer was shown.
+
+    Args:
+        value: the raw stored value, or None when unset.
+
+    Returns:
+        Decimal | None: the price quantised to cents, or None when absent,
+        unparseable, or non-positive.
+    """
+    if value is None:
+        return None
+    try:
+        price = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError, ArithmeticError):
+        return None
+    if price <= 0:
+        return None
+    return price.quantize(Decimal("0.01"))
+
+
+def _as_code_kind(value: Any, fallback: CodeKind) -> CodeKind:
+    """Coerce a stored code-kind string to the enum, falling back on mismatch.
+
+    Args:
+        value: the raw stored value, or None when unset.
+        fallback: returned when the value is absent or not a valid member.
+
+    Returns:
+        CodeKind: the matching member, or ``fallback``.
+    """
+    if isinstance(value, str):
+        token = value.strip().lower()
+        for member in CodeKind:
+            if member.value == token:
+                return member
+    return fallback
+
+
+async def hupijiao_settings(session: AsyncSession) -> HupijiaoSettings:
+    """Resolve the hupijiao configuration, database-first with env fallback.
+
+    Every field is read from ``site_config`` when an admin has set it, and from
+    :class:`~app.core.config.Settings` otherwise. That ordering is what lets a
+    deployer inject the secret through the environment (their secret manager)
+    while still letting an operator change the price or toggle the gateway from
+    the admin form without a redeploy.
+
+    Args:
+        session: database session.
+
+    Returns:
+        HupijiaoSettings: a frozen snapshot for this request. Never raises on a
+        missing or malformed value -- each field degrades to its env fallback or
+        a safe default, so a half-configured gateway yields ``enabled=False``
+        rather than a 500 on the login page that reads this to decide what to
+        render.
+    """
+    env = get_settings()
+
+    enabled = _as_bool(await get_config(session, "hupijiao_enabled"), env.hupijiao_enabled)
+    test_mode = _as_bool(await get_config(session, "hupijiao_test_mode"), env.hupijiao_test_mode)
+    appid = _as_str(await get_config(session, "hupijiao_appid"), env.hupijiao_appid)
+    # The secret is read through get_secret (cleartext, server-side only), never
+    # get_config, and never leaves this object except into the signing routine.
+    secret_raw = await get_secret(session, "hupijiao_appsecret")
+    appsecret = _as_str(secret_raw, env.hupijiao_appsecret)
+    gateway = _as_str(await get_config(session, "hupijiao_gateway"), env.hupijiao_gateway)
+    query_gateway = _as_str(
+        await get_config(session, "hupijiao_query_gateway"), env.hupijiao_query_gateway
+    )
+    notify_url = _as_str(await get_config(session, "hupijiao_notify_url"), env.hupijiao_notify_url)
+    return_url = _as_str(await get_config(session, "hupijiao_return_url"), env.hupijiao_return_url)
+
+    price = _as_price(await get_config(session, "hupijiao_price"))
+    if price is None:
+        price = _as_price(env.hupijiao_price)
+
+    title = _as_str(await get_config(session, "hupijiao_title"), env.hupijiao_title)
+    code_length = _as_int(
+        await get_config(session, "hupijiao_code_length"),
+        env.hupijiao_code_length,
+        minimum=8,
+        maximum=32,
+    )
+    code_kind = _as_code_kind(
+        await get_config(session, "hupijiao_code_kind"), CodeKind(env.hupijiao_code_kind)
+    )
+    code_expire_days = _as_int(
+        await get_config(session, "hupijiao_code_expire_days"),
+        env.hupijiao_code_expire_days,
+        minimum=0,
+        maximum=3650,
+    )
+    order_ttl_minutes = _as_int(
+        await get_config(session, "hupijiao_order_ttl_minutes"),
+        env.hupijiao_order_ttl_minutes,
+        minimum=5,
+        maximum=1440,
+    )
+
+    return HupijiaoSettings(
+        enabled=enabled,
+        test_mode=test_mode,
+        appid=appid,
+        appsecret=appsecret,
+        gateway=gateway,
+        query_gateway=query_gateway,
+        notify_url=notify_url,
+        return_url=return_url,
+        price=price,
+        title=title,
+        code_length=code_length,
+        code_kind=code_kind,
+        code_expire_days=code_expire_days,
+        order_ttl_minutes=order_ttl_minutes,
+    )

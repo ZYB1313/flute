@@ -1,0 +1,63 @@
+# =====================================================================
+# kb-site cron examples
+#
+# Install with `crontab -e` on the HOST machine (Linux / macOS / WSL).
+# Replace /opt/kb-site with your actual project path.
+#
+# Tip: always redirect output to a log file. cron mails you otherwise,
+# and most servers have no working local MTA, so failures go unnoticed.
+# =====================================================================
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# ---------------------------------------------------------------------
+# 1. Database + attachment backup (G5)
+#    Daily at 03:17. Retention is handled inside backup.sh
+#    (BACKUP_RETENTION_DAYS, default 7 days).
+#    The odd minute avoids the "everything runs at 03:00" thundering herd.
+# ---------------------------------------------------------------------
+17 3 * * * cd /opt/kb-site && ./scripts/backup.sh >> /var/log/kbsite-backup.log 2>&1
+
+# ---------------------------------------------------------------------
+# 2. Copy the newest backup OFF the server
+#    A backup on the same disk as the database does not survive disk
+#    loss or ransomware. Uncomment and point at your own storage.
+# ---------------------------------------------------------------------
+# 47 3 * * * rsync -a --delete /opt/kb-site/backup/ backupuser@backup-host:/srv/kbsite-backups/ >> /var/log/kbsite-backup-rsync.log 2>&1
+
+# ---------------------------------------------------------------------
+# 3. TLS certificate renewal (Let's Encrypt, 90-day lifetime)
+#    certbot itself only renews when <30 days remain, so running daily
+#    is safe and cheap. See deploy/certbot/README.md.
+# ---------------------------------------------------------------------
+# 23 4 * * * cd /opt/kb-site && docker run --rm -v "$PWD/deploy/certbot/conf:/etc/letsencrypt" -v "$PWD/deploy/certbot/www:/var/www/certbot" certbot/certbot renew --webroot -w /var/www/certbot --quiet && docker compose -f deploy/docker-compose.yml exec -T nginx nginx -s reload >> /var/log/certbot-renew.log 2>&1
+
+# ---------------------------------------------------------------------
+# 4. Log rotation for the app's own log directory
+#    Docker's json-file logs are handled by the log-opts in compose;
+#    this only covers files written to ./logs.
+# ---------------------------------------------------------------------
+# 5 0 * * 0 find /opt/kb-site/logs -name '*.log' -mtime +14 -delete
+
+# ---------------------------------------------------------------------
+# 5. Verify the service is actually alive (poor-man's uptime check)
+#    Every 5 minutes. Writes a line only when the probe fails, so the
+#    log stays empty while things are healthy.
+# ---------------------------------------------------------------------
+# */5 * * * * curl -fsS --max-time 10 http://localhost:8000/health >/dev/null || echo "$(date -Is) health check FAILED" >> /var/log/kbsite-health.log
+
+# ---------------------------------------------------------------------
+# NOTE on the in-app scheduler
+# ---------------------------------------------------------------------
+# Maintenance work that touches the DATABASE (broken-link scan, expired
+# code cleanup, license status refresh, version pruning, log archiving)
+# is NOT in this file. It is scheduled by Celery Beat inside the
+# container -- see backend/app/tasks/beat.py (batch 12).
+#
+# Reason: keeping it in-app means it survives host reboots, runs with
+# the correct database credentials, and cannot drift from the schema.
+# Only host-level concerns (backups, certificates, log files) belong in
+# cron.
+#
+# Do not duplicate those tasks here -- you would get double execution.

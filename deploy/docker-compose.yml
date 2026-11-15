@@ -1,0 +1,322 @@
+# =====================================================================
+# kb-site -- full production stack
+#
+#   docker compose -f deploy/docker-compose.yml --env-file ../.env up -d --build
+#
+# Services: nginx + app + celery worker + celery beat + postgres + redis
+#           + frontend (batch 14)
+# `dev.ps1 full` wraps this.
+#
+# ---------------------------------------------------------------------
+# PATH RESOLUTION -- read this before editing any relative path below
+# ---------------------------------------------------------------------
+# Every relative path in this file (`context: ../backend`,
+# `env_file: ../.env`, `./nginx/...`) is resolved against the *project
+# directory*, which Compose defaults to the directory holding THIS file,
+# i.e. `deploy/`. That is what makes `../backend` land on
+# `<repo>/backend`.
+#
+# Do NOT pass `--project-directory <repo root>`. Doing so shifts the
+# anchor one level up and every relative path silently escapes the repo:
+#     context: ../backend   ->  C:\backend        (does not exist)
+#     env_file: ../.env     ->  C:\.env           (does not exist)
+# That single flag caused three separate failures. `dev.ps1` therefore
+# omits it and passes absolute `-f` / `--env-file` instead.
+#
+# ---------------------------------------------------------------------
+# THE frontend SERVICE
+# ---------------------------------------------------------------------
+# `frontend/` exists in this repo and ships a `frontend/Dockerfile` (two-stage:
+# Node builds the SPA, nginx:alpine serves the dist), so `up --build` on THIS
+# file builds it. The build context defaults to `../frontend`; override with
+# FRONTEND_CONTEXT in .env to point at a checkout elsewhere (separate clone,
+# submodule, another drive).
+#
+# Deliberately NOT done: putting `frontend` behind a Compose profile, or
+# commenting the service out. nginx proxies `/` to `frontend:8080`, so if that
+# container is absent nginx cannot resolve its upstream and EXITS -- you would
+# trade a clear build error for a crash-looping nginx and a site that serves
+# nothing. A hard, explained failure is better than a half-started stack that
+# looks alive.
+# =====================================================================
+
+name: kb-site
+
+x-backend-common: &backend-common
+  build:
+    context: ../backend
+    dockerfile: Dockerfile
+  image: kbsite-backend:latest
+  restart: unless-stopped
+  env_file:
+    - ../.env
+  environment: &backend-env
+    APP_ENV: ${APP_ENV:-production}
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: 5432
+    REDIS_HOST: redis
+    REDIS_PORT: 6379
+    TZ: ${TIMEZONE:-Asia/Shanghai}
+  volumes: &backend-volumes
+    - attachments:/data/storage
+    - backups:/data/backup
+  depends_on: &backend-depends
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks:
+    - kbsite-net
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: kbsite-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kbsite}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-kbsite}
+      TZ: ${TIMEZONE:-Asia/Shanghai}
+      PGTZ: ${TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init-extensions.sql:/docker-entrypoint-initdb.d/10-extensions.sql:ro
+      - backups:/backup
+    # No host port mapping in production: only containers on kbsite-net
+    # can reach the database.
+    expose:
+      - "5432"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${POSTGRES_USER:-kbsite} -d ${POSTGRES_DB:-kbsite}
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - kbsite-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: kbsite-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 1gb
+      - --maxmemory-policy
+      - allkeys-lru
+    environment:
+      TZ: ${TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - redisdata:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - kbsite-net
+
+  app:
+    <<: *backend-common
+    container_name: kbsite-app
+    command: ["api"]
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      replicas: 1
+
+  worker:
+    <<: *backend-common
+    container_name: kbsite-worker
+    command: ["worker"]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A app.tasks.celery_app:app inspect ping -d celery@$$HOSTNAME || exit 1
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 40s
+
+  beat:
+    <<: *backend-common
+    container_name: kbsite-beat
+    command: ["beat"]
+    # Beat must run as a single instance: duplicate schedulers would
+    # fire every periodic task twice.
+    deploy:
+      replicas: 1
+    # OVERRIDES the image-level HEALTHCHECK, which is not optional here.
+    #
+    # backend/Dockerfile bakes in `curl -fsS http://127.0.0.1:8000/health`. That
+    # probe is right for the api service and meaningless for this one: beat is a
+    # scheduler, it binds no socket and serves no HTTP, so the inherited check
+    # failed on EVERY run with
+    #     curl: (7) Failed to connect to 127.0.0.1 port 8000
+    # and the container was permanently reported `unhealthy` -- which is worse
+    # than no check at all, because a status that is always wrong trains operators
+    # to ignore the status column.
+    #
+    # What is checked instead: that PID 1 is still the beat process, and that the
+    # persistent scheduler has written its schedule file. The python:3.12-slim
+    # base has neither `ps` nor `pgrep`, but /proc is available, so the process
+    # identity is read straight from /proc/1/cmdline and matched on two tokens
+    # ("celery" AND "beat") so a worker container would not satisfy it.
+    #
+    # KNOWN LIMIT, stated rather than hidden: this proves the process is alive,
+    # not that its scheduler loop is ticking. A hung beat process would still
+    # report healthy. The cheap way to detect that is operational -- if a periodic
+    # task stops firing, check this container first:
+    #     docker logs kbsite-beat --tail 50
+    # `docker logs` is also the only evidence that the schedule is actually
+    # loaded; see LOW_MEMORY.md §6.3 for why that matters when beat is embedded.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - grep -qsa celery /proc/1/cmdline && grep -qsa beat /proc/1/cmdline && test -s /tmp/celerybeat-schedule
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Beat writes its schedule file shortly after start; allow for it.
+      start_period: 20s
+
+  frontend:
+    build:
+      # FRONTEND_CONTEXT lets you point at a frontend checkout that lives
+      # outside the repo (separate clone, submodule, another drive).
+      # Default `../frontend` resolves to <repo>/frontend relative to the
+      # project directory (deploy/). See the header of this file -- do not
+      # add --project-directory, it would break this resolution.
+      context: ${FRONTEND_CONTEXT:-../frontend}
+      dockerfile: ${FRONTEND_DOCKERFILE:-Dockerfile}
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api/v1}
+        VITE_APP_TITLE: ${VITE_APP_TITLE:-Flute}
+    image: kbsite-frontend:latest
+    container_name: kbsite-frontend
+    restart: unless-stopped
+    environment:
+      TZ: ${TIMEZONE:-Asia/Shanghai}
+    # 8080, not 80. Binding 80 needs CAP_NET_BIND_SERVICE, i.e. a root master
+    # process; the image runs as uid 10001 (matching the backend) and serves
+    # static files, which does not justify root. frontend/nginx.conf listens on
+    # 8080 and deploy/nginx/nginx.conf's `upstream kb_frontend` points here --
+    # the three must agree or the edge cannot reach the SPA.
+    expose:
+      - "8080"
+    healthcheck:
+      # /nginx-health rather than /: a separate probe so a corrupted index.html
+      # cannot make an unhealthy container report healthy.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - kbsite-net
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: kbsite-nginx
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    environment:
+      # Consumed by the nginx image's envsubst step, which renders
+      # /etc/nginx/templates/*.template into /etc/nginx/conf.d/*.conf.
+      # nginx itself does NO variable interpolation -- mounting a file
+      # containing ${VAR} straight into conf.d would make `nginx -t` fail.
+      NGINX_SERVER_NAME: ${NGINX_SERVER_NAME:-_}
+      # Restrict substitution to our own variables. Without this, envsubst
+      # would also blank out things that happen to look like $VAR.
+      NGINX_ENVSUBST_FILTER: NGINX_
+      TZ: ${TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/templates:/etc/nginx/templates:ro
+      # REQUIRED, not optional. Two separate includes depend on this directory:
+      #   * snippets/kb-site.conf       -- every location rule, included by both
+      #                                    the :80 block and the optional :443
+      #                                    block (the single source of truth).
+      #   * snippets/security-headers.conf -- included inside nearly every
+      #                                    location, because nginx add_header
+      #                                    does not inherit into a location that
+      #                                    declares its own.
+      # If this mount is missing nginx aborts with
+      # "open() ... failed (2: No such file or directory)".
+      - ./nginx/snippets:/etc/nginx/snippets:ro
+      # REQUIRED. app.conf.template ends with `include /etc/nginx/servers/*.conf;`
+      # so that dropping a file in enables HTTPS without editing the template.
+      # The directory must exist even when empty: nginx tolerates a glob that
+      # matches nothing (verified) but not a missing directory. It ships holding
+      # only tls.conf.example, which does not match *.conf and so stays inert.
+      - ./nginx/servers:/etc/nginx/servers:ro
+      # Masks the STOCK nginx default site. The official image ships its own
+      # conf.d/default.conf, a server block on :80 with `server_name localhost`
+      # serving the welcome page. nginx.conf includes conf.d/*.conf, and the
+      # envsubst step writes our app.conf there too, so both load and nginx warns
+      # at every start:
+      #     conflicting server name "localhost" on 0.0.0.0:80, ignored
+      # Today app.conf wins only because "app" sorts before "default" -- luck, not
+      # design. Set NGINX_SERVER_NAME to a real domain and the stock block becomes
+      # the one matching localhost, serving the nginx welcome page instead of the
+      # site. Overwriting that single file with a comment-only one removes the
+      # block entirely; see the file's own header for the full reasoning, and
+      # conf.d/README.md for why the DIRECTORY must not be mounted.
+      #
+      # Single-file-over-directory is the same technique used for
+      # snippets/workers.conf above, and Docker applies mounts shallowest-path
+      # first so the generated app.conf is unaffected.
+      - ./nginx/conf.d/default.conf:/etc/nginx/conf.d/default.conf:ro
+      # Uncomment BOTH after obtaining certificates (deploy/certbot/README.md),
+      # and only then copy servers/tls.conf.example to servers/tls.conf. nginx
+      # refuses to start when a certificate path does not exist, so mounting the
+      # TLS block before the cert is issued takes down the whole site.
+      # - ./certbot/conf:/etc/letsencrypt:ro
+      # - ./certbot/www:/var/www/certbot:ro
+      - nginx-logs:/var/log/nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - kbsite-net
+
+volumes:
+  pgdata:
+    driver: local
+  redisdata:
+    driver: local
+  attachments:
+    driver: local
+  backups:
+    driver: local
+  nginx-logs:
+    driver: local
+
+networks:
+  kbsite-net:
+    driver: bridge

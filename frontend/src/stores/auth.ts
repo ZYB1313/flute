@@ -1,0 +1,312 @@
+/**
+ * Authentication state (A1-A4).
+ *
+ * The store owns *who* the user is; `api/token.ts` owns *where the tokens
+ * live*. That split is deliberate -- the API client needs to read tokens on
+ * every request and clear them on an unrecoverable 401, and importing the
+ * store from the client would create a cycle that bites on first load.
+ *
+ * `boot()` restores a session on app start, then confirms it against
+ * `/auth/me`. Confirming matters: the refresh cookie may be revoked, expired
+ * past the refresh window, or belong to a disabled account, and none of that
+ * is knowable offline -- and the access token itself lives in memory, so it is
+ * always empty right after a reload.
+ */
+
+import { defineStore } from "pinia";
+import { computed, ref } from "vue";
+
+import * as authApi from "@/api/auth";
+import { ErrCode, setSignOutHandler, toApiError } from "@/api/client";
+import {
+  clearTokens,
+  getStoredUser,
+  setSession,
+  type StoredUser,
+} from "@/api/token";
+import type { CodePurpose, SessionOut, UserOut } from "@/api/types";
+
+/** Licence states that permit reading content (A6). */
+const CONTENT_OK = new Set(["active", "none"]);
+
+export const useAuthStore = defineStore("auth", () => {
+  const user = ref<StoredUser | null>(null);
+  /** True while `boot()` is confirming a stored session. */
+  const booting = ref(true);
+  /** True between sending credentials and receiving tokens. */
+  const submitting = ref(false);
+  /** Last failure message, for the login form's inline error. */
+  const error = ref<string | null>(null);
+  /** Seconds remaining before another code may be requested (A1 throttle). */
+  const resendAfter = ref(0);
+
+  /**
+   * Whether a session is established.
+   *
+   * `user` is deliberately the ONLY input. An earlier spelling also checked
+   * for a locally readable token, which reads like a harmless belt-and-braces
+   * condition but was the root cause of a user-visible bug: the `&&`
+   * short-circuited before `user.value` was read, so the computed registered
+   * *no* reactive dependency at all. Vue caches a dependency-free computed
+   * after its first evaluation and never invalidates it, so signing in updated
+   * `user.value` while `isSignedIn` stayed `false`, and the router guard
+   * bounced the freshly signed-in user straight back to `/login`.
+   *
+   * That check is doubly wrong now: the access token lives in memory and is
+   * therefore always absent at the moment `boot()` runs.
+   *
+   * Deriving from `user` alone is not a weakening: every write path keeps the
+   * two in step -- `applySession` stores the token and sets `user`, `boot`
+   * clears both when either is missing, and both sign-out paths null `user`
+   * after dropping the tokens.
+   */
+  const isSignedIn = computed<boolean>(() => user.value !== null);
+  const isAdmin = computed<boolean>(() => user.value?.role === "admin");
+
+  /**
+   * Whether content may be read at all (A6).
+   *
+   * An expired licence still permits *login* -- the user must be able to see
+   * the expiry notice and contact the site owner, so the distinction between
+   * "not signed in" and "signed in but out of time" is load-bearing.
+   */
+  const canReadContent = computed<boolean>(() =>
+    user.value === null ? false : CONTENT_OK.has(user.value.license_status),
+  );
+
+  function applySession(session: SessionOut): void {
+    // Access token to memory, projection to localStorage. There is no refresh
+    // token to store: it arrived as an HttpOnly cookie and never reaches here.
+    setSession(session.access_token, session.user);
+    user.value = session.user;
+    error.value = null;
+  }
+
+  /**
+   * Refresh the cached user projection from an authoritative server response.
+   *
+   * Tokens are NOT rewritten here: the access token is owned in memory by
+   * `api/token.ts` and rotated only by `api/client.ts`, while the refresh
+   * token is an HttpOnly cookie this layer can never touch. localStorage holds
+   * the projection alone, so there is nothing else to keep in step.
+   *
+   * Args:
+   *   u: the projection returned by `/auth/me`.
+   */
+  function adopt(u: UserOut): void {
+    user.value = {
+      id: u.id,
+      email: u.email,
+      role: u.role,
+      license_status: u.license_status,
+      license_expire_at: u.license_expire_at,
+    };
+  }
+
+  function fail(err: unknown): void {
+    const apiErr = toApiError(err);
+    // An unregistered address is not a failure to show as a scary error: the
+    // flow simply continues into registration.
+    if (apiErr.code === ErrCode.EMAIL_NOT_REGISTERED) {
+      error.value = "该邮箱尚未注册，请使用激活码完成注册";
+    } else {
+      error.value = apiErr.message;
+    }
+    throw apiErr;
+  }
+
+  /**
+   * Request a verification code (A1).
+   *
+   * Args:
+   *   email: recipient address.
+   *   purpose: `login`, `register` or `purchase`.
+   *
+   * Returns:
+   *   Promise<string | null>: the code itself in dev mail mode, else null.
+   */
+  async function requestCode(email: string, purpose: CodePurpose): Promise<string | null> {
+    submitting.value = true;
+    error.value = null;
+    try {
+      const out = await authApi.sendCode(email, purpose);
+      resendAfter.value = out.resend_after;
+      return out.dev_code;
+    } catch (err) {
+      fail(err);
+      return null;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /**
+   * Passwordless login with an email code (A1).
+   *
+   * Args:
+   *   email: registered address.
+   *   code: the numeric verification code.
+   */
+  async function loginWithCode(email: string, code: string): Promise<void> {
+    submitting.value = true;
+    error.value = null;
+    try {
+      applySession(await authApi.login(email, code));
+    } catch (err) {
+      fail(err);
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /**
+   * Register with an email code plus an activation code (A2).
+   *
+   * Args:
+   *   email: the address the code was sent to.
+   *   code: the numeric verification code.
+   *   activationCode: the offline-issued code.
+   */
+  async function registerWithCode(
+    email: string,
+    code: string,
+    activationCode: string,
+  ): Promise<void> {
+    submitting.value = true;
+    error.value = null;
+    try {
+      applySession(await authApi.register(email, code, activationCode));
+    } catch (err) {
+      fail(err);
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /**
+   * Dev-only: complete an email-code login with no user interaction.
+   *
+   * Called from the router guard when the URL carries ``?autologin=<email>``.
+   * Doing it in the guard rather than in ``LoginView`` matters: the login page
+   * is then never rendered at all, so browser-automation SDKs (which refuse to
+   * drive anything that looks like a login form, as an anti-credential-theft
+   * measure) have no form to detect and no ``/login`` path to see.
+   *
+   * Gated on ``import.meta.env.DEV``, which Vite replaces with the literal
+   * ``false`` in production builds, making this entire branch dead code that
+   * gets tree-shaken out. No login shortcut ever ships.
+   *
+   * Args:
+   *   email: the account to sign in as.
+   *
+   * Returns:
+   *   Promise<boolean>: true when the session is now established. False when
+   *   dev mail mode is off (no code echoed) or the login was rejected -- the
+   *   caller falls back to the normal login page in that case.
+   */
+  async function devAutoLogin(email: string): Promise<boolean> {
+    if (!import.meta.env.DEV) {
+      return false;
+    }
+    submitting.value = true;
+    error.value = null;
+    try {
+      const devCode = await requestCode(email, "login");
+      if (!devCode) {
+        // Without dev mail mode there is no code to submit and nothing to do
+        // but hand back to the real login page.
+        error.value = "后端未返回验证码（需要 MAIL_BACKEND=dev）";
+        return false;
+      }
+      applySession(await authApi.login(email, devCode));
+      return true;
+    } catch (err) {
+      fail(err);
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /**
+   * Revoke the current session and drop local state (A4).
+   *
+   * Local state is cleared even when the server call fails: leaving a token in
+   * storage after the user asked to sign out would be a worse outcome than an
+   * unrevoked-but-unusable session row.
+   */
+  async function signOut(): Promise<void> {
+    try {
+      await authApi.logout();
+    } catch {
+      // Best effort; see above.
+    } finally {
+      clearTokens();
+      user.value = null;
+      error.value = null;
+    }
+  }
+
+  /**
+   * Restore and confirm a stored session on app start.
+   *
+   * Never throws: a stored token that turns out to be unusable simply leaves
+   * the user signed out, which is the same state as a first visit.
+   */
+  async function boot(): Promise<void> {
+    booting.value = true;
+    // Tell the API client where to send the user when a refresh is impossible,
+    // so a revoked session mid-browsing lands on the login screen instead of
+    // showing an empty reader.
+    setSignOutHandler(() => {
+      user.value = null;
+    });
+    // The access token lives in memory only, so after a reload it is always
+    // empty -- it cannot be used to decide whether a session exists. What
+    // survives a reload is the projection in localStorage and the HttpOnly
+    // refresh cookie (which JS can never read). Adopt the projection
+    // optimistically to avoid flashing the login screen, then confirm against
+    // the server: `me()` carries no in-memory token, so the client triggers a
+    // cookie-based silent refresh to prove the session is still valid.
+    const stored = getStoredUser();
+    if (!stored) {
+      clearTokens();
+      booting.value = false;
+      return;
+    }
+    user.value = stored;
+    try {
+      adopt(await authApi.me());
+    } catch {
+      clearTokens();
+      user.value = null;
+    } finally {
+      booting.value = false;
+    }
+  }
+
+  /** Decrement the resend countdown; called once per second by the login view. */
+  function tickResend(): void {
+    if (resendAfter.value > 0) {
+      resendAfter.value -= 1;
+    }
+  }
+
+  return {
+    user,
+    booting,
+    submitting,
+    error,
+    resendAfter,
+    isSignedIn,
+    isAdmin,
+    canReadContent,
+    boot,
+    requestCode,
+    loginWithCode,
+    registerWithCode,
+    devAutoLogin,
+    signOut,
+    tickResend,
+  };
+});

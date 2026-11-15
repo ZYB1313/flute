@@ -1,0 +1,199 @@
+/**
+ * Interface state: theme, font size, sidebar and search panel.
+ *
+ * Persisted to localStorage under its own keys so a reload keeps the reading
+ * setup. Font size is a three-step scale rather than a free number: arbitrary
+ * sizes break the line-height rhythm of the prose styles, and three steps cover
+ * the real use cases (default, large print, projector).
+ */
+
+import { defineStore } from "pinia";
+import { computed, onScopeDispose, ref, watch } from "vue";
+
+type ThemeMode = "light" | "dark" | "system";
+type FontScale = "small" | "medium" | "large";
+
+const THEME_KEY = "kbsite.ui.theme";
+const FONT_KEY = "kbsite.ui.font";
+const SIDEBAR_KEY = "kbsite.ui.sidebar";
+
+/** Font-size scale in px applied to the prose root. */
+export const FONT_SIZES: Record<FontScale, number> = {
+  small: 15,
+  medium: 17,
+  large: 19,
+};
+
+function readStored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw && (allowed as readonly string[]).includes(raw)) {
+      return raw as T;
+    }
+  } catch {
+    // Storage unavailable; fall through to the default.
+  }
+  return fallback;
+}
+
+/**
+ * 侧边栏的初始开合。
+ *
+ * 有存过偏好就用它；没存过时按视口决定：小屏收起（它是覆盖式抽屉，
+ * 默认展开会挡住整页），宽屏展开（它是并排的左栏，展开才是常态）。
+ *
+ * Returns:
+ *   boolean: true 表示收起。
+ */
+function readSidebarInitial(): boolean {
+  try {
+    const stored = localStorage.getItem(SIDEBAR_KEY);
+    if (stored === "1") return true;
+    if (stored === "0") return false;
+  } catch {
+    // 存储不可用时按视口决定。
+  }
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(max-width: 900px)").matches;
+  }
+  return false;
+}
+
+export const useUiStore = defineStore("ui", () => {
+  const themeMode = ref<ThemeMode>(
+    readStored<ThemeMode>(THEME_KEY, ["light", "dark", "system"], "system"),
+  );
+  const fontScale = ref<FontScale>(
+    readStored<FontScale>(FONT_KEY, ["small", "medium", "large"], "medium"),
+  );
+  /**
+   * 侧边栏是否收起。
+   *
+   * K5：小屏首次进入默认**收起**。改造前初值只看 localStorage，没存过就是
+   * false（展开）—— 宽屏那是「左栏可见」，很正常；但小屏下侧边栏是覆盖式
+   * 抽屉，展开意味着一进文档页就被遮罩糊住整屏，正文与所有按钮都点不到。
+   * 这是 Playwright 在真机尺寸下抓出来的（点击被 sheet-backdrop 拦截）。
+   *
+   * 用户显式存过偏好时仍然尊重它：在平板上把目录常驻展开是合理选择。
+   */
+  const sidebarCollapsed = ref<boolean>(readSidebarInitial());
+  /** Command-palette / search overlay visibility (B9). */
+  const searchOpen = ref(false);
+
+  /**
+   * The theme actually applied.
+   *
+   * `system` resolves through matchMedia so the site follows an OS theme
+   * switch without a reload; media queries are read on access rather than
+   * subscribed to, because a theme change also re-renders the page anyway.
+   */
+  /**
+   * Whether the OS currently prefers dark.
+   *
+   * Held in a ref subscribed to the MediaQueryList's change event rather than
+   * read inside the computed below: a MediaQueryList is not a reactive source,
+   * so reading `.matches` in a computed caches the first answer forever and an
+   * OS theme switch would need a page reload to take effect.
+   */
+  const systemPrefersDark = ref<boolean>(
+    typeof window !== "undefined"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false,
+  );
+
+  const mediaQuery: MediaQueryList | null =
+    typeof window === "undefined"
+      ? null
+      : window.matchMedia("(prefers-color-scheme: dark)");
+
+  const onSystemThemeChange = (event: MediaQueryListEvent): void => {
+    systemPrefersDark.value = event.matches;
+  };
+  mediaQuery?.addEventListener("change", onSystemThemeChange);
+
+  /**
+   * The theme actually applied: `system` resolved to a concrete value.
+   *
+   * Resolved here, in one place, so the DOM attribute below and the Naive UI
+   * theme provider can never disagree about which palette is active.
+   */
+  const resolvedTheme = computed<"light" | "dark">(() => {
+    if (themeMode.value !== "system") {
+      return themeMode.value;
+    }
+    return systemPrefersDark.value ? "dark" : "light";
+  });
+
+  const isDark = computed<boolean>(() => resolvedTheme.value === "dark");
+  const fontSize = computed<number>(() => FONT_SIZES[fontScale.value]);
+
+  // Single writer of `data-theme`. tokens.css holds the only copy of the dark
+  // palette and keys off this attribute, so there is no media-query duplicate
+  // that could drift from it.
+  watch(
+    resolvedTheme,
+    (value) => {
+      document.documentElement.setAttribute("data-theme", value);
+    },
+    { immediate: true },
+  );
+
+  watch(themeMode, (v) => {
+    try {
+      localStorage.setItem(THEME_KEY, v);
+    } catch {
+      // Non-persistent is acceptable; the in-memory value still applies.
+    }
+  });
+  watch(fontScale, (v) => {
+    try {
+      localStorage.setItem(FONT_KEY, v);
+    } catch {
+      // Same as above.
+    }
+  });
+  watch(sidebarCollapsed, (v) => {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, v ? "1" : "0");
+    } catch {
+      // Same as above.
+    }
+  });
+
+  function cycleTheme(): void {
+    const order: ThemeMode[] = ["light", "dark", "system"];
+    const next = order[(order.indexOf(themeMode.value) + 1) % order.length];
+    themeMode.value = next ?? "system";
+  }
+
+  function cycleFont(): void {
+    const order: FontScale[] = ["small", "medium", "large"];
+    const next = order[(order.indexOf(fontScale.value) + 1) % order.length];
+    fontScale.value = next ?? "medium";
+  }
+
+  function toggleSidebar(): void {
+    sidebarCollapsed.value = !sidebarCollapsed.value;
+  }
+
+  // A Pinia setup store runs inside an effect scope, so the media-query
+  // listener registered above is removed when the scope is disposed instead of
+  // outliving the app.
+  onScopeDispose(() => {
+    mediaQuery?.removeEventListener("change", onSystemThemeChange);
+  });
+
+  return {
+    themeMode,
+    fontScale,
+    sidebarCollapsed,
+    searchOpen,
+    systemPrefersDark,
+    resolvedTheme,
+    isDark,
+    fontSize,
+    cycleTheme,
+    cycleFont,
+    toggleSidebar,
+  };
+});

@@ -1,0 +1,575 @@
+<script setup lang="ts">
+/**
+ * 命题测验浮窗（E1/E5）：居中 modal，一次一轮 4 题、每题 4 个单选项，点选即高亮，
+ * 全部作答后才可点「提交批改」；移动端退化为全屏抽屉。
+ *
+ * 防泄题的组件纪律（E3 第二层，quiz-leak-guard.spec.ts 用金丝雀值钉死）
+ * --------------------------------------------------------------
+ * 提交**之前**，DOM 里只出现题干与四个选项的文字——`correct_index`、`explain`、
+ * `concept_name` 三个字段**一个都不渲染**（不进文本、不进属性、不进 data-*、
+ * 不用 v-html）。它们只活在 store 的内存变量里。`submitted` 之后结果视图才渲染
+ * 讲解与正确答案。选项的选中态只有 `--selected` 一个类，绝没有「正确项」类。
+ *
+ * 题号进度（E5 的「第 2/4 题」）
+ * --------------------------
+ * 4 题逐屏呈现（上一题/下一题 + 圆点），头部常驻 `progressLabel`。逐屏而不是
+ * 4 题平铺：移动端全屏抽屉里 4 题连排要滚很久，且「第 2/4 题」这种当前题指示
+ * 只有逐屏才有意义（与 K3 费曼模式的「第 3/6 题」同一形状）。
+ *
+ * 关闭浮窗（E5）= 中断本次会话且不丢输入
+ * --------------------------------
+ * 点关闭调 `store.close()`：真 abort 在途请求 + 清空本次会话状态。降级态关闭时
+ * 先把通知与对话正文转给对话面板（`aiStore.receiveNotice`），再关闭——「降级为
+ * 普通对话」的会话延续发生在对话面板里，输入框与草稿始终在 ai store，不受影响。
+ */
+import { computed } from "vue";
+
+import { SESSION_TYPE_LABELS, type QuizSessionType } from "@/api/quiz";
+import { useAiStore } from "@/stores/ai";
+import { useQuizStore, type JudgedAnswer } from "@/stores/quiz";
+
+const store = useQuizStore();
+const aiStore = useAiStore();
+
+const emit = defineEmits<{ close: [] }>();
+
+/** 会话类型三选一的固定顺序（前置条，D3）。 */
+const SESSION_ORDER: QuizSessionType[] = ["diagnostic", "specialized", "review"];
+
+/** 当前题（active 态渲染的唯一定制数据源：刻意只取题干与选项两个字段）。 */
+const currentStem = computed(() => store.questions[store.currentIndex]?.stem ?? "");
+const currentOptions = computed(() => store.questions[store.currentIndex]?.options ?? []);
+
+/** 结果视图的四元组（题号 / 你的答案 / 正确答案 / 结果），仅 submitted 后存在。 */
+const judgedList = computed<JudgedAnswer[]>(() => store.results ?? []);
+
+/** 难度中文（结果视图里的小徽标）。 */
+const DIFFICULTY_LABELS: Record<string, string> = {
+  easy: "容易",
+  medium: "中等",
+  hard: "困难",
+};
+
+/**
+ * 关闭浮窗：降级态先把通知转给对话面板（E6「降级为普通对话并提示用户」的落点），
+ * 其余状态直接中断复位。输入框与草稿在 ai store 里，这里从不触碰。
+ */
+function onClose(): void {
+  if (store.status === "degraded") {
+    const parts = [store.notice, store.degradedReply].filter((t) => t && t.length > 0);
+    if (parts.length > 0) {
+      aiStore.receiveNotice(parts.join("\n\n"));
+    }
+  }
+  store.close();
+  emit("close");
+}
+
+/** 开始出题（前置条 → generating）。 */
+function onStart(): void {
+  void store.start();
+}
+
+/**
+ * 加入复习队列（E5：答错项一键加入）。
+ *
+ * Args:
+ *   index: 题号（0 起）。
+ */
+function onAddReview(index: number): void {
+  void store.addReview(index);
+}
+</script>
+
+<template>
+  <div class="quiz-modal" role="dialog" aria-modal="true" aria-label="命题测验">
+    <header class="quiz-modal__header">
+      <span class="quiz-modal__title">命题测验</span>
+      <span v-if="store.status === 'active'" class="quiz-modal__progress">
+        {{ store.progressLabel }}
+      </span>
+      <button
+        class="quiz-modal__close"
+        type="button"
+        aria-label="关闭并中断本次测验"
+        @click="onClose"
+      >
+        关闭
+      </button>
+    </header>
+
+    <!-- 前置条：会话类型三选一（D3：控件注入参数，模型不追问）。 -->
+    <section v-if="store.status === 'choosing'" class="quiz-modal__body">
+      <p class="quiz-modal__hint">
+        本次测验针对《{{ store.chapter }}》，选择一种会话类型：
+      </p>
+      <div class="quiz-modal__choices">
+        <button
+          v-for="type in SESSION_ORDER"
+          :key="type"
+          type="button"
+          class="quiz-modal__choice"
+          :class="{ 'quiz-modal__choice--active': store.sessionType === type }"
+          @click="store.choose(type)"
+        >
+          {{ SESSION_TYPE_LABELS[type] }}
+        </button>
+      </div>
+      <p class="quiz-modal__hint quiz-modal__hint--sub">
+        诊断测验摸底 · 专项训练针对薄弱概念（换新情境重考）· 复习回顾巩固全章
+      </p>
+      <button
+        type="button"
+        class="quiz-modal__primary"
+        :disabled="store.sessionType === null"
+        @click="onStart"
+      >
+        开始出题
+      </button>
+    </section>
+
+    <!-- 出题中：排队动效 + 近似位次（K2），绝不静态死文字。 -->
+    <section v-else-if="store.status === 'generating'" class="quiz-modal__body">
+      <span class="quiz-modal__spinner" aria-hidden="true" />
+      <p class="quiz-modal__hint">
+        {{
+          store.queuePosition === null
+            ? "正在出题…"
+            : `正在排队…前面约 ${store.queuePosition} 个请求`
+        }}
+      </p>
+    </section>
+
+    <!-- 作答态：只有题干与选项文本；答案位置、讲解、考点名一律不渲染（E3）。 -->
+    <section v-else-if="store.status === 'active'" class="quiz-modal__body">
+      <div class="quiz-modal__dots" aria-hidden="true">
+        <span
+          v-for="(answer, index) in store.answers"
+          :key="index"
+          class="quiz-modal__dot"
+          :class="{
+            'quiz-modal__dot--current': index === store.currentIndex,
+            'quiz-modal__dot--answered': answer !== null,
+          }"
+        />
+      </div>
+      <p class="quiz-modal__stem">{{ currentStem }}</p>
+      <div class="quiz-modal__options">
+        <button
+          v-for="(option, optionIndex) in currentOptions"
+          :key="optionIndex"
+          type="button"
+          class="quiz-modal__option"
+          :class="{
+            'quiz-modal__option--selected': store.answers[store.currentIndex] === optionIndex,
+          }"
+          @click="store.select(optionIndex)"
+        >
+          {{ option }}
+        </button>
+      </div>
+      <div class="quiz-modal__nav">
+        <button
+          type="button"
+          class="quiz-modal__navbtn"
+          :disabled="store.currentIndex === 0"
+          @click="store.prev()"
+        >
+          上一题
+        </button>
+        <button
+          v-if="store.currentIndex < store.questions.length - 1"
+          type="button"
+          class="quiz-modal__navbtn"
+          @click="store.next()"
+        >
+          下一题
+        </button>
+        <button
+          v-else
+          type="button"
+          class="quiz-modal__primary"
+          :disabled="!store.allAnswered"
+          @click="void store.submit()"
+        >
+          提交批改
+        </button>
+      </div>
+    </section>
+
+    <!-- 结果态：讲解/正确答案/概念名只在这里出现（E3 第三层：提交后才渲染）。 -->
+    <section v-else-if="store.status === 'submitted'" class="quiz-modal__body">
+      <div
+        v-for="(judged, index) in judgedList"
+        :key="index"
+        class="quiz-modal__result"
+        :class="{
+          'quiz-modal__result--right': judged.correct,
+          'quiz-modal__result--wrong': !judged.correct,
+        }"
+      >
+        <p class="quiz-modal__result-head">
+          <span>第 {{ index + 1 }} 题</span>
+          <span class="quiz-modal__badge" :class="judged.correct ? 'is-right' : 'is-wrong'">
+            {{ judged.correct ? "✓ 答对" : "✗ 答错" }}
+          </span>
+          <span class="quiz-modal__concept">{{ judged.question.concept_name }}</span>
+          <span class="quiz-modal__difficulty">
+            {{ DIFFICULTY_LABELS[judged.question.difficulty] ?? judged.question.difficulty }}
+          </span>
+        </p>
+        <p class="quiz-modal__stem quiz-modal__stem--result">{{ judged.question.stem }}</p>
+        <p class="quiz-modal__answers">
+          你的答案：{{ judged.selected === null ? "未作答" : judged.question.options[judged.selected] }}
+          <template v-if="!judged.correct">
+            ｜正确答案：{{ judged.question.options[judged.question.correct_index] }}
+          </template>
+        </p>
+        <p class="quiz-modal__explain">{{ judged.question.explain }}</p>
+        <button
+          v-if="!judged.correct"
+          type="button"
+          class="quiz-modal__review"
+          :disabled="store.reviewAdded.includes(index)"
+          @click="onAddReview(index)"
+        >
+          {{ store.reviewAdded.includes(index) ? "已加入复习队列" : "加入复习队列" }}
+        </button>
+      </div>
+      <!-- 每一层都要可选链：原来只护了 mastery，stats 缺失时读 .accuracy 直接
+           抛 TypeError，整个结果页白屏 —— 用户刚答完四题却什么都看不到，
+           而本地判分其实已经算完了。统计缺失只该让这一行显示占位，
+           不该连讲解与对错一起消失。 -->
+      <p class="quiz-modal__hint quiz-modal__hint--sub">
+        正确率 {{ store.mastery?.stats?.accuracy ?? "-" }}%
+        （答对 {{ store.mastery?.stats?.total_correct ?? 0 }} /
+        共 {{ store.mastery?.stats?.total_attempts ?? 0 }} 题）
+      </p>
+    </section>
+
+    <!-- 降级态：E6 的人话通知 + 普通对话正文（关闭时转给对话面板）。 -->
+    <section v-else-if="store.status === 'degraded'" class="quiz-modal__body">
+      <p class="quiz-modal__notice">{{ store.notice }}</p>
+      <p class="quiz-modal__degraded-reply">{{ store.degradedReply }}</p>
+      <button type="button" class="quiz-modal__primary" @click="onClose">
+        回到对话
+      </button>
+    </section>
+
+    <!-- 错误态：K4 人话，不暴露 traceback。 -->
+    <section v-else-if="store.status === 'error'" class="quiz-modal__body">
+      <p class="quiz-modal__notice">{{ store.error }}</p>
+      <button type="button" class="quiz-modal__primary" @click="onClose">关闭</button>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.quiz-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 42%);
+}
+
+/* 居中面板（E1）；小屏变全屏抽屉（E5），并适配安全区。 */
+.quiz-modal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.quiz-modal > * {
+  position: relative;
+}
+
+.quiz-modal__header,
+.quiz-modal__body {
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-3);
+}
+
+.quiz-modal__header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: min(560px, 92vw);
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+}
+
+.quiz-modal__title {
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.quiz-modal__progress {
+  flex: 1;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.quiz-modal__close {
+  min-height: 32px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-2);
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  cursor: pointer;
+}
+
+.quiz-modal__body {
+  width: min(560px, 92vw);
+  max-height: 80vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+}
+
+.quiz-modal__hint {
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+}
+
+.quiz-modal__hint--sub {
+  color: var(--c-text-muted);
+}
+
+.quiz-modal__choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.quiz-modal__choice {
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-2);
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.quiz-modal__choice--active {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.quiz-modal__primary {
+  min-height: 44px;
+  padding: 0 var(--sp-4);
+  border: none;
+  border-radius: var(--sp-2);
+  background: var(--c-accent);
+  color: #fff;
+  cursor: pointer;
+}
+
+.quiz-modal__primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.quiz-modal__spinner {
+  width: 18px;
+  height: 18px;
+  margin: 0 auto;
+  border: 2px solid var(--c-border);
+  border-top-color: var(--c-text-muted);
+  border-radius: 50%;
+  animation: quiz-modal-spin 0.8s linear infinite;
+}
+
+@keyframes quiz-modal-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.quiz-modal__dots {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+.quiz-modal__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-border);
+}
+
+.quiz-modal__dot--answered {
+  background: var(--c-accent);
+}
+
+.quiz-modal__dot--current {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
+.quiz-modal__stem {
+  color: var(--c-text);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.quiz-modal__stem--result {
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.quiz-modal__options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+/* 选项触控区不小于 44px（E5）。 */
+.quiz-modal__option {
+  min-height: 44px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-2);
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  text-align: left;
+  line-height: 1.6;
+  cursor: pointer;
+  word-break: break-word;
+}
+
+.quiz-modal__option--selected {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.quiz-modal__nav {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.quiz-modal__navbtn {
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-2);
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  cursor: pointer;
+}
+
+.quiz-modal__navbtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.quiz-modal__result {
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-2);
+  padding: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.quiz-modal__result--right {
+  border-left: 4px solid var(--c-safe, #2f9e44);
+}
+
+.quiz-modal__result--wrong {
+  border-left: 4px solid var(--c-danger, #e03131);
+}
+
+.quiz-modal__result-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+}
+
+.quiz-modal__badge.is-right {
+  color: #2f9e44;
+}
+
+.quiz-modal__badge.is-wrong {
+  color: #e03131;
+}
+
+.quiz-modal__concept,
+.quiz-modal__difficulty {
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.quiz-modal__concept {
+  margin-left: auto;
+}
+
+.quiz-modal__answers {
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+}
+
+.quiz-modal__explain {
+  color: var(--c-text);
+  line-height: 1.7;
+  font-size: var(--fs-sm);
+}
+
+.quiz-modal__review {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-2);
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  cursor: pointer;
+}
+
+.quiz-modal__review:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.quiz-modal__notice {
+  color: var(--c-text);
+  line-height: 1.7;
+}
+
+.quiz-modal__degraded-reply {
+  color: var(--c-text);
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+
+/* 移动端全屏抽屉（E5），适配安全区。 */
+@media (max-width: 768px) {
+  .quiz-modal {
+    align-items: stretch;
+    justify-content: stretch;
+  }
+
+  .quiz-modal__header,
+  .quiz-modal__body {
+    width: 100%;
+    max-height: none;
+    border-radius: 0;
+    padding-top: max(var(--sp-3), env(safe-area-inset-top));
+    padding-bottom: max(var(--sp-3), env(safe-area-inset-bottom));
+  }
+}
+</style>

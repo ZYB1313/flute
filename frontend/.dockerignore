@@ -1,0 +1,56 @@
+# =====================================================================
+# kb-site frontend -- docker build context exclusions
+#
+# The build context is frontend/ (see deploy/docker-compose.yml), so Docker
+# reads THIS file, not the repo-root .dockerignore. The two are not
+# interchangeable: a pattern in the root file has no effect on this build.
+# =====================================================================
+
+# The single most important exclusion. Without it, `COPY . .` sends the host's
+# node_modules into the image and overwrites what `npm ci` just installed from
+# the lockfile -- reintroducing exactly the host-specific, non-reproducible
+# tree that `npm ci` exists to prevent. It is also ~300MB of build context
+# uploaded to the daemon on every build.
+node_modules
+**/node_modules
+
+# Build output. The image builds dist/ itself; a stale local copy would only
+# confuse anyone reading the layers.
+dist
+dist-ssr
+
+# Test and coverage artifacts, including playwright's browser downloads and
+# recorded traces, which are the largest files in the tree and are never used
+# by a production build.
+coverage
+test-results
+playwright-report
+blob-report
+.playwright
+**/test-results
+**/playwright-report
+
+# Editor and OS noise.
+.vscode
+.idea
+*.swp
+.DS_Store
+Thumbs.db
+
+# Logs.
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment files. VITE_* values arrive as build ARGs, deliberately: baking a
+# developer's local .env into an image would make the bundle point at whatever
+# API base that file happened to name.
+.env
+.env.*
+!.env.example
+
+# This file itself, and the Dockerfile, are not needed inside the context.
+.dockerignore
+Dockerfile

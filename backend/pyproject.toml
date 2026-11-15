@@ -1,0 +1,178 @@
+[project]
+name = "kb-site-backend"
+version = "0.1.0"
+description = "Hosted Markdown knowledge base backend (FastAPI)"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "N",   # pep8-naming
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "S",   # flake8-bandit
+    "A",   # flake8-builtins
+    "RUF", # ruff-specific
+    "ANN", # flake8-annotations (red line: every function typed)
+    "D",   # pydocstyle (red line: public docstrings)
+]
+ignore = [
+    "D203",   # conflicts with D211
+    "D213",   # conflicts with D212
+    "ANN401", # dynamically typed Any is allowed at framework boundaries
+    "S101",   # assert is used in tests
+    # --- RUF001/002/003: fullwidth CJK punctuation in strings/docstrings ---
+    # This is a Chinese-language product. User-facing messages such as
+    # "请求有误，请稍后重试" intentionally use fullwidth ，／；. These rules
+    # exist to catch homoglyph typos in IDENTIFIERS, not deliberate CJK
+    # punctuation in literals, so they produce only false positives here.
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    # --- N818: exception names mirror HTTP semantics ---
+    # BadRequest / Unauthorized / NotFound / Conflict are named after the
+    # HTTP concept they represent and all derive from AppError. They are
+    # always referenced as errors.NotFound, so the missing "Error" suffix
+    # causes no ambiguity. Suffixing every one would make call sites read
+    # worse (errors.NotFoundError) for no safety gain.
+    "N818",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "ANN", "S101", "S105", "S106"]
+"alembic/**" = ["D", "ANN"]
+# alembic/versions holds GENERATED migrations. They are machine output:
+# autogenerate emits dialect imports that a given revision may not use, and
+# rewriting them by hand would be lost on the next regeneration. They are
+# excluded from mypy for the same reason (see [tool.mypy].exclude).
+# Note this is narrower than "alembic/**" -- env.py is hand-written and is
+# still linted for unused imports.
+"alembic/versions/**" = ["F401", "E501"]
+# config.py holds Pydantic Settings field DEFAULTS, so string literals
+# like the postgres/seed passwords are unavoidable. They are development
+# placeholders only: the _guard_production model validator REFUSES to boot
+# when app_env=production and any of them is still the default. That guard
+# is the real control, which is why S105 is suppressed just for this file.
+"app/core/config.py" = ["S105"]
+# These modules are package-qualified (app.core.logging, app.core.trace,
+# app.middleware.trace) and are never imported as bare `logging` / `trace`.
+# Python's absolute-import default means `import logging` inside them
+# resolves to the standard library, which the test suite confirms by
+# exercising the real logging path. The names are kept because they are
+# the clearest description of what each module does.
+"app/core/logging.py" = ["A005"]
+"app/core/trace.py" = ["A005"]
+"app/middleware/trace.py" = ["A005"]
+# Same rationale as the three above: package-qualified, never imported as a
+# bare `types`, and Python 3 absolute imports mean `import types` inside it
+# still resolves to the standard library. Verified by scripts/_validate_batch3.py
+# building the full schema through this module.
+"app/db/types.py" = ["A005"]
+# app.services.email is package-qualified and never imported as a bare
+# `email`. Inside it, `from email.message import EmailMessage` resolves to the
+# STANDARD-LIBRARY email package (Python 3 absolute imports), not to this
+# module -- verified by scripts/_validate_batch5.py importing the module and
+# sending through the dev backend.
+"app/services/email.py" = ["A005"]
+# AuditAction members are audit verbs, not credentials. S105 flags
+# TOKEN_REFRESH because the member name contains "TOKEN"; there is no
+# secret value anywhere in this file.
+#
+# D415 is added here for the same fullwidth-punctuation reason as the four model
+# files below: EntryType and HighlightStatus were documented in Chinese, so
+# their first lines end with "。" rather than ".". The pre-existing enums in this
+# file are documented in English and still end with ".", so the ignore costs
+# nothing that was being checked before.
+"app/models/enums.py" = ["S105", "D415"]
+# --- D415: first docstring line must end with an ASCII period ---
+# Same rationale as RUF001/002/003 above: pydocstyle only recognises ".", "?"
+# and "!" as sentence terminators. A Chinese docstring correctly ends its first
+# line with the fullwidth "。", which D415 reports as missing punctuation.
+#
+# Scoped to the four C-group / B-group model files whose docstrings are written
+# in Chinese, NOT ignored globally: every pre-existing model in this project
+# opens with an English one-liner ending in ".", and a blanket D415 ignore would
+# silently drop that protection for them. Narrowing the ignore keeps the check
+# alive exactly where it is still meaningful.
+"app/models/ai_channel.py" = ["D415"]
+"app/models/highlight.py" = ["D415"]
+"app/models/learning.py" = ["D415"]
+"app/models/user_activation.py" = ["D415"]
+# Same rationale, applied to the seven A-group gateway modules whose docstrings
+# open with a Chinese sentence ending in the fullwidth "。".
+#
+# Deliberately an explicit list rather than "app/services/ai_gateway/*.py":
+# two files in that package (capacity.py, __init__.py) open with an English
+# one-liner ending in "." and DO pass D415 today. A glob would silently drop
+# that protection for them, which is exactly what the note above warns against.
+# If a new module in the package is written with a Chinese first line, add it
+# here by name -- do not widen this to a glob.
+"app/services/ai_gateway/admission.py" = ["D415"]
+"app/services/ai_gateway/breaker.py" = ["D415"]
+"app/services/ai_gateway/gateway.py" = ["D415"]
+"app/services/ai_gateway/metrics.py" = ["D415"]
+"app/services/ai_gateway/routing.py" = ["D415"]
+"app/services/ai_gateway/stream.py" = ["D415"]
+"app/services/ai_gateway/wiring.py" = ["D415"]
+# Same rationale, applied to the P2-1 E-group modules whose docstrings open with
+# a Chinese sentence ending in the fullwidth "。"（命题出题 / 学习数据面 / 掌握度）。
+"app/services/quiz_service.py" = ["D415"]
+"app/services/mastery_service.py" = ["D415"]
+"app/api/v1/quiz.py" = ["D415"]
+"app/api/v1/learning.py" = ["D415"]
+# The __all__ here is grouped by domain (identity & access / content /
+# filtering / operations) with a comment per group, which is far more
+# readable than one alphabetical list of 22 names. RUF022 wants sorting.
+"app/models/__init__.py" = ["RUF022"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+warn_return_any = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+plugins = ["pydantic.mypy"]
+exclude = ["alembic/versions", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["jose.*", "celery.*", "git.*", "qrcode.*", "aiofiles.*"]
+ignore_missing_imports = true
+
+# Celery's ``@app.task`` / ``@shared_task`` decorators return ``Any``, which
+# trips ``disallow_untyped_decorators`` under strict mode for every task
+# function. Celery ships no type stubs, so there is nothing to import; the
+# decorators are applied correctly at runtime (verified by the task tests).
+# Relax only this one check for the tasks package rather than peppering each
+# decorator with an inline ignore whose error code is easy to get wrong.
+[[tool.mypy.overrides]]
+module = ["app.tasks.*"]
+disallow_untyped_decorators = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-ra --strict-markers"
+filterwarnings = ["error::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["*/tests/*", "*/alembic/*"]

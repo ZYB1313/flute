@@ -1,0 +1,351 @@
+"""Feynman tutoring endpoints — one SSE per turn (A10 / D7 / D8).
+
+The shape of this module IS the A10 guarantee. There is deliberately **no**
+endpoint that holds a stream open across a whole round:
+
+* ``POST /ai/spaces/{slug}/feynman/turn`` opens a stream, generates ONE turn
+  (a question, or a judgement + explanation), closes it, and returns. The
+  gateway's ``finally`` releases the channel slot at that point.
+* the reader then thinks and types for as long as they like. **No request is
+  open**, so the slot is free for other readers — measured in
+  ``tests/test_stage_p2_2_inflight.py`` on a 1-concurrency channel.
+* their next submission is a NEW request that re-acquires a slot.
+
+State lives on the client and is replayed as ``history`` (C5 keeps the last 6
+turns). The server keeps no per-round session object, which is what makes the
+"no long connection" property structural rather than a matter of discipline:
+there is nothing server-side that could keep a stream alive between turns.
+
+D8: this is a separate router, separate request schema and separate frontend
+state machine from the quiz浮窗. Switching modes discards the client's history,
+so no context crosses between them.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from typing import Annotated, Any, Final, Literal
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.api.deps import CurrentUser
+from app.api.isolation import RequestScope, ResolvedSpace
+from app.api.v1.ai import Gateway, get_gateway, resolve_space_from_slug  # noqa: F401
+from app.core.deps import DbSession
+from app.services.ai_gateway.gateway import GatewayEventKind
+from app.services.ai_gateway.routing import RoutingMode
+from app.services.feynman_service import (
+    FEYNMAN_SYSTEM_PROMPT,
+    FORMAT_RETRY_INSTRUCTION,
+    WeaknessItem,
+    parse_weakness_payload,
+    persist_weaknesses,
+    question_mix,
+    record_parse_failure,
+)
+from app.services.rag_context import Passage, assemble_messages
+from app.services.rag_retrieval import build_learning_profile, retrieve_passages
+
+__all__ = ["router"]
+
+logger = logging.getLogger("kbsite.api.feynman")
+
+router = APIRouter(prefix="/ai", tags=["ai"])
+
+ResolvedSpaceDep = Annotated[ResolvedSpace, Depends(resolve_space_from_slug)]
+
+#: D7: one format-correction retry, no more. Not a config knob — a second retry
+#: on a 1-concurrency channel would double the wait for everyone behind it.
+_MAX_CLOSING_ATTEMPTS: Final[int] = 2
+
+#: 假设④: 3–10 questions. Below 3 the four types cannot each appear; above 10 a
+#: 1-concurrency channel queues too long to be usable.
+_MIN_QUESTIONS: Final[int] = 3
+_MAX_QUESTIONS: Final[int] = 10
+
+#: How many turns of history the client may replay. C5 caps the budget at 6
+#: rounds; accepting more would just be trimmed, so the bound is stated here too.
+_MAX_HISTORY: Final[int] = 24
+
+
+class FeynmanTurnRequest(BaseModel):
+    """One turn of a feynman round (D3: every parameter injected by the frontend).
+
+    Attributes:
+        chapter: the chapter under discussion. Used to fetch that chapter's body
+            and stamped onto the stored record. NOT space_id — that comes only
+            from the path slug (H1).
+        level: 入门/进阶/精通 as the wire enum. Default ``beginner`` per 假设③.
+        question_count: total questions for the round, 3–10 (假设④), default 6
+            (the skill's own default).
+        turn_index: which question this turn is about, 1-based.
+        user_text: the reader's own explanation, empty on the opening turn.
+        history: prior turns, oldest first. Replayed by the client because the
+            server keeps no round state (A10).
+        closing: True when the round is finished and the model must emit the
+            D7 weakness list instead of another question.
+        round_id: idempotency key for the closing record (A9 retries).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    chapter: str = Field(min_length=1, max_length=300)
+    level: Literal["beginner", "intermediate", "advanced"] = "beginner"
+    question_count: int = Field(default=6, ge=_MIN_QUESTIONS, le=_MAX_QUESTIONS)
+    turn_index: int = Field(default=1, ge=1, le=_MAX_QUESTIONS)
+    user_text: str = Field(default="", max_length=8000)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=_MAX_HISTORY)
+    closing: bool = False
+    round_id: str = Field(default="", max_length=64)
+
+
+def _frame(payload: dict[str, Any]) -> str:
+    r"""Serialize one SSE frame.
+
+    Args:
+        payload: the event body.
+
+    Returns:
+        str: a ``data:`` line terminated by a blank line.
+    """
+    import json
+
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) -> str:
+    """Build the per-turn instruction carrying the injected parameters.
+
+    The parameters are stated in the user message rather than asked for, which
+    is how D3's "frontend injects, model never asks" is enforced in practice.
+
+    Args:
+        body: the turn request.
+        mix: per-type question counts for this round.
+
+    Returns:
+        str: the instruction text for this turn.
+    """
+    if body.closing:
+        return (
+            f"本轮 {body.question_count} 题已全部走完。请只输出收尾 JSON 清单，"
+            "不要输出任何其它文字。"
+        )
+    if body.turn_index == 1 and not body.user_text.strip():
+        return (
+            f"章节：{body.chapter}。熟练度：{body.level}。总题数：{body.question_count}。"
+            f"四类题量配比（概念理解/原理推导/易错辨析/实际应用）："
+            f"{mix[0]}/{mix[1]}/{mix[2]}/{mix[3]}。"
+            "这些参数已由系统确定，不要再问我。请以好奇的学生身份提出第 1 题，"
+            "提完即停等我回答。"
+        )
+    return (
+        f"这是第 {body.turn_index} 题（共 {body.question_count} 题）。"
+        f"我的回答是：{body.user_text.strip()}\n"
+        "请按四档判定；若需讲解就走讲解四步，讲完交还学生角色提下一问；"
+        "若我答对就简短肯定后提下一问。提完即停。"
+    )
+
+
+@router.post("/spaces/{slug}/feynman/turn")
+async def feynman_turn(
+    current: CurrentUser,
+    body: FeynmanTurnRequest,
+    gateway: Gateway,
+    session: DbSession,
+    scope: RequestScope,
+    space: ResolvedSpaceDep,
+) -> StreamingResponse:
+    """Run ONE feynman turn and close the stream (A10).
+
+    Args:
+        current: the signed-in reader; owns the stored record.
+        body: injected parameters plus the reader's own explanation.
+        gateway: process-wide gateway singleton.
+        session: request-scoped session; retrieval and profile are read before
+            the stream opens.
+        scope: the caller's read scope.
+        space: the book, already validated by H1.
+
+    Returns:
+        StreamingResponse: ``text/event-stream`` for this turn only.
+
+    Raises:
+        NoChannelAvailable: no usable channel (same 503 as the chat endpoint).
+    """
+    request_id = uuid.uuid4().hex
+    round_id = body.round_id or request_id
+    mix = question_mix(body.question_count, body.level)
+
+    profile = await build_learning_profile(
+        session, user_id=current.user.id, space_id=space.space_id
+    )
+    passages: Sequence[Passage] = await retrieve_passages(
+        session,
+        scope,
+        space_id=space.space_id,
+        query=body.user_text.strip() or body.chapter,
+    )
+
+    headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
+
+    # 冲突③ (ratified): an empty retrieval does NOT abort a feynman round.
+    # Feynman questions come from the reader's own account, not copied out of the
+    # book, so an unimported chapter is still usable. The prompt makes the model
+    # declare the gap instead of refusing. This differs deliberately from the
+    # quiz endpoint, which must refuse because it would otherwise invent questions.
+    if not passages:
+        logger.info(
+            "费曼资料为空，按冲突③继续本轮并声明 user=%s space=%s chapter=%s request=%s",
+            current.user.id,
+            space.name,
+            body.chapter,
+            request_id,
+        )
+
+    await gateway.ensure_available(RoutingMode.FEYNMAN)
+
+    messages = assemble_messages(
+        query=_turn_instruction(body, mix),
+        passages=passages,
+        history=body.history,
+        profile=profile,
+        system_prompt=FEYNMAN_SYSTEM_PROMPT,
+    )
+
+    async def _body() -> AsyncIterator[str]:
+        """Stream this turn; on the closing turn, parse → retry once → persist."""
+        if not body.closing:
+            # A normal turn is pure passthrough: deltas go straight out and the
+            # stream ends, which is what releases the slot (A10).
+            async for event in gateway.stream(
+                mode=RoutingMode.FEYNMAN, messages=messages, request_id=request_id
+            ):
+                if event.kind is GatewayEventKind.QUEUED:
+                    yield _frame({"type": "queued", "position": event.position})
+                elif event.kind is GatewayEventKind.DELTA:
+                    yield _frame({"type": "delta", "text": event.text})
+                elif event.kind is GatewayEventKind.ERROR:
+                    yield _frame({"type": "error", "text": "回答中断，点击重试"})
+                    break
+                elif event.kind is GatewayEventKind.DONE:
+                    break
+            yield _frame({"type": "done", "turn_index": body.turn_index})
+            return
+
+        # ---- closing turn: D7 contract, buffered because it must be parsed ----
+        items: list[WeaknessItem] | None = None
+        attempt_messages = messages
+        raw = ""
+        reason = ""
+        tokens: int | None = None
+        for attempt in range(_MAX_CLOSING_ATTEMPTS):
+            chunks: list[str] = []
+            failed = False
+            try:
+                async for event in gateway.stream(
+                    mode=RoutingMode.FEYNMAN,
+                    messages=attempt_messages,
+                    request_id=f"{request_id}-close-{attempt}",
+                ):
+                    if event.kind is GatewayEventKind.QUEUED:
+                        yield _frame({"type": "queued", "position": event.position})
+                    elif event.kind is GatewayEventKind.DELTA:
+                        chunks.append(event.text)
+                    elif event.kind is GatewayEventKind.USAGE:
+                        # C7: usage comes from the response body, carried on its
+                        # own USAGE event. Reading it off DONE would always yield
+                        # 0, because DONE carries no usage -- the record would
+                        # silently claim every round cost nothing.
+                        tokens = event.tokens
+                    elif event.kind is GatewayEventKind.ERROR:
+                        failed = True
+                        reason = "上游中断"
+                        break
+                    elif event.kind is GatewayEventKind.DONE:
+                        break
+            except Exception:
+                logger.exception(
+                    "费曼收尾流异常 user=%s request=%s attempt=%s",
+                    current.user.id,
+                    request_id,
+                    attempt,
+                )
+                failed = True
+                reason = "上游中断"
+
+            raw = "".join(chunks)
+            if not failed:
+                parsed, failure = parse_weakness_payload(raw)
+                if failure is None and parsed is not None:
+                    items = parsed
+                    break
+                reason = failure or "解析失败"
+                logger.warning(
+                    "费曼收尾解析失败 user=%s request=%s attempt=%s reason=%s",
+                    current.user.id,
+                    request_id,
+                    attempt,
+                    reason,
+                )
+            if attempt + 1 < _MAX_CLOSING_ATTEMPTS:
+                # D7's single format-correction retry. A fresh stream, so the
+                # slot was released between attempts too.
+                attempt_messages = [
+                    *messages,
+                    {"role": "user", "content": FORMAT_RETRY_INSTRUCTION.format(reason=reason)},
+                ]
+
+        if items is not None:
+            await persist_weaknesses(
+                session,
+                user_id=current.user.id,
+                space_id=space.space_id,
+                chapter=body.chapter,
+                items=items,
+                round_id=round_id,
+                tokens_used=tokens,
+            )
+            await session.commit()
+            yield _frame(
+                {
+                    "type": "weaknesses",
+                    "round_id": round_id,
+                    "weaknesses": [item.as_contract() for item in items],
+                }
+            )
+            yield _frame({"type": "done", "turn_index": body.turn_index})
+            return
+
+        # D7: 禁止静默丢弃. The failed round leaves a durable record carrying the
+        # raw reply, and the reader is told plainly rather than shown an empty list.
+        await record_parse_failure(
+            session,
+            user_id=current.user.id,
+            space_id=space.space_id,
+            chapter=body.chapter,
+            raw_text=raw,
+            reason=reason,
+            round_id=round_id,
+            attempts=_MAX_CLOSING_ATTEMPTS,
+        )
+        await session.commit()
+        yield _frame(
+            {
+                "type": "closing_failed",
+                "round_id": round_id,
+                "text": (
+                    "本轮薄弱点清单没有整理成功，已记录以便排查。"
+                    "你仍可去「我的学习」查看此前记录。"
+                ),
+            }
+        )
+        yield _frame({"type": "done", "turn_index": body.turn_index})
+
+    return StreamingResponse(
+        _body(), media_type="text/event-stream; charset=utf-8", headers=headers
+    )

@@ -1,0 +1,173 @@
+/**
+ * Design tokens -- the ONLY source of colour, spacing and type-scale values.
+ *
+ * Components reference these variables and never hard-code a hex value, so
+ * dark mode is one attribute flip on <html> rather than a parallel set of
+ * overrides. Light and dark values live side by side in the same file on
+ * purpose: a colour that exists in one theme and not the other is a bug that
+ * shows up as an unreadable panel, and keeping them adjacent makes that
+ * omission obvious at review time.
+ */
+
+:root {
+  /* --- surfaces (light) --- */
+  --c-bg: #f7f8fa;
+  --c-bg-elev: #ffffff;
+  --c-bg-sunken: #eef0f3;
+  --c-bg-hover: #f0f2f5;
+  --c-border: #e2e5ea;
+  --c-border-strong: #cdd2da;
+
+  /* --- text (light) --- */
+  --c-text: #1f2328;
+  --c-text-muted: #616a76;
+  --c-text-faint: #8b939e;
+  --c-text-inverse: #ffffff;
+
+  /* --- accent --- */
+  --c-accent: #2f6feb;
+  --c-accent-hover: #2459c9;
+  --c-accent-soft: #e8f0fe;
+  --c-mark: #ffe9a8;
+
+  /* --- semantic --- */
+  --c-success: #1f9d55;
+  --c-warning: #b7791f;
+  --c-danger: #c62f2f;
+
+  /* --- callout 五档 + 中性兜底（F2）---
+     按「内容性质」分档而非按类型名一对一给色：读者需要记住的是
+     「绿=答案、蓝=提示、紫=归纳、琥珀=注意、红=危险」五件事，不是八种颜色。
+     每档三个值：左边线 / 底色 / 标题色。底色一律低饱和，保证 --c-text 压在上面
+     仍有足够对比度；标题色比边线更深，用于小字号的 summary。 */
+  --co-answer-edge: #1f9d55;
+  --co-answer-bg: #eaf7f0;
+  --co-answer-title: #14713d;
+
+  --co-hint-edge: #2f6feb;
+  --co-hint-bg: #eaf1fe;
+  --co-hint-title: #1f4fa8;
+
+  --co-summary-edge: #7c5cd6;
+  --co-summary-bg: #f1edfc;
+  --co-summary-title: #55399e;
+
+  --co-notice-edge: #b7791f;
+  --co-notice-bg: #fdf4e3;
+  --co-notice-title: #8a5a12;
+
+  --co-danger-edge: #c62f2f;
+  --co-danger-bg: #fdedec;
+  --co-danger-title: #9c2020;
+
+  /* 未知类型走中性灰，不借用任何语义色 —— 借了会让读者误以为它有特殊含义。 */
+  --co-neutral-edge: #8b939e;
+  --co-neutral-bg: #f0f2f5;
+  --co-neutral-title: #4a525c;
+
+  /* --- type scale --- */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 15px;
+  --fs-lg: 17px;
+  --fs-xl: 21px;
+  --fs-2xl: 27px;
+  --lh-prose: 1.78;
+  --lh-tight: 1.4;
+
+  /* --- spacing --- */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+
+  /* --- shape --- */
+  --r-sm: 4px;
+  --r-md: 7px;
+  --r-lg: 11px;
+
+  /* --- elevation --- */
+  --shadow-1: 0 1px 2px rgb(16 22 26 / 7%);
+  --shadow-2: 0 3px 10px rgb(16 22 26 / 10%);
+  --shadow-3: 0 12px 32px rgb(16 22 26 / 14%);
+
+  /* --- layout --- */
+  --w-sidebar: 288px;
+  --w-sidebar-collapsed: 0px;
+  --w-toc: 232px;
+  --h-header: 54px;
+  --prose-max: 46rem;
+
+  /* --- motion --- */
+  --t-fast: 120ms ease-out;
+  --t-base: 200ms ease-out;
+
+  /* --- stacking --- */
+  --z-header: 20;
+  --z-drawer: 40;
+  --z-overlay: 60;
+  --z-watermark: 900;
+}
+
+html[data-theme="dark"] {
+  --c-bg: #16181c;
+  --c-bg-elev: #1d2025;
+  --c-bg-sunken: #121417;
+  --c-bg-hover: #24272d;
+  --c-border: #2c3037;
+  --c-border-strong: #3d424b;
+
+  --c-text: #e6e8eb;
+  --c-text-muted: #a2a9b4;
+  --c-text-faint: #7b838e;
+  --c-text-inverse: #16181c;
+
+  --c-accent: #6ea1ff;
+  --c-accent-hover: #8ab4ff;
+  --c-accent-soft: #1e2a41;
+  --c-mark: #6b5a12;
+
+  --c-success: #4cc38a;
+  --c-warning: #e0b356;
+  --c-danger: #f07178;
+
+  /* callout 暗色：底色改成同色相的深底（不是把浅底直接压暗，那样会发灰），
+     标题色改成比边线更亮的同色相，保证深底上的小字仍可读。 */
+  --co-answer-edge: #4cc38a;
+  --co-answer-bg: #16281f;
+  --co-answer-title: #7fdcae;
+
+  --co-hint-edge: #6ea1ff;
+  --co-hint-bg: #172236;
+  --co-hint-title: #9dc0ff;
+
+  --co-summary-edge: #a78bfa;
+  --co-summary-bg: #211c33;
+  --co-summary-title: #c4b0ff;
+
+  --co-notice-edge: #e0b356;
+  --co-notice-bg: #2c2416;
+  --co-notice-title: #f0cd85;
+
+  --co-danger-edge: #f07178;
+  --co-danger-bg: #2e1a1c;
+  --co-danger-title: #ffa3a8;
+
+  --co-neutral-edge: #7b838e;
+  --co-neutral-bg: #22252b;
+  --co-neutral-title: #b3bac4;
+
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-2: 0 3px 10px rgb(0 0 0 / 45%);
+  --shadow-3: 0 12px 32px rgb(0 0 0 / 55%);
+}
+
+/* Dark mode is driven by a `data-theme` attribute that the UI store writes
+   with an already-resolved value ("light" or "dark", never "system"). The
+   store resolves `system` through matchMedia, so there is exactly ONE copy of
+   the dark palette above -- duplicating it inside a prefers-color-scheme
+   media query would guarantee the two eventually drift. */
+

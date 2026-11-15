@@ -1,0 +1,244 @@
+/**
+ * 「我的学习」页接线测试（C8）。
+ *
+ * 重点在**一键清空的两道闸**：这是全站唯一不可逆的用户数据操作，误删代价最高。
+ * 所以断言的不只是「点了会删」，而是：
+ *
+ * - 点「一键清空」**只弹确认**，绝不直接发删除请求；
+ * - 确认框说清了删什么、不删什么（账号与激活码不动）；
+ * - 取消后**没有**任何删除请求发出；
+ * - 只有点「确认清空」才真的调 API，且完成后重新聚合（看板应立刻反映结果）。
+ *
+ * 另外钉住看板是**每次进入实时聚合**：组件不得缓存跨会话统计值，否则刚做完一轮
+ * 费曼的用户会看到旧数字（C2/C8：不落文件，也就没有可失效的缓存）。
+ */
+
+import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/api/feynman", () => ({
+  LEVEL_LABELS: { beginner: "入门", intermediate: "进阶", advanced: "精通" },
+  MIN_QUESTIONS: 3,
+  MAX_QUESTIONS: 10,
+  DEFAULT_QUESTIONS: 6,
+  SEVERITY_VALUES: ["错误", "未作答", "含糊", "部分正确"],
+  streamFeynmanTurn: vi.fn(),
+  fetchDashboard: vi.fn(),
+  fetchReviewDue: vi.fn(),
+  exportUrl: vi.fn((slug: string) => `/api/v1/learning/spaces/${slug}/export`),
+  purgeLearningData: vi.fn(),
+}));
+
+vi.mock("naive-ui", () => ({
+  NButton: {
+    name: "NButton",
+    props: ["type", "size", "secondary", "disabled", "tag", "href", "target"],
+    emits: ["click"],
+    template:
+      '<button class="stub-button" :disabled="disabled" :data-href="href" @click="$emit(\'click\')"><slot /></button>',
+  },
+  NSpin: { name: "NSpin", template: '<div class="stub-spin" />' },
+  NSelect: {
+    name: "NSelect",
+    props: ["value", "options", "placeholder"],
+    emits: ["update:value"],
+    template:
+      '<select class="stub-select" :value="value" @change="$emit(\'update:value\', $event.target.value)">' +
+      '<option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option>' +
+      "</select>",
+  },
+}));
+
+import {
+  fetchDashboard,
+  fetchReviewDue,
+  purgeLearningData,
+  type Dashboard,
+  type ReviewDue,
+} from "@/api/feynman";
+import { useReaderStore } from "@/stores/reader";
+import LearningView from "@/views/LearningView.vue";
+
+const mockedDashboard = vi.mocked(fetchDashboard);
+const mockedDue = vi.mocked(fetchReviewDue);
+const mockedPurge = vi.mocked(purgeLearningData);
+
+/** 一份可信的看板数据（非空，便于断言真的渲染了内容）。 */
+function board(): Dashboard {
+  return {
+    chapters: [
+      { chapter: "极限与连续", attempts: 8, correct: 5, accuracy: 63, level: "熟悉" },
+    ],
+    concepts: [],
+    stats: {
+      total_attempts: 8,
+      total_correct: 5,
+      accuracy_pct: 63,
+      weak_concept_count: 2,
+      mastered_concept_count: 3,
+      weakness_count: 2,
+      feynman_rounds: 1,
+      weakest_chapter: "极限与连续",
+      strongest_chapter: null,
+    },
+    weaknesses: [
+      {
+        concept_name: "极限的唯一性",
+        severity: "错误",
+        evidence: "第 2 题：把「有定义」当成了「有极限」",
+        suggestion: "重述三个量词顺序",
+        chapter: "极限与连续",
+        question_type: "概念理解",
+        ref_node_title: "极限定义",
+        created_at: "2026-11-13T12:00:00Z",
+      },
+    ],
+    review_queue: [],
+  };
+}
+
+const DUE: ReviewDue = {
+  count: 1,
+  items: [{ concept_name: "极限的唯一性", chapter: "极限与连续" }],
+};
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  vi.clearAllMocks();
+  mockedDashboard.mockResolvedValue(board());
+  mockedDue.mockResolvedValue(DUE);
+  mockedPurge.mockResolvedValue({ learning_entries: 9, highlights: 4 });
+  const reader = useReaderStore();
+  reader.spaces = [
+    { id: "s1", slug: "book-a", name: "数学分析" },
+    { id: "s2", slug: "book-b", name: "线性代数" },
+  ] as never;
+  reader.currentSpaceSlug = "book-a";
+});
+
+describe("LearningView：看板实时聚合（C2/C8）", () => {
+  it("挂载即拉取看板与待复习，统计值来自后端不重算", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    expect(mockedDashboard).toHaveBeenCalledWith("book-a");
+    expect(mockedDue).toHaveBeenCalledWith("book-a");
+    const stats = wrapper.findAll(".learning__stat-value");
+    expect(stats[0].text()).toBe("8");
+    expect(stats[1].text()).toBe("63%");
+    expect(stats[2].text()).toBe("1");
+  });
+
+  it("薄弱点四字段与延伸阅读都上屏", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    const item = wrapper.find(".learning__weak");
+    expect(item.find(".learning__concept").text()).toBe("极限的唯一性");
+    expect(item.find(".learning__severity").text()).toBe("错误");
+    expect(item.find(".learning__evidence").text()).toContain("第 2 题");
+    expect(item.find(".learning__suggestion").text()).toContain("量词顺序");
+    expect(item.find(".learning__ref").text()).toContain("极限定义");
+  });
+
+  it("切书重新聚合（不沿用上一本书的数字）", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+    mockedDashboard.mockClear();
+
+    await wrapper.find(".learning__space").setValue("book-b");
+    await flushPromises();
+
+    expect(mockedDashboard).toHaveBeenCalledWith("book-b");
+  });
+
+  it("今日待复习显示条数", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    expect(wrapper.find(".learning__badge").text()).toBe("1");
+    expect(wrapper.find(".learning__row").text()).toContain("极限的唯一性");
+  });
+
+  it("导出按钮指向流式下载地址（不在前端造 blob）", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    expect(wrapper.find(".learning__export").attributes("data-href")).toBe(
+      "/api/v1/learning/spaces/book-a/export",
+    );
+  });
+});
+
+describe("LearningView：一键清空的两道闸（不可逆操作）", () => {
+  it("点「一键清空」只弹确认，绝不直接发删除请求", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    await wrapper.find(".learning__purge").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".learning__confirm").exists()).toBe(true);
+    expect(mockedPurge).not.toHaveBeenCalled();
+  });
+
+  it("确认框说清删什么、不删什么", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+    await wrapper.find(".learning__purge").trigger("click");
+    await flushPromises();
+
+    const text = wrapper.find(".learning__confirm-text").text();
+    expect(text).toContain("无法恢复");
+    expect(text).toContain("账号");
+    expect(text).toContain("激活码");
+  });
+
+  it("取消后没有任何删除请求发出", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+    await wrapper.find(".learning__purge").trigger("click");
+    await flushPromises();
+
+    const buttons = wrapper.find(".learning__confirm-actions").findAll(".stub-button");
+    await buttons[0].trigger("click"); // 取消
+    await flushPromises();
+
+    expect(mockedPurge).not.toHaveBeenCalled();
+    expect(wrapper.find(".learning__confirm").exists()).toBe(false);
+  });
+
+  it("确认才真的删，且完成后重新聚合看板", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+    mockedDashboard.mockClear();
+
+    await wrapper.find(".learning__purge").trigger("click");
+    await flushPromises();
+    const buttons = wrapper.find(".learning__confirm-actions").findAll(".stub-button");
+    await buttons[1].trigger("click"); // 确认清空
+    await flushPromises();
+
+    expect(mockedPurge).toHaveBeenCalledWith("book-a");
+    // 清完必须重新聚合，否则用户还看着旧数字。
+    expect(mockedDashboard).toHaveBeenCalledWith("book-a");
+    expect(wrapper.find(".learning__notice").text()).toContain("9");
+    expect(wrapper.find(".learning__notice").text()).toContain("4");
+  });
+
+  it("清空失败显示人话错误，不静默吞掉", async () => {
+    mockedPurge.mockRejectedValue(new Error("网络请求失败"));
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    await wrapper.find(".learning__purge").trigger("click");
+    await flushPromises();
+    const buttons = wrapper.find(".learning__confirm-actions").findAll(".stub-button");
+    await buttons[1].trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".learning__error").exists()).toBe(true);
+    expect(wrapper.find(".learning__notice").exists()).toBe(false);
+  });
+});

@@ -1,0 +1,114 @@
+"""Aggregate router for API v1.
+
+``main.py`` imports ``api_router`` from here and mounts it under the
+configured ``api_prefix``. Each feature contributes a sub-router; adding a
+batch of routes means adding one ``include_router`` line, never editing
+``main.py``.
+
+The import is intentionally at module top-level rather than lazy: a broken
+router import should fail loudly at startup, not silently 404 at request
+time.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter
+
+from app.api.v1 import (
+    afdian,
+    ai,
+    assets,
+    auth,
+    content,
+    feynman,
+    filters,
+    highlights,
+    learning,
+    payments,
+    public,
+    quiz,
+    results,
+    share,
+    views,
+)
+from app.api.v1.admin.router import admin_router
+
+__all__ = ["api_router"]
+
+api_router = APIRouter()
+
+# Public / auth surface (A1-A4). No global auth dependency here: these
+# endpoints are the ones that *establish* identity, and the protected routes
+# declare their own CurrentUser / CurrentAdmin dependencies individually.
+api_router.include_router(auth.router)
+
+# Content read surface (B1-B6, B9). Every route requires CurrentUser; the
+# visibility decision itself lives in app.services.scope, never in a handler.
+api_router.include_router(content.router)
+
+# Unauthenticated public surface: the login/register page configuration, the
+# notice board, and buyer code retrieval by email. Serves the `/site` URL
+# prefix alongside the robots.txt route that main.py registers directly on the
+# app; the paths do not overlap. The module is named `public` rather than
+# `site` so it does not shadow the standard-library `site` module.
+api_router.include_router(public.router)
+
+# Afdian webhook. Public and UNSIGNED by the platform, so its own module
+# documents why it acknowledges every delivery with a 200.
+#
+# 暂不启用（渠道已由虎皮椒替代）—— 路由保留挂载：历史订单的回调仍须能被处理，
+# 否则关闭爱发电入口会导致已在途订单掉单。前端入口由 afdian_entry_visible 控制。
+api_router.include_router(afdian.router)
+
+# Hupijiao payment channel: buyer ordering, status polling, and the gateway
+# callback. Ordering and polling are rate-limited; the callback is public and
+# protected by signature verification inside the service. See the module
+# docstring for why it always answers "success" and reads the raw form.
+api_router.include_router(payments.router)
+
+# Attachment access (F1 / G6): signed URL issuance plus the download itself.
+# Every route requires CurrentUser, and the signature carries a single-use nonce,
+# so this is what makes "no static hot-linking" true rather than merely asserted.
+api_router.include_router(assets.router)
+
+# Saved filter views (C-series). All routes require CurrentUser; a view belongs
+# to the user who saved it and is invisible to everyone else until shared.
+api_router.include_router(views.router)
+
+# Public share pages (D4). Deliberately UNAUTHENTICATED: a share link is meant to
+# work for someone with no account at all. Safety comes from the opaque token, the
+# four server-side invalidation conditions, and a dedicated rate limit -- not from
+# identity. Do not "fix" this by adding CurrentUser; it would break every share.
+api_router.include_router(share.router)
+
+# Filter dimensions and the filtered result set (C1-C2). Both require CurrentUser.
+api_router.include_router(filters.router)
+api_router.include_router(results.router)
+
+# AI gateway reader surface (A1): the SSE streaming Q&A endpoint. Requires
+# CurrentUser; the whole A-group policy (routing, bulkhead, breaker, retry) lives
+# in app.services.ai_gateway, never in the handler -- this only translates
+# gateway events into SSE frames and does the pre-stream availability check.
+api_router.include_router(ai.router)
+
+# E 组命题模式：出题是 AI 入口（SSE，A1），与对话共用同一套网关策略与 H1 依赖。
+api_router.include_router(quiz.router)
+
+# D 组费曼模式：**每轮一条 SSE**（A10），答完即关流释放通道槽，用户思考期间不占槽。
+# 与命题是不同路由、不同请求契约、不同前端状态机（D8）。
+api_router.include_router(feynman.router)
+
+# 学习数据面（E4/E5/C8）：作答落库、复习队列、掌握度看板。不是 AI 入口，
+# 不走 SSE；H1 依赖与 ai.py 共享同一对象。
+api_router.include_router(learning.router)
+
+# I 组画线与批注（I1-I6）：按书的走 H1 依赖（space_id 只从 slug 解析），
+# 按行的走 require_owned_resource（越权 403 而不是空列表）。导出是流式附件。
+api_router.include_router(highlights.router)
+
+# Admin console (E-series). Every handler declares CurrentAdmin itself, so the
+# requirement is visible at each call site rather than inherited silently.
+api_router.include_router(admin_router)
+
+# Future batches append their routers here, e.g.:
+#   api_router.include_router(imports.router)     # E2 zip import

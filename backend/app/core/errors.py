@@ -1,0 +1,503 @@
+"""Business exception hierarchy and unified error handling.
+
+Every failure leaves the API as::
+
+    {"code": 40301, "msg": "human readable text", "trace_id": "a1b2..."}
+
+Codes are five digits: the first three mirror the HTTP status, the last
+two identify the specific condition. This lets the frontend branch on a
+stable number while the message stays translatable.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Final
+
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError as PydanticValidationError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.core.trace import get_trace_id
+
+__all__ = [
+    "AppError",
+    "BadRequest",
+    "Conflict",
+    "ErrorCode",
+    "FieldValidationError",
+    "Forbidden",
+    "InternalError",
+    "LicenseExpired",
+    "NotFound",
+    "PayloadTooLarge",
+    "ServiceUnavailable",
+    "TooManyRequests",
+    "Unauthorized",
+    "register_exception_handlers",
+]
+
+logger = logging.getLogger("kbsite.errors")
+
+
+class ErrorCode:
+    """Numeric error codes. Kept as plain ints for cheap comparison."""
+
+    # 400xx -- bad request
+    BAD_REQUEST: Final[int] = 40000
+    VALIDATION_FAILED: Final[int] = 40001
+    MALFORMED_JSON: Final[int] = 40003
+    UNSUPPORTED_MEDIA: Final[int] = 40004
+
+    # 413xx -- payload too large (mirrors HTTP 413)
+    PAYLOAD_TOO_LARGE: Final[int] = 41300
+
+    # 401xx -- authentication
+    UNAUTHENTICATED: Final[int] = 40100
+    TOKEN_EXPIRED: Final[int] = 40101
+    TOKEN_INVALID: Final[int] = 40102
+    SESSION_REVOKED: Final[int] = 40103
+    ADMIN_REQUIRED: Final[int] = 40104
+    #: Admin session ended because it sat idle past
+    #: ``admin_session_idle_minutes``. Distinct from SESSION_REVOKED so the
+    #: console can say "长时间未操作" instead of implying someone logged it out.
+    SESSION_IDLE_TIMEOUT: Final[int] = 40105
+
+    # 401xx -- verification code / registration
+    CODE_NOT_FOUND: Final[int] = 40110
+    CODE_EXPIRED: Final[int] = 40111
+    CODE_WRONG: Final[int] = 40112
+    CODE_EXHAUSTED: Final[int] = 40113
+    CODE_RESEND_TOO_SOON: Final[int] = 40114
+    EMAIL_ALREADY_REGISTERED: Final[int] = 40115
+    EMAIL_NOT_REGISTERED: Final[int] = 40116
+    EMAIL_DOMAIN_BLOCKED: Final[int] = 40117
+    REGISTRATION_DISABLED: Final[int] = 40118
+
+    # 401xx -- activation code
+    ACTIVATION_CODE_INVALID: Final[int] = 40120
+    ACTIVATION_CODE_USED: Final[int] = 40121
+    ACTIVATION_CODE_EXPIRED: Final[int] = 40122
+    ACTIVATION_CODE_REVOKED: Final[int] = 40123
+    ACTIVATION_SEATS_EXHAUSTED: Final[int] = 40124
+
+    # 403xx -- authorization / license
+    FORBIDDEN: Final[int] = 40300
+    LICENSE_EXPIRED: Final[int] = 40301
+    LICENSE_REVOKED: Final[int] = 40302
+    NO_LICENSE: Final[int] = 40303
+    SPACE_FORBIDDEN: Final[int] = 40304
+    NODE_HIDDEN: Final[int] = 40305
+    SHARE_PASSWORD_REQUIRED: Final[int] = 40306
+    SHARE_PASSWORD_WRONG: Final[int] = 40307
+    SIGNED_URL_INVALID: Final[int] = 40308
+    SIGNED_URL_EXPIRED: Final[int] = 40309
+    ACCOUNT_DISABLED: Final[int] = 40310
+
+    # 404xx
+    NOT_FOUND: Final[int] = 40400
+    NODE_NOT_FOUND: Final[int] = 40401
+    SPACE_NOT_FOUND: Final[int] = 40402
+    USER_NOT_FOUND: Final[int] = 40403
+    VIEW_NOT_FOUND: Final[int] = 40404
+    SHARE_NOT_FOUND: Final[int] = 40405
+    ASSET_NOT_FOUND: Final[int] = 40406
+
+    # 409xx
+    CONFLICT: Final[int] = 40900
+    PATH_ALREADY_EXISTS: Final[int] = 40901
+    TITLE_DUPLICATED: Final[int] = 40902
+    SLUG_TAKEN: Final[int] = 40903
+    IMPORT_IN_PROGRESS: Final[int] = 40904
+
+    # 422xx / 429xx / 5xx
+    UNPROCESSABLE: Final[int] = 42200
+    RATE_LIMITED: Final[int] = 42900
+    INTERNAL: Final[int] = 50000
+    DATABASE_ERROR: Final[int] = 50001
+    STORAGE_ERROR: Final[int] = 50002
+    MAIL_ERROR: Final[int] = 50003
+    SEARCH_ERROR: Final[int] = 50004
+    UPSTREAM_ERROR: Final[int] = 50005
+    SERVICE_UNAVAILABLE: Final[int] = 50300
+
+
+class AppError(Exception):
+    """Base class for every business error raised by the application.
+
+    Attributes:
+        code: stable numeric code, see :class:`ErrorCode`.
+        status_code: HTTP status to return.
+        msg: user-facing message. Must be safe to show to end users.
+        detail: operator-facing context. Logged, never sent to the client.
+        headers: extra response headers (e.g. ``Retry-After``).
+    """
+
+    code: int = ErrorCode.BAD_REQUEST
+    status_code: int = status.HTTP_400_BAD_REQUEST
+    default_msg: str = "请求有误，请检查后重试"
+
+    def __init__(
+        self,
+        msg: str | None = None,
+        *,
+        code: int | None = None,
+        status_code: int | None = None,
+        detail: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        """Build a business error.
+
+        Args:
+            msg: user-facing message; falls back to ``default_msg``.
+            code: overrides the class-level code.
+            status_code: overrides the class-level HTTP status.
+            detail: operator context, logged only.
+            headers: additional response headers.
+        """
+        super().__init__(msg or self.default_msg)
+        self.msg = msg or self.default_msg
+        self.code = code if code is not None else self.code
+        self.status_code = status_code if status_code is not None else self.status_code
+        self.detail = detail
+        self.headers = headers or {}
+
+    def to_payload(self, trace_id: str) -> dict[str, Any]:
+        """Render the JSON body sent to the client.
+
+        Args:
+            trace_id: request trace id to include for support.
+
+        Returns:
+            dict[str, Any]: ``{code, msg, trace_id}``.
+        """
+        return {"code": self.code, "msg": self.msg, "trace_id": trace_id}
+
+
+class BadRequest(AppError):
+    """Malformed or semantically invalid client input (400)."""
+
+    code = ErrorCode.BAD_REQUEST
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_msg = "请求参数有误"
+
+
+class FieldValidationError(AppError):
+    """Field-level validation failure surfaced to the caller (400).
+
+    Named distinctly from ``pydantic.ValidationError`` so that registering
+    a handler for one never shadows the other.
+    """
+
+    code = ErrorCode.VALIDATION_FAILED
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_msg = "字段校验未通过"
+
+
+class PayloadTooLarge(AppError):
+    """Request body exceeds the configured cap (413)."""
+
+    code = ErrorCode.PAYLOAD_TOO_LARGE
+    status_code = status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+    default_msg = "请求内容过大"
+
+
+class Unauthorized(AppError):
+    """Missing or unusable credentials (401)."""
+
+    code = ErrorCode.UNAUTHENTICATED
+    status_code = status.HTTP_401_UNAUTHORIZED
+    default_msg = "请先登录"
+
+
+class Forbidden(AppError):
+    """Authenticated but not allowed (403)."""
+
+    code = ErrorCode.FORBIDDEN
+    status_code = status.HTTP_403_FORBIDDEN
+    default_msg = "没有访问权限"
+
+
+class LicenseExpired(Forbidden):
+    """License expired: login still works, content is denied (403)."""
+
+    code = ErrorCode.LICENSE_EXPIRED
+    default_msg = "订阅已到期，请联系站长续期"
+
+
+class NotFound(AppError):
+    """Resource does not exist or is invisible to this caller (404)."""
+
+    code = ErrorCode.NOT_FOUND
+    status_code = status.HTTP_404_NOT_FOUND
+    default_msg = "内容不存在"
+
+
+class Conflict(AppError):
+    """State collision, e.g. duplicate path or slug (409)."""
+
+    code = ErrorCode.CONFLICT
+    status_code = status.HTTP_409_CONFLICT
+    default_msg = "与现有数据冲突"
+
+
+class TooManyRequests(AppError):
+    """Rate limit exceeded (429)."""
+
+    code = ErrorCode.RATE_LIMITED
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    default_msg = "操作过于频繁，请稍后再试"
+
+
+class InternalError(AppError):
+    """Unexpected server-side failure (500)."""
+
+    code = ErrorCode.INTERNAL
+    status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+    default_msg = "服务器开小差了，请稍后重试"
+
+
+class ServiceUnavailable(AppError):
+    """A required dependency is down (503)."""
+
+    code = ErrorCode.SERVICE_UNAVAILABLE
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_msg = "服务暂时不可用，请稍后重试"
+
+
+def _resolve_trace_id(request: Request) -> str:
+    """Return the trace id for a request.
+
+    Prefers ``request.state.trace_id`` (set by the trace middleware) over
+    the contextvar. Starlette dispatches a fully-unhandled Exception to
+    its own ServerErrorMiddleware, which runs outside the user middleware
+    stack -- there the contextvar has already been reset, but the request
+    state survives. Falling back to the contextvar keeps the helper
+    usable in code paths with no Request at all.
+
+    Args:
+        request: the incoming request.
+
+    Returns:
+        str: the trace id, or ``"-"`` when unavailable.
+    """
+    state_id = getattr(request.state, "trace_id", None)
+    if state_id:
+        return str(state_id)
+    return get_trace_id()
+
+
+def _json_error(
+    request: Request,
+    status_code: int,
+    code: int,
+    msg: str,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    """Build the standard error response.
+
+    Args:
+        request: originating request, used for logging and trace id.
+        status_code: HTTP status.
+        code: business code.
+        msg: user-facing message.
+        headers: extra headers such as Retry-After.
+
+    Returns:
+        JSONResponse: the ``{code, msg, trace_id}`` body.
+    """
+    trace_id = _resolve_trace_id(request)
+    return JSONResponse(
+        status_code=status_code,
+        content={"code": code, "msg": msg, "trace_id": trace_id},
+        headers=headers or {},
+        media_type="application/json; charset=utf-8",
+    )
+
+
+def _client_ip(request: Request) -> str:
+    """Best-effort client IP for error logs.
+
+    Args:
+        request: the incoming request.
+
+    Returns:
+        str: remote address.
+    """
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "-"
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    """Install the unified exception handlers on the application.
+
+    Handler order matters: Starlette dispatches on the most specific
+    registered class, so every handler here must be idempotent and must
+    never raise.
+
+    Args:
+        app: FastAPI application to configure.
+    """
+
+    @app.exception_handler(AppError)
+    async def _handle_app_error(request: Request, exc: AppError) -> JSONResponse:
+        """Convert an AppError into the standard body.
+
+        Args:
+            request: incoming request.
+            exc: raised business error.
+
+        Returns:
+            JSONResponse: error payload.
+        """
+        level = logging.WARNING if exc.status_code < 500 else logging.ERROR
+        logger.log(
+            level,
+            "app_error code=%s status=%s path=%s ip=%s detail=%r",
+            exc.code,
+            exc.status_code,
+            request.url.path,
+            _client_ip(request),
+            exc.detail,
+        )
+        return _json_error(request, exc.status_code, exc.code, exc.msg, exc.headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def _handle_request_validation(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        """Flatten Pydantic request errors into a readable message.
+
+        Args:
+            request: incoming request.
+            exc: FastAPI request validation error.
+
+        Returns:
+            JSONResponse: error payload listing the offending fields.
+        """
+        problems: list[str] = []
+        for err in exc.errors()[:8]:
+            loc = ".".join(str(p) for p in err.get("loc", ()) if p not in ("body", "query", "path"))
+            problems.append(f"{loc or '请求'}: {err.get('msg', '无效')}")
+        msg = "；".join(problems) if problems else "字段校验未通过"
+        logger.warning(
+            "validation_error path=%s ip=%s errors=%s",
+            request.url.path,
+            _client_ip(request),
+            exc.errors()[:8],
+        )
+        return _json_error(request, 400, ErrorCode.VALIDATION_FAILED, msg)
+
+    @app.exception_handler(PydanticValidationError)
+    async def _handle_pydantic_validation(
+        request: Request, exc: PydanticValidationError
+    ) -> JSONResponse:
+        """Handle Pydantic errors raised outside request parsing.
+
+        Args:
+            request: incoming request.
+            exc: validation error.
+
+        Returns:
+            JSONResponse: error payload.
+        """
+        logger.warning("pydantic_error path=%s err=%s", request.url.path, exc.error_count())
+        return _json_error(request, 400, ErrorCode.VALIDATION_FAILED, "数据格式校验未通过")
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _handle_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        """Normalise framework-raised HTTP exceptions to our body shape.
+
+        Args:
+            request: incoming request.
+            exc: Starlette HTTP exception.
+
+        Returns:
+            JSONResponse: error payload.
+        """
+        code = exc.status_code * 100
+        msg_map = {
+            401: "请先登录",
+            403: "没有访问权限",
+            404: "内容不存在",
+            405: "请求方法不被允许",
+            429: "操作过于频繁，请稍后再试",
+        }
+        msg = msg_map.get(exc.status_code, str(exc.detail) or "请求有误")
+        headers = dict(exc.headers or {})
+        if exc.status_code == 401:
+            headers.setdefault("WWW-Authenticate", "Bearer")
+        return _json_error(request, exc.status_code, code, msg, headers)
+
+    @app.exception_handler(IntegrityError)
+    async def _handle_integrity_error(request: Request, exc: IntegrityError) -> JSONResponse:
+        """Turn constraint violations into 409 instead of leaking SQL.
+
+        Args:
+            request: incoming request.
+            exc: SQLAlchemy integrity error.
+
+        Returns:
+            JSONResponse: conflict payload. The raw SQL text is logged
+            but never returned, so schema details cannot be probed.
+        """
+        origin = getattr(exc, "orig", exc)
+        logger.error(
+            "integrity_error path=%s ip=%s origin=%s",
+            request.url.path,
+            _client_ip(request),
+            origin,
+        )
+        text = str(origin).lower()
+        if "duplicate key" in text or "unique" in text:
+            return _json_error(request, 409, ErrorCode.CONFLICT, "数据已存在，请勿重复提交")
+        if "foreign key" in text:
+            return _json_error(request, 409, ErrorCode.CONFLICT, "关联数据不存在或已被引用")
+        return _json_error(request, 409, ErrorCode.CONFLICT, "数据冲突，请刷新后重试")
+
+    @app.exception_handler(SQLAlchemyError)
+    async def _handle_db_error(request: Request, exc: SQLAlchemyError) -> JSONResponse:
+        """Hide database internals behind a generic 500.
+
+        Args:
+            request: incoming request.
+            exc: SQLAlchemy error.
+
+        Returns:
+            JSONResponse: internal error payload.
+        """
+        logger.exception(
+            "database_error path=%s ip=%s",
+            request.url.path,
+            _client_ip(request),
+            exc_info=exc,
+        )
+        return _json_error(request, 500, ErrorCode.DATABASE_ERROR, "数据库异常，请稍后重试")
+
+    @app.exception_handler(Exception)
+    async def _handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
+        """Last-resort handler.
+
+        The traceback is logged with the trace id but the client only
+        receives the generic message, so internals never leak.
+
+        Args:
+            request: incoming request.
+            exc: unhandled exception.
+
+        Returns:
+            JSONResponse: internal error payload.
+        """
+        logger.exception(
+            "unhandled_error path=%s ip=%s trace=%s",
+            request.url.path,
+            _client_ip(request),
+            _resolve_trace_id(request),
+            exc_info=exc,
+        )
+        return _json_error(request, 500, ErrorCode.INTERNAL, InternalError.default_msg)

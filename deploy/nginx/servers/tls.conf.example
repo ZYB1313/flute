@@ -1,0 +1,90 @@
+# =====================================================================
+# kb-site -- TLS server block (EXAMPLE; not active until renamed)
+#
+# This file is NOT loaded. nginx includes /etc/nginx/servers/*.conf, and a
+# `.example` suffix does not match that glob. To enable HTTPS:
+#
+#   1. Obtain a certificate first -- see deploy/certbot/README.md. nginx will
+#      REFUSE TO START if the paths below do not exist ("cannot load
+#      certificate"), verified, so enabling this before the cert is issued
+#      takes the whole site down, not just TLS.
+#   2. Copy this file to tls.conf (drop the .example):
+#        cp deploy/nginx/servers/tls.conf.example deploy/nginx/servers/tls.conf
+#   3. Uncomment the certbot volume mounts on the nginx service in
+#      deploy/docker-compose.yml, so /etc/letsencrypt is actually present.
+#   4. Replace YOURDOMAIN below with the real domain -- it must match the
+#      directory name under certbot/conf/live/, which is the -d value used at
+#      issuance. A mismatch is the most common cause of "cannot load
+#      certificate".
+#   5. Validate before reloading:
+#        docker compose -f deploy/docker-compose.yml exec nginx nginx -t
+#
+# This is a plain nginx config file, NOT an envsubst template: files under
+# servers/ are bind-mounted as-is and are never variable-substituted (only
+# templates/*.template is). So write the domain literally; ${NGINX_SERVER_NAME}
+# here would reach nginx as a literal string and fail validation.
+#
+# The location rules come from the SAME snippets/kb-site.conf the :80 block
+# includes -- that shared file is why http and https cannot drift.
+# =====================================================================
+
+server {
+    listen      443 ssl;
+    listen      [::]:443 ssl;
+    http2       on;
+    server_name YOURDOMAIN;
+
+    # fullchain.pem, not cert.pem: it carries the intermediate chain, without
+    # which some clients (and every strict validator) reject the certificate.
+    ssl_certificate         /etc/letsencrypt/live/YOURDOMAIN/fullchain.pem;
+    ssl_certificate_key     /etc/letsencrypt/live/YOURDOMAIN/privkey.pem;
+    ssl_trusted_certificate /etc/letsencrypt/live/YOURDOMAIN/chain.pem;
+
+    # ---- protocol and ciphers ---------------------------------------
+    # TLS 1.0/1.1 are disabled: both are deprecated and rejected by modern
+    # browsers and PCI-DSS. 1.2 and 1.3 are the floor.
+    ssl_protocols             TLSv1.2 TLSv1.3;
+    # AEAD suites only, ECDHE for forward secrecy. `ssl_prefer_server_ciphers
+    # off` defers to the client's order, which is the modern recommendation --
+    # clients know their own hardware acceleration better than a static server
+    # preference list does.
+    ssl_ciphers               ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+
+    # ---- session resumption -----------------------------------------
+    # A shared cache lets returning clients resume without a full handshake.
+    # Session TICKETS are disabled on purpose: their keys are long-lived and
+    # server-held, which weakens forward secrecy -- if the ticket key leaks,
+    # every session encrypted under it can be decrypted retroactively. The
+    # cache gives most of the performance benefit without that exposure.
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # ---- OCSP stapling ----------------------------------------------
+    # Lets nginx fetch and staple the certificate's revocation status, so
+    # clients need not query the CA themselves. Requires a resolver to reach
+    # the CA's endpoint: without it nginx logs "no resolver defined" and
+    # stapling silently does nothing, which is why the resolver is explicit.
+    resolver 1.1.1.1 8.8.8.8 valid=300s ipv6=off;
+    resolver_timeout 5s;
+    ssl_stapling        on;
+    ssl_stapling_verify on;
+
+    # ---- HSTS --------------------------------------------------------
+    # max-age=300 (5 minutes) is deliberately tiny at first. Once a browser has
+    # seen HSTS it refuses plain HTTP for that whole window, so if the
+    # certificate later breaks, users are locked out with no HTTP fallback and
+    # only a cache clear helps. Run stable for a week, then raise to
+    #   max-age=31536000; includeSubDomains
+    # Never add `preload` unless EVERY subdomain is permanently HTTPS: the
+    # preload list ships inside browsers and removal takes months.
+    #
+    # Set here, in the TLS block, not in the shared kb-site.conf: HSTS on a
+    # plain-HTTP response is meaningless (browsers ignore it) and would be
+    # misleading to read in a file included by the :80 block too.
+    add_header Strict-Transport-Security "max-age=300" always;
+
+    # The exact same routing as :80, from the single shared source of truth.
+    include /etc/nginx/snippets/kb-site.conf;
+}

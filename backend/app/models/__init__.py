@@ -1,0 +1,81 @@
+"""ORM models.
+
+Alembic's ``env.py`` imports this package so ``Base.metadata`` is fully
+populated before autogenerate runs. **Every model must be imported here** --
+a model defined but not imported is invisible to migrations, and the
+resulting table silently never gets created.
+
+Batch 13's test suite asserts that the set of mapped classes matches the
+set of tables in the spec, so an omission fails loudly rather than showing
+up as a missing table in production.
+"""
+
+from __future__ import annotations
+
+from app.models.activation import ActivationCode, License
+from app.models.afdian import AfdianOrder
+from app.models.ai_channel import ChannelUsage, ModelChannel
+from app.models.highlight import Highlight
+from app.models.learning import LearningEntry
+from app.models.link import Link
+from app.models.log import AccessLog, AuditLog
+from app.models.node import Frontmatter, Node, NodeContent, NodeVersion
+from app.models.payment import PaymentCallback, PaymentOrder
+from app.models.prompt_template import PromptTemplate
+from app.models.property_index import PropertyIndex, PropertyValue
+from app.models.session import LoginSession, VerificationCode
+from app.models.share import ShareLink
+from app.models.site_config import CONFIG_KEYS, SiteConfig
+from app.models.space import Space
+from app.models.tag import NodeTag, Tag
+from app.models.upload import UploadBatch
+from app.models.user import User, UserStar
+from app.models.user_activation import UserActivation
+from app.models.view import View
+
+__all__ = [
+    # identity & access
+    "User",
+    "UserStar",
+    "ActivationCode",
+    "License",
+    "UserActivation",
+    "LoginSession",
+    "VerificationCode",
+    # content
+    "Space",
+    "Node",
+    "NodeContent",
+    "NodeVersion",
+    "Frontmatter",
+    "Tag",
+    "NodeTag",
+    "Link",
+    # filtering & presentation
+    "PropertyIndex",
+    "PropertyValue",
+    "View",
+    "ShareLink",
+    # operations
+    "UploadBatch",
+    "AccessLog",
+    "AuditLog",
+    "SiteConfig",
+    "CONFIG_KEYS",
+    # sales channel
+    "AfdianOrder",
+    "PaymentOrder",
+    "PaymentCallback",
+    # AI gateway (A 组) -- 通道注册与用量账本
+    "ModelChannel",
+    "ChannelUsage",
+    # skill 转写 (D 组) -- 压缩提示的版本与内容哈希，配置类不属用户态
+    "PromptTemplate",
+    # user learning state (C 组) -- 两张用户态表
+    #
+    # 刻意单独成组并留这条注释：C2 / H4 / J5 规定它们不进 search_vector、不进
+    # links 图谱、不进 Redis、不进 version_service。把它们与内容类模型分开列，
+    # 是为了让下次有人往这一组里加东西时，先看见这条纪律。
+    "LearningEntry",
+    "Highlight",
+]

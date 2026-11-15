@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- viewport-fit=cover 是 env(safe-area-inset-*) 生效的前提：不加它，
+         iOS 会把页面限制在安全区内并让所有 env() 恒为 0，底部抽屉的
+         Home 指示条留白与全屏命题抽屉的顶部留白就都是空谈（K5 门禁）。
+         不加 user-scalable=no：禁缩放会伤可读性，且长按收藏靠 CSS 与
+         事件处理防误触，不需要牺牲整页缩放。 -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <!-- No referrer leaks to third parties; the site is content-only. -->
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <!-- Crawlers must not index licensed course notes (VITE_ROBOTS_NOINDEX). -->
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <link rel="icon" type="image/jpeg" href="/flute.jpg" />
+    <title>Flute</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

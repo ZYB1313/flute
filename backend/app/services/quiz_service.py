@@ -1,0 +1,405 @@
+"""E 组命题模式的核心服务层：压缩出题提示（D1/D5）、契约校验（E6/E2）与上下文组装.
+
+与 :mod:`app.services.rag_context` 的分工
+----------------------------------------
+那一层服务**对话**：query + 6 轮历史 + 画像。命题模式是**一次性生成**：没有历史
+轮次，资料的形状也不同（对话只要「命中处 ±120 字」的片段就够回答一个问题，出题
+却要从一整章正文里凑出 4 道有出处的题）。所以组装逻辑在这里独立实现，只复用它的
+:func:`app.services.rag_context.estimate_tokens`（同一保守估算，裁剪决策专用，与
+C7 的「埋点取响应体 usage」不冲突）。
+
+压缩提示（D2/D5）从哪来
+--------------------
+逐句对应 ``docs/转写对照表_tutor测验.md``（2026-11-13 已获确认）。D4 的四项保护
+——恰好 4 题 / 零提示铁律 / 题型配比 / 薄弱概念换新情境重考——全部保留在本提示里；
+原文面向人类读者的段落（前置知识 / 实战项目 / 后置知识）与所有文件系统动作
+（D3：检索 StudyVault 目录 / 写 concepts 文件 / 更新看板文件）已按对照表改写为
+数据库动作或删除。改提示必须先改对照表再经确认，这是 D2 的硬顺序。
+
+E6 的校验为什么做成本地纯函数
+--------------------------
+「恰好 4 题 / 4 选项 / correct_index 越界 / 泄题特征」是可以逐项证伪的规则，放进
+纯函数才能在测试里构造每一种坏输入（缺一道题、5 个选项、越界下标、选项里带
+「（推荐）」……）并断言逐条被抓。泄题特征检测是**启发式**（选项里的推荐标记、
+「答案：」前缀、题干整句引用长选项、correct_index 恒同），它不承诺抓住一切泄露
+——E3 自己说「防误看不防审查元素」，三层防线各管一段：提示词管模型的自觉，这里
+管机器可检的特征，前端 DOM 管渲染层。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Final
+
+from app.services.rag_context import estimate_tokens
+
+__all__ = [
+    "QUIZ_PROMPT_VERSION",
+    "SESSION_TYPES",
+    "SESSION_TYPE_LABELS",
+    "QuizParseFailure",
+    "QuizQuestion",
+    "assemble_quiz_messages",
+    "parse_quiz_payload",
+]
+
+#: 压缩出题提示的版本（D1：版本可追溯）。改提示内容必须同步 +1 并更新对照表。
+QUIZ_PROMPT_VERSION: Final[int] = 1
+
+#: 合法的会话类型（D3：前端控件注入的参数，模型不得向用户追问）。
+SESSION_TYPES: Final[tuple[str, ...]] = ("diagnostic", "specialized", "review")
+
+#: 会话类型的中文名（注入 prompt 供模型选取难度配比；也是浮窗前置条的展示文案）。
+SESSION_TYPE_LABELS: Final[dict[str, str]] = {
+    "diagnostic": "诊断测验",
+    "specialized": "专项训练",
+    "review": "复习回顾",
+}
+
+#: 压缩版出题 system 提示（D5 的教学骨架）。逐句出处见对照表 T05/T14-T25/N01-N04。
+_SYSTEM_PROMPT_QUIZ: Final[str] = (
+    "你是这本书的命题测验出题助手，只依据【书内资料】出单选题。"
+    "【出题规则（最高优先级，逐条遵守）】"
+    "1. 零提示铁律：选项文字只做中性表述，任何字样不得让人推断出正确项；"
+    "任何选项不得出现「（推荐）」之类的标记；题干只问行为、用途、结果，不得暗示答案；"
+    "干扰项必须是本领域真实存在、代表一种常见误解的概念；"
+    "正确答案的位置必须随机分布，不得全部落在同一位置。"
+    "2. 恰好出 4 道题，每题恰好 4 个选项，单选；"
+    "4 题尽量覆盖不同题型（事实回忆、概念理解、行为预测、辨析对比、排错场景）。"
+    "3. 难度配比按【会话类型】选取：诊断测验=容易 2 题、中等 1 题、困难 1 题"
+    "（40%/40%/20% 取整）；专项训练=中等 1 题、困难 3 题（30%/70% 取整）；"
+    "复习回顾=各难度均匀（2/1/1）。每题的 difficulty 字段取 easy/medium/hard。"
+    "4. 薄弱概念重考：给出【重点概念】时必须围绕它们出题，每个概念换一个新情境、"
+    "换一个角度重新表述，不得照搬【最近原题】里的任何一道。"
+    "5. 资料不足以支撑某道题时，改用资料内其他知识点，不得编造书外内容。"
+    "【输出契约】只输出一个 JSON 对象，不输出任何其他文字："
+    '{"questions":[{"stem":"题干","options":["选项1","选项2","选项3","选项4"],'
+    '"correct_index":0,"explain":"正确项为何对、其余选项错在哪","concept_name":"考察的概念名",'
+    '"difficulty":"easy|medium|hard"}]}；'
+    "questions 恰好 4 项；correct_index 是 0 到 3 的整数。"
+    "全程使用用户消息的语言。"
+)
+
+#: 一道已通过校验的题。
+@dataclass(frozen=True, slots=True)
+class QuizQuestion:
+    """One validated quiz question (E2 contract).
+
+    Attributes:
+        stem: 题干。
+        options: 恰好 4 个选项。
+        correct_index: 正确项下标（0-3）。**只存内存与提交后的讲解渲染，绝不进
+            提交前的 DOM**（E3 第二层）。
+        explain: 讲解。提交后才渲染（E3 第三层）。
+        concept_name: 考察的概念名（C8 掌握度聚合的键）。
+        difficulty: 归一化后的难度（easy/medium/hard）。
+    """
+
+    stem: str
+    options: tuple[str, str, str, str]
+    correct_index: int
+    explain: str
+    concept_name: str
+    difficulty: str
+
+
+@dataclass(frozen=True, slots=True)
+class QuizParseFailure:
+    """一次校验失败的机器可读原因（喂给重生成的纠正提示与日志）。
+
+    Attributes:
+        reason: 人话原因（K4：不暴露原始异常）。
+    """
+
+    reason: str
+
+
+#: 校验结果：成功给题，失败给原因。
+ParseOutcome = QuizQuestion | QuizParseFailure
+
+#: 选项里的「推荐」类标记（对照表 T18：原文「任何选项上不得出现『（推荐）』之类的
+#: 标记」，同时是 E6 泄题特征检测项）。只匹配标记形态，不匹配「推荐系统」这类
+#: 真实概念词。
+_RECOMMEND_MARK_RE: Final[re.Pattern[str]] = re.compile(
+    r"（推荐）|\(推荐\)|【推荐】|\[推荐\]|〔推荐〕"
+)
+
+#: 选项文字以「答案/提示」类标签开头 —— 出题者把答案写在选项里了。
+_ANSWER_LABEL_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\s*(正确答案|答案|正确选项|提示|答案解析)\s*[:：]"
+)
+
+#: 题干或选项里出现的 JSON 字段名（模型把契约键名回显进了题面）。
+_FIELD_NAME_RE: Final[re.Pattern[str]] = re.compile(
+    r"correct_index|\"explain\"|\"options\"|\"concept_name\""
+)
+
+#: 难度同义词 → 归一化值。模型可能无视字段说明写中文（提示词钉过仍会漂），归一化
+#: 而不是直接拒绝，避免一次无谓的重生成。
+_DIFFICULTY_ALIASES: Final[dict[str, str]] = {
+    "easy": "easy",
+    "容易": "easy",
+    "简单": "easy",
+    "medium": "medium",
+    "中等": "medium",
+    "一般": "medium",
+    "hard": "hard",
+    "困难": "hard",
+    "较难": "hard",
+    "难": "hard",
+}
+
+#: 各字段长度上限（payload 落 JSONB，C6 单用户单书 300 条，字段必须收口）。
+_STEM_MAX: Final[int] = 1000
+_OPTION_MAX: Final[int] = 300
+_EXPLAIN_MAX: Final[int] = 2000
+_CONCEPT_MAX: Final[int] = 200
+
+#: 选项文本长于这个值才参与「题干整句引用选项」检查：短选项（如「0」「对」）作为
+#: 子串出现在任何题干里都是正常现象，检查它们只会误杀。
+_QUOTE_CHECK_MIN_LEN: Final[int] = 8
+
+#: 题面泄题特征的聚合描述（给重生成的纠正提示用）。
+_LEAK_HINT: Final[str] = "题面含有泄题特征（推荐类标记、答案标签或题干引用选项）"
+
+
+def normalize_difficulty(value: object) -> str | None:
+    """Map a model-emitted difficulty to the wire enum, ``None`` when unknown.
+
+    Args:
+        value: ``difficulty`` 字段的原始值（可能是英文、中文或干脆不是字符串）。
+
+    Returns:
+        str | None: ``easy`` / ``medium`` / ``hard``，无法归一时 ``None``。
+    """
+    if not isinstance(value, str):
+        return None
+    return _DIFFICULTY_ALIASES.get(value.strip().lower(), _DIFFICULTY_ALIASES.get(value.strip()))
+
+
+def _extract_json(text: str) -> object | None:
+    """Pull the JSON object out of a model reply, tolerating prose and fences.
+
+    模型即使被钉了「只输出 JSON」也可能包一层 `` ```json `` 围栏或前后各说一句话。
+    取第一个 ``{`` 到最后一个 ``}`` 之间来解析 —— 比严格解析宽容，坏 JSON 由
+    :func:`json.loads` 自己报。
+
+    Args:
+        text: 上游输出的全部增量文本。
+
+    Returns:
+        object | None: 解析出的对象；找不到 JSON 时 ``None``。
+    """
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        parsed: object = json.loads(text[start : end + 1])
+    except (ValueError, TypeError):
+        return None
+    return parsed
+
+
+def _validate_question(item: object, position: int) -> QuizQuestion | QuizParseFailure:
+    """Validate one question dict against the E2 contract and E6 leak features.
+
+    Args:
+        item: ``questions`` 数组里的一项。
+        position: 题号（1 起），用于人话报错。
+
+    Returns:
+        QuizQuestion | QuizParseFailure: 校验后的题，或失败原因。
+    """
+    label = f"第 {position} 题"
+    if not isinstance(item, dict):
+        return QuizParseFailure(reason=f"{label}不是对象")
+    stem = item.get("stem")
+    if not isinstance(stem, str) or not stem.strip():
+        return QuizParseFailure(reason=f"{label}缺少题干")
+    if len(stem) > _STEM_MAX:
+        return QuizParseFailure(reason=f"{label}题干超长")
+    options = item.get("options")
+    if not isinstance(options, list) or len(options) != 4:
+        return QuizParseFailure(reason=f"{label}选项不是恰好 4 个")
+    cleaned: list[str] = []
+    for option in options:
+        if not isinstance(option, str) or not option.strip():
+            return QuizParseFailure(reason=f"{label}存在空选项")
+        if len(option) > _OPTION_MAX:
+            return QuizParseFailure(reason=f"{label}选项超长")
+        cleaned.append(option.strip())
+    if len(set(cleaned)) != 4:
+        return QuizParseFailure(reason=f"{label}存在重复选项")
+    correct_index = item.get("correct_index")
+    if not isinstance(correct_index, int) or isinstance(correct_index, bool):
+        return QuizParseFailure(reason=f"{label}correct_index 不是整数")
+    if not 0 <= correct_index <= 3:
+        return QuizParseFailure(reason=f"{label}correct_index 越界")
+    explain = item.get("explain")
+    if not isinstance(explain, str) or not explain.strip():
+        return QuizParseFailure(reason=f"{label}缺少讲解（explain）")
+    if len(explain) > _EXPLAIN_MAX:
+        return QuizParseFailure(reason=f"{label}讲解超长")
+    concept_name = item.get("concept_name")
+    if not isinstance(concept_name, str) or not concept_name.strip():
+        return QuizParseFailure(reason=f"{label}缺少概念名")
+    if len(concept_name) > _CONCEPT_MAX:
+        return QuizParseFailure(reason=f"{label}概念名超长")
+    difficulty = normalize_difficulty(item.get("difficulty"))
+    if difficulty is None:
+        return QuizParseFailure(reason=f"{label}难度不是 easy/medium/hard")
+
+    # ---- E6 泄题特征（启发式，抓机器可检的那部分） ----
+    for option in cleaned:
+        if _RECOMMEND_MARK_RE.search(option):
+            return QuizParseFailure(reason=f"{label}选项出现推荐类标记（{_LEAK_HINT}）")
+        if _ANSWER_LABEL_RE.match(option):
+            return QuizParseFailure(reason=f"{label}选项以答案/提示标签开头（{_LEAK_HINT}）")
+    if _FIELD_NAME_RE.search(stem):
+        return QuizParseFailure(reason=f"{label}题干出现契约字段名")
+    for option in cleaned:
+        if len(option) >= _QUOTE_CHECK_MIN_LEN and option in stem:
+            return QuizParseFailure(reason=f"{label}题干整句引用了选项（{_LEAK_HINT}）")
+
+    return QuizQuestion(
+        stem=stem.strip(),
+        options=(cleaned[0], cleaned[1], cleaned[2], cleaned[3]),
+        correct_index=correct_index,
+        explain=explain.strip(),
+        concept_name=concept_name.strip(),
+        difficulty=difficulty,
+    )
+
+
+def parse_quiz_payload(text: str) -> tuple[list[QuizQuestion], None] | tuple[None, str]:
+    """Parse and validate a model reply into the E2 question contract (E6).
+
+    Args:
+        text: 上游输出的全部增量文本（已累积成完整一段）。
+
+    Returns:
+        tuple: ``(questions, None)`` 或 ``(None, 失败原因)``。四条结构校验
+        （恰好 4 题 / 每题 4 选项 / correct_index 越界 / 泄题特征）之外还检查
+        correct_index 的**跨题分布**：四道题全落同一位置违反原文 T19
+        「不能总在第一个或最后一个」，同样是可机检的泄题特征。
+    """
+    payload = _extract_json(text)
+    if not isinstance(payload, dict):
+        return None, "输出不是合法 JSON"
+    raw_questions = payload.get("questions")
+    if not isinstance(raw_questions, list):
+        return None, "缺少 questions 数组"
+    if len(raw_questions) != 4:
+        return None, f"题目数不是恰好 4（实际 {len(raw_questions)}）"
+    questions: list[QuizQuestion] = []
+    for position, item in enumerate(raw_questions, start=1):
+        outcome = _validate_question(item, position)
+        if isinstance(outcome, QuizParseFailure):
+            return None, outcome.reason
+        questions.append(outcome)
+    if len({q.correct_index for q in questions}) == 1:
+        return None, "correct_index 全部相同，未随机化"
+    return questions, None
+
+
+def assemble_quiz_messages(
+    *,
+    session_type: str,
+    material: Sequence[tuple[str, str]],
+    focus_concepts: Sequence[str] = (),
+    recent_stems: Sequence[str] = (),
+    profile: str = "",
+    budget: int,
+    system_prompt: str = _SYSTEM_PROMPT_QUIZ,
+) -> list[dict[str, str]]:
+    """Assemble the quiz generation request, trimmed to the quiz budget.
+
+    结构是 ``[system]`` + **一条** user 消息（命题是一次性生成，没有对话历史可带）。
+    user 消息的分块优先级（预算不够时从后往前丢）：资料 → 重点概念 → 最近原题 →
+    学习画像；system 与【会话类型】永不裁。
+
+    Args:
+        session_type: 合法会话类型（决定难度配比）。
+        material: ``(标题, 正文)`` 列表——该章正文（或检索片段），已按相关度排好。
+        focus_concepts: 重点概念（专项训练时来自 learning_entries 聚合，T14）。
+        recent_stems: 这些概念最近的旧题干（注入后配合规则 4「不得照搬」，让
+            「换新情境重考」在机制上可验证，而不是只靠模型自觉）。
+        profile: 学习画像文本（T07：薄弱概念 + 最近错因，影响选题与干扰项设计）。
+        budget: 总 token 预算（A13：来自环境变量）。
+        system_prompt: 压缩出题提示。
+
+    Returns:
+        list[dict[str, str]]: ``[{"role": "system", ...}, {"role": "user", ...}]``。
+    """
+    heading = f"【会话类型】{SESSION_TYPE_LABELS.get(session_type, session_type)}"
+
+    # 先给「重点概念 + 最近原题 + 画像」留出固定上限（小体量高价值信息），剩下的
+    # 全部给资料块。
+    ancillary_budget = 220
+    ancillary_lines: list[str] = []
+    if focus_concepts:
+        ancillary_lines.append("【重点概念】" + "、".join(focus_concepts[:6]))
+    if recent_stems:
+        listed = "\n".join(
+            f"{index}. {stem}" for index, stem in enumerate(recent_stems[:4], start=1)
+        )
+        ancillary_lines.append(f"【最近原题】（重考相关概念时不得照搬这些题）\n{listed}")
+    if profile:
+        ancillary_lines.append(f"【学习画像】{profile}")
+    ancillary = "\n\n".join(ancillary_lines)
+    if estimate_tokens(ancillary) > ancillary_budget:
+        ancillary = _clip(ancillary, ancillary_budget)
+
+    fixed = estimate_tokens(system_prompt) + estimate_tokens(heading) + estimate_tokens(ancillary)
+    material_room = max(0, budget - fixed - 4)
+    material_lines: list[str] = []
+    used = 0
+    for index, (title, text) in enumerate(material, start=1):
+        prefix = f"{index}. 《{title}》"
+        room = material_room - used - estimate_tokens(prefix) - 1
+        if room <= 20:
+            break
+        material_lines.append(prefix + _clip(text, room))
+        used += estimate_tokens(prefix) + estimate_tokens(_clip(text, room)) + 1
+
+    body_parts = [heading]
+    if material_lines:
+        body_parts.append("【书内资料】\n" + "\n".join(material_lines))
+    if ancillary:
+        body_parts.append(ancillary)
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": "\n\n".join(body_parts)},
+    ]
+
+
+def _clip(text: str, max_tokens: int) -> str:
+    """Trim ``text`` to roughly ``max_tokens`` with an ellipsis (bisection).
+
+    与 :func:`app.services.rag_context._truncate` 同一算法，但那一个是模块私有，
+    而把命题预算的裁剪逻辑 import 到对话模块会造成反向依赖。二分对单调估算函数
+    必然收敛到「塞得下的最长前缀」。
+
+    Args:
+        text: 原文。
+        max_tokens: token 上限（含省略号）。
+
+    Returns:
+        str: 原文或截断后带省略号的前缀；上限过小时为空串。
+    """
+    if max_tokens <= 0 or not text:
+        return ""
+    if estimate_tokens(text) <= max_tokens:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if estimate_tokens(text[:mid] + "…") <= max_tokens:
+            low = mid
+        else:
+            high = mid - 1
+    return text[:low] + "…"

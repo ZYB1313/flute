@@ -1,0 +1,61 @@
+# ---------- secrets ----------
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.crt
+deploy/certbot/conf/
+deploy/certbot/www/
+
+# ---------- python ----------
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.egg-info/
+
+# ---------- node ----------
+node_modules/
+frontend/dist/
+frontend/.vite/
+# Playwright end-to-end artifacts (traces, screenshots, HTML report).
+frontend/test-results/
+frontend/playwright-report/
+frontend/.playwright/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---------- runtime data ----------
+data/
+storage/
+backup/
+# 注：.tmp-f-probe/ 与 vaultexample/ 均**入库**。仓库为私有，站主要求完整保存
+# 文件夹内容，故这两份语料都保留。它们合计约 15MB，可接受。
+*.sqlite3
+*.db
+
+# ---------- logs ----------
+logs/
+*.log
+
+# ---------- editors / os ----------
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------- compose overrides ----------
+docker-compose.override.yml

@@ -1,0 +1,372 @@
+# =====================================================================
+# kb-site -- low-memory profile for a 2GB host
+#
+# Layered ON TOP of the full production stack:
+#
+#   docker compose -f deploy/docker-compose.yml \
+#                  -f deploy/docker-compose.low-memory.yml \
+#                  --env-file ../.env up -d
+#
+# Later files win, so every value below overrides the base stack. Nothing here
+# is required on a larger machine; delete the file and the stack is unchanged.
+#
+# ---------------------------------------------------------------------
+# WHY THIS FILE EXISTS RATHER THAN EDITING THE BASE STACK
+# ---------------------------------------------------------------------
+# The base stack ships with defaults that are reasonable on an 8GB host and
+# fatal on a 2GB one -- redis alone was configured with `maxmemory 1gb`, half
+# the machine. Editing those in place would silently degrade a normal
+# deployment; a profile keeps both configurations honest and reviewable.
+#
+# ---------------------------------------------------------------------
+# THE BUDGET
+# ---------------------------------------------------------------------
+# Two kinds of number appear below, and they are not interchangeable:
+#
+#   MEASURED -- read off `docker stats` on the running stack, and off a python
+#               process inside the image after importing celery and app.tasks.
+#   PROJECTED -- arithmetic from those measurements plus the config values set
+#               here. An estimate, labelled as one.
+#
+# The measurements this budget rests on:
+#   postgres idle                69MB   (docker stats)
+#   app idle, 2 uvicorn workers  210MB  (docker stats)
+#   redis idle                    9MB   (docker stats)
+#   bare python in this image    11MB   (ru_maxrss)
+#   + celery + app.tasks         71MB   (ru_maxrss)  <-- the floor for EVERY
+#                                                        task-tier process
+# That 71MB floor is why beat stays separate and why worker concurrency is 1:
+# each prefork child is another ~71MB before it does any work at all.
+#
+#   container   idle        limit    why the limit sits there
+#   ---------   ----        -----    ------------------------------------
+#   postgres     69MB meas   384MB   worst case per low-memory.conf:
+#                                    shared_buffers 96 + 40 conns x (work_mem
+#                                    2 + temp 2) = 160 + vacuum 48 + wal 4
+#                                    = 308MB. 384 gives ~75MB of slack. The
+#                                    conf's own arithmetic assumes THIS number,
+#                                    so the two must be changed together.
+#   app         210MB meas   384MB   PROJECTED ~140MB at 1 worker (210 minus one
+#                                    worker's ~70MB). The spike that matters is
+#                                    an attachment download, now streamed from
+#                                    disk by FileResponse instead of buffered as
+#                                    bytes -- previously up to max_upload_mb
+#                                    (200MB) PER concurrent download.
+#   worker      ~142MB proj  288MB   parent + 1 child, both at the 71MB floor,
+#                                    plus working set. The import queue runs zip
+#                                    extraction here, so this is the container
+#                                    most likely to reach its limit. Children are
+#                                    recycled (CELERY_MAX_TASKS_PER_CHILD) so a
+#                                    slow leak cannot accumulate for weeks.
+#   beat         ~71MB proj  128MB   imports the same modules as worker but runs
+#                                    no tasks, so it never grows the way a worker
+#                                    does. Separate rather than merged: see the
+#                                    worker service's comment.
+#   redis          9MB meas  192MB   maxmemory 96mb plus headroom for the AOF
+#                                    rewrite fork, which can transiently double
+#                                    resident size.
+#   nginx       ~15MB meas    64MB   one worker (snippets/workers-low-memory.conf,
+#                                    verified: 8 workers by default, 1 with it).
+#   frontend    ~15MB est     64MB   builds from frontend/Dockerfile (two-stage
+#                                    Node build -> nginx:alpine static serve).
+#                                    worker_processes 1 is baked into
+#                                    frontend/nginx.conf, so no snippet override
+#                                    is needed here. Listens on 8080 (non-root
+#                                    uid 10001); the edge's upstream kb_frontend
+#                                    must match.
+#
+#   Total limits              ~1.5GB
+#   Projected idle total      ~470MB
+#   Available on a 2GB host   ~1.6GB after the host OS and Docker daemon take
+#                             their ~400MB
+#
+# The limits sum to almost all of what is available, and that is deliberate but
+# worth stating plainly: LIMITS ARE CEILINGS, NOT RESERVATIONS. Idle usage is
+# ~470MB, so normal operation sits far below the total. What the limits buy is
+# failure containment -- one runaway request or a slow leak degrades THAT
+# container instead of dragging the kernel's OOM killer across the whole stack,
+# which on a 2GB box picks victims by size and would take postgres first.
+#
+# The ~400MB of host overhead is the least certain number here and the one to
+# verify first: `free -m` after deploying. If `available` sits under ~150MB,
+# add swap (see LOW_MEMORY.md) rather than raising limits.
+#
+# ---------------------------------------------------------------------
+# THREE CHANGES HERE ARE NOT ABOUT NUMBERS
+# ---------------------------------------------------------------------
+# 1. **redis eviction changed from allkeys-lru to volatile-lru.** This is a
+#    correctness fix, not a tuning one. Every cache key this app writes carries
+#    an explicit TTL (see `app/core/cache.py`), while Celery's queue keys carry
+#    none. Under `allkeys-lru` a full redis evicts WHATEVER is least recently
+#    used -- including queued tasks, which then vanish with no error and no
+#    trace. `volatile-lru` evicts only keys that have a TTL, so caches absorb
+#    the pressure and the queue survives. If nothing evictable remains, redis
+#    refuses writes and Celery reports a failure -- loud, which is correct,
+#    because a dropped task is not.
+#
+# 2. **postgres gets an OOM priority.** `oom_score_adj: -900` makes it the last
+#    process the kernel kills. Every other container here can be restarted
+#    without loss; postgres being killed mid-write can corrupt data, and it is
+#    also the largest container, which is exactly what the default OOM heuristic
+#    targets first.
+#
+# 3. **beat stays a separate service rather than being folded into worker.**
+#    Merging would save ~71MB but requires rebuilding the image first, because
+#    entrypoint.sh is baked in rather than mounted -- and a profile that disabled
+#    beat without a rebuilt entrypoint would stop every periodic task silently.
+#    Correctness that does not depend on remembering a build step beats 71MB.
+#
+# ---------------------------------------------------------------------
+# WHAT TO WATCH AFTER APPLYING THIS
+# ---------------------------------------------------------------------
+#   docker stats --no-stream        # live usage vs the limits above
+#   docker compose -f ... ps        # nothing should be restarting
+#   free -m                         # host headroom; if `available` sits under
+#                                   # ~150MB, add swap (see LOW_MEMORY.md)
+# A container that restarts repeatedly is hitting its limit. Raise THAT
+# container's limit and lower another's -- do not raise them all, the total is
+# the constraint.
+# =====================================================================
+
+name: kb-site
+
+# Bounded logs. Without this a chatty container fills the disk over months, and
+# the json-file driver buffers in memory before flushing. Compose has no
+# top-level "apply to all services", so the anchor is referenced per service.
+x-low-mem-logging: &low-mem-logging
+  driver: json-file
+  options:
+    max-size: "5m"
+    max-file: "2"
+
+services:
+
+  postgres:
+    command:
+      - postgres
+      # config_file REPLACES the image default rather than layering on it, so
+      # low-memory.conf re-declares listen_addresses='*' -- without it the
+      # database would listen on loopback only inside the container and every
+      # other service would fail to connect while `docker exec psql` kept
+      # working. Verified: a second container authenticated over TCP against a
+      # server started this exact way.
+      - -c
+      - config_file=/etc/postgresql/low-memory.conf
+    volumes:
+      - ./postgres/low-memory.conf:/etc/postgresql/low-memory.conf:ro
+    # Last to be killed. See the OOM note in the header.
+    oom_score_adj: -900
+    logging: *low-mem-logging
+    deploy:
+      resources:
+        limits:
+          # 384M, and deploy/postgres/low-memory.conf computes its own worst
+          # case (308MB) against exactly this number. Change the two together or
+          # the conf's arithmetic silently stops describing reality.
+          memory: 384M
+          # pids goes HERE, not as a top-level `pids_limit`. Tested on Compose
+          # v5.5.1: the top-level form fails config validation outright with
+          # "can't set distinct values on 'pids_limit' and
+          # 'deploy.resources.limits.pids'" -- it normalises one into the other
+          # and then conflicts with itself. Not a style choice.
+          #
+          # Bound runaway process/thread creation. Postgres forks a backend per
+          # connection, so max_connections=40 already caps this; the limit is a
+          # backstop against a fork loop, not the primary control.
+          pids: 128
+        reservations:
+          memory: 192M
+
+  redis:
+    command:
+      - redis-server
+      # AOF stays on: losing the queue to a restart is worse than the disk cost.
+      - --appendonly
+      - "yes"
+      # 96mb, not the base stack's 1gb. Half the machine as a cache ceiling is
+      # not a tuning choice, it is a crash.
+      - --maxmemory
+      - 96mb
+      # volatile-lru, NOT allkeys-lru. See the header: allkeys-lru evicts queued
+      # Celery tasks, which have no TTL, and they disappear silently. Cache keys
+      # all have TTLs and absorb the eviction instead.
+      - --maxmemory-policy
+      - volatile-lru
+      # Rewrite the AOF in smaller increments. The default forks and rewrites the
+      # whole file, and a fork on a 96mb dataset can transiently double resident
+      # memory -- on a 2GB host that is the moment redis gets killed.
+      - --auto-aof-rewrite-percentage
+      - "100"
+      - --auto-aof-rewrite-min-size
+      - 32mb
+      # Fewer background workers: there is one database and one queue here.
+      - --save
+      - ""
+    logging: *low-mem-logging
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+        reservations:
+          memory: 48M
+
+  app:
+    environment:
+      # ONE worker. The base stack's 2 doubles resident Python memory for
+      # concurrency this site does not need: uvicorn is asyncio, so a single
+      # worker already handles many simultaneous connections. Workers cost
+      # memory; coroutines cost almost none.
+      UVICORN_WORKERS: "1"
+      # Pool sized to the worker count. 1 worker x (3 + 2) = 5 connections,
+      # against postgres max_connections=40. Every process holds its OWN pool,
+      # so this number times the process count is what has to fit -- see the
+      # arithmetic in deploy/postgres/low-memory.conf.
+      DB_POOL_SIZE: "3"
+      DB_MAX_OVERFLOW: "2"
+      # TASK_DB_POOL_SIZE / TASK_DB_MAX_OVERFLOW deliberately NOT set here.
+      # They size the engine built by `_get_task_engine` in app/tasks/celery_app.py,
+      # which is created only inside a celery process -- the API never touches it,
+      # so setting them on this service would look like a knob and do nothing.
+      # They belong on `worker`, where they are set.
+    logging: *low-mem-logging
+    deploy:
+      resources:
+        limits:
+          # 384M: ~140MB projected idle at one uvicorn worker, leaving room for
+          # request handling. This used to be 448M, which the header budget also
+          # quoted -- the two are now consistent.
+          memory: 384M
+          # See the postgres service for why pids lives here and not as a
+          # top-level pids_limit (that form fails validation on Compose v5.5.1).
+          pids: 128
+        reservations:
+          memory: 192M
+
+  worker:
+    # NO command override, and beat is NOT embedded. Both decisions come from the
+    # same measurement.
+    #
+    # Passing extra flags here (`command: ["worker", "-B", ...]`) silently does
+    # nothing: entrypoint.sh reads only the first element and builds its own argv,
+    # so the rest are dropped without a warning. It now honours
+    # CELERY_EMBED_BEAT instead -- but this profile deliberately leaves that off.
+    #
+    # WHY NOT EMBED, WHEN IT WOULD SAVE ~70MB
+    # ---------------------------------------
+    # entrypoint.sh is COPYied into the image, not bind-mounted (only app/,
+    # alembic/, tests/ and scripts/ are mounted -- verified: the running container
+    # still reports the 2918-byte September build after the file was edited to
+    # 5044 bytes). So embedding works ONLY after a rebuild. If someone applied
+    # this profile without rebuilding, beat would be disabled below AND absent
+    # from this worker: every periodic task stops firing, with no error, no crash
+    # and nothing in any log. That is a worse outcome than using 70MB.
+    #
+    # Measured floor for any process importing celery + app.tasks: ~71MB RSS.
+    # That is what this saves, and it is not worth a silent failure mode.
+    #
+    # TO EMBED ANYWAY (after rebuilding the image): set CELERY_EMBED_BEAT: "true"
+    # here and add `profiles: ["with-beat"]` to the beat service below. Verify
+    # with `docker logs kbsite-worker | grep embed_beat=true`, which the
+    # entrypoint prints -- that log line is the only proof the scheduler is
+    # actually running.
+    environment:
+      # One child process. Prefork's parent plus N children is the dominant
+      # memory cost of the whole task tier; N=1 halves it versus the default.
+      # Concurrency 1 means a long import blocks mail delivery -- acceptable for
+      # a single-operator knowledge base, and the reason the base stack keeps the
+      # queues separate so this can be raised later without a redesign.
+      CELERY_CONCURRENCY: "1"
+      # Recycle the child after this many tasks. Without it, any slow growth
+      # inside a long-lived child accumulates for the container's whole life,
+      # which on 2GB is the difference between a stable worker and one OOM-killed
+      # a week in. The entrypoint defaults to 200; this makes it explicit.
+      CELERY_MAX_TASKS_PER_CHILD: "200"
+      TASK_DB_POOL_SIZE: "2"
+      TASK_DB_MAX_OVERFLOW: "1"
+    logging: *low-mem-logging
+    deploy:
+      resources:
+        limits:
+          # Parent (~71MB floor) + one child (~71MB floor) + task working set.
+          # The import queue is the heavy one: zip extraction and parsing happen
+          # here, so this is the container most likely to reach its limit.
+          memory: 288M
+          pids: 64
+        reservations:
+          memory: 128M
+
+  # Kept as its OWN service, not merged into worker -- see the worker comment.
+  # A separate scheduler costs ~71MB but is correct regardless of whether the
+  # image was rebuilt, and "correct regardless" is worth more than 71MB on the
+  # one deployment where someone forgets.
+  #
+  # Beat must remain a single instance: two schedulers would fire every periodic
+  # task twice, which is why replicas stays at 1.
+  beat:
+    logging: *low-mem-logging
+    deploy:
+      resources:
+        limits:
+          # Beat imports the same modules as the worker (~71MB floor) but runs no
+          # tasks, so it never grows the way a worker does. 128MB is floor plus
+          # generous headroom.
+          memory: 128M
+          pids: 32
+        reservations:
+          memory: 48M
+
+  nginx:
+    # The stock image does NOT envsubst nginx.conf -- only files under
+    # /etc/nginx/templates -- so an NGINX_WORKER_PROCESSES variable here would be
+    # silently ignored while looking like it worked. `-g "worker_processes 1;"`
+    # does not work either: nginx aborts with "worker_processes directive is
+    # duplicate", because -g merges with the config file rather than overriding
+    # it. Verified both ways in a throwaway container.
+    #
+    # What does work is replacing the snippet nginx.conf already includes. Docker
+    # applies mounts shallowest-path first, so the snippets directory lands first
+    # and this single file then covers one path inside it -- no change to
+    # nginx.conf needed.
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/templates:/etc/nginx/templates:ro
+      - ./nginx/snippets:/etc/nginx/snippets:ro
+      - ./nginx/snippets/workers-low-memory.conf:/etc/nginx/snippets/workers.conf:ro
+      - nginx-logs:/var/log/nginx
+    logging: *low-mem-logging
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          # One nginx worker (snippets/workers-low-memory.conf, verified: 8 by
+          # default, 1 with it), so a low pids ceiling is not a constraint -- it
+          # is the backstop that makes a fork loop visible instead of fatal.
+          pids: 32
+        reservations:
+          memory: 16M
+
+  # This service builds from frontend/Dockerfile (two-stage: Node builds the SPA,
+  # nginx:alpine serves the dist). It works out of the box; the limit below caps
+  # it alongside the rest of the stack.
+  #
+  # Deliberately NO volumes here, and this is now a positive fact rather than a
+  # guess: the image bakes its own /etc/nginx/nginx.conf (COPYied in the
+  # Dockerfile), and that config already sets `worker_processes 1` because it only
+  # serves immutable static files. So unlike the EDGE nginx -- which defaults to
+  # `auto` and needs snippets/workers-low-memory.conf mounted over it -- there is
+  # nothing to override here. Mounting the edge's workers snippet into this
+  # container would be actively harmful: it carries MAIN-context directives and
+  # this image has no snippets/ layout to receive it.
+  #
+  # The one thing that must stay in step is the port: this container listens on
+  # 8080 (non-root uid 10001), the base stack `expose`s 8080, and the edge's
+  # `upstream kb_frontend` targets frontend:8080. All three agree today.
+  frontend:
+    logging: *low-mem-logging
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          pids: 32
+        reservations:
+          memory: 16M

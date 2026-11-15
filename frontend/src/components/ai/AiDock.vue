@@ -1,0 +1,358 @@
+<script setup lang="ts">
+/**
+ * AI 坞站（K5）：把问答、费曼、命题三个面板接到页面上，并按视口切换形态。
+ *
+ * 为什么需要这一层
+ * --------------
+ * 改造前 `AiPanel.vue` 与 `QuizModal.vue` **从未被任何页面挂载**（只有测试
+ * 在 mount 它们）。也就是说普通问答与命题测验在真实页面上根本打不开 ——
+ * 门禁三要求「小屏下命题浮窗与费曼面板均可完整操作一轮」，前提就是它们先
+ * 得能打开。费曼虽有手写右栏，但引用了不存在的 `--header-h` 令牌。
+ *
+ * 形态切换（K5）
+ * ------------
+ * * 宽屏：右侧固定栏，问答与费曼可并存于同一栏（切换标签），命题走居中 modal
+ *   —— 这是 E1 明确要求的形态，不能在宽屏上擅自改成抽屉。
+ * * 小屏（isCompact）：三者统一变成**底部抽屉**；命题用全屏模式，
+ *   因为 4 题逐屏 + 提交按钮在 82vh 里会被键盘挤掉。
+ *
+ * 关闭语义不变
+ * ------------
+ * 抽屉的关闭一律转发到各 store 自己的 close/reset —— 中止在途请求的责任
+ * 仍在 store 里（A10 的槽位释放依赖它），坞站只管容器开合。
+ */
+import { computed, ref, watch } from "vue";
+
+import AiPanel from "@/components/ai/AiPanel.vue";
+import FeynmanPanel from "@/components/ai/FeynmanPanel.vue";
+import QuizModal from "@/components/ai/QuizModal.vue";
+import BottomSheet from "@/components/common/BottomSheet.vue";
+import { useViewport } from "@/composables/useViewport";
+import { useAiStore } from "@/stores/ai";
+import { useFeynmanStore } from "@/stores/feynman";
+import { useQuizStore } from "@/stores/quiz";
+
+const props = defineProps<{
+  /** 当前书 slug；为空时坞站不显示入口（没进书就没有可问的内容）。 */
+  slug: string;
+  /** 当前章节，供费曼与命题预填。 */
+  chapter?: string;
+}>();
+
+const { isCompact } = useViewport();
+const ai = useAiStore();
+const feynman = useFeynmanStore();
+const quiz = useQuizStore();
+
+/** 坞站是否展开（宽屏右栏 / 小屏底部抽屉共用这一个开关）。 */
+const open = ref(false);
+/** 当前标签页。 */
+const tab = ref<"chat" | "feynman">("chat");
+
+/** 命题浮窗独立于坞站：E1 要求它是居中 modal，不是右栏的一个标签。 */
+const quizOpen = computed(() => quiz.status !== "idle");
+
+const title = computed(() => (tab.value === "chat" ? "AI 问答" : "费曼讲解"));
+
+/** 打开坞站并切到指定标签。 */
+function openTab(next: "chat" | "feynman"): void {
+  tab.value = next;
+  open.value = true;
+  if (next === "chat") {
+    ai.setSpace(props.slug);
+    ai.setMode("chat");
+  } else {
+    feynman.open(props.slug, props.chapter ?? "");
+  }
+}
+
+/** 打开命题浮窗（E1）。 */
+function openQuiz(): void {
+  quiz.open(props.slug, props.chapter ?? "");
+}
+
+function onSheetToggle(value: boolean): void {
+  open.value = value;
+  if (!value) {
+    // 关抽屉即中断本轮：费曼的 close 会真 abort 在途请求并释放在途计数（A10）。
+    feynman.close();
+  }
+}
+
+function onQuizClose(): void {
+  quiz.close();
+}
+
+// 费曼自身进入 idle（面板内点了关闭）时，把容器也收起，避免留一个空壳。
+watch(
+  () => feynman.status,
+  (next) => {
+    if (next === "idle" && tab.value === "feynman" && open.value) open.value = false;
+  },
+);
+
+// 换书时收起并复位，防止上一本书的会话串到新书（C4 / H1）。
+watch(
+  () => props.slug,
+  () => {
+    open.value = false;
+    feynman.close();
+  },
+);
+
+defineExpose({ openTab, openQuiz, open });
+</script>
+
+<template>
+  <div class="ai-dock">
+    <!-- 入口条：三个按钮，触控区由 base.css 的 coarse 基线保证 ≥44px。 -->
+    <div class="ai-dock__launchers">
+      <button
+        class="ai-dock__launch"
+        type="button"
+        data-test="dock-chat"
+        :disabled="!slug"
+        @click="openTab('chat')"
+      >
+        <span aria-hidden="true">💬</span> AI 问答
+      </button>
+      <button
+        class="ai-dock__launch"
+        type="button"
+        data-test="dock-feynman"
+        :disabled="!slug"
+        @click="openTab('feynman')"
+      >
+        <span aria-hidden="true">🧠</span> 费曼讲解
+      </button>
+      <button
+        class="ai-dock__launch"
+        type="button"
+        data-test="dock-quiz"
+        :disabled="!slug"
+        @click="openQuiz"
+      >
+        <span aria-hidden="true">📝</span> 命题测验
+      </button>
+    </div>
+
+    <!-- 小屏：底部抽屉。安全区与滚动锁由 BottomSheet 统一处理。 -->
+    <BottomSheet
+      v-if="isCompact"
+      :open="open"
+      :title="title"
+      max-height="88vh"
+      test-id="ai-sheet"
+      @update:open="onSheetToggle"
+    >
+      <div class="ai-dock__tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="ai-dock__tab"
+          :class="{ 'ai-dock__tab--on': tab === 'chat' }"
+          :aria-selected="tab === 'chat'"
+          data-test="dock-tab-chat"
+          @click="openTab('chat')"
+        >
+          问答
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="ai-dock__tab"
+          :class="{ 'ai-dock__tab--on': tab === 'feynman' }"
+          :aria-selected="tab === 'feynman'"
+          data-test="dock-tab-feynman"
+          @click="openTab('feynman')"
+        >
+          费曼
+        </button>
+      </div>
+      <div class="ai-dock__pane">
+        <AiPanel v-if="tab === 'chat'" />
+        <FeynmanPanel v-else />
+      </div>
+    </BottomSheet>
+
+    <!-- 宽屏：右侧固定栏。用真实令牌 --h-header，不再引用不存在的 --header-h。 -->
+    <aside v-else-if="open" class="ai-dock__rail" data-test="ai-rail" aria-label="AI 助手">
+      <div class="ai-dock__rail-head">
+        <div class="ai-dock__tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            class="ai-dock__tab"
+            :class="{ 'ai-dock__tab--on': tab === 'chat' }"
+            :aria-selected="tab === 'chat'"
+            data-test="dock-tab-chat"
+            @click="openTab('chat')"
+          >
+            问答
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="ai-dock__tab"
+            :class="{ 'ai-dock__tab--on': tab === 'feynman' }"
+            :aria-selected="tab === 'feynman'"
+            data-test="dock-tab-feynman"
+            @click="openTab('feynman')"
+          >
+            费曼
+          </button>
+        </div>
+        <button
+          class="ai-dock__rail-close"
+          type="button"
+          data-test="dock-rail-close"
+          aria-label="收起助手"
+          @click="onSheetToggle(false)"
+        >
+          ✕
+        </button>
+      </div>
+      <div class="ai-dock__pane">
+        <AiPanel v-if="tab === 'chat'" />
+        <FeynmanPanel v-else />
+      </div>
+    </aside>
+
+    <!-- 命题：小屏全屏抽屉，宽屏保持 E1 要求的居中 modal（组件自带样式）。 -->
+    <BottomSheet
+      v-if="isCompact && quizOpen"
+      :open="true"
+      title="命题测验"
+      fullscreen
+      test-id="quiz-sheet"
+      @update:open="onQuizClose"
+    >
+      <div class="ai-dock__pane ai-dock__pane--quiz">
+        <QuizModal @close="onQuizClose" />
+      </div>
+    </BottomSheet>
+    <QuizModal v-else-if="quizOpen" @close="onQuizClose" />
+  </div>
+</template>
+
+<style scoped>
+.ai-dock__launchers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.ai-dock__launch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--c-text);
+  cursor: pointer;
+  background: var(--c-bg-elev);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+}
+
+.ai-dock__launch:hover:not(:disabled) {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.ai-dock__launch:disabled {
+  color: var(--c-text-faint);
+  cursor: not-allowed;
+}
+
+.ai-dock__tabs {
+  flex: none;
+  display: flex;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3) 0;
+}
+
+.ai-dock__tab {
+  min-height: 44px;
+  padding: 0 var(--sp-4);
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+}
+
+.ai-dock__tab--on {
+  color: var(--c-accent);
+  border-bottom-color: var(--c-accent);
+  font-weight: 600;
+}
+
+/* 面板自己负责内滚，这里只给它一个有界高度。 */
+.ai-dock__pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ai-dock__pane > :deep(*) {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 命题组件自带 fixed inset:0 的 modal 壳；放进抽屉时要把那层壳中和掉，
+   否则它会在抽屉里再铺满整个视口，把抽屉标题与关闭按钮盖住。 */
+.ai-dock__pane--quiz > :deep(.quiz-modal) {
+  position: static;
+  inset: auto;
+  height: 100%;
+  background: transparent;
+}
+
+.ai-dock__rail {
+  position: fixed;
+  top: var(--h-header);
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-drawer);
+  display: flex;
+  flex-direction: column;
+  width: min(420px, 100vw);
+  background: var(--c-bg-elev);
+  border-left: 1px solid var(--c-border);
+  box-shadow: -6px 0 24px rgb(0 0 0 / 12%);
+}
+
+.ai-dock__rail-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--c-border);
+}
+
+.ai-dock__rail-close {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-right: var(--sp-2);
+  font-size: var(--fs-md);
+  color: var(--c-text-muted);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: var(--r-sm);
+}
+
+.ai-dock__rail-close:hover {
+  color: var(--c-text);
+  background: var(--c-bg-hover);
+}
+</style>

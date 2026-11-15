@@ -1,0 +1,146 @@
+# =====================================================================
+# kb-site -- core stack (backend only)
+#
+#   docker compose -f deploy/docker-compose.core.yml --env-file .env up -d --build
+#
+# Services: postgres + redis + api.  No nginx, no frontend, no celery.
+# This is the LIGHTWEIGHT BACKEND-ONLY stack for API development and testing.
+# The frontend is delivered and buildable (see frontend/Dockerfile); for the
+# full site -- nginx edge + frontend SPA + celery worker/beat -- use
+# deploy/docker-compose.yml instead.
+# `dev.ps1 up` wraps this; deploy/docker-compose.yml is the full stack.
+#
+# All values come from .env (see .env.example). The ${VAR:-default}
+# syntax means compose reads .env; env_file: only injects into the
+# container, it does NOT perform interpolation.
+#
+# ---------------------------------------------------------------------
+# PATH RESOLUTION -- do not pass --project-directory
+# ---------------------------------------------------------------------
+# Relative paths below (`context: ../backend`, `env_file: ../.env`) are
+# resolved against the project directory, which defaults to the folder
+# holding THIS file (`deploy/`). Passing `--project-directory <repo root>`
+# shifts that anchor and makes them escape the repo:
+#     context: ../backend  ->  C:\backend    (not found)
+#     env_file: ../.env    ->  C:\.env       (not found)
+# `dev.ps1` therefore omits the flag and uses absolute -f / --env-file.
+# =====================================================================
+
+name: kb-site-core
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: kbsite-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kbsite}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kbsite_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-kbsite}
+      TZ: ${TIMEZONE:-Asia/Shanghai}
+      PGTZ: ${TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs once on an empty data directory. Idempotent (IF NOT EXISTS),
+      # so re-running it is harmless.
+      - ./postgres/init-extensions.sql:/docker-entrypoint-initdb.d/10-extensions.sql:ro
+    ports:
+      # Bound to loopback only: the database must never face the internet.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${POSTGRES_USER:-kbsite} -d ${POSTGRES_DB:-kbsite}
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - kbsite-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: kbsite-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - allkeys-lru
+    environment:
+      TZ: ${TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - redisdata:/data
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - kbsite-net
+
+  app:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    image: kbsite-backend:latest
+    container_name: kbsite-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - ../.env
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DEV_MODE: ${DEV_MODE:-true}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      TZ: ${TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - attachments:/data/storage
+      - backups:/data/backup
+      # Bind-mount the source in development so edits hot-reload.
+      # Remove this block for production (use deploy/docker-compose.yml).
+      - ../backend/app:/app/app
+      - ../backend/alembic:/app/alembic
+      - ../backend/tests:/app/tests
+      # Project-root scripts are invoked as
+      #   docker exec kbsite-app python -m scripts.seed_demo
+      # so they must land at /app/scripts, not /app/host_scripts.
+      - ../scripts:/app/scripts
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    command: ["api"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - kbsite-net
+
+volumes:
+  pgdata:
+    driver: local
+  redisdata:
+    driver: local
+  attachments:
+    driver: local
+  backups:
+    driver: local
+
+networks:
+  kbsite-net:
+    driver: bridge

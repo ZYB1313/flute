@@ -1,0 +1,79 @@
+"""Celery Beat schedule definitions.
+
+This module defines the periodic task schedule for the kb-site worker. It is
+loaded by the Beat scheduler via the ``--schedule`` option or by setting
+``CELERY_BEAT_SCHEDULE`` in the Celery configuration.
+
+Schedule rationale
+------------------
+* **Daily maintenance** runs at 03:00 local time (Asia/Shanghai). This is
+  after the typical usage peak and before business hours, so any brief lock
+  contention from version pruning or log purging affects the fewest users.
+* **Git sync** defaults to every 6 hours. The actual interval should be
+  configured per-repository in a future enhancement; this is the fallback
+  for repositories that don't specify their own cadence.
+
+The schedule uses ``crontab`` expressions rather than ``timedelta`` intervals
+so that execution times are predictable and aligned to wall-clock time rather
+than drifting from the moment the worker started.
+"""
+
+from __future__ import annotations
+
+from celery.schedules import crontab
+
+from app.tasks.celery_app import app
+
+__all__ = ["beat_schedule"]
+
+# ---------------------------------------------------------------------------
+# Beat schedule
+# ---------------------------------------------------------------------------
+
+beat_schedule = {
+    "daily-maintenance": {
+        "task": "app.tasks.maintenance_tasks.run_daily_maintenance",
+        "schedule": crontab(hour=3, minute=0),
+        "options": {"queue": "maintenance"},
+    },
+    "periodic-git-sync": {
+        "task": "app.tasks.import_tasks.run_git_sync",
+        "schedule": crontab(hour="*/6", minute=0),
+        "options": {"queue": "import"},
+        # Note: the actual git sync requires batch_id/space_id/git_url args.
+        # In production, this should be replaced by a dispatcher task that
+        # reads configured repos from SiteConfig and enqueues individual
+        # sync tasks. For now, this entry serves as a placeholder showing
+        # the intended cadence.
+    },
+    # C1: channel_usage is aggregated "by Celery every hour". Runs at the top of
+    # every hour, on the `maintenance` queue the worker already consumes. It is a
+    # SNAPSHOT flush (read the day's Redis totals, overwrite that day's row), so
+    # a missed run is self-healing -- the next hour re-snapshots the full day.
+    "flush-ai-channel-usage": {
+        "task": "app.tasks.ai_gateway_tasks.flush_channel_usage",
+        "schedule": crontab(minute=0),
+        "options": {"queue": "maintenance"},
+    },
+    # J7: measure disk/memory every minute, publish the degrade state, and act
+    # on the watermarks. Every minute rather than every five: a runaway log can
+    # add hundreds of MB in five minutes, and the 90% line has to be caught
+    # before the disk is actually full. The task itself is cheap (two reads and
+    # a directory scan that only runs when a line is crossed).
+    "resource-watermarks": {
+        "task": "app.tasks.resource_tasks.check_resource_watermarks",
+        "schedule": 60.0,
+        "options": {"queue": "maintenance"},
+    },
+    # J6: leftover extraction directories from a SIGKILLed import. The context
+    # manager normally cleans up; this catches the case where it never ran.
+    "cleanup-import-temp": {
+        "task": "app.tasks.maintenance_tasks.cleanup_import_temp",
+        "schedule": crontab(hour=4, minute=30),
+        "options": {"queue": "maintenance"},
+    },
+}
+
+# Register the schedule on the app so `celery -A app.tasks.celery_app beat`
+# picks it up automatically.
+app.conf.beat_schedule = beat_schedule

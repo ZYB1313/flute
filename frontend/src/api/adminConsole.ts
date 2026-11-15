@@ -1,0 +1,272 @@
+/**
+ * I7–I19 后台管理接口封装。
+ *
+ * 与既有 `adminApi.ts` 分开而不是往里塞：那个模块是「站点配置 + 两条销售通道 +
+ * 上传」，本模块是「书籍内容治理 + 通道 + 激活码 + 系统状态」。两组的页面不同、
+ * 生命周期不同，混在一个文件里会让后来者找不到某个端点属于哪一页。
+ *
+ * **泄漏门禁（门禁一）在这里的体现**：本模块没有任何函数的返回类型里含
+ * `base_url` 或明文 Key。类型定义在 `adminConsoleTypes.ts`，是**显式白名单**，
+ * 后端就算多返回一个字段，TypeScript 侧也不会把它渲染出来 —— 但真正的防线在
+ * 后端的 `_channel_out`，前端类型只是第二道。
+ */
+import { adminDelete, adminGet, adminPatch, adminPost, adminPut, adminUpload } from "@/api/adminClient";
+import type {
+  ActivationBatch,
+  ActivationCodeRow,
+  AdminUserPage,
+  BatchFailureList,
+  BatchProgress,
+  ChannelCreatePayload,
+  ChannelRow,
+  ChannelUsageRow,
+  CodeBatchCreatePayload,
+  CodeBatchResult,
+  ImportReplaceResult,
+  SpaceCreatePayload,
+  SpaceDetail,
+  SpaceRow,
+  SpaceTagRow,
+  SpaceTreeNode,
+  SystemStatus,
+  TagMutationResult,
+} from "@/api/adminConsoleTypes";
+
+// ---------------------------------------------------------------------------
+// I9 书籍列表 / 新建
+// ---------------------------------------------------------------------------
+
+/** 全部书籍（含每行统计）。 */
+export function listSpaces(): Promise<SpaceRow[]> {
+  return adminGet<SpaceRow[]>("/admin/spaces");
+}
+
+/** 新建书。重名或同标识会被后端拒绝，不会覆盖已有书籍。 */
+export function createSpace(payload: SpaceCreatePayload): Promise<SpaceRow> {
+  return adminPost<SpaceRow>("/admin/spaces", payload as unknown as Record<string, unknown>);
+}
+
+/** 书籍详情 + 实时统计。 */
+export function getSpace(spaceId: string): Promise<SpaceDetail> {
+  return adminGet<SpaceDetail>(`/admin/spaces/${spaceId}`);
+}
+
+/** 管理端文件树（**含已软删节点**，前端灰显）。 */
+export function getSpaceTree(spaceId: string): Promise<{ items: SpaceTreeNode[] }> {
+  return adminGet<{ items: SpaceTreeNode[] }>(`/admin/spaces/${spaceId}/tree`);
+}
+
+// ---------------------------------------------------------------------------
+// I13 / I14 节点：软删 / 恢复 / 替换 / 版本
+// ---------------------------------------------------------------------------
+
+/** 软删节点及其子树，返回该书重算后的计数。 */
+export function softDeleteNode(nodeId: string): Promise<{ deleted: string; documents: number }> {
+  return adminDelete<{ deleted: string; documents: number }>(`/admin/nodes/${nodeId}`);
+}
+
+/** 恢复软删节点及其子树。 */
+export function restoreNode(nodeId: string): Promise<{ restored: string; nodes: number }> {
+  return adminPost<{ restored: string; nodes: number }>(`/admin/nodes/${nodeId}/restore`);
+}
+
+/** 替换单文档：覆盖 + 存版本（留 3 版）+ 重建索引 + 重定位画线。 */
+export function replaceNode(nodeId: string, file: File): Promise<ImportReplaceResult> {
+  const form = new FormData();
+  form.append("file", file);
+  return adminUpload<ImportReplaceResult>(`/admin/imports/replace/${nodeId}`, form, {
+    timeoutMs: 120_000,
+  });
+}
+
+/** 版本历史（后端已按 J5 只留 3 版）。 */
+export function listVersions(nodeId: string): Promise<{ items: unknown[] }> {
+  return adminGet<{ items: unknown[] }>(`/admin/versions/${nodeId}`);
+}
+
+// ---------------------------------------------------------------------------
+// I10 / I12 任务进度、失败清单、重试、清理
+// ---------------------------------------------------------------------------
+
+/** 四段进度与当前条目数（轮询用）。 */
+export function getBatchProgress(batchId: string): Promise<BatchProgress> {
+  return adminGet<BatchProgress>(`/admin/imports/${batchId}/progress`);
+}
+
+/** 失败清单，含可直接复制的整段文本。 */
+export function getBatchFailures(batchId: string): Promise<BatchFailureList> {
+  return adminGet<BatchFailureList>(`/admin/imports/${batchId}/failures`);
+}
+
+/** 断点续跑：重新排队，已成功的文件在再次上传时自动跳过。 */
+export function retryBatch(batchId: string): Promise<{ status: string; message: string }> {
+  return adminPost<{ status: string; message: string }>(`/admin/imports/${batchId}/retry`);
+}
+
+/** 清理残留临时目录（走 Celery，不在请求线程里跑）。 */
+export function cleanupTemp(): Promise<{ dispatched: boolean; message: string }> {
+  return adminPost<{ dispatched: boolean; message: string }>("/admin/imports/cleanup-temp");
+}
+
+// ---------------------------------------------------------------------------
+// I15 标签管理
+// ---------------------------------------------------------------------------
+
+/** 该书标签列表 + 实时计数。 */
+export function listSpaceTags(spaceId: string): Promise<{ items: SpaceTagRow[] }> {
+  return adminGet<{ items: SpaceTagRow[] }>(`/admin/spaces/${spaceId}/tags`);
+}
+
+/** 手动新增标签。 */
+export function createTag(spaceId: string, name: string): Promise<TagMutationResult> {
+  return adminPost<TagMutationResult>(`/admin/spaces/${spaceId}/tags`, { name });
+}
+
+/** 重命名标签（同时迁移全部使用处）。 */
+export function renameTag(
+  spaceId: string,
+  oldName: string,
+  name: string,
+): Promise<TagMutationResult> {
+  return adminPatch<TagMutationResult>(
+    `/admin/spaces/${spaceId}/tags/${encodeURIComponent(oldName)}`,
+    { name },
+  );
+}
+
+/** 从本书移除标签。 */
+export function deleteTag(spaceId: string, name: string): Promise<TagMutationResult> {
+  return adminDelete<TagMutationResult>(
+    `/admin/spaces/${spaceId}/tags/${encodeURIComponent(name)}`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// I16 模型通道：只有三件事 + 只读用量表
+// ---------------------------------------------------------------------------
+
+/** 通道列表（Key 掩码，**无 base_url**）。 */
+export function listChannels(): Promise<{ items: ChannelRow[] }> {
+  return adminGet<{ items: ChannelRow[] }>("/admin/channels");
+}
+
+/** 新增通道。base_url 只在**入参**里出现，响应不含它。 */
+export function createChannel(payload: ChannelCreatePayload): Promise<ChannelRow> {
+  return adminPost<ChannelRow>("/admin/channels", payload as unknown as Record<string, unknown>);
+}
+
+/** 改 Key。免重启生效：网关每次准入都重新查库解密。 */
+export function rotateChannelKey(
+  channelId: string,
+  apiKey: string,
+): Promise<{ id: string; key_mask: string }> {
+  return adminPut<{ id: string; key_mask: string }>(`/admin/channels/${channelId}/key`, {
+    api_key: apiKey,
+  });
+}
+
+/** 启停通道。 */
+export function toggleChannel(
+  channelId: string,
+  enabled: boolean,
+): Promise<{ id: string; enabled: boolean }> {
+  return adminPut<{ id: string; enabled: boolean }>(`/admin/channels/${channelId}/enabled`, {
+    enabled,
+  });
+}
+
+/** 按天只读用量表。 */
+export function listChannelUsage(day?: string): Promise<{ items: ChannelUsageRow[] }> {
+  return adminGet<{ items: ChannelUsageRow[] }>("/admin/channels/usage", day ? { day } : undefined);
+}
+
+// ---------------------------------------------------------------------------
+// I17 激活码批次
+// ---------------------------------------------------------------------------
+
+/** 生成批次。**明文只在这一次响应里出现**，之后无法再取。 */
+export function createCodeBatch(payload: CodeBatchCreatePayload): Promise<CodeBatchResult> {
+  return adminPost<CodeBatchResult>(
+    "/admin/activation-codes/batches",
+    payload as unknown as Record<string, unknown>,
+  );
+}
+
+/** 批次列表（已用数 / 总数 / 状态）。 */
+export function listCodeBatches(): Promise<{ items: ActivationBatch[] }> {
+  return adminGet<{ items: ActivationBatch[] }>("/admin/activation-codes/batches");
+}
+
+/** 批次内的激活码明细（只有前缀，无明文无哈希）。 */
+export function listCodes(batch?: string): Promise<{ items: ActivationCodeRow[] }> {
+  return adminGet<{ items: ActivationCodeRow[] }>(
+    "/admin/activation-codes",
+    batch ? { batch } : undefined,
+  );
+}
+
+/** 吊销单个激活码。 */
+export function revokeCode(codeId: string): Promise<ActivationCodeRow> {
+  return adminPost<ActivationCodeRow>(`/admin/activation-codes/${codeId}/revoke`);
+}
+
+// ---------------------------------------------------------------------------
+// I18 系统状态（只读纯数字）
+// ---------------------------------------------------------------------------
+
+/** 磁盘 / 内存水位与已触发动作、AI 计数、告警历史。 */
+export function getSystemStatus(): Promise<SystemStatus> {
+  return adminGet<SystemStatus>("/admin/system/status");
+}
+
+// ---------------------------------------------------------------------------
+// 用户账号管理
+//
+// 后端 `admin/users.py` 早就有这四个端点，但控制台一直没有对应页面 ——
+// 《管理员使用指南》§3.3 写的「后台 → 用户管理 → 强制登出」在界面上找不到入口。
+// 这组封装把已有的后端能力接上界面，不新增任何后端逻辑。
+// ---------------------------------------------------------------------------
+
+/** 用户列表（分页，含许可证状态）。 */
+export function listUsers(page = 1, size = 20): Promise<AdminUserPage> {
+  return adminGet<AdminUserPage>("/admin/users", { page, size });
+}
+
+/**
+ * 启用 / 禁用账号。
+ *
+ * 后端按变更**方向**记不同的审计动作（user_enable / user_disable），所以
+ * 「谁把这个账号重新打开了」能单独筛出来。禁用后该用户无法登录。
+ */
+export function setUserStatus(
+  userId: string,
+  status: "active" | "disabled",
+): Promise<{ id: string; status: string }> {
+  return adminPatch<{ id: string; status: string }>(
+    `/admin/users/${userId}/status?status=${status}`,
+  );
+}
+
+/**
+ * 延长许可证 N 天。
+ *
+ * 已过期的从**现在**起算而不是从旧到期日续，所以用户总能拿到完整的 N 天。
+ * 这等于免费送访问权限，后端会记 license_extend 审计（含前后两个日期）。
+ */
+export function extendUserLicense(
+  userId: string,
+  days: number,
+): Promise<{ user_id: string; new_expire_at: string; extended_days: number }> {
+  return adminPost<{ user_id: string; new_expire_at: string; extended_days: number }>(
+    `/admin/users/${userId}/extend-license?days=${days}`,
+  );
+}
+
+/** 强制登出：撤销该用户所有未失效会话。 */
+export function forceLogoutUser(
+  userId: string,
+): Promise<{ user_id: string; sessions_revoked: number }> {
+  return adminPost<{ user_id: string; sessions_revoked: number }>(
+    `/admin/users/${userId}/force-logout`,
+  );
+}
