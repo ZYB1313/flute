@@ -38,13 +38,14 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import Select, and_, false, or_
+from sqlalchemy import Select, and_, false, or_, select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.interfaces import LoaderOption
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.models.enums import PublishStatus, UserRole, VisibleScope
+from app.models.enums import PublishStatus, SpaceVisibility, UserRole, VisibleScope
 from app.models.node import Node
+from app.models.space import Space
 from app.services.auth import AuthContext, license_status_of
 
 __all__ = [
@@ -238,6 +239,25 @@ def _visibility_clauses(scope: ContentScope) -> list[Clause]:
 
     if scope.is_admin:
         return clauses
+
+    # Gate 0: a ``private`` space is invisible to readers, full stop.
+    #
+    # This gate was missing. ``Space.visibility`` was only honoured when LISTING
+    # books (``content.py`` drops private rows in Python), so the book vanished
+    # from the shelf while its documents stayed readable: a reader holding a
+    # site-wide code (``space_ids is None``, which skips the whitelist below)
+    # could still fetch a private node's full body through /nodes/{id}, and
+    # /search would hand them the id in the first place. Hiding the menu is not
+    # a control -- exactly the failure this module's docstring warns about.
+    #
+    # Written as a subquery rather than a join because ``apply_node_scope`` is
+    # also applied to id-only subqueries (backlink source sets); adding a join
+    # would change their shape and their row counts.
+    clauses.append(
+        Node.space_id.in_(
+            select(Space.id).where(Space.visibility != SpaceVisibility.PRIVATE)
+        )
+    )
 
     clauses.append(Node.published_status == PublishStatus.PUBLISHED)
 

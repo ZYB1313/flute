@@ -36,9 +36,15 @@ yarn-error.log*
 pnpm-debug.log*
 
 # ---------- runtime data ----------
-data/
-storage/
-backup/
+#  leading slash matters: without it these match at ANY depth, and `storage/`
+#  swallowed the SOURCE package backend/app/services/storage/ (4 modules:
+#  base/local/minio/__init__). A clone would then be missing the attachment
+#  backend entirely. Runtime dirs live at the repo root, so anchor them there.
+/data/
+/storage/
+/backup/
+# Same trap for the backend's own runtime dir, if one is ever created.
+/backend/storage/
 # 注：.tmp-f-probe/ 与 vaultexample/ 均**入库**。仓库为私有，站主要求完整保存
 # 文件夹内容，故这两份语料都保留。它们合计约 15MB，可接受。
 *.sqlite3
