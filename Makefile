@@ -68,14 +68,14 @@ down-full: ## Stop the full stack
 restart: ## Restart the api container
 	@$(DC_CORE) --env-file $(ENV_FILE) restart app
 
-ps: ## List containers
-	@$(DC_CORE) --env-file $(ENV_FILE) ps
+ps: ## List containers (works with either stack)
+	@docker ps -a --filter "name=kbsite-" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
 
-logs: ## Tail all logs
-	@$(DC_CORE) --env-file $(ENV_FILE) logs -f --tail=100
+logs: ## Tail the api log (works with either stack)
+	@docker logs -f --tail=100 kbsite-app
 
-logs-app: ## Tail api logs only
-	@$(DC_CORE) --env-file $(ENV_FILE) logs -f --tail=100 app
+logs-app: ## Tail api logs only (alias of logs)
+	@docker logs -f --tail=100 kbsite-app
 
 build: ## Build images without starting
 	@$(DC_CORE) --env-file $(ENV_FILE) build
@@ -83,12 +83,12 @@ build: ## Build images without starting
 rebuild: ## Rebuild images from scratch (no cache)
 	@$(DC_CORE) --env-file $(ENV_FILE) build --no-cache
 
-migrate-core: ## Run alembic upgrade head inside the container (needs batch 4+)
+migrate-core: ## Run alembic upgrade head inside the container (works with either stack)
 	@if [ ! -d $(BACKEND)/alembic ]; then \
 	  echo "backend/alembic is not delivered yet (batch 4)."; \
 	  exit 1; \
 	fi
-	@$(DC_CORE) --env-file $(ENV_FILE) exec app alembic upgrade head
+	@docker exec kbsite-app alembic upgrade head
 
 migrate: migrate-core ## Alias of migrate-core
 
@@ -97,31 +97,40 @@ revision: ## Autogenerate a new migration: make revision m="add x"
 	  echo "backend/alembic is not delivered yet (batch 4)."; \
 	  exit 1; \
 	fi
-	@$(DC_CORE) --env-file $(ENV_FILE) exec app alembic revision --autogenerate -m "$(m)"
+	@docker exec kbsite-app alembic revision --autogenerate -m "$(m)"
 
 downgrade: ## Roll back one migration
-	@$(DC_CORE) --env-file $(ENV_FILE) exec app alembic downgrade -1
+	@docker exec kbsite-app alembic downgrade -1
 
-seed: ## Load the demo knowledge base (needs batch 13+)
+seed: ## Load the demo knowledge base (works with either stack)
 	@if [ ! -f scripts/seed_demo.py ]; then \
 	  echo "scripts/seed_demo.py is not delivered yet (batch 13)."; \
 	  exit 1; \
 	fi
-	@$(DC_CORE) --env-file $(ENV_FILE) exec app python -m scripts.seed_demo
+	@tmp="/tmp/kbsite-run-$$RANDOM"; \
+	  docker exec kbsite-app mkdir -p "$$tmp/scripts"; \
+	  docker cp scripts/seed_demo.py kbsite-app:$$tmp/scripts/; \
+	  docker cp scripts/_b5_support.py kbsite-app:$$tmp/scripts/; \
+	  docker exec -w "$$tmp/scripts" kbsite-app python -m seed_demo; \
+	  rc=$$?; docker exec kbsite-app rm -rf "$$tmp"; exit $$rc
 
-admin: ## Create / reset the admin account (needs batch 13+)
+admin: ## Create / reset the admin account (works with either stack)
 	@if [ ! -f scripts/create_admin.py ]; then \
 	  echo "scripts/create_admin.py is not delivered yet (batch 13)."; \
 	  exit 1; \
 	fi
-	@$(DC_CORE) --env-file $(ENV_FILE) exec app python -m scripts.create_admin
+	@tmp="/tmp/kbsite-run-$$RANDOM"; \
+	  docker exec kbsite-app mkdir -p "$$tmp/scripts"; \
+	  docker cp scripts/create_admin.py kbsite-app:$$tmp/scripts/; \
+	  docker exec -w "$$tmp/scripts" kbsite-app python -m create_admin; \
+	  rc=$$?; docker exec kbsite-app rm -rf "$$tmp"; exit $$rc
 
-test: ## Run the backend test suite (needs batch 13+)
+test: ## Run the backend test suite (works with either stack)
 	@if [ ! -d $(BACKEND)/tests ]; then \
 	  echo "backend/tests is not delivered yet (batch 13)."; \
 	  exit 1; \
 	fi
-	@$(DC_CORE) --env-file $(ENV_FILE) exec app pytest -q
+	@docker exec kbsite-app pytest -q
 
 lint: ## ruff + mypy
 	@cd $(BACKEND) && ruff check . && mypy app
@@ -136,14 +145,14 @@ restore: ## Restore from the newest backup: make restore f=backup/xxx.sql.gz
 	@if [ -z "$(f)" ]; then echo "usage: make restore f=backup/<file>.sql.gz"; exit 1; fi
 	@sh scripts/restore.sh "$(f)"
 
-shell: ## Shell into the api container
-	@$(DC_CORE) --env-file $(ENV_FILE) exec app bash
+shell: ## Shell into the api container (works with either stack)
+	@docker exec -it kbsite-app bash
 
-dbshell: ## psql into the database
-	@$(DC_CORE) --env-file $(ENV_FILE) exec postgres psql -U kbsite -d kbsite
+dbshell: ## psql into the database (works with either stack)
+	@docker exec -it kbsite-postgres psql -U kbsite -d kbsite
 
-health: ## Probe the health endpoint
-	@curl -fsS http://localhost:8000/health || echo "api not reachable"
+health: ## Probe the health endpoint (tries the core port, then nginx)
+	@curl -fsS http://localhost:8000/health || curl -fsS http://localhost/health || echo "api not reachable"
 
 clean: ## Stop everything and delete volumes (DESTROYS ALL DATA)
 	@echo "This deletes postgres data, redis data and uploaded attachments."

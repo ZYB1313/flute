@@ -499,12 +499,22 @@ switch ($Command) {
 
     'ps' {
         Assert-DockerEngine
-        Invoke-Compose -ComposeFile $CoreCompose -Arguments @('ps')
+        # By container name, not by compose project: works whether the core or
+        # the full stack is up (they are different projects, same names).
+        & docker ps -a --filter "name=kbsite-" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
     }
 
     'logs' {
         Assert-DockerEngine
-        Invoke-Compose -ComposeFile $CoreCompose -Arguments @('logs', '-f', '--tail=100', 'app')
+        # By container name for the same reason as 'ps'. Tails the API log,
+        # which is what you want 90% of the time; nginx/frontend have their
+        # own containers if needed.
+        if (-not (Test-ContainerRunning $AppContainer)) {
+            Stop-Fatal "container '$AppContainer' is not running. Start it with: .\scripts\dev.ps1 full"
+        }
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { & docker logs -f --tail 100 $AppContainer } finally { $ErrorActionPreference = $prev }
     }
 
     'health' {

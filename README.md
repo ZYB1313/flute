@@ -90,6 +90,16 @@ docker info
 
 以下命令都在项目根目录（`kb-site/`）执行。
 
+> **最短路径**（首次已建好 `.env` 后，日常启动只需三步）：
+>
+> ```powershell
+> .\scripts\dev.ps1 full      # 1. 启动全栈（首次会构建镜像，等几分钟）
+> .\scripts\dev.ps1 health    # 2. 看到 status:ok 即就绪
+> .\scripts\dev.ps1 seed      # 3. 首次写入演示数据（已存在则自动跳过）
+> ```
+>
+> 然后浏览器打开 <http://localhost>。下面各步骤是首次配置的完整说明。
+
 ### 步骤 1：创建配置文件
 
 **Windows（PowerShell）**
@@ -151,7 +161,7 @@ make up-full
 .\scripts\dev.ps1 health
 ```
 
-或直接浏览器打开 <http://localhost:8000/health>，应该看到：
+这个命令会先试 `http://localhost:8000/health`，不通再自动改试全栈经 nginx 的 `http://localhost/health`——两套栈都能用。**跑全栈时请直接用浏览器打开 <http://localhost/health>**（全栈出于安全不把 8000 映射到本机，只有 nginx 的 80/443 对外开放），应该看到：
 
 ```json
 {
@@ -167,10 +177,10 @@ make up-full
 }
 ```
 
-> 批次 2 起 `checks` 里两项会**真正探测数据库和 Redis**：全栈起来且依赖正常时是 `ok`；连不上时显示 `fail:<原因>`，同时顶层 `status` 变为 `degraded`。`/health` 永远返回 200（表示进程活着），需要给编排器做「就绪门禁」的是 `/ready`——依赖不可用时它返回 503。
-> `access_queue.consumers` 为 0 是正常的：落库消费者由批次 12 的审计服务注册。
+> `checks` 里两项会**真正探测数据库和 Redis**：依赖正常时是 `ok`；连不上时显示 `fail:<原因>`，同时顶层 `status` 变为 `degraded`。`/health` 永远返回 200（表示进程活着），给编排器做「就绪门禁」的是 `/ready`——依赖不可用时它返回 503。
+> `access_queue.consumers` 为 0 是正常的。
 
-另外可以用 `<http://localhost:8000/>` 看服务横幅，用 `<http://localhost:8000/api/v1/site/robots.txt>` 看 robots 规则（`ROBOTS_NOINDEX=true` 时返回 `Disallow: /`）。
+另外可以用 <http://localhost/>（全栈经 nginx）看服务横幅，用 <http://localhost/robots.txt> 看 robots 规则（`ROBOTS_NOINDEX=true` 时返回 `Disallow: /`）。只跑后端栈（`up`）时才用 `http://localhost:8000/`。
 
 ### 步骤 5：确认扩展与数据表都就位
 
@@ -198,7 +208,7 @@ SELECT version_num FROM alembic_version;
 
 应该是 `0015_search_path_restore`。输入 `\q` 退出。
 
-> **批次 4 起容器启动会自动迁移**：`entrypoint.sh` 在 uvicorn 之前执行 `alembic upgrade head`。批次 1~3 期间因为 `backend/alembic/` 还不存在，这一步会被跳过（日志里显示 `alembic.ini not found, skipping migrations`），所以那时数据库是空的——这是预期行为，不是故障。现在迁移存在了，`dev.ps1 up` 之后表就自动建好。
+> **容器启动会自动迁移**：`entrypoint.sh` 在 uvicorn 之前执行 `alembic upgrade head`，所以 `full` 起来后 31 张表就自动建好了，不用手动建库。
 >
 > 想手动重跑或回滚：
 > ```powershell
@@ -208,25 +218,29 @@ SELECT version_num FROM alembic_version;
 ### 看日志 / 停止
 
 ```powershell
-.\scripts\dev.ps1 logs     # 实时日志，Ctrl+C 退出（不会停容器）
-.\scripts\dev.ps1 ps       # 查看容器状态
-.\scripts\dev.ps1 down     # 停止（数据保留）
-.\scripts\dev.ps1 clean    # 停止并删除全部数据（会二次确认）
+.\scripts\dev.ps1 ps          # 查看容器状态（两套栈通用）
+.\scripts\dev.ps1 logs        # 实时后端日志，Ctrl+C 退出（不会停容器）
+.\scripts\dev.ps1 health      # 健康检查
+.\scripts\dev.ps1 full-down   # 停止全栈（数据保留）
+.\scripts\dev.ps1 down        # 停止后端栈（仅当你用 up 起的）
+.\scripts\dev.ps1 clean       # 停止并删除全部数据（会二次确认，不可恢复）
 ```
+
+> `ps`/`logs`/`health`/`dbshell`/`shell`/`seed`/`admin`/`migrate` 现在**按容器名直连**，无论你起的是全栈还是后端栈都能用，不必再关心用了哪套编排。`down` 与 `full-down` 分别对应两套栈，停哪个看你起的是哪个。
 
 ### 步骤 6：写入演示数据并打开网页界面
 
 `full` 已自带前端（nginx 托管构建产物），**不需要**再跑 `npm run dev`。库里还是空的，先写入演示数据：
 
 ```powershell
-python scripts\seed_demo.py            # 写入演示知识库（已存在则跳过）
-python scripts\seed_demo.py --reset    # 或：先清掉演示行再重建
+.\scripts\dev.ps1 seed            # 写入演示知识库（已存在则跳过）
 ```
+
+> 用 `dev.ps1 seed`，**不要**在宿主机直接跑 `python scripts\seed_demo.py`——依赖（sqlalchemy 等）装在容器里，宿主机没有。该命令会把脚本拷进正在运行的后端容器执行，并自动连容器内的数据库，两套栈都适用。
 
 然后打开 <http://localhost>。登录用**邮箱验证码、无密码**（A4）：输入 `demo@example.com`，点「获取验证码」。开发环境 `MAIL_BACKEND=dev`，验证码直接返回并自动填入，点「登录」即可。`seed_demo.py` 结束时还会打印一个未使用的激活码，可用于注册新账号。
 
-> 前端开发调试（改 Vue 代码热更新）才需要 `cd frontend && npm install && npm run dev`，
-> 打开 `http://127.0.0.1:5173`，Vite 已把 `/api` 代理到 `127.0.0.1:8000`。
+> **前端开发调试**（改 Vue 代码要热更新）才需要 `cd frontend && npm install && npm run dev`，打开 `http://127.0.0.1:5173`。注意：Vite 把 `/api` 代理到 `127.0.0.1:8000`，而**全栈不映射 8000**，所以热更新调试要配**后端栈**用——先 `.\scripts\dev.ps1 full-down` 停掉全栈，再 `.\scripts\dev.ps1 up`（它会映射 `8000`），然后再 `npm run dev`。只跑全栈看界面则不需要这套，直接开 <http://localhost> 即可。
 > 想跳过登录页（本地开发/自动化用）：`http://127.0.0.1:5173/?autologin=demo@example.com`，
 > 该入口由 `import.meta.env.DEV` 门控，生产构建里整个分支被折叠掉，不存在登录捷径。
 
@@ -547,8 +561,8 @@ https://你的域名/api/v1/afdian/webhook/<回调密钥>
 | 支付 | `/api/v1/payments` | 下单/轮询/虎皮椒回调 |
 | 管理 | `/api/v1/admin` | 书籍/节点/导入/版本/标签/通道/激活码/用户/订单/审计/系统状态/配置 |
 
-- 交互式文档（Swagger UI）：<http://localhost:8000/api/docs>（`APP_ENV=production` 时自动关闭）
-- OpenAPI JSON：<http://localhost:8000/api/openapi.json>
+- 交互式文档（Swagger UI）：全栈 <http://localhost/api/docs>，仅后端栈 <http://localhost:8000/api/docs>（`APP_ENV=production` 时自动关闭）
+- OpenAPI JSON：<http://localhost/api/openapi.json>（后端栈用 `:8000`）
 
 统一响应格式：
 
@@ -600,10 +614,13 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 
 ```bash
 make help        # 列出全部目标
-make up          # 启动后端栈
-make up-full     # 启动生产全栈（含 nginx + 前端，批次 14+）
-make down        # 停止
-make logs        # 全部日志
+make up-full     # 启动全栈（日常用这个，含 nginx + 前端）
+make down-full   # 停止全栈（数据保留）
+make up          # 仅后端栈（调试用，勿与 up-full 同时跑）
+make down        # 停止后端栈
+make ps          # 容器状态（两套栈通用）
+make logs        # 实时后端日志（两套栈通用）
+make health      # 健康检查（先试 :8000 再试 nginx :80）
 make migrate     # 数据库迁移
 make revision m="add xxx table"   # 自动生成迁移脚本
 make downgrade   # 回滚一个版本
@@ -613,11 +630,13 @@ make test        # 测试
 make lint        # ruff + mypy
 make format      # ruff format
 make backup      # 备份（库 + 附件）
-make restore f=backup/xxx.sql.gz  # 恢复
+make restore f=backup/xxx.dump    # 恢复
 make shell       # 进容器
 make dbshell     # 进数据库
 make clean       # 停止并删数据
 ```
+
+> `make ps`/`logs`/`health`/`seed`/`admin`/`migrate`/`shell`/`dbshell`/`test` 已改为按容器名 `docker exec`，全栈与后端栈都能用。`up`/`down`（core）与 `up-full`/`down-full`（全栈）成对，起哪套停哪套。
 
 ### 跑测试与门禁
 
@@ -765,7 +784,8 @@ backup/
 恢复后务必验证：
 
 ```bash
-curl -fsS http://localhost:8000/health
+# 全栈经 nginx 用 :80；仅后端栈才用 :8000。任一条通了即可。
+curl -fsS http://localhost/health || curl -fsS http://localhost:8000/health
 docker exec -it kbsite-postgres psql -U kbsite -d kbsite -c 'SELECT count(*) FROM nodes;'
 ```
 
@@ -779,17 +799,17 @@ docker exec -it kbsite-postgres psql -U kbsite -d kbsite -c 'SELECT count(*) FRO
 
 ### `port is already allocated` / `bind: address already in use`
 
-5432（PostgreSQL）、6379（Redis）或 8000（API）被本机其他程序占了。
-
-先查是谁占的：
+看是哪套栈：**全栈（`full`）**映射 80/443（nginx）；**后端栈（`up`）**映射 5432/6379/8000。哪个端口被占，先查是谁：
 
 ```powershell
 # Windows
+netstat -ano | findstr ":80"
 netstat -ano | findstr ":5432"
 netstat -ano | findstr ":8000"
 ```
 ```bash
 # Linux / macOS
+lsof -i :80
 lsof -i :5432
 ```
 
@@ -805,7 +825,7 @@ REDIS_PORT=16379
 BACKEND_PORT=18000
 ```
 
-然后 `dev.ps1 down` 再 `dev.ps1 up`。注意 `.env` 里这几个变量控制的是**宿主机映射端口**，容器内部仍用 5432/6379，所以 `POSTGRES_HOST=postgres`、`POSTGRES_PORT=5432` 这些容器间通信的配置不用改。
+然后重启对应的栈：全栈 `dev.ps1 full-down` 再 `dev.ps1 full`，后端栈 `dev.ps1 down` 再 `dev.ps1 up`。注意 `.env` 里这几个变量控制的是**宿主机映射端口**，容器内部仍用 5432/6379/8000，所以 `POSTGRES_HOST=postgres`、`POSTGRES_PORT=5432` 这些容器间通信的配置不用改。
 
 ### `container name "/kbsite-xxx" is already in use`
 
@@ -887,23 +907,30 @@ Apply & Restart。
 
 ### 改了代码但容器里没生效
 
-`deploy/docker-compose.core.yml` 已把 `../backend/app` 挂载进容器，所以改 Python 代码**不需要重建镜像**。但要让改动立刻生效，取决于 uvicorn 是否开了热重载：
+**两套栈行为不同，这是最容易混淆的点：**
 
-- 批次 1 的 `entrypoint.sh` 用 `--workers 2` 启动，**没有** `--reload`（多进程模式下 uvicorn 不支持 reload）。改完代码需要重启容器：
+- **全栈（`full`）**：代码是**打进镜像**的，容器不挂载源码，也没有热重载（`entrypoint.sh` 用 `--workers 2`，多进程模式下 uvicorn 不支持 `--reload`）。所以改 Python 代码后，全栈必须**重建镜像**才生效：
 
   ```powershell
-  docker compose -f deploy\docker-compose.core.yml --env-file .env restart app
+  .\scripts\dev.ps1 full          # 带 --build，会重建后端镜像
   ```
 
-- 批次 2 起会在 `DEV_MODE=true` 时自动加 `--reload`，那时改代码即时生效。
+  前端改动同理，`full` 会重新 `npm run build` 打包进前端镜像。
 
-改 `requirements.txt` 或 `Dockerfile` 则**必须重建镜像**，挂载不管用：
+- **后端栈（`up`）**：`docker-compose.core.yml` 把 `../backend/app` **挂载**进容器，改 Python 代码不用重建镜像，但仍需重启让 uvicorn 重新加载：
+
+  ```powershell
+  docker restart kbsite-app
+  ```
+
+改 `requirements.txt` 或 `Dockerfile` 则**两套栈都必须重建镜像**：
 
 ```powershell
-.\scripts\dev.ps1 down
-.\scripts\dev.ps1 build
-.\scripts\dev.ps1 up
+.\scripts\dev.ps1 full-down
+.\scripts\dev.ps1 full            # 带 --build
 ```
+
+> 想要改前端代码即时热更新的开发体验，用后端栈 + Vite：`full-down` 停全栈 → `up` 起后端（映射 8000）→ `cd frontend && npm run dev`（5173，代理到 8000）。见[步骤 6](#步骤-6写入演示数据并打开网页界面)的前端调试说明。
 
 ---
 
