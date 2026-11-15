@@ -116,9 +116,23 @@ def validate_compose(yaml: Any) -> None:
         "./nginx/templates:/etc/nginx/templates" in joined,
         "nginx mounts ./nginx/templates",
     )
+    # The conf.d DIRECTORY must not be mounted (envsubst renders templates
+    # into the container's own conf.d). The SINGLE FILE default.conf IS
+    # mounted on purpose: it masks the stock nginx welcome-page server block
+    # that would otherwise conflict on server_name (see the compose comment
+    # and deploy/nginx/conf.d/README.md). Distinguish the two by checking for
+    # a directory-style destination, not a bare prefix.
+    mounts_conf_d_dir = any(
+        "/etc/nginx/conf.d:" in v or v.rstrip().endswith("/etc/nginx/conf.d")
+        for v in nginx_vols
+    )
     check(
-        "./nginx/conf.d" not in joined,
-        "nginx does NOT mount conf.d (template mechanism is used instead)",
+        not mounts_conf_d_dir,
+        "nginx does NOT mount the conf.d directory (template mechanism is used instead)",
+    )
+    check(
+        "./nginx/conf.d/default.conf:/etc/nginx/conf.d/default.conf" in joined,
+        "nginx masks the stock default site via single-file default.conf mount",
     )
 
 
@@ -266,8 +280,11 @@ def validate_nginx() -> None:
         not re.search(r"(alias|root)\s+[^;]*(storage|attachments|/data/)", strip_comments(tmpl)),
         "no nginx alias/root exposes the attachment volume",
     )
-    # envsubst placeholders used must be limited to our own vars
-    placeholders = set(re.findall(r"\$\{([A-Z_0-9]+)\}", tmpl))
+    # envsubst placeholders used must be limited to our own vars. Scan the
+    # comment-stripped template (same treatment as the alias/root check above):
+    # a `${VARS}` inside a comment is illustrative text, not something envsubst
+    # renders, and counting it is a false alarm.
+    placeholders = set(re.findall(r"\$\{([A-Z_0-9]+)\}", strip_comments(tmpl)))
     check(
         placeholders <= {"NGINX_SERVER_NAME"},
         f"template placeholders limited to NGINX_SERVER_NAME (found {sorted(placeholders)})",

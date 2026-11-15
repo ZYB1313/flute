@@ -31,6 +31,7 @@ Run from the repository root::
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -696,12 +697,15 @@ async def main(argv: list[str]) -> int:
     # 127.0.0.1, not localhost: on this Windows host localhost resolves to
     # IPv6 ::1 first while compose maps only 127.0.0.1:5432, so a localhost
     # DSN hangs. Same trap as the Redis pinning in _b5_support.
+    # Prefer the container's own env (POSTGRES_HOST=postgres in the compose
+    # network) so this works when run INSIDE the app container; fall back to the
+    # host-mapped dev defaults when run on the developer machine.
     settings = make_settings(
-        postgres_host="127.0.0.1",
-        postgres_port=5432,
-        postgres_user="kbsite",
-        postgres_password="kbsite_dev_password",
-        postgres_db="kbsite",
+        postgres_host=os.environ.get("POSTGRES_HOST", "127.0.0.1"),
+        postgres_port=int(os.environ.get("POSTGRES_PORT", "5432")),
+        postgres_user=os.environ.get("POSTGRES_USER", "kbsite"),
+        postgres_password=os.environ.get("POSTGRES_PASSWORD", "kbsite_dev_password"),
+        postgres_db=os.environ.get("POSTGRES_DB", "kbsite"),
     )
     engine = create_async_engine(settings.sqlalchemy_url, poolclass=NullPool)
     factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False, autoflush=False)

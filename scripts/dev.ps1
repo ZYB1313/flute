@@ -103,6 +103,38 @@ $EnvFile     = Join-Path $ProjectRoot '.env'
 $EnvExample  = Join-Path $ProjectRoot '.env.example'
 $BackupDir   = Join-Path $ProjectRoot 'backup'
 $PgContainer = 'kbsite-postgres'
+$AppContainer = 'kbsite-app'
+
+# The full stack (project kb-site) and the core stack (kb-site-core) use the
+# SAME container names but are different compose projects. Commands below talk
+# to the running container by name (docker exec) so they work with whichever
+# stack is up, instead of `compose -f core exec` which fails when only the full
+# stack is running ("service postgres is not running").
+function Test-ContainerRunning { param([string]$Name)
+    $running = @(& docker ps --format '{{.Names}}')
+    return ($running -contains $Name)
+}
+
+# The backend image only packages backend/, so scripts/ (seed_demo, create_admin)
+# is NOT inside the container. Copy the needed host scripts into a temp dir that
+# mirrors the repo layout (scripts/ next to backend/) so their ROOT/BACKEND path
+# math resolves, run there, then clean up. Works with whichever stack is up.
+function Invoke-ScriptInApp {
+    param([string]$Module, [string[]]$Files)
+    if (-not (Test-ContainerRunning $AppContainer)) {
+        Stop-Fatal "container '$AppContainer' is not running. Start it with: .\scripts\dev.ps1 full"
+    }
+    $tmp = "/tmp/kbsite-run-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+    & docker exec $AppContainer mkdir -p "$tmp/scripts"
+    foreach ($f in $Files) {
+        & docker cp (Join-Path $ProjectRoot "scripts\$f") "${AppContainer}:$tmp/scripts/$f"
+        if ($LASTEXITCODE -ne 0) { Stop-Fatal "docker cp $f failed" 3 }
+    }
+    & docker exec -w "$tmp/scripts" $AppContainer python -m $Module
+    $code = $LASTEXITCODE
+    & docker exec $AppContainer rm -rf $tmp
+    if ($code -ne 0) { Stop-Fatal "$Module failed" $code }
+}
 
 function Write-Step  { param([string]$m) Write-Host "[kb-site] $m" -ForegroundColor Cyan }
 function Write-Warn2 { param([string]$m) Write-Host "[kb-site] $m" -ForegroundColor Yellow }
@@ -476,12 +508,21 @@ switch ($Command) {
     }
 
     'health' {
-        try {
-            $resp = Invoke-WebRequest -Uri 'http://localhost:8000/health' -UseBasicParsing -TimeoutSec 10
-            Write-Step "HTTP $($resp.StatusCode)"
-            Write-Host $resp.Content
-        } catch {
-            Stop-Fatal "api not reachable at http://localhost:8000/health -- $($_.Exception.Message). Start it with: .\scripts\dev.ps1 up"
+        # The full stack does NOT publish port 8000 (only nginx 80/443), so try
+        # the core port first and fall back to nginx's /health proxy.
+        $urls = @('http://localhost:8000/health', 'http://localhost/health')
+        $done = $false
+        foreach ($u in $urls) {
+            try {
+                $resp = Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 10
+                Write-Step "HTTP $($resp.StatusCode) via $u"
+                Write-Host $resp.Content
+                $done = $true
+                break
+            } catch { continue }
+        }
+        if (-not $done) {
+            Stop-Fatal "api not reachable at :8000 or :80. Start the full stack with: .\scripts\dev.ps1 full"
         }
     }
 
@@ -493,19 +534,23 @@ switch ($Command) {
     'migrate' {
         Assert-DockerEngine
         Assert-Delivered -RelativePath 'backend\alembic\env.py' -Batch '4'
-        Invoke-Compose -ComposeFile $CoreCompose -Arguments @('exec', '-T', 'app', 'alembic', 'upgrade', 'head') -What 'alembic upgrade' -MustSucceed
+        if (-not (Test-ContainerRunning $AppContainer)) {
+            Stop-Fatal "container '$AppContainer' is not running. Start it with: .\scripts\dev.ps1 full"
+        }
+        & docker exec $AppContainer alembic upgrade head
+        if ($LASTEXITCODE -ne 0) { Stop-Fatal 'alembic upgrade failed' $LASTEXITCODE }
     }
 
     'seed' {
         Assert-DockerEngine
         Assert-Delivered -RelativePath 'scripts\seed_demo.py' -Batch '13'
-        Invoke-Compose -ComposeFile $CoreCompose -Arguments @('exec', '-T', 'app', 'python', '-m', 'scripts.seed_demo') -What 'seed' -MustSucceed
+        Invoke-ScriptInApp -Module 'seed_demo' -Files @('seed_demo.py', '_b5_support.py')
     }
 
     'admin' {
         Assert-DockerEngine
         Assert-Delivered -RelativePath 'scripts\create_admin.py' -Batch '13'
-        Invoke-Compose -ComposeFile $CoreCompose -Arguments @('exec', '-T', 'app', 'python', '-m', 'scripts.create_admin') -What 'create admin' -MustSucceed
+        Invoke-ScriptInApp -Module 'create_admin' -Files @('create_admin.py')
     }
 
     'test' {
@@ -568,22 +613,22 @@ switch ($Command) {
     # not be captured, or the pty is lost and the shell exits immediately.
     'shell' {
         Assert-DockerEngine
-        Assert-Env
-        Resolve-Docker
-        $all = $script:DockerArgs + @('-f', $CoreCompose, '--env-file', $EnvFile, 'exec', 'app', 'bash')
+        if (-not (Test-ContainerRunning $AppContainer)) {
+            Stop-Fatal "container '$AppContainer' is not running. Start it with: .\scripts\dev.ps1 full"
+        }
         $prev = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        try { & $script:DockerCmd @all } finally { $ErrorActionPreference = $prev }
+        try { & docker exec -it $AppContainer bash } finally { $ErrorActionPreference = $prev }
     }
 
     'dbshell' {
         Assert-DockerEngine
-        Assert-Env
-        Resolve-Docker
-        $all = $script:DockerArgs + @('-f', $CoreCompose, '--env-file', $EnvFile, 'exec', 'postgres', 'psql', '-U', 'kbsite', '-d', 'kbsite')
+        if (-not (Test-ContainerRunning $PgContainer)) {
+            Stop-Fatal "container '$PgContainer' is not running. Start it with: .\scripts\dev.ps1 full"
+        }
         $prev = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        try { & $script:DockerCmd @all } finally { $ErrorActionPreference = $prev }
+        try { & docker exec -it $PgContainer psql -U kbsite -d kbsite } finally { $ErrorActionPreference = $prev }
     }
 
     'clean' {
