@@ -1,8 +1,10 @@
 # Flute
 
-托管式 Markdown 知识库网站：管理员上传资料，用户凭**激活码**注册、用**邮箱验证码**登录，然后浏览、检索、多维筛选。
+托管式 Markdown 知识库 + AI 助学网站（产品名 **Flute**，仓库目录名 `kb-site`）：管理员上传资料，用户凭**激活码**注册、用**邮箱验证码**登录，然后浏览、检索、多维筛选，并使用 **AI 问答 / 费曼讲解 / 命题测验**。
 
-只读内容分发型产品。没有支付入口、没有用户自建库、没有评论、没有多人协作编辑。
+只读内容分发型产品。没有用户自建库、没有评论、没有多人协作编辑。激活码可线下发放，也可经**虎皮椒**支付自动售卖（爱发电渠道保留但默认隐藏）。
+
+**当前状态**：P0–P4 全部阶段已交付。后端 **1078 项测试通过**，前端 **356 项通过**（31 个测试文件），`vue-tsc` 与 `npm run build` 均 exit 0，`ruff` 全绿。数据库迁移 head = `0015_search_path_restore`，**31 张表**。
 
 ---
 
@@ -22,80 +24,38 @@
 - [常见报错](#常见报错)
 - [安全说明与能力边界](#安全说明与能力边界)
 - [升级步骤](#升级步骤)
+- [从本地 Docker 到服务器上线](#从本地-docker-到服务器上线)
+- [文档索引](#文档索引)
 
 ---
 
 ## 交付进度
 
-项目分 17 批交付。当前状态：
+早期按 17 批交付基础平台，其后按阶段（P0–P4）增量开发，**全部已交付**：
 
-| 批次 | 内容 | 状态 |
+| 阶段 | 内容 | 状态 |
 |---|---|---|
-| 1 | 项目骨架、Docker 编排、nginx、环境变量、Makefile/脚本、备份脚本 | ✅ 已交付 |
-| 2 | 后端 core（配置/安全/异常/trace/日志/缓存/限流）+ 中间件 | ✅ 已交付 |
-| 3 | 数据模型（22 张表）+ 公共 schema | ✅ 已交付 |
-| 4 | Alembic 迁移（含中文 bigram 检索函数与 GIN 索引） | ✅ 已交付 |
-| 5 | 邮件通道 + 认证服务（发码/注册/登录/刷新/登出） | ✅ 已交付 |
-| 6 | 行级权限 scope | ✅ 已交付（提前） |
-| 7 | Markdown/.base 解析管线（frontmatter/标签/wikilink/TOC/属性索引） | ✅ 已交付（`parse_pipeline`/`base_file_service`，导入时调用） |
-| 8 | 存储抽象 + 签名 URL + 版本历史 + zip 增量导入 | ✅ 已交付（`minio` 后端为设计内存根，默认 `local`） |
-| 9 | 文档树与文档详情接口 | ✅ 已交付（提前，ETag 缓存待做） |
-| 10 | 搜索引擎 | ✅ 已交付（提前，筛选服务 `filter_service` 已实现） |
-| 11 | 图谱聚合 + 视图保存共享 + 水印参数 | ✅ 已交付（路由已挂载；`_coerce_result_view` 缺失缺陷已修） |
-| 12 | Celery 任务 + Git 同步 + 后台剩余接口 | ✅ 已交付（异步导入签名不匹配缺陷已修） |
-| 13 | 后端全部单测 + 种子数据 + 管理员脚本 | ✅ 单测 + 种子数据 + `create_admin.py` 已交付 |
-| 14 | 前端基建 + 设计系统 + 登录注册页 + 错误页 | ✅ 已交付（提前） |
-| 15 | 文件树 + Markdown 渲染 + 属性面板 + 反链 | 🔶 文件树/渲染/反链已交付，.base 视图渲染待做 |
-| 16 | 搜索面板 + 图谱 + 标签云 | ✅ 阅读端已交付；管理端筛选页面待做 |
-| 17 | 防盗层（水印/禁复制）+ 合规页 + 文档收尾 | 🔶 水印与禁复制已交付，合规页待做 |
+| 批次 1–17 | 骨架/编排/核心层/模型/迁移/认证/行级权限/解析/存储/搜索/图谱/Celery/前端/防盗 | ✅ |
+| P0-3 | 两册测试知识库内置导入（G 组）+ 语法探测报告 | ✅ |
+| P1-1/1-2 | 数据层与激活码（B/C 组）、空间隔离、AI 网关基础 | ✅ |
+| P1-3/1-4 | AI 网关七条破坏性门禁；RAG 上下文预算/检索过滤/拒答模板（C4/C5） | ✅ |
+| P2-1/2-2 | 命题测验（E 组）、费曼讲解（D 组，含 skill 转写对照表） | ✅ |
+| P3-1 | 渲染（F 组）：callout 折叠、KaTeX 本地化、固定渲染顺序、frontmatter 剥离 | ✅ |
+| P3-2 | 画线与锚点（I1–I6）：乐观更新、红点预览、回找三段式、批量导出 | ✅ |
+| P3-3 | 管理后台（I7–I19）：书籍/标签/模型通道/激活码/系统状态/审计/用户管理 | ✅ |
+| P3-4 | 响应式与触屏（K 组）：底部抽屉、安全区、弱网降级、虚拟滚动、长按收藏 | ✅ |
+| P4 | 低内存与磁盘治理（J 组）：水位处置、日志/备份裁剪、恢复演练、内存降级 | ✅ |
 
-> **批次已压缩**：应用户要求「尽快做出图形界面和可用产品」，批次 6/9/10/11/14/15/16/17 中与「可浏览的只读知识库网站」直接相关的部分被合并提前交付，形成一个可用的端到端产品；上表中 🔶 表示该批次部分完成。**管理端后台已随本批次交付**（站点配置、告示板、爱发电订单），导入管线、版本历史、Celery 任务仍待后续批次。
+**验证基线**（实测，复现命令见[常用命令](#常用命令)）：
 
-完整文件清单见 [docs/00-文件清单与交付计划.md](docs/00-文件清单与交付计划.md)。
+- 后端 `pytest` **1078 passed**；前端 `vitest` **356 passed / 3 skipped**（31 文件）；`vue-tsc`、`npm run build` exit 0。
+- `scripts/_validate_p1_4.py` **29 checks / 0 failures**；`scripts/verify_j_gates.py` **四条门禁全 PASS**。
+- 虎皮椒回调端到端 `tests/test_hupijiao_notify_e2e.py` **6 项通过**（正常到账/伪造签名/改金额/重复通知/未知订单/未支付状态）。
+- 迁移 head `0015_search_path_restore`，31 张表；`test_migration_model_parity.py` 保证迁移与模型一致。
 
-**批次 2 能验证的东西**：后端核心层已就位——统一异常格式 `{code,msg,trace_id}`、全链路 trace_id（日志与响应头一致）、结构化日志、Redis 缓存降级、限流、四个中间件（trace/安全头/请求体限制/访问日志）、`/health` 与 `/ready` 真正探测数据库和 Redis。
+**已知遗留**（不阻塞使用，详见 [docs/项目交接总纲.md](docs/项目交接总纲.md)）：tpm 维度统计恒空（其余三道限速闸正常）、告警只判定不通知、P99 未落库、备份仅本地、导入仍同步执行。
 
-**批次 3 能验证的东西**：22 张表的 ORM 模型全部就位，且**真的能建表**——mapper 配置通过、SQLite 可完整建表（证明没有 PG 专有类型泄漏）、PostgreSQL DDL 可编译（`JSONB`/`TSVECTOR`/`UUID`/`BIGSERIAL` 都用对了）。业务规则（A2 一邮箱一码、A3 座位耗尽/吊销、A4 踢最老会话、A6 过期与吊销优先级、D4 分享链接四种失效条件、B5 嵌套标签）均有断言覆盖。
-
-**批次 4 能验证的东西**：`make migrate` / `dev.ps1 migrate` 现在能真正建库了。两个迁移对**真实 PostgreSQL** 验证过：全新库 `upgrade head` 建出 23 表 / 95 索引 / 14 枚举 CHECK 约束 / 4 个检索函数，`downgrade base` 完整回滚且可重复往返。中文检索已实测：搜「数学」能命中含「高等数学」的正文、搜「导数」命中、搜「物理」不误报、纯英文检索不受影响；`search_vector` 是数据库自动维护的 STORED 生成列，插入即自动填充。26 个非空列已下推数据库端默认值，因此 zip 批量导入等**绕过 ORM 的写入路径**也能正常工作。
-
-**批次 5 能验证的东西**：认证全流程对**真实 PostgreSQL** 跑通，分 service 层（直连数据库、无 HTTP）与 HTTP 层（真实 FastAPI over ASGI）两层，共 75 项。覆盖：验证码存的是摘要而非明文且绑定邮箱、用完即焚、错误 3 次锁死、登录码不能用于注册；注册消耗激活码并生成许可、一邮箱只能绑一码、座位耗尽/吊销/过期各返回专属错误码；audience 隔离（用户令牌进不了管理员路由）；令牌轮换后旧令牌失效、设备超限踢最老会话；登出后 access token 立即失效；过期与篡改签名的令牌被拒；A6 过期许可仍可登录但不给内容；用户投影不含任何密钥字段。邮件走 `dev` 后端（验证码打印到日志，A8），生产切 `smtp`/`resend`。
-
-**本批次（管理端 + 爱发电售卖 + 告示板 + AI 预留）能验证的东西**：
-
-- **登录不刷新的缺陷已修复**。根因是 `stores/auth.ts` 的 `isSignedIn` 把 `user.value` 写在 `&&` 右侧：冷启动时无令牌，`&&` 短路导致 `user.value` 从未被读取，这个 computed 因此**没有注册任何响应式依赖**，而 Vue 对无依赖的 computed 只求值一次并永久缓存——登录成功改了 `user.value`，`isSignedIn` 却仍是 `false`，路由守卫把人弹回登录页，只有刷新（重建 store，此时令牌已在存储里）才恢复。改为只依赖 `user.value` 即根治，由单元测试与端到端测试共同锁定。
-- **管理端后台可用**。`/admin/login` 独立登录（邮箱 + 密码，admin audience），`/admin/config` 站点配置与告示板编辑，`/admin/orders` 爱发电订单管理。管理员与读者的令牌**分开存储**、互不顶替：站长登录后台不会把同浏览器里的阅读会话踢掉，反之亦然。
-- **爱发电激活码闭环**。买家在爱发电下单 → 平台回调（或后台「从爱发电拉取」）→ 本站生成激活码并与邮箱绑定 → 买家在登录页「已购买？点此查询激活码」凭邮箱自助复制。平台**不给回调签名**，回调因此是公开端点：路径密钥 + 默认用签名接口回查平台核实，未核实不发码。
-- **激活码加密存储而非明文**。买家要能凭邮箱反查自己的码，摘要不可逆做不到，所以爱发电渠道的码额外存一份 Fernet 密文（密钥由 `SECRET_KEY` 派生）；库泄露得到的是密文而非可用的码。线下发放的普通激活码仍只存摘要，不受影响。
-- **AI 接入已预留但未启用**。`ai_*` 配置项与 OpenAI 兼容 provider 已就位，`ai_enabled` 默认关闭；关闭时调用会**明确报错**而不是静默返回空串——一个看着能用却返回空内容的功能比直接报错更难查。日后启用是改配置，不需要改代码或迁移数据库。
-- **迁移与模型的一致性现在有测试兜底**。本批次新增 4 个 `AuditAction` 成员时踩到一个真实缺陷：`audit_logs.action` 是 VARCHAR + CHECK，允许值在**建表时就被写死进约束**，迁移 0001 里仍是旧的 29 个值，于是写审计被数据库拒绝，整条爱发电发码链路返回 409。而 138 项测试全绿——因为测试库用 `create_all` 按**当前模型**建表，真实库由**迁移脚本**建表，两条路径没人比对过。`tests/test_migration_model_parity.py` 现在会真跑一遍 `alembic upgrade head`，逐个枚举列比对约束与模型，**任何新增枚举成员漏配迁移都会立刻失败**。
-
-后端 `pytest` 141 项、前端单元测试 23 项、端到端 13 项全部通过，`ruff` 与 `mypy --strict`（64 个文件）零告警。
-
-自检脚本见 [scripts/](scripts/)，每个批次的校验器都会随交付累加，可随时重跑：
-
-```powershell
-python scripts\_validate_batch1.py   # 147 项：配置/nginx/脚本/文件完整性
-.\scripts\_check_batch1.ps1          #  93 项：编码/行尾/挂载路径/文档一致性
-python scripts\_validate_batch2.py   # 322 项：核心层导入、加密原语、中间件实测
-python scripts\_validate_batch3.py   # 158 项：建表、DDL、索引约束、业务规则
-python scripts\_validate_batch4.py   #  55 项：迁移对真实 PostgreSQL 升级/回滚往返
-python scripts\_validate_batch5.py   #  75 项：认证全流程对真实 PostgreSQL（service + HTTP 两层）
-python scripts\seed_demo.py          # 写入演示知识库（高等数学，8 篇已发布 + 1 篇草稿）
-python scripts\_validate_content.py  #  57 项：内容接口对真实 PostgreSQL（文档树/正文/反链/搜索/标签/图谱 + F2 行级权限）
-python scripts\_probe_live.py        #  30 项：对正在运行的容器发真实 HTTP 请求，验证已部署接口
-```
-
-批次 1–3 只读文件与内存数据库，不启动服务、不改动数据，以退出码 0 表示通过。**批次 4、5 需要 PostgreSQL 正在运行**——它们各自在同一实例里新建一个一次性测试库，跑完即删，不碰你的业务数据：
-
-```powershell
-.\scripts\dev.ps1 up                                  # 先起 postgres
-python scripts\_validate_batch4.py                    # 默认连 compose 里的库
-python scripts\_validate_batch5.py                    # 认证流程；同样自建自删测试库
-python scripts\_validate_batch4.py --dsn "postgresql+asyncpg://user:pw@host:5432/db"  # 或指定别的库
-```
-
-> 批次 5 会把测试邮箱指向 `127.0.0.1` 而非 `localhost`：在 Windows 上 `localhost` 可能优先解析到 IPv6 `::1`，而 compose 的 Redis 只映射 IPv4，用 `localhost` 会让限流/缓存连接超时并静默降级。批次 5 的校验因此会真正执行限流路径，而不是绕过它。
+完整文件清单见 [docs/00-文件清单与交付计划.md](docs/00-文件清单与交付计划.md)。各阶段过程记录见 `docs/HANDOFF_*.md`，当前状态汇总见 [docs/项目交接总纲.md](docs/项目交接总纲.md)。
 
 ---
 
@@ -170,16 +130,20 @@ python -c "import secrets;print(secrets.token_urlsafe(48))"
 **Windows**
 
 ```powershell
-.\scripts\dev.ps1 up
+.\scripts\dev.ps1 full     # 全栈：nginx + 前端 + 后端 + worker + beat + 数据库 + 缓存
 ```
 
 **Linux / macOS / WSL**
 
 ```bash
-make up
+make up-full
 ```
 
-首次运行会拉取 postgres/redis 镜像并构建后端镜像，需要几分钟。看到 `Container kbsite-app Started` 就成功了。
+首次运行会拉取 postgres/redis 镜像并构建后端镜像，需要几分钟。看到 `Container kbsite-app Started` 就成功了。启动后直接打开 <http://localhost>（前台）或 <http://localhost/admin/login>（后台）。
+
+> ⚠️ **用 `full`，不要用 `up`。** `up` 走的是另一套 core 编排（项目名 `kb-site-core`），与全栈（`kb-site`）**容器同名但项目不同**。如果全栈已在运行，再跑 `up` 会报 `container name "/kbsite-xxx" is already in use`。这不是故障，是两套编排撞名——统一用 `full` 即可。详见[常见报错](#常见报错)。
+>
+> 只想跑后端做接口调试时才用 `up`，且先 `full-down` 停掉全栈。
 
 ### 步骤 4：验证
 
@@ -226,13 +190,13 @@ SELECT extname, extversion FROM pg_extension;
 SELECT count(*) AS tables FROM pg_tables WHERE schemaname='public';
 ```
 
-应该是 **26**（25 张业务表 + `alembic_version`；虎皮椒支付新增 `payment_orders`、`payment_callbacks`）。
+应该是 **31**（30 张业务表 + `alembic_version`）。
 
 ```sql
 SELECT version_num FROM alembic_version;
 ```
 
-应该是 `0006_audit_action_payment`。输入 `\q` 退出。
+应该是 `0015_search_path_restore`。输入 `\q` 退出。
 
 > **批次 4 起容器启动会自动迁移**：`entrypoint.sh` 在 uvicorn 之前执行 `alembic upgrade head`。批次 1~3 期间因为 `backend/alembic/` 还不存在，这一步会被跳过（日志里显示 `alembic.ini not found, skipping migrations`），所以那时数据库是空的——这是预期行为，不是故障。现在迁移存在了，`dev.ps1 up` 之后表就自动建好。
 >
@@ -252,26 +216,21 @@ SELECT version_num FROM alembic_version;
 
 ### 步骤 6：写入演示数据并打开网页界面
 
-后端容器起来后，库里还是空的。先写入一个演示知识库（高等数学：3 个文件夹、8 篇已发布文档、1 篇草稿、9 条互相引用、5 个标签），再启动前端：
+`full` 已自带前端（nginx 托管构建产物），**不需要**再跑 `npm run dev`。库里还是空的，先写入演示数据：
 
 ```powershell
-python scripts\seed_demo.py            # 写入演示数据（已存在则跳过）
+python scripts\seed_demo.py            # 写入演示知识库（已存在则跳过）
 python scripts\seed_demo.py --reset    # 或：先清掉演示行再重建
-
-cd frontend
-npm install                            # 首次需要
-npm run dev                            # 打开 http://127.0.0.1:5173
 ```
 
-`npm run dev` 的 Vite 已把 `/api` 代理到 `127.0.0.1:8000`，所以前后端分属两个端口也能正常联调。
+然后打开 <http://localhost>。登录用**邮箱验证码、无密码**（A4）：输入 `demo@example.com`，点「获取验证码」。开发环境 `MAIL_BACKEND=dev`，验证码直接返回并自动填入，点「登录」即可。`seed_demo.py` 结束时还会打印一个未使用的激活码，可用于注册新账号。
 
-登录用**邮箱验证码、无密码**（A4）：在登录页输入 `demo@example.com`，点「获取验证码」。因为开发环境用 `MAIL_BACKEND=dev`，验证码会直接返回并自动填入（页面上也会显示那串数字），点「登录」即可。`seed_demo.py` 结束时还会打印一个未使用的激活码，可用于注册新账号。
+> 前端开发调试（改 Vue 代码热更新）才需要 `cd frontend && npm install && npm run dev`，
+> 打开 `http://127.0.0.1:5173`，Vite 已把 `/api` 代理到 `127.0.0.1:8000`。
+> 想跳过登录页（本地开发/自动化用）：`http://127.0.0.1:5173/?autologin=demo@example.com`，
+> 该入口由 `import.meta.env.DEV` 门控，生产构建里整个分支被折叠掉，不存在登录捷径。
 
-> 想跳过登录页直接进主界面（本地开发或自动化验证用），访问
-> `http://127.0.0.1:5173/?autologin=demo@example.com`：路由守卫会在跳转前自动完成验证码登录。
-> 该入口由 `import.meta.env.DEV` 门控，生产构建里整个分支会被折叠掉，不存在登录捷径。
-
-界面已验证可用的能力：文档树浏览、Markdown 正文渲染、`Ctrl+K` 全文搜索（中文命中并高亮）、反链面板、标签云、知识图谱、收藏、深色/浅色与字号切换、防盗水印与禁复制。
+界面已验证可用的能力：文档树浏览、Markdown 正文渲染（callout 折叠 / KaTeX 公式）、`Ctrl+K` 全文搜索、反链面板、标签云、知识图谱、收藏、画线批注、深色/浅色与字号切换、防盗水印与禁复制、**AI 问答 / 费曼讲解 / 命题测验**（右侧面板，小屏为底部抽屉）、响应式触屏布局。
 
 ---
 
@@ -281,62 +240,57 @@ npm run dev                            # 打开 http://127.0.0.1:5173
 kb-site/
 ├── backend/                      # FastAPI 后端
 │   ├── app/
-│   │   ├── main.py               # 应用入口（批次 1：仅 /health）
-│   │   ├── core/                 # 配置/安全/异常/缓存/限流（批次 2）
-│   │   ├── db/                   # 会话与 SQL 函数（批次 2）
-│   │   ├── models/               # ORM 模型（批次 3）
-│   │   ├── schemas/              # Pydantic 校验（批次 3）
-│   │   ├── services/             # 业务逻辑（批次 5-12）
-│   │   ├── api/                  # 路由（批次 5-12）
-│   │   ├── middleware/           # 中间件（批次 2）
-│   │   └── tasks/                # Celery（批次 12）
-│   ├── alembic/                  # 数据库迁移（批次 4）
-│   ├── tests/                    # 单测（批次 13）
-│   ├── requirements.txt
-│   ├── pyproject.toml            # ruff / mypy / pytest 配置
-│   ├── Dockerfile
-│   └── entrypoint.sh
-├── frontend/                     # Vue 3 + Vite + TS + Pinia + Naive UI（批次 14+，已提前交付）
+│   │   ├── main.py               # 应用入口
+│   │   ├── core/                 # 配置/安全/异常/缓存/限流
+│   │   ├── db/                   # 会话与 SQL 检索函数
+│   │   ├── models/               # ORM 模型（31 张表）
+│   │   ├── schemas/              # Pydantic 校验
+│   │   ├── services/             # 业务逻辑
+│   │   │   ├── ai_gateway/       # AI 网关：准入/熔断/容量/路由/流式/埋点
+│   │   │   ├── rag_context.py    # 上下文预算（400 token）与拒答模板
+│   │   │   ├── rag_retrieval.py  # 强制 space_id 检索
+│   │   │   ├── scope.py          # 行级权限（含 private 库排除）
+│   │   │   ├── payment_service.py# 虎皮椒下单/回调/幂等结算
+│   │   │   └── ...               # 认证/导入/画线/掌握度/资源治理等
+│   │   ├── api/v1/               # 读者路由 + admin/ 管理路由
+│   │   ├── middleware/           # trace/安全头/请求体限制/访问日志/角色守卫
+│   │   └── tasks/                # Celery：导入/索引/维护/资源治理
+│   ├── alembic/                  # 迁移（head=0015）
+│   ├── tests/                    # 1078 项测试
+│   ├── requirements.txt / pyproject.toml / Dockerfile / entrypoint.sh
+├── frontend/                     # Vue 3 + Vite + TS + Pinia + Naive UI
 │   ├── src/
-│   │   ├── api/                  # 类型、令牌存取、axios 客户端（401 自动刷新）、按模块封装的接口
-│   │   ├── stores/               # Pinia：auth / reader / ui
-│   │   ├── router/               # 路由表 + 守卫（鉴权、A6 许可门禁、dev 自动登录）
-│   │   ├── composables/          # useMarkdown：markdown-it 渲染 + DOMPurify 清洗 + wikilink
-│   │   ├── components/           # layout / tree / doc / search / common
-│   │   ├── views/                # 登录、首页、知识库、文档、标签、图谱、到期、404
-│   │   └── styles/               # tokens.css（唯一设计变量源）+ base.css
-│   ├── vite.config.ts            # 别名、/api 代理、分包
-│   ├── tsconfig*.json
-│   ├── index.html
-│   └── package.json
+│   │   ├── api/                  # 接口封装 + 令牌 + axios（401 自动刷新）
+│   │   ├── stores/               # auth / reader / ui / ai / feynman / quiz / highlight
+│   │   ├── router/               # 路由 + 守卫（读者/管理员双分支）
+│   │   ├── composables/          # useMarkdown / useViewport / useVirtualWindow / useNetworkQuality / useAnchor
+│   │   ├── components/           # ai/（AiDock/AiPanel/FeynmanPanel/QuizModal）/ doc / layout / common
+│   │   ├── views/                # 读者页 + admin/ 13 个管理页
+│   │   └── styles/               # tokens.css + base.css
+│   ├── e2e/                      # Playwright 端到端（含移动端）
+│   └── vite.config.ts / package.json
 ├── deploy/
-│   ├── docker-compose.core.yml   # 后端栈：postgres + redis + api
-│   ├── docker-compose.yml        # 生产全栈：+ nginx + worker + beat + frontend
-│   ├── nginx/
-│   │   ├── nginx.conf            # 主配置：限流区、upstream、gzip
-│   │   ├── templates/app.conf.template  # 站点配置（envsubst 渲染）
-│   │   ├── snippets/security-headers.conf
-│   │   └── conf.d/README.md      # 为什么真实配置在 templates/
-│   ├── postgres/init-extensions.sql
-│   └── certbot/README.md         # HTTPS 证书申请全流程
+│   ├── docker-compose.core.yml   # 后端栈（项目名 kb-site-core，仅调试用）
+│   ├── docker-compose.yml        # 全栈（项目名 kb-site，日常用这个）
+│   ├── docker-compose.low-memory.yml  # 2GB 内存档
+│   ├── nginx/ · postgres/ · certbot/ · logrotate/
 ├── scripts/
-│   ├── dev.ps1                   # Windows 任务入口
-│   ├── backup.sh                 # 备份（库 + 附件卷 + 保留 7 天）
-│   ├── restore.sh                # 恢复（强制二次确认 + 先做安全备份）
-│   ├── cron.example              # 定时任务示例
-│   ├── seed_demo.py              # 写入演示知识库（高等数学）
-│   ├── _validate_batch1..5.py    # 各批次自检校验器
-│   ├── _validate_content.py      # 内容接口 + F2 行级权限校验（57 项）
-│   ├── _probe_live.py            # 对运行中容器发真实 HTTP 请求（30 项）
-│   └── _check_batch1.ps1         # 编码/行尾/挂载路径检查
+│   ├── dev.ps1 / Makefile        # 双平台任务入口
+│   ├── backup.sh / restore.sh / restore_drill.sh / restore_database.sh
+│   ├── prune_logs.py / prune_backups.py   # 总量裁剪
+│   ├── seed_demo.py / seed_demo_vault.py / seed_test_users.py / create_admin.py
+│   ├── _validate_p1_4.py         # RAG 门禁（29 项）
+│   ├── verify_j_gates.py         # 资源四门禁
+│   └── _validate_batch*.py / _probe_live.py  # 早期自检
 ├── docs/
-│   ├── 00-文件清单与交付计划.md
-│   ├── API.md                    # 批次 5 起补充
-│   ├── SECURITY.md               # 批次 17
-│   └── BACKUP.md                 # 批次 13
-├── Makefile                      # Linux/macOS/WSL 任务入口
-├── .env.example
-├── .gitattributes                # 强制 LF，Windows 必需
+│   ├── MASTER_PROMPT.md          # 唯一权威约束
+│   ├── 项目交接总纲.md            # 当前状态汇总（接手先读）
+│   ├── 管理员使用指南.md          # 后台日常操作
+│   ├── 上线与运维手册.md          # 非技术站长上线手册
+│   ├── 项目概述.md / HANDOFF_*.md
+│   └── 00-文件清单与交付计划.md
+├── vaultexample/                 # 两册测试知识库（内置语料）
+├── .env.example / .gitattributes / .gitignore
 └── README.md
 ```
 
@@ -579,25 +533,24 @@ https://你的域名/api/v1/afdian/webhook/<回调密钥>
 
 ## API 简要说明
 
-批次 1 只有两个端点：
+全套 `/api/v1/*` 已交付。主要路由组：
 
-| 方法 | 路径 | 说明 |
+| 组 | 路径前缀 | 说明 |
 |---|---|---|
-| GET | `/health` | 存活探针，返回服务状态与运行时长 |
-| GET | `/` | 服务横幅，方便浏览器直接访问时不看到裸 404 |
-
-```powershell
-curl http://localhost:8000/health
-curl http://localhost:8000/
-```
-
-批次 2 起会加入 `/api/v1/*` 全套接口，届时：
+| 健康 | `/health` `/ready` | 存活/就绪探针 |
+| 认证 | `/api/v1/auth` | 发码/注册/登录/刷新/登出 |
+| 内容 | `/api/v1` | 书库/文档树/正文/反链/标签/图谱/搜索/收藏 |
+| 画线 | `/api/v1/highlights` | 高亮/批注/回找/批量导出 |
+| 学习 | `/api/v1/learning` | 命题提交/复习队列/掌握度/看板/导出 |
+| AI | `/api/v1/ai` `/api/v1/feynman` | 问答/费曼（SSE 流式） |
+| 命题 | `/api/v1/.../quiz` | 出题（SSE） |
+| 支付 | `/api/v1/payments` | 下单/轮询/虎皮椒回调 |
+| 管理 | `/api/v1/admin` | 书籍/节点/导入/版本/标签/通道/激活码/用户/订单/审计/系统状态/配置 |
 
 - 交互式文档（Swagger UI）：<http://localhost:8000/api/docs>（`APP_ENV=production` 时自动关闭）
 - OpenAPI JSON：<http://localhost:8000/api/openapi.json>
-- 完整接口清单：[docs/API.md](docs/API.md)
 
-统一响应格式（批次 2 生效）：
+统一响应格式：
 
 ```json
 // 成功
@@ -617,20 +570,22 @@ curl http://localhost:8000/
 
 ```powershell
 .\scripts\dev.ps1 help        # 列出全部命令
-.\scripts\dev.ps1 up          # 启动后端栈
-.\scripts\dev.ps1 down        # 停止
+.\scripts\dev.ps1 full        # 启动全栈（日常用这个，含前端+nginx）
+.\scripts\dev.ps1 full-down   # 停止全栈（数据保留）
+.\scripts\dev.ps1 up          # 仅后端栈（调试用，勿与 full 同时跑）
+.\scripts\dev.ps1 down        # 停止后端栈
 .\scripts\dev.ps1 ps          # 容器状态
 .\scripts\dev.ps1 logs        # 实时日志
 .\scripts\dev.ps1 health      # 健康检查
 .\scripts\dev.ps1 build       # 只构建镜像不启动
-.\scripts\dev.ps1 migrate     # 跑数据库迁移（批次 4+）
-.\scripts\dev.ps1 seed        # 载入演示数据（批次 13+）
-.\scripts\dev.ps1 admin       # 创建管理员（批次 13+）
-.\scripts\dev.ps1 test        # 跑测试（批次 13+）
+.\scripts\dev.ps1 migrate     # 跑数据库迁移
+.\scripts\dev.ps1 seed        # 载入演示数据
+.\scripts\dev.ps1 admin       # 创建管理员
+.\scripts\dev.ps1 test        # 跑测试
 .\scripts\dev.ps1 backup      # 备份数据库
 .\scripts\dev.ps1 shell       # 进容器 bash
 .\scripts\dev.ps1 dbshell     # 进数据库 psql
-.\scripts\dev.ps1 clean       # 停止并删除全部数据
+.\scripts\dev.ps1 clean       # 停止并删除全部数据（二次确认）
 ```
 
 如果 PowerShell 报「无法加载文件…因为在此系统上禁止运行脚本」，是执行策略拦的。临时放开当前窗口：
@@ -662,6 +617,34 @@ make restore f=backup/xxx.sql.gz  # 恢复
 make shell       # 进容器
 make dbshell     # 进数据库
 make clean       # 停止并删数据
+```
+
+### 跑测试与门禁
+
+后端全量需要 PostgreSQL 与 Redis 在跑（测试容器 `kbsite-d-pg`@55432 / `kbsite-d-rd`@56379，或 compose 的库）：
+
+```powershell
+cd backend
+$env:DATABASE_URL="postgresql+asyncpg://kbsite:kbsite_dev_password@127.0.0.1:55432/postgres"
+$env:REDIS_HOST="127.0.0.1"; $env:REDIS_PORT="56379"
+$env:APP_ENV="development"; $env:DEV_MODE="true"
+.\.venv\Scripts\python.exe -m pytest -q --no-header -p no:randomly   # 1078 项
+```
+
+前端：
+
+```powershell
+cd frontend
+npm run typecheck     # vue-tsc
+npx vitest run        # 356 项
+npm run build
+```
+
+门禁（自建一次性容器/回环盘，跑完即清理，不碰业务数据）：
+
+```powershell
+python scripts\_validate_p1_4.py    # RAG 29 项
+python scripts\verify_j_gates.py    # 资源四门禁
 ```
 
 ### 不启动 Docker 也能自检
@@ -720,19 +703,23 @@ make backup
 ./scripts/backup.sh
 ```
 
-产物落在 `./backup/`：
+产物落在 `./backup/`（数据库为 **custom 格式** `.dump`，可用 `pg_restore` 选择性恢复）：
 
 ```
 backup/
-├── kbsite-db-20260927T031700Z.sql.gz       # 数据库
-├── kbsite-files-20260927T031700Z.tar.gz    # 附件卷
-└── MANIFEST.txt                            # 校验和清单，恢复时用来配对
+├── kbsite-db-<时间戳>.dump        # 数据库（pg_dump -Fc）
+├── kbsite-files-<时间戳>.tar.gz   # 附件卷
+└── MANIFEST.txt                  # 校验和清单，恢复时用来配对
 ```
 
 脚本会自动：
-- 用 `gzip -t` 校验压缩包完整性（截断的备份比没备份更危险）；
+- 用 `pg_restore --list` 校验 dump 可读（截断的备份比没备份更危险）；
 - 先写 `.part` 临时文件再改名，避免中途失败留下半个可用文件；
-- 删除超过 `BACKUP_RETENTION_DAYS`（默认 7 天）的旧备份——**只匹配自己生成的 `kbsite-db-*.sql.gz` / `kbsite-files-*.tar.gz`，不会碰你放在同目录的其他文件**。
+- 按**份数 + 总配额**裁剪旧备份（`BACKUP_KEEP` / `BACKUP_QUOTA_GB`），并在磁盘 ≥80% 时拒绝新备份——**只匹配自己生成的文件，不会碰你放在同目录的其他东西**。
+
+**恢复演练**（强烈建议定期跑）：`./scripts/restore_drill.sh` 会真恢复一次到临时库并核对行数。
+历史上曾有一个「备份文件看起来正常、实际一个字都恢复不了」的缺陷（检索函数未锁 `search_path`），
+只有真恢复才暴露，`pg_restore --list` 查不出来。该缺陷已由迁移 0015 修复。
 
 **Windows（仅数据库）**
 
@@ -755,9 +742,9 @@ backup/
 ### 恢复
 
 ```bash
-./scripts/restore.sh backup/kbsite-db-20260927T031700Z.sql.gz
+./scripts/restore.sh backup/kbsite-db-<时间戳>.dump
 # 数据库 + 附件一起恢复
-./scripts/restore.sh backup/kbsite-db-XXX.sql.gz backup/kbsite-files-XXX.tar.gz
+./scripts/restore.sh backup/kbsite-db-XXX.dump backup/kbsite-files-XXX.tar.gz
 ```
 
 不带参数运行会列出所有可用备份：
@@ -784,7 +771,7 @@ docker exec -it kbsite-postgres psql -U kbsite -d kbsite -c 'SELECT count(*) FRO
 
 > 数据库 dump 是用 `--clean --if-exists` 导出的，载入时会先删再建每个对象，所以不需要手动 `DROP DATABASE`。这也是为什么**不会**破坏 `init-extensions.sql` 装的扩展。
 
-完整说明见 [docs/BACKUP.md](docs/BACKUP.md)（批次 13 交付）。
+完整运维说明见 [docs/上线与运维手册.md](docs/上线与运维手册.md) 与 [docs/管理员使用指南.md](docs/管理员使用指南.md)。
 
 ---
 
@@ -819,6 +806,14 @@ BACKEND_PORT=18000
 ```
 
 然后 `dev.ps1 down` 再 `dev.ps1 up`。注意 `.env` 里这几个变量控制的是**宿主机映射端口**，容器内部仍用 5432/6379，所以 `POSTGRES_HOST=postgres`、`POSTGRES_PORT=5432` 这些容器间通信的配置不用改。
+
+### `container name "/kbsite-xxx" is already in use`
+
+两套编排撞名：全栈（项目 `kb-site`）已在运行，你又跑了 `up`（core 编排，项目 `kb-site-core`），
+两者容器同名但项目不同。**网站其实没坏**——直接打开 http://localhost 就能用。
+
+日常统一用 `.\scripts\dev.ps1 full`（复用现有容器与数据，不撞名）。想干净重启：先 `full-down` 再 `full`。
+不要从 `deploy/` 目录直接敲 compose，也不要在跑着全栈时跑 `up`。
 
 ### `docker: Cannot connect to the Docker daemon`
 
@@ -914,7 +909,7 @@ Apply & Restart。
 
 ## 安全说明与能力边界
 
-**当前批次（1）已就位的安全措施：**
+**已就位的安全措施：**
 
 - 数据库和 Redis 端口只绑 `127.0.0.1`，不对公网暴露；生产 compose 文件里两者完全不映射宿主机端口，仅容器网络内可达。
 - 后端容器以非 root 用户（uid 10001）运行。
@@ -950,27 +945,28 @@ Apply & Restart。
 
 | 想防的 | 能不能防 | 说明 |
 |---|---|---|
-| 未授权访问内容 | ✅ 能 | 行级权限在后端强制注入，批次 6 + 批次 13 有单测覆盖 |
+| 未授权访问内容 | ✅ 能 | 行级权限在后端强制注入，含 private 库排除，有单测覆盖 |
 | ID 遍历爬全站 | ✅ 能 | 同上，前端隐藏菜单不承担权限职责 |
+| 伪造/篡改支付回调 | ✅ 能 | 回调必验签 + 金额 Decimal 核对 + 幂等，端到端测试覆盖 |
 | 附件直链盗刷 | ✅ 能 | 5 分钟签名 URL + 单次可用 nonce |
 | 泄露的截图追查到人 | ✅ 能 | 取证水印含邮箱后段 + 日期 + 用户指纹（批次 17） |
 | 复制/右键/打印 | ⚠️ 威慑 | 能拦截，但开发者工具可绕过（批次 17） |
 | **系统级截图**（Win+Shift+S、录屏软件） | ❌ **不能** | 浏览器 JS 没有权限拦截操作系统的截屏行为。唯一有效方案是 Electron 套壳调用系统级捕获排除，本项目已按你的要求**移除该方案** |
 | **手机拍屏幕** | ❌ **不能** | 物理层面，任何技术都无法阻止 |
 
-也就是说：**这个项目做不到「防截图」**。它做到的是「截了图也能查出是谁截的」。这个区别很重要，别对外承诺做不到的事。详见 [docs/SECURITY.md](docs/SECURITY.md)（批次 17 交付）。
+也就是说：**这个项目做不到「防截图」**。它做到的是「截了图也能查出是谁截的」。这个区别很重要，别对外承诺做不到的事。详见 [docs/管理员使用指南.md](docs/管理员使用指南.md) 的安全配置章节。
 
 ---
 
 ## 升级步骤
 
-批次交付过程中（代码还在变）：
+本地开发：
 
 ```powershell
-.\scripts\dev.ps1 down
+.\scripts\dev.ps1 full-down
 git pull                                  # 或替换文件
-.\scripts\dev.ps1 up                      # 自动重建镜像
-.\scripts\dev.ps1 migrate                 # 批次 4 之后需要
+.\scripts\dev.ps1 full                    # 自动重建镜像
+.\scripts\dev.ps1 migrate                 # 有新迁移时
 ```
 
 上线后升级：
@@ -1009,7 +1005,7 @@ docker compose -f deploy/docker-compose.yml up -d --build
 ### 步骤 0：本地先跑通
 
 ```powershell
-.\scripts\dev.ps1 up
+.\scripts\dev.ps1 full
 .\scripts\dev.ps1 migrate
 ```
 
@@ -1065,7 +1061,7 @@ docker compose -f deploy/docker-compose.yml up -d --build
 ```bash
 docker compose -f deploy/docker-compose.yml exec db psql -U <用户> -d <库> -c \
   "SELECT version_num FROM alembic_version;"
-# 应为 0006_audit_action_payment
+# 应为 0015_search_path_restore
 
 docker compose -f deploy/docker-compose.yml exec db psql -U <用户> -d <库> -c \
   "SELECT status, count(*) FROM activation_codes GROUP BY status;"
@@ -1154,8 +1150,24 @@ docker compose -f deploy/docker-compose.yml exec worker \
 
 ---
 
+## 文档索引
+
+| 文档 | 给谁看 | 内容 |
+|---|---|---|
+| [docs/MASTER_PROMPT.md](docs/MASTER_PROMPT.md) | 开发 | 唯一权威约束（A–L 组），冲突时以它为准 |
+| [docs/项目交接总纲.md](docs/项目交接总纲.md) | 接手开发 | 当前状态、验证基线、遗留缺陷、环境事实 |
+| [docs/上线与运维手册.md](docs/上线与运维手册.md) | **非技术站长** | 买服务器/域名→配置→启动→搬数据→接支付→升级，一步步教 |
+| [docs/管理员使用指南.md](docs/管理员使用指南.md) | 站长 | 后台日常：账号/两步验证/审计/上传/AI/支付/故障排查 |
+| [docs/项目概述.md](docs/项目概述.md) | 开发 | 架构心智模型、请求流动、鉴权设计 |
+| [docs/00-文件清单与交付计划.md](docs/00-文件清单与交付计划.md) | 开发 | 完整文件清单 |
+| `docs/HANDOFF_*.md` | 开发 | 各阶段过程记录（早期已归档清理） |
+
+> 面向非技术站长的操作请优先读《上线与运维手册》与《管理员使用指南》；本 README 偏开发视角。
+
+---
+
 ## 许可与致谢
 
-技术栈：FastAPI · SQLAlchemy 2 · PostgreSQL · Redis · Celery · Vue 3 · Naive UI · markdown-it · Mermaid · KaTeX · ECharts · nginx · Docker
+技术栈：FastAPI · SQLAlchemy 2 · PostgreSQL · Redis · Celery · Vue 3 · Naive UI · markdown-it · KaTeX · nginx · Docker
 
 文档与问题反馈：见项目仓库 issue。
