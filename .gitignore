@@ -47,6 +47,8 @@ pnpm-debug.log*
 /backend/storage/
 # 注：.tmp-f-probe/ 与 vaultexample/ 均**入库**。仓库为私有，站主要求完整保存
 # 文件夹内容，故这两份语料都保留。它们合计约 15MB，可接受。
+# 官方支付 SDK 的临时解压副本，仅作参考，不入库（原件在站主桌面）。
+/.tmp-xunhupay/
 *.sqlite3
 *.db
 
