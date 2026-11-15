@@ -1181,6 +1181,7 @@ docker compose -f deploy/docker-compose.yml exec worker \
 
 | 文档 | 给谁看 | 内容 |
 |---|---|---|
+| [docs/小白版_导读.md](docs/小白版_导读.md) | **非技术站长** | 17 份技术文档的通俗解读索引，按「我想做什么」查找 |
 | [docs/MASTER_PROMPT.md](docs/MASTER_PROMPT.md) | 开发 | 唯一权威约束（A–L 组），冲突时以它为准 |
 | [docs/项目交接总纲.md](docs/项目交接总纲.md) | 接手开发 | 当前状态、验证基线、遗留缺陷、环境事实 |
 | [docs/上线与运维手册.md](docs/上线与运维手册.md) | **非技术站长** | 买服务器/域名→配置→启动→搬数据→接支付→升级，一步步教 |
