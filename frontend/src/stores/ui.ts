@@ -211,10 +211,31 @@ export const useUiStore = defineStore("ui", () => {
     });
   }
 
+  /**
+   * 在深色与浅色之间切换，**一次点击必然变色**。
+   *
+   * 原来是 light→dark→system 三态循环。问题出在 system 这一档：当前是深色、
+   * 系统偏好也是深色时，点一下走到 system，解析结果**仍是深色** —— 界面纹丝
+   * 不动，用户以为按钮坏了，得再点一下才变浅。这就是「要点两下」的根因。
+   *
+   * 现在按**当前实际呈现的主题**取反，而不是按存储的模式取反：无论存的是
+   * system 还是显式值，点击后的结果一定与眼前所见相反。跟随系统的初始偏好
+   * 仍然保留（首次进入按系统决定），只是点击后转为显式选择。
+   */
   function cycleTheme(): void {
-    const order: ThemeMode[] = ["light", "dark", "system"];
-    const next = order[(order.indexOf(themeMode.value) + 1) % order.length];
-    applyThemeWithReveal(next ?? "system");
+    applyThemeWithReveal(resolvedTheme.value === "dark" ? "light" : "dark");
+  }
+
+  /**
+   * 登录页进入时置为深色，**不播铺开动效**。
+   *
+   * 星空背景只有深色底才好看。用直接赋值而不是 applyThemeWithReveal：进场时
+   * 播一次全屏色块扫过会和页面自身的入场动画打架，观感是"闪一下"。
+   */
+  function setThemeForLogin(): void {
+    if (resolvedTheme.value !== "dark") {
+      themeMode.value = "dark";
+    }
   }
 
   function cycleFont(): void {
@@ -246,6 +267,7 @@ export const useUiStore = defineStore("ui", () => {
     isDark,
     fontSize,
     cycleTheme,
+    setThemeForLogin,
     cycleFont,
     toggleSidebar,
   };

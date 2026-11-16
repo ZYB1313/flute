@@ -1,0 +1,718 @@
+<script setup lang="ts">
+/**
+ * 注册页内嵌的激活码购买流程。
+ *
+ * 四步一窗，不跳页：
+ *   notice  购买须知（内部滚动，必须勾选才能继续）
+ *   pay     虎皮椒付款二维码 + 轮询
+ *   done    欢迎语 + 高亮激活码 + 复制 + 自动回填注册框
+ *   error   人话错误 + 重试
+ *
+ * 为什么不复用 PurchaseView
+ * ------------------------
+ * 那个页面是**独立路由**的三步流程，付完引导用户"返回登录"。这里的需求不同：
+ * 用户在注册表单里点购买，付完要**留在原地**并把码填进输入框。把它做成组件
+ * 而不是跳转，避免用户付完钱回来发现表单已清空。
+ *
+ * 激活码为什么现在能显示
+ * --------------------
+ * 项目原本只存激活码哈希（明文生成即丢弃），所以"付完显示码"做不到。迁移
+ * 0017 加了 Fernet 密文列，后端在**订单已支付**时解密返回该单自己的码。
+ * 待支付订单绝不返回码 —— 否则拿着订单号轮询就能白拿货。
+ */
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { NButton, NCheckbox, NInput, NSpin } from "naive-ui";
+
+import { toApiError } from "@/api/client";
+import { createOrder, getOrderStatus } from "@/api/paymentApi";
+import { useAuthStore } from "@/stores/auth";
+
+const props = defineProps<{ open: boolean; email: string }>();
+const emit = defineEmits<{
+  "update:open": [value: boolean];
+  /** 付款成功拿到码，交给登录页填进注册输入框。 */
+  acquired: [code: string];
+}>();
+
+const auth = useAuthStore();
+
+type Step = "notice" | "pay" | "done" | "error";
+const step = ref<Step>("notice");
+const agreed = ref(false);
+const email = ref("");
+const code = ref("");
+const sending = ref(false);
+const creating = ref(false);
+const errText = ref("");
+const copied = ref(false);
+
+const outTradeNo = ref("");
+const qrcodeUrl = ref("");
+const mobileUrl = ref("");
+const acquiredCode = ref("");
+
+/** 邮箱验证码倒计时（与登录页同一套 store 计时）。 */
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollStartedAt = 0;
+
+const emailValid = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim()));
+const canOrder = computed(
+  () => emailValid.value && code.value.trim().length >= 4 && !creating.value,
+);
+
+function close(): void {
+  emit("update:open", false);
+}
+
+function stopPolling(): void {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+}
+
+/** 打开时重置到须知页，并把登录页已填的邮箱带过来，少输一次。 */
+watch(
+  () => props.open,
+  (open) => {
+    if (!open) {
+      stopPolling();
+      return;
+    }
+    step.value = "notice";
+    agreed.value = false;
+    errText.value = "";
+    copied.value = false;
+    acquiredCode.value = "";
+    email.value = props.email?.trim() ?? "";
+    code.value = "";
+  },
+);
+
+onBeforeUnmount(stopPolling);
+
+async function sendCode(): Promise<void> {
+  if (!emailValid.value || sending.value) return;
+  sending.value = true;
+  errText.value = "";
+  try {
+    // purpose=purchase：购买码与登录码互不通用，避免一个码两用。
+    await auth.requestCode(email.value.trim(), "purchase");
+  } catch {
+    errText.value = auth.error ?? "验证码发送失败，请稍后重试";
+  } finally {
+    sending.value = false;
+  }
+}
+
+async function startPay(): Promise<void> {
+  if (!canOrder.value) return;
+  creating.value = true;
+  errText.value = "";
+  try {
+    const order = await createOrder(email.value.trim(), code.value.trim());
+    outTradeNo.value = order.out_trade_no;
+    qrcodeUrl.value = order.qrcode_url ?? "";
+    mobileUrl.value = order.mobile_url ?? "";
+    step.value = "pay";
+    beginPolling();
+  } catch (err) {
+    errText.value = toApiError(err).message;
+    step.value = "error";
+  } finally {
+    creating.value = false;
+  }
+}
+
+/**
+ * 每 6 秒轮询一次，最多 10 分钟。
+ *
+ * 上限来自虎皮椒官方建议；二维码本身只有 5 分钟有效期，超时后提示刷新而不是
+ * 无限轮询 —— 那只会对着一个已失效的码空转。
+ */
+function beginPolling(): void {
+  stopPolling();
+  pollStartedAt = Date.now();
+  pollTimer = setInterval(async () => {
+    if (Date.now() - pollStartedAt > 10 * 60 * 1000) {
+      stopPolling();
+      errText.value = "支付超时，请重新下单";
+      step.value = "error";
+      return;
+    }
+    try {
+      const status = await getOrderStatus(outTradeNo.value);
+      if (status.status === "paid") {
+        stopPolling();
+        acquiredCode.value = status.activation_code ?? "";
+        step.value = "done";
+        if (acquiredCode.value) {
+          emit("acquired", acquiredCode.value);
+        }
+      } else if (status.status === "cancelled") {
+        stopPolling();
+        errText.value = "订单已取消，请重新下单";
+        step.value = "error";
+      }
+    } catch {
+      // 单次轮询失败不终止：网络抖动很常见，下一轮会重试。
+    }
+  }, 6000);
+}
+
+async function copyCode(): Promise<void> {
+  if (!acquiredCode.value) return;
+  try {
+    await navigator.clipboard.writeText(acquiredCode.value);
+    copied.value = true;
+    setTimeout(() => {
+      copied.value = false;
+    }, 2000);
+  } catch {
+    // 剪贴板被拒（非 HTTPS 或用户拒绝）：码就明晃晃显示着，手动选中即可。
+    errText.value = "浏览器拒绝了剪贴板访问，请手动选中复制";
+  }
+}
+
+function useCode(): void {
+  if (acquiredCode.value) emit("acquired", acquiredCode.value);
+  close();
+}
+
+function retry(): void {
+  step.value = "notice";
+  agreed.value = false;
+  errText.value = "";
+}
+</script>
+
+<template>
+  <transition name="pf-mask">
+    <div v-if="open" class="pf" role="dialog" aria-modal="true" aria-label="购买激活码">
+      <div class="pf__backdrop" @click="close" />
+      <transition name="pf-card" mode="out-in">
+        <!-- 第一步：购买须知。内部滚动，读完勾选才能继续。 -->
+        <section v-if="step === 'notice'" key="notice" class="pf__card">
+          <header class="pf__head">
+            <h2 class="pf__title">激活码购买须知</h2>
+            <button class="pf__close" type="button" aria-label="关闭" @click="close">
+              关闭
+            </button>
+          </header>
+
+          <div class="pf__scroll" data-test="purchase-notice">
+            <h3>一、关于激活码</h3>
+            <p>
+              激活码是 Flute 知识库的付费访问授权凭证。成功激活后，对应账号即可访问站内需要授权的内容。激活码为虚拟商品，一经发出，不涉及实物寄送。
+            </p>
+
+            <h3>二、激活期限</h3>
+            <p>
+              现阶段所有激活码均为永久激活：激活成功后，账号的访问权限长期有效，不再另行收取订阅费用。后续如调整计费方式（例如改为按年订阅或分区授权），将提前在站内公告说明；已激活的账号按激活当时的规则继续有效，不受后续调整影响。
+            </p>
+
+            <h3>三、购买与发放</h3>
+            <p>1. 下单并支付成功后，激活码将通过页面直接展示的方式发放，同时权限已绑定到你的邮箱。</p>
+            <p>
+              2. 请在收到激活码后及时复制保存。因个人原因丢失、截图遗失或未保存导致的损失，需由用户自行承担，可联系客服协助查询发放记录。
+            </p>
+            <p>
+              3. 如支付成功但未收到激活码，请在 24 小时内联系客服，并提供支付凭证与下单账号，我们会核实后补发。
+            </p>
+
+            <h3>四、使用规则</h3>
+            <p>1. 一个激活码仅可绑定一个账号，激活后不可解绑、不可重复使用。</p>
+            <p>2. 激活码不可转让、不可转售、不可赠与，亦不可用于任何商业用途的批量分发。</p>
+            <p>3. 请勿将激活码公开张贴或分享于社交平台、群聊、论坛等公共渠道。</p>
+            <p>
+              4. 若出现同一激活码被异常批量使用、盗用、破解或绕过授权访问等行为，我们有权中止该激活码的效力并收回访问权限，且不另行补偿。
+            </p>
+
+            <h3>五、退款说明</h3>
+            <p>1. 激活码属于虚拟商品，发出后原则上不支持无理由退款。</p>
+            <p>2. 以下情况可申请退款，核实后全额退回原支付渠道：</p>
+            <p>（1）支付成功但未发放激活码，且无法补发；</p>
+            <p>（2）激活码无效、被占用等非用户原因导致无法激活；</p>
+            <p>（3）因我方服务故障导致已激活账号长时间无法正常访问。</p>
+            <p>3. 已正常激活且可正常使用的激活码，不支持因个人不再使用而申请退款。</p>
+
+            <h3>六、服务与变更</h3>
+            <p>
+              1. 我们会尽力保障服务稳定，但因网络故障、不可抗力、第三方服务中断等原因造成的临时不可用，我们将尽快恢复，不承担由此产生的间接损失。
+            </p>
+            <p>2. 我们可能根据运营情况调整站内内容、功能与价格。价格调整不影响已购买激活码的效力。</p>
+            <p>3. 若服务长期停止运营，我们将提前在站内公告，并按公告说明处理已购用户的权益。</p>
+
+            <h3>七、联系方式</h3>
+            <p>
+              使用中遇到任何问题，欢迎联系客服邮箱：<a href="mailto:flute1266@qq.com">flute1266@qq.com</a>
+            </p>
+            <p>请在邮件中注明下单账号与问题描述，我们会在 1—2 个工作日内回复。</p>
+
+            <h3>八、其他</h3>
+            <p>下单即视为你已阅读并同意本须知。本须知可能不定期更新，更新后将在本页面公示。</p>
+          </div>
+
+          <div class="pf__agree">
+            <n-checkbox v-model:checked="agreed" data-test="purchase-agree">
+              我已阅读并知悉
+            </n-checkbox>
+          </div>
+
+          <div class="pf__actions">
+            <n-button
+              type="primary"
+              size="large"
+              block
+              :disabled="!agreed"
+              data-test="purchase-next"
+              @click="step = 'pay'"
+            >
+              购买
+            </n-button>
+          </div>
+        </section>
+
+        <!-- 第二步：填邮箱取码下单，然后显示二维码。 -->
+        <section v-else-if="step === 'pay'" key="pay" class="pf__card">
+          <header class="pf__head">
+            <h2 class="pf__title">{{ outTradeNo ? "扫码支付" : "确认下单邮箱" }}</h2>
+            <button class="pf__close" type="button" aria-label="关闭" @click="close">
+              关闭
+            </button>
+          </header>
+
+          <div v-if="!outTradeNo" class="pf__form">
+            <p class="pf__hint">
+              支付成功后权限会绑定到这个邮箱，请确认填写正确。
+            </p>
+            <label class="pf__field">
+              <span>邮箱</span>
+              <n-input v-model:value="email" size="large" placeholder="you@example.com" />
+            </label>
+            <label class="pf__field">
+              <span>邮箱验证码</span>
+              <div class="pf__code-row">
+                <n-input v-model:value="code" size="large" placeholder="6 位数字" />
+                <n-button
+                  size="large"
+                  :disabled="!emailValid || auth.resendAfter > 0"
+                  :loading="sending"
+                  @click="sendCode"
+                >
+                  {{ auth.resendAfter > 0 ? `${auth.resendAfter}s` : "获取验证码" }}
+                </n-button>
+              </div>
+            </label>
+            <p v-if="errText" class="pf__error" role="alert">{{ errText }}</p>
+            <n-button
+              type="primary"
+              size="large"
+              block
+              :disabled="!canOrder"
+              :loading="creating"
+              data-test="purchase-create"
+              @click="startPay"
+            >
+              生成付款二维码
+            </n-button>
+          </div>
+
+          <div v-else class="pf__pay">
+            <p class="pf__hint">用微信或支付宝扫码支付。二维码约 5 分钟有效。</p>
+            <div class="pf__qr">
+              <iframe
+                v-if="qrcodeUrl"
+                :src="qrcodeUrl"
+                title="付款二维码"
+                class="pf__qr-frame"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+              />
+              <n-spin v-else :size="22" />
+            </div>
+            <a
+              v-if="mobileUrl"
+              class="pf__h5"
+              :href="mobileUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              手机上打不开？点此在新窗口支付
+            </a>
+            <p class="pf__polling">
+              <span class="pf__dot" />
+              正在等待支付结果，付完会自动显示激活码…
+            </p>
+            <p class="pf__order">订单号：{{ outTradeNo }}</p>
+          </div>
+        </section>
+
+        <!-- 第三步：欢迎 + 激活码。带入场动效。 -->
+        <section v-else-if="step === 'done'" key="done" class="pf__card pf__card--done">
+          <div class="pf__welcome">
+            <span class="pf__spark" aria-hidden="true" />
+            <h2 class="pf__welcome-title">欢迎使用 Flute</h2>
+            <p class="pf__welcome-sub">我们共同探索 AI 时代的新的学习。</p>
+          </div>
+
+          <div v-if="acquiredCode" class="pf__code-box" data-test="purchase-code">
+            <span class="pf__code-label">你的激活码</span>
+            <div class="pf__code-row2">
+              <code class="pf__code-value">{{ acquiredCode }}</code>
+              <n-button
+                size="small"
+                type="primary"
+                data-test="purchase-copy"
+                @click="copyCode"
+              >
+                {{ copied ? "已复制" : "复制" }}
+              </n-button>
+            </div>
+            <p class="pf__code-note">
+              已自动填入注册表单。权限同时绑定到 {{ email }}，也可以直接用邮箱验证码登录。
+            </p>
+          </div>
+          <div v-else class="pf__code-box">
+            <p class="pf__code-note">
+              权限已绑定到 {{ email }}，直接用邮箱验证码登录即可开始阅读。
+            </p>
+          </div>
+
+          <p v-if="errText" class="pf__error" role="alert">{{ errText }}</p>
+
+          <n-button type="primary" size="large" block data-test="purchase-use" @click="useCode">
+            {{ acquiredCode ? "填入并继续注册" : "去登录" }}
+          </n-button>
+        </section>
+
+        <!-- 错误态：人话 + 重试。 -->
+        <section v-else key="error" class="pf__card">
+          <header class="pf__head">
+            <h2 class="pf__title">下单未成功</h2>
+            <button class="pf__close" type="button" aria-label="关闭" @click="close">
+              关闭
+            </button>
+          </header>
+          <p class="pf__error pf__error--block" role="alert">{{ errText }}</p>
+          <p class="pf__hint">
+            如果已经付款但没看到激活码，请在 24 小时内联系 flute1266@qq.com，附上支付凭证与下单邮箱。
+          </p>
+          <n-button type="primary" size="large" block @click="retry">重新下单</n-button>
+        </section>
+      </transition>
+    </div>
+  </transition>
+</template>
+
+<style scoped>
+.pf {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: var(--sp-4);
+}
+
+.pf__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(4, 6, 12, 0.72);
+  backdrop-filter: blur(6px);
+}
+
+.pf__card {
+  position: relative;
+  width: min(560px, 94vw);
+  max-height: min(86vh, 720px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-5);
+  background: var(--c-bg-elev);
+  border: 1px solid var(--c-border);
+  border-radius: 18px;
+  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.6);
+}
+
+.pf__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.pf__title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 660;
+}
+
+.pf__close {
+  border: 1px solid var(--c-border);
+  background: none;
+  color: var(--c-text-muted);
+  border-radius: var(--r-md);
+  padding: 4px 10px;
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.pf__close:hover {
+  color: var(--c-text);
+  border-color: var(--c-border-strong);
+}
+
+/* 须知内部滚动：卡片整体不超屏，长文在自己的区域里滚。 */
+.pf__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--c-bg-sunken);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  line-height: 1.85;
+  color: var(--c-text-muted);
+}
+
+.pf__scroll h3 {
+  margin: var(--sp-4) 0 var(--sp-2);
+  font-size: var(--fs-sm);
+  font-weight: 660;
+  color: var(--c-text);
+}
+
+.pf__scroll h3:first-child {
+  margin-top: 0;
+}
+
+.pf__scroll p {
+  margin: 0 0 var(--sp-2);
+}
+
+.pf__scroll a {
+  color: var(--c-accent);
+}
+
+.pf__agree {
+  padding: var(--sp-1) 0;
+}
+
+.pf__actions {
+  flex: none;
+}
+
+.pf__form,
+.pf__pay {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.pf__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.pf__code-row {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+.pf__hint {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  line-height: 1.7;
+}
+
+.pf__error {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-danger);
+}
+
+.pf__error--block {
+  padding: var(--sp-3);
+  background: color-mix(in srgb, var(--c-danger) 10%, transparent);
+  border-radius: var(--r-md);
+}
+
+.pf__qr {
+  display: grid;
+  place-items: center;
+  min-height: 260px;
+  background: #fff;
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+
+.pf__qr-frame {
+  width: 100%;
+  height: 300px;
+  border: 0;
+}
+
+.pf__h5 {
+  font-size: var(--fs-sm);
+  color: var(--c-accent);
+  text-align: center;
+}
+
+.pf__polling {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.pf__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c-accent);
+  animation: pf-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pf-pulse {
+  0%, 100% { opacity: 0.3; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
+.pf__order {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
+}
+
+/* 欢迎页：标题与码块错峰浮现，给"付款成功"一个明确的正反馈。 */
+.pf__welcome {
+  position: relative;
+  text-align: center;
+  padding: var(--sp-4) 0 var(--sp-2);
+  animation: pf-rise 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pf__spark {
+  position: absolute;
+  inset: -10px 0 auto;
+  height: 90px;
+  background: radial-gradient(
+    60% 100% at 50% 0%,
+    color-mix(in srgb, var(--c-accent) 28%, transparent),
+    transparent 70%
+  );
+  pointer-events: none;
+}
+
+.pf__welcome-title {
+  position: relative;
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.pf__welcome-sub {
+  position: relative;
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.pf__code-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--c-accent) 10%, var(--c-bg-sunken));
+  border: 1px solid color-mix(in srgb, var(--c-accent) 34%, transparent);
+  animation: pf-rise 560ms 120ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pf__code-label {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+  letter-spacing: 0.06em;
+}
+
+.pf__code-row2 {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+/* 激活码高亮：等宽字体 + 强调色 + 可选中，方便手动复制兜底。 */
+.pf__code-value {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--c-accent);
+  word-break: break-all;
+  user-select: all;
+}
+
+.pf__code-note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+  line-height: 1.7;
+}
+
+@keyframes pf-rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 进出场 */
+.pf-mask-enter-active,
+.pf-mask-leave-active {
+  transition: opacity 260ms ease;
+}
+.pf-mask-enter-from,
+.pf-mask-leave-to {
+  opacity: 0;
+}
+
+.pf-card-enter-active {
+  transition:
+    opacity 300ms ease,
+    transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pf-card-leave-active {
+  transition: opacity 180ms ease, transform 220ms ease;
+}
+.pf-card-enter-from {
+  opacity: 0;
+  transform: translateY(18px) scale(0.98);
+}
+.pf-card-leave-to {
+  opacity: 0;
+  transform: translateY(-10px) scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf__welcome,
+  .pf__code-box,
+  .pf__dot {
+    animation: none;
+  }
+  .pf-card-enter-active,
+  .pf-card-leave-active,
+  .pf-mask-enter-active,
+  .pf-mask-leave-active {
+    transition-duration: 1ms;
+  }
+}
+</style>

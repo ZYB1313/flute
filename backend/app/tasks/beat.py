@@ -81,6 +81,16 @@ beat_schedule = {
         "schedule": crontab(minute="*/5"),
         "options": {"queue": "maintenance"},
     },
+    # Activation-code pool watchdog. Ten minutes: an empty pool does not warn
+    # anyone -- it shows up as a buyer who PAID and then could not get a code.
+    # Ten minutes bounds that exposure while staying far cheaper than the
+    # per-minute resource check; the task itself is one indexed COUNT and,
+    # only when stock is actually low, one batch insert.
+    "code-pool-restock": {
+        "task": "app.tasks.maintenance_tasks.restock_code_pool",
+        "schedule": crontab(minute="*/10"),
+        "options": {"queue": "maintenance"},
+    },
 }
 
 # Register the schedule on the app so `celery -A app.tasks.celery_app beat`

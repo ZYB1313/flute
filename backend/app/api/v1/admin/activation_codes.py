@@ -38,7 +38,11 @@ from app.models.activation import ActivationCode
 from app.models.enums import CodeKind
 from app.models.space import Space
 from app.schemas.common import ok
-from app.services.code_pool_service import generate_pool, revoke_activation_code
+from app.services.code_pool_service import (
+    admin_bind_code,
+    generate_pool,
+    revoke_activation_code,
+)
 
 __all__ = ["router"]
 
@@ -276,3 +280,143 @@ async def revoke_code(
     )
     logger.info("admin=%s revoked activation code %s", current.user.email, row.code_prefix)
     return ok(_code_out(row))
+
+
+class AdminBindIn(BaseModel):
+    """Input for an operator binding a code to an account.
+
+    Attributes:
+        email: 接收权限的邮箱。账号不存在时自动创建（无密码，走验证码登录）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=254)
+
+
+@router.post("/{code_id}/bind", summary="手动绑定激活码到账号")
+async def bind_code_to_account(
+    code_id: str,
+    payload: AdminBindIn,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Grant one code to a named email by operator action.
+
+    这是**人为发放付费权限**，所以三道闸在服务层：已吊销的码拒绝、已绑给
+    别人的码拒绝改绑、操作写审计记操作者。对同一邮箱重复提交是幂等的。
+
+    Args:
+        code_id: 要发放的码。
+        payload: 接收方邮箱。
+        request: 用于审计 IP。
+        session: 请求级数据库会话。
+        current: 操作管理员，写入审计。
+
+    Returns:
+        dict[str, Any]: ``ok`` 信封，含该码的最新投影（不含明文与摘要）。
+
+    Raises:
+        BadRequest: id 不是 UUID、邮箱格式不对、码已吊销或已绑给他人。
+        NotFound: 没有这张码。
+    """
+    parsed = parse_uuid_param(code_id, what="激活码 id")
+    addr = payload.email.strip().lower()
+    if "@" not in addr or addr.startswith("@") or addr.endswith("@"):
+        raise BadRequest("邮箱格式不正确", code=ErrorCode.BAD_REQUEST)
+
+    await admin_bind_code(
+        session,
+        code_id=parsed,
+        email=addr,
+        admin_id=current.user.id,
+        request_ip=request_ip(request),
+    )
+    row = (
+        await session.execute(select(ActivationCode).where(ActivationCode.id == parsed))
+    ).scalar_one()
+    logger.info("admin=%s manually bound code %s", current.user.email, row.code_prefix)
+    return ok(_code_out(row))
+
+
+class RestockConfigIn(BaseModel):
+    """Auto-restock switch and water levels.
+
+    Attributes:
+        enabled: 是否允许看门狗自动补货。站长的急停开关。
+        threshold: 可用库存低于此值触发补货。
+        target: 补货后的目标可用数量。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    threshold: int = Field(default=100, ge=1, le=100000)
+    target: int = Field(default=200, ge=1, le=100000)
+
+
+@router.get("/restock-config", summary="查看自动补货设置")
+async def get_restock_config(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """Read the auto-restock settings for the console form.
+
+    Args:
+        session: 请求级数据库会话。
+        current: 操作管理员。
+
+    Returns:
+        dict[str, Any]: ``ok`` 信封，含 enabled / threshold / target。
+    """
+    from app.services.config_service import get_config
+
+    return ok(
+        {
+            "enabled": await get_config(session, "code_auto_restock_enabled", default=True),
+            "threshold": await get_config(session, "code_restock_threshold", default=100),
+            "target": await get_config(session, "code_restock_target", default=200),
+        }
+    )
+
+
+@router.put("/restock-config", summary="修改自动补货设置")
+async def put_restock_config(
+    payload: RestockConfigIn,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Update the auto-restock switch and water levels.
+
+    target 必须 >= threshold，否则补完仍低于阈值，看门狗每轮都会再补一点，
+    变成持续抖动。这里直接拒绝而不是悄悄修正 —— 站长需要知道自己填错了。
+
+    Args:
+        payload: 新的开关与水位。
+        request: 用于审计 IP。
+        session: 请求级数据库会话。
+        current: 操作管理员。
+
+    Returns:
+        dict[str, Any]: ``ok`` 信封，回显生效后的设置。
+
+    Raises:
+        BadRequest: target 小于 threshold。
+    """
+    from app.services.config_service import set_config
+
+    if payload.target < payload.threshold:
+        raise BadRequest(
+            "补货目标不能低于触发阈值",
+            code=ErrorCode.BAD_REQUEST,
+            detail={"threshold": payload.threshold, "target": payload.target},
+        )
+
+    await set_config(
+        session,
+        "code_auto_restock_enabled",
+        payload.enabled,
+        actor_id=current.user.id,
+    )
+    await set_config(session, "code_restock_threshold", payload.threshold, actor_id=current.user.id)
+    await set_config(session, "code_restock_target", payload.target, actor_id=current.user.id)
+    return ok(payload.model_dump())

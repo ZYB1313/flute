@@ -77,12 +77,17 @@ export interface CreateOrderOut {
 }
 
 /**
- * The result of polling an order's status. Carries no code — a paid order has
- * already bound the licence to the buyer's email, so they sign in to use it.
+ * The result of polling an order's status.
+ *
+ * `activation_code` is present **only once the order is paid**, and only for
+ * that order's own code (migration 0017 added a reversible ciphertext so the
+ * buyer can be shown what they bought). Pending/cancelled orders never carry
+ * it — otherwise polling an order number would hand out unpaid goods.
  */
 export interface OrderStatusOut {
   out_trade_no: string;
   status: string;
+  activation_code?: string | null;
 }
 
 /** One recorded callback or query attempt, for the admin order detail view. */

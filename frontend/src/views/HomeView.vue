@@ -12,7 +12,8 @@ import { computed, onMounted } from "vue";
 import { useRouter } from "vue-router";
 
 import EmptyState from "@/components/common/EmptyState.vue";
-import { spaceInitials, spacePalette } from "@/composables/useSpacePalette";
+import GlassIcon from "@/components/common/GlassIcon.vue";
+import { spaceInitials, spacePaletteByIndex } from "@/composables/useSpacePalette";
 import { useReaderStore } from "@/stores/reader";
 
 const store = useReaderStore();
@@ -21,11 +22,11 @@ const router = useRouter();
 /**
  * 每张卡片的专属配色，作为 CSS 变量注入。
  *
- * 用内联变量而不是给每本书写一个 class：书的数量由站长决定，class 写不完；
- * 变量则让同一套样式规则自动适配任意配色。
+ * 按**列表位置**取色而不是按 slug 哈希：站主要求「配色用尽才可重复」，
+ * 取模能保证前 10 本书两两不同色，第 11 本才回到第一色。
  */
-function cardVars(slug: string): Record<string, string> {
-  const p = spacePalette(slug);
+function cardVars(index: number): Record<string, string> {
+  const p = spacePaletteByIndex(index);
   return {
     "--space-hue": p.hue,
     "--space-hue2": p.hue2,
@@ -82,14 +83,16 @@ function open(slug: string): void {
           <button
             class="space-card"
             type="button"
-            :style="cardVars(space.slug)"
+            :style="cardVars(index)"
             :aria-label="`打开知识库 ${space.name}`"
             @click="open(space.slug)"
           >
-            <span class="space-card__mark" aria-hidden="true">
-              <span class="space-card__mark-ring" />
-              <span class="space-card__mark-core">{{ spaceInitials(space.name) }}</span>
-            </span>
+            <GlassIcon
+              :hue="spacePaletteByIndex(index).hue"
+              :hue2="spacePaletteByIndex(index).hue2"
+              :label="spaceInitials(space.name)"
+              :size="56"
+            />
             <span class="space-card__body">
               <span class="space-card__name">{{ space.name }}</span>
               <span class="space-card__desc">
@@ -239,56 +242,7 @@ function open(slug: string): void {
   outline-offset: 2px;
 }
 
-/* 图标：圆角矩形 + 最外圈专属色描边。 */
-.space-card__mark {
-  position: relative;
-  flex: none;
-  width: 52px;
-  height: 52px;
-  display: grid;
-  place-items: center;
-}
-
-.space-card__mark-ring {
-  position: absolute;
-  inset: 0;
-  border-radius: 15px;
-  padding: 2px;
-  background: linear-gradient(140deg, var(--space-hue), var(--space-hue2));
-  /* 用双层遮罩把渐变裁成 2px 环，而不是加一圈实心 border：
-     渐变 border 在 Safari 上需要 -webkit-mask 才稳。 */
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.space-card:hover .space-card__mark-ring {
-  transform: rotate(-8deg) scale(1.06);
-}
-
-.space-card__mark-core {
-  position: relative;
-  width: 44px;
-  height: 44px;
-  display: grid;
-  place-items: center;
-  border-radius: 12px;
-  background: linear-gradient(
-    150deg,
-    color-mix(in srgb, var(--space-hue) 22%, var(--c-bg-sunken)),
-    color-mix(in srgb, var(--space-hue2) 12%, var(--c-bg-sunken))
-  );
-  color: var(--space-hue);
-  font-size: var(--fs-base);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
+/* 图标由 GlassIcon.vue 自带样式（倾斜色卡 + 磨砂玻璃 + 边缘高光）。 */
 
 .space-card__body {
   flex: 1;
@@ -357,20 +311,17 @@ function open(slug: string): void {
   background: var(--space-soft);
 }
 
-/* 尊重系统的「减少动态效果」设置：位移与旋转全部关掉，只留颜色变化。 */
+/* 尊重系统的「减少动态效果」设置：位移与旋转全部关掉，只留颜色变化。
+   玻璃图标自身的动效由 GlassIcon.vue 内部的同名媒体查询处理。 */
 @media (prefers-reduced-motion: reduce) {
   .home__cell {
     animation: none;
   }
   .space-card,
-  .space-card__mark-ring,
   .space-card__arrow {
     transition-duration: 1ms;
   }
   .space-card:hover {
-    transform: none;
-  }
-  .space-card:hover .space-card__mark-ring {
     transform: none;
   }
   .space-card:hover .space-card__arrow {

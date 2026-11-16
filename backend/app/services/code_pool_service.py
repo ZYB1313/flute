@@ -60,6 +60,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequest, ErrorCode, NotFound
 from app.core.security import (
+    decrypt_secret,
+    derive_fernet_key,
+    encrypt_secret,
     generate_pool_code,
     hash_activation_code,
     normalize_activation_code,
@@ -79,13 +82,65 @@ from app.services.audit import write_audit
 
 __all__ = [
     "acquire_code",
+    "admin_bind_code",
     "bind_code",
+    "code_plaintext_for_order",
     "generate_pool",
     "release_code",
+    "restock_pool_if_low",
     "revoke_activation_code",
 ]
 
 logger = logging.getLogger("kbsite.code_pool")
+
+
+def _fernet() -> bytes:
+    """Fernet key for code ciphertext, derived from the application secret.
+
+    Returns:
+        bytes: the key. Same derivation as channel Keys and afdian codes, so
+        rotating SECRET_KEY is one re-encryption event across all of them.
+    """
+    from app.core.config import get_settings
+
+    return derive_fernet_key(get_settings().secret_key)
+
+
+async def code_plaintext_for_order(
+    session: AsyncSession,
+    *,
+    code_id: uuid.UUID,
+) -> str | None:
+    """Recover the plaintext of ONE code, for showing it to its entitled buyer.
+
+    Args:
+        session: database session.
+        code_id: the code locked to a paid order.
+
+    Returns:
+        str | None: the plaintext, or None when the row predates the ciphertext
+        column (migration 0017) or decryption fails. None is a legitimate answer
+        and the caller must degrade to "已开通，请用邮箱登录" rather than error.
+
+    **Authorisation is the caller's job.** This function does not check who is
+    asking; it must only be reached from a path that has already established the
+    requester owns the paid order (see the payment status endpoint). Exposing it
+    on a generic admin/by-id route would turn the whole pool into a plaintext
+    dump.
+    """
+    row = (
+        await session.execute(select(ActivationCode).where(ActivationCode.id == code_id))
+    ).scalar_one_or_none()
+    if row is None or not row.code_encrypted:
+        return None
+    try:
+        return decrypt_secret(row.code_encrypted, _fernet())
+    except Exception:
+        # A rotated SECRET_KEY makes old ciphertext undecryptable. That must not
+        # break the buyer's "已开通" screen -- the licence is already bound.
+        logger.warning("code %s ciphertext undecryptable (SECRET_KEY rotated?)", code_id)
+        return None
+
 
 #: Upper bound on a single pool-generation request. A generous ceiling that
 #: still stops a fat-fingered "100000" from inserting a hundred thousand rows in
@@ -275,6 +330,12 @@ async def generate_pool(
         ActivationCode(
             code_hash=hash_activation_code(plaintext),
             code_prefix=plaintext[:8],
+            # Reversible ciphertext so the paying buyer can be shown THEIR code
+            # after checkout (and an operator can re-issue a lost one). The key
+            # derives from SECRET_KEY and is never stored beside the data, so a
+            # database dump alone still yields no usable code. Redemption keeps
+            # verifying code_hash -- this is for display, not authentication.
+            code_encrypted=encrypt_secret(plaintext, _fernet()),
             batch=batch,
             kind=kind,
             seats=seats,
@@ -413,9 +474,7 @@ async def bind_code(
     # the thing being de-duplicated.
     if code_row.status == ActivationCodeStatus.USED:
         existing = (
-            await session.execute(
-                select(License).where(License.code_id == code_row.id).limit(1)
-            )
+            await session.execute(select(License).where(License.code_id == code_row.id).limit(1))
         ).scalar_one_or_none()
         if existing is not None:
             return existing
@@ -428,9 +487,7 @@ async def bind_code(
 
     now = _now()
     addr = _norm_email(email)
-    user = (
-        await session.execute(select(User).where(User.email == addr))
-    ).scalar_one_or_none()
+    user = (await session.execute(select(User).where(User.email == addr))).scalar_one_or_none()
     created_account = user is None
     if user is None:
         user = User(email=addr, role=UserRole.USER, status=UserStatus.ACTIVE)
@@ -685,3 +742,174 @@ async def revoke_activation_code(
         detail={"batch": row.batch, "already_revoked": already},
     )
     return row
+
+
+async def restock_pool_if_low(
+    session: AsyncSession,
+    *,
+    threshold: int,
+    target: int,
+    enabled: bool = True,
+    expire_days: int = 0,
+    kind: CodeKind = CodeKind.FULL,
+) -> dict[str, int]:
+    """Top the sellable pool up to a target level when stock runs low.
+
+    为什么要有它
+    ------------
+    池子空了不会报错给站长，只会在**买家付款后**表现为「拿不到码」。那是最坏
+    的失败时机：钱已经收了。所以库存必须在没人盯着的时候也维持住。
+
+    为什么补到 target 而不是补固定数量
+    --------------------------------
+    一次促销可能把池子从 200 抽到 0。若每次只补固定 20 张，看门狗要跑十轮才
+    追得上，中间每一轮都可能有人付款失败。补差额则一次到位。
+
+    只数「可用」且属于支付池的码
+    --------------------------
+    站长给某个班级手动生成的 console 批次码不能算进可售库存 —— 它们不会被
+    买家买到。已锁定（订单未付）、已用、已吊销的同样不算。
+
+    Args:
+        session: 数据库会话。
+        threshold: 低于这个可用数量就触发补货。
+        target: 补货后的目标可用数量，必须 >= threshold。
+        enabled: 站长开关。False 时**完全不动作**，这是急停手段。
+        expire_days: 新码的兑换有效期天数，0 表示永久有效。
+        kind: 新码授予的权限档位。
+
+    Returns:
+        dict[str, int]: ``{"available_before", "generated", "available_after"}``。
+        未触发时 generated 为 0，三个数都如实反映当时状态。
+    """
+    from sqlalchemy import func
+
+    async def _count() -> int:
+        return int(
+            (
+                await session.execute(
+                    select(func.count())
+                    .select_from(ActivationCode)
+                    .where(
+                        ActivationCode.batch.startswith(_POOL_BATCH_PREFIX),
+                        ActivationCode.status == ActivationCodeStatus.AVAILABLE,
+                    )
+                )
+            ).scalar_one()
+        )
+
+    before = await _count()
+    if not enabled or before >= threshold:
+        return {"available_before": before, "generated": 0, "available_after": before}
+
+    # target 配得比 threshold 还低时，补到 threshold 才有意义：否则补完仍然
+    # 低于阈值，下一轮又触发，变成每轮都生成一点点的抖动。
+    need = max(target, threshold) - before
+    if need <= 0:
+        return {"available_before": before, "generated": 0, "available_after": before}
+
+    await generate_pool(
+        session,
+        count=need,
+        kind=kind,
+        expire_days=expire_days,
+        batch_prefix=_POOL_BATCH_PREFIX,
+        label="auto-restock",
+    )
+    after = await _count()
+
+    # 审计只记数量，不记任何码内容。站长事后看到库存变多，能查到是谁（系统）
+    # 在什么时候补了多少。
+    await write_audit(
+        session,
+        action=AuditAction.CODE_AUTO_RESTOCK,
+        actor_user_id=None,
+        target_type="activation_code_pool",
+        target_id=None,
+        detail={"available_before": before, "generated": need, "threshold": threshold},
+    )
+    logger.info("activation pool auto-restocked: %s -> %s (threshold=%s)", before, after, threshold)
+    return {"available_before": before, "generated": need, "available_after": after}
+
+
+async def admin_bind_code(
+    session: AsyncSession,
+    *,
+    code_id: uuid.UUID,
+    email: str,
+    admin_id: uuid.UUID | None,
+    request_ip: str | None = None,
+) -> License:
+    """Hand one code to a named account by operator action.
+
+    与 :func:`bind_code` 的关系
+    -------------------------
+    实际发放仍走 ``bind_code``，所以建号、发权限、幂等这些规则只有一份实现。
+    本函数加的是**只有人为操作才需要的三道闸**：
+
+    1. 已吊销的码拒绝发放。站长吊销一张泄露的码之后，不该有另一条路径把它激活。
+    2. 已绑给别人的码拒绝改绑。否则一次后台误操作就把原买家的访问权搬走了，
+       而原买家不会收到任何通知。
+    3. 写 ``CODE_ADMIN_BIND`` 审计，记录操作者。人为发放付费权限必须可追责。
+
+    对**同一邮箱**重复代绑同一张码是幂等的（站长双击按钮不是错误），这与第 2
+    条不冲突：拒绝的是「换人」，不是「重来」。
+
+    Args:
+        session: 数据库会话。
+        code_id: 要发放的码。
+        email: 接收权限的邮箱，账号不存在时自动创建。
+        admin_id: 执行操作的管理员，写入审计。
+        request_ip: 客户端地址，写入审计。
+
+    Returns:
+        License: 该邮箱的权限凭证。
+
+    Raises:
+        NotFound: 没有这张码。
+        BadRequest: 码已吊销，或已绑定给另一个邮箱。
+    """
+    row = (
+        await session.execute(select(ActivationCode).where(ActivationCode.id == code_id))
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFound("激活码不存在", code=ErrorCode.ACTIVATION_CODE_INVALID)
+
+    if row.revoked_at is not None or row.status == ActivationCodeStatus.REVOKED:
+        raise BadRequest(
+            "该激活码已停用，不能发放",
+            code=ErrorCode.BAD_REQUEST,
+            detail={"code_prefix": row.code_prefix},
+        )
+
+    addr = _norm_email(email)
+    if row.status == ActivationCodeStatus.USED:
+        existing = (
+            await session.execute(select(License).where(License.code_id == row.id).limit(1))
+        ).scalar_one_or_none()
+        if existing is not None:
+            holder = (
+                await session.execute(select(User).where(User.id == existing.user_id))
+            ).scalar_one_or_none()
+            if holder is not None and holder.email != addr:
+                raise BadRequest(
+                    "该激活码已绑定给其他账号，不能改绑；如需换人请先停用原账号权限",
+                    code=ErrorCode.BAD_REQUEST,
+                    detail={"code_prefix": row.code_prefix},
+                )
+
+    licence = await bind_code(session, code_id=code_id, email=addr, request_ip=request_ip)
+
+    await write_audit(
+        session,
+        action=AuditAction.CODE_ADMIN_BIND,
+        actor_user_id=admin_id,
+        target_type="activation_code",
+        target_id=row.code_prefix or None,
+        ip=request_ip,
+        # 记邮箱是必要的：这条审计的用途就是回答「谁把权限发给了谁」。
+        # 不记码内容本身。
+        detail={"email": addr, "batch": row.batch},
+    )
+    logger.info("admin=%s bound code %s to %s", admin_id, row.code_prefix, addr)
+    return licence

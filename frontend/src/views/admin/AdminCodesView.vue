@@ -15,15 +15,29 @@
  * 硬编码成 1，运营造不出多次码；这里把四个参数都暴露出来。
  */
 import { computed, onMounted, ref } from "vue";
-import { NButton, NInput, NInputNumber, NSelect, NSpin, NTag, useMessage } from "naive-ui";
+import {
+  NButton,
+  NInput,
+  NInputNumber,
+  NModal,
+  NSelect,
+  NSpin,
+  NSwitch,
+  NTag,
+  useMessage,
+} from "naive-ui";
 
 import {
+  bindCodeToAccount,
   createCodeBatch,
+  getRestockConfig,
   listCodeBatches,
   listCodes,
   listSpaces,
+  putRestockConfig,
   revokeCode,
 } from "@/api/adminConsole";
+import type { RestockConfig } from "@/api/adminConsole";
 import type { ActivationBatch, ActivationCodeRow, SpaceRow } from "@/api/adminConsoleTypes";
 import { toApiError } from "@/api/client";
 
@@ -75,7 +89,10 @@ async function refresh(): Promise<void> {
   }
 }
 
-onMounted(refresh);
+onMounted(() => {
+  void refresh();
+  void loadRestock();
+});
 
 async function onGenerate(): Promise<void> {
   if (!draft.value.label.trim()) {
@@ -153,6 +170,71 @@ async function onRevoke(row: ActivationCodeRow): Promise<void> {
 function fmtDate(iso: string | null): string {
   return iso ? new Date(iso).toLocaleDateString("zh-CN") : "永久";
 }
+
+/**
+ * 手动绑定：把一张码直接发给某个邮箱。
+ *
+ * 用弹窗而不是 window.prompt：prompt 在部分浏览器会被拦截，且无法说明
+ * 「账号不存在会自动创建」这个副作用 —— 站长需要知道自己正在发放权限。
+ */
+const bindTarget = ref<ActivationCodeRow | null>(null);
+const bindEmail = ref("");
+const binding = ref(false);
+
+function openBind(row: ActivationCodeRow): void {
+  bindTarget.value = row;
+  bindEmail.value = "";
+}
+
+async function onConfirmBind(): Promise<void> {
+  const row = bindTarget.value;
+  const email = bindEmail.value.trim();
+  if (!row) return;
+  if (!email.includes("@")) {
+    message.warning("请填写完整的邮箱地址");
+    return;
+  }
+  binding.value = true;
+  try {
+    await bindCodeToAccount(row.id, email);
+    message.success(`已发放给 ${email}`);
+    bindTarget.value = null;
+    await onViewBatch(activeBatch.value);
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    binding.value = false;
+  }
+}
+
+/** 自动补货设置。库存低于阈值时由后台任务补到目标水位。 */
+const restock = ref<RestockConfig>({ enabled: true, threshold: 100, target: 200 });
+const restockSaving = ref(false);
+
+async function loadRestock(): Promise<void> {
+  try {
+    restock.value = await getRestockConfig();
+  } catch {
+    // 读不到就保留默认值显示，不弹错误打断整页 —— 这一页的主职责是批次管理。
+  }
+}
+
+async function onSaveRestock(): Promise<void> {
+  if (restock.value.target < restock.value.threshold) {
+    message.warning("补货目标不能低于触发阈值");
+    return;
+  }
+  restockSaving.value = true;
+  try {
+    restock.value = await putRestockConfig(restock.value);
+    message.success("已保存自动补货设置");
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    restockSaving.value = false;
+  }
+}
 </script>
 
 <template>
@@ -191,6 +273,37 @@ function fmtDate(iso: string | null): string {
       </div>
       <div class="cd-actions">
         <NButton type="primary" data-test="code-generate" @click="onGenerate">生成批次</NButton>
+      </div>
+    </section>
+
+    <section class="cd-form" data-test="restock-panel">
+      <h2 class="cd-section">自动补货</h2>
+      <p class="cd-sub">
+        售卖池的可用激活码低于阈值时，系统每 10 分钟自动补到目标数量，避免买家付款后无码可发。
+      </p>
+      <div class="cd-grid">
+        <label class="cd-field">
+          <span>启用自动补货</span>
+          <NSwitch v-model:value="restock.enabled" data-test="restock-enabled" />
+        </label>
+        <label class="cd-field">
+          <span>低于多少张时补货</span>
+          <NInputNumber v-model:value="restock.threshold" :min="1" :max="100000" />
+        </label>
+        <label class="cd-field">
+          <span>补到多少张</span>
+          <NInputNumber v-model:value="restock.target" :min="1" :max="100000" />
+        </label>
+      </div>
+      <div class="cd-actions">
+        <NButton
+          type="primary"
+          :loading="restockSaving"
+          data-test="restock-save"
+          @click="onSaveRestock"
+        >
+          保存设置
+        </NButton>
       </div>
     </section>
 
@@ -243,6 +356,14 @@ function fmtDate(iso: string | null): string {
             <td>{{ fmtDate(c.expire_at) }}</td>
             <td>
               <NButton
+                v-if="!c.revoked_at && c.status === 'available'"
+                size="tiny"
+                data-test="code-bind"
+                @click="openBind(c)"
+              >
+                绑定账号
+              </NButton>
+              <NButton
                 v-if="!c.revoked_at"
                 size="tiny"
                 type="error"
@@ -259,6 +380,31 @@ function fmtDate(iso: string | null): string {
         </tbody>
       </table>
     </NSpin>
+
+    <NModal
+      :show="bindTarget !== null"
+      preset="card"
+      title="手动绑定激活码"
+      :style="{ width: 'min(92vw, 440px)' }"
+      :bordered="false"
+      @update:show="(v: boolean) => { if (!v) bindTarget = null; }"
+    >
+      <p class="cd-sub">
+        把激活码 <code>{{ bindTarget?.code_prefix }}…</code> 发放给下面这个邮箱。
+        该邮箱若还没有账号，系统会自动创建，对方用邮箱验证码登录即可。
+      </p>
+      <NInput
+        v-model:value="bindEmail"
+        placeholder="接收权限的邮箱"
+        data-test="code-bind-email"
+      />
+      <div class="cd-actions">
+        <NButton :loading="binding" type="primary" data-test="code-bind-confirm" @click="onConfirmBind">
+          确认发放
+        </NButton>
+        <NButton @click="bindTarget = null">取消</NButton>
+      </div>
+    </NModal>
   </div>
 </template>
 

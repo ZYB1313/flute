@@ -11,6 +11,7 @@
  */
 import { NSpin } from "naive-ui";
 import { computed } from "vue";
+import { useRouter } from "vue-router";
 
 import BottomSheet from "@/components/common/BottomSheet.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
@@ -21,7 +22,26 @@ import { useUiStore } from "@/stores/ui";
 
 const store = useReaderStore();
 const ui = useUiStore();
+const router = useRouter();
 const { isCompact } = useViewport();
+
+/**
+ * 单击收藏项：直接打开这篇文档的正文。
+ *
+ * 之前这里只调 `store.openDoc`，它仅设置 activeNodeId 并拉取正文数据，
+ * **不做路由跳转**。停在收藏页或首页时，正文没有承载它的路由视图，用户
+ * 看到的就是「点了没反应」。所以必须走和目录树一致的 doc 路由。
+ *
+ * 小屏下顺手收起抽屉，否则正文被抽屉盖住，同样像是没反应。
+ */
+function openStarred(nodeId: string): void {
+  const slug = store.currentSpace?.slug;
+  if (!slug) return;
+  void router.push({ name: "doc", params: { slug, nodeId } });
+  if (isCompact.value) {
+    ui.sidebarCollapsed = true;
+  }
+}
 
 /**
  * 小屏：底部抽屉的开合。
@@ -70,7 +90,7 @@ const totals = computed(() => {
           class="sidebar__star-row"
           :class="{ 'sidebar__star-row--active': node.id === store.activeNodeId }"
           type="button"
-          @click="store.openDoc(node.id)"
+          @click="openStarred(node.id)"
         >
           <span class="sidebar__star-mark" aria-hidden="true">★</span>
           <span class="sidebar__star-title">{{ node.title }}</span>
@@ -102,7 +122,7 @@ const totals = computed(() => {
         class="sidebar__star-row"
         :class="{ 'sidebar__star-row--active': node.id === store.activeNodeId }"
         type="button"
-        @click="store.openDoc(node.id)"
+        @click="openStarred(node.id)"
       >
         <span class="sidebar__star-mark" aria-hidden="true">★</span>
         <span class="sidebar__star-title">{{ node.title }}</span>

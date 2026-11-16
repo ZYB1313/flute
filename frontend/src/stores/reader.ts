@@ -190,6 +190,41 @@ export const useReaderStore = defineStore("reader", () => {
   }
 
   /**
+   * 展开某篇文档的所有祖先文件夹，让它在目录树里可见。
+   *
+   * 为什么需要：树默认只展开顶层文件夹，深层文档所在的文件夹是收起的。
+   * 用户从收藏、搜索结果或直链打开一篇深层文档时，树上根本看不到那一行，
+   * 「我现在读到哪了」就断了。
+   *
+   * 只**追加**展开项、不重置已有展开：用户手动展开的分支不该被这次定位收掉。
+   *
+   * Args:
+   *   nodeId: 目标文档 id。
+   * Returns:
+   *   本次新增展开的文件夹 id 列表，供调用方判断是否需要滚动。
+   */
+  function revealNode(nodeId: string): string[] {
+    const byId = new Map(flatNodes.value.map((n) => [n.id, n]));
+    const ancestors: string[] = [];
+    let cursor = byId.get(nodeId);
+    // 沿 parent_id 上溯。用 seen 防御环形父子关系导致的死循环 —— 数据正常
+    // 时不会发生，但一次脏数据不该把整个页面卡死。
+    const seen = new Set<string>();
+    while (cursor?.parent_id && !seen.has(cursor.parent_id)) {
+      seen.add(cursor.parent_id);
+      const parent = byId.get(cursor.parent_id);
+      if (!parent) break;
+      if (parent.kind === "folder") ancestors.push(parent.id);
+      cursor = parent;
+    }
+    const missing = ancestors.filter((k) => !expandedKeys.value.includes(k));
+    if (missing.length) {
+      expandedKeys.value = [...expandedKeys.value, ...missing];
+    }
+    return missing;
+  }
+
+  /**
    * Toggle a document's star, updating both the doc and the tree row (B1).
    *
    * Args:
@@ -248,6 +283,7 @@ export const useReaderStore = defineStore("reader", () => {
     loadSpaces,
     loadTree,
     openDoc,
+    revealNode,
     toggleStar,
     loadTags,
     clearDoc,

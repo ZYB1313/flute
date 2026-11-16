@@ -55,6 +55,7 @@ __all__ = [
     "purge_expired_verification_codes",
     "purge_payment_callbacks",
     "refresh_expired_licenses",
+    "restock_code_pool",
     "run_daily_maintenance",
     "scan_broken_links",
 ]
@@ -243,15 +244,12 @@ async def _prune_old_versions_async(
         # Rank versions per node newest-first, then delete everything past the
         # retention window. Expressed as a CTE so the ranking is computed once
         # and the DELETE targets a plain id list.
-        cte = (
-            select(
-                NodeVersion.id,
-                func.row_number()
-                .over(partition_by=NodeVersion.node_id, order_by=NodeVersion.created_at.desc())
-                .label("rn"),
-            )
-            .cte("version_ranks")
-        )
+        cte = select(
+            NodeVersion.id,
+            func.row_number()
+            .over(partition_by=NodeVersion.node_id, order_by=NodeVersion.created_at.desc())
+            .label("rn"),
+        ).cte("version_ranks")
         ids_to_delete = select(cte.c.id).where(cte.c.rn > max_versions)
 
         del_stmt = delete(NodeVersion).where(NodeVersion.id.in_(ids_to_delete))
@@ -431,9 +429,7 @@ async def _purge_payment_callbacks_async(
         await db.commit()
 
         if deleted > 0:
-            logger.info(
-                "purged %d payment callbacks older than %d days", deleted, retention_days
-            )
+            logger.info("purged %d payment callbacks older than %d days", deleted, retention_days)
         else:
             logger.debug("no payment callbacks to purge")
 
@@ -571,9 +567,7 @@ async def _cancel_stale_orders_async(
 
         if cancelled > 0:
             await db.commit()
-            logger.info(
-                "cancelled %d stale payment orders, released %d codes", cancelled, released
-            )
+            logger.info("cancelled %d stale payment orders, released %d codes", cancelled, released)
         else:
             logger.debug("no stale payment orders to cancel")
 
@@ -591,6 +585,55 @@ def cancel_stale_orders(hours: int = 24) -> dict[str, Any]:
         dict[str, Any]: cancellation results.
     """
     return run_async(_cancel_stale_orders_async(hours))
+
+
+# ---------------------------------------------------------------------------
+# Activation-code pool watchdog
+# ---------------------------------------------------------------------------
+
+
+async def _restock_pool_async(
+    session: AsyncSession | None = None,
+) -> dict[str, Any]:
+    """Restock the payment pool when available stock falls below the threshold.
+
+    为什么必须有它：池子空了不会给站长任何提示，只在**买家付款之后**表现为
+    「拿不到码」。钱已经收了才发现没货，是最坏的失败时机。
+
+    开关与水位都读 SiteConfig，站长可以在后台随时改、随时关，不需要重新部署。
+    读配置失败时**不补货**：宁可这一轮不动作，也不要在配置不可知的情况下凭空
+    生成一批付费权限。
+
+    Args:
+        session: 已有会话，或 None 时自开 worker 会话。
+
+    Returns:
+        dict[str, Any]: ``{"available_before", "generated", "available_after"}``。
+    """
+    from app.services.code_pool_service import restock_pool_if_low
+    from app.services.config_service import get_config
+
+    async with task_session(session) as db:
+        enabled = bool(await get_config(db, "code_auto_restock_enabled", default=True))
+        threshold = int(await get_config(db, "code_restock_threshold", default=100))
+        target = int(await get_config(db, "code_restock_target", default=200))
+
+        result = await restock_pool_if_low(db, threshold=threshold, target=target, enabled=enabled)
+        if result["generated"] > 0:
+            await db.commit()
+        return result
+
+
+@app.task(name="app.tasks.maintenance_tasks.restock_code_pool")
+def restock_code_pool() -> dict[str, Any]:
+    """Celery entry point: activation-code pool watchdog (every 10 minutes).
+
+    beat 每 10 分钟调度它（见 :mod:`app.tasks.beat`）。库存充足时一个码都不生成。
+
+    Returns:
+        dict[str, Any]: 补货结果计数。
+    """
+    return run_async(_restock_pool_async())
 
 
 # ---------------------------------------------------------------------------

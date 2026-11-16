@@ -12,6 +12,7 @@ import type { DropdownOption } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
+import FeedbackDialog from "@/components/common/FeedbackDialog.vue";
 import { clearRenderCache } from "@/composables/useMarkdown";
 import { useAuthStore } from "@/stores/auth";
 
@@ -139,8 +140,12 @@ const userMenuOptions = computed<DropdownOption[]>(() => [
   { key: "starred", label: "收藏夹" },
   { key: "graph", label: "知识图谱" },
   { type: "divider", key: "d2" },
+  { key: "feedback", label: "问题反馈" },
   { key: "signout", label: "退出登录" },
 ]);
+
+/** 问题反馈弹窗开关。放在顶栏是因为菜单入口在这里。 */
+const feedbackOpen = ref(false);
 
 function onUserMenu(key: string): void {
   if (key === "signout") {
@@ -148,6 +153,10 @@ function onUserMenu(key: string): void {
     // not survive into the next one's session.
     clearRenderCache();
     void auth.signOut().then(() => void router.push({ name: "login" }));
+    return;
+  }
+  if (key === "feedback") {
+    feedbackOpen.value = true;
     return;
   }
   if (key === "tags") {
@@ -289,6 +298,8 @@ watch(
         </button>
       </n-dropdown>
     </div>
+
+    <FeedbackDialog v-model="feedbackOpen" />
   </header>
 </template>
 

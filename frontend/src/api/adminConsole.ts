@@ -227,6 +227,35 @@ export function revokeCode(codeId: string): Promise<ActivationCodeRow> {
   return adminPost<ActivationCodeRow>(`/admin/activation-codes/${codeId}/revoke`);
 }
 
+/**
+ * 站长手动把一张码发给指定邮箱（线下转账、回调丢失、赠送）。
+ *
+ * 后端会拒绝已吊销的码、以及已绑给别人的码；对同一邮箱重复提交是幂等的。
+ */
+export function bindCodeToAccount(codeId: string, email: string): Promise<ActivationCodeRow> {
+  return adminPost<ActivationCodeRow>(`/admin/activation-codes/${codeId}/bind`, { email });
+}
+
+/** 自动补货的开关与水位。 */
+export interface RestockConfig {
+  enabled: boolean;
+  threshold: number;
+  target: number;
+}
+
+/** 读回自动补货设置。 */
+export function getRestockConfig(): Promise<RestockConfig> {
+  return adminGet<RestockConfig>("/admin/activation-codes/restock-config");
+}
+
+/** 保存自动补货设置。target 必须不小于 threshold，否则后端拒绝。 */
+export function putRestockConfig(payload: RestockConfig): Promise<RestockConfig> {
+  return adminPut<RestockConfig>(
+    "/admin/activation-codes/restock-config",
+    payload as unknown as Record<string, unknown>,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // I18 系统状态（只读纯数字）
 // ---------------------------------------------------------------------------

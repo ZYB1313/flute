@@ -326,6 +326,16 @@ class AuditAction(StrEnum):
     #: channel off" must not get automated budget actions mixed in -- those are
     #: not a person's decision and should be trivially separable.
     CHANNEL_BALANCE_GUARD = "channel_balance_guard"
+    #: The pool watchdog topping up available codes on its own. Separate from
+    #: CODE_GENERATE so "how many codes did the system mint without a human
+    #: asking" is one filter, not a guess over detail payloads.
+    CODE_AUTO_RESTOCK = "code_auto_restock"
+    #: An operator handing a code to a specific account by hand (offline transfer,
+    #: a dropped callback, a gift). Kept apart from CODE_BIND -- which is the
+    #: payment callback's own binding -- so "which licences did a human grant
+    #: without a payment" is one filter. This is the audit that makes manual
+    #: issuance accountable.
+    CODE_ADMIN_BIND = "code_admin_bind"
     TAG_CREATE = "tag_create"
     TAG_UPDATE = "tag_update"
     TAG_DELETE = "tag_delete"

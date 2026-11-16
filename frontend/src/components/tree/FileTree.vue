@@ -14,9 +14,9 @@
  * clicking a document navigates. The store never treats tree selection as the
  * source of truth, so a browser back/forward still lands on the right row.
  */
-import type { TreeOption } from "naive-ui";
+import type { TreeInst, TreeOption } from "naive-ui";
 import { NTree } from "naive-ui";
-import { computed, h } from "vue";
+import { computed, h, nextTick, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import { useReaderStore, type TreeNode } from "@/stores/reader";
@@ -24,15 +24,21 @@ import { useReaderStore, type TreeNode } from "@/stores/reader";
 const store = useReaderStore();
 const router = useRouter();
 
+/** n-tree 实例，用来调它自带的 scrollTo（虚拟滚动下必须走它，不能自己滚 DOM）。 */
+const treeRef = ref<TreeInst | null>(null);
+
 /**
  * 每种节点类型的字形。
  *
  * 用单字文本标签而不是 emoji：emoji 在 Windows/苹果/安卓上是三套不同的彩色
  * 图形，无法与站点配色统一，在深色底上也过于跳脱。文本标签继承主题色，
  * 跨平台一致，且「文/表/图」比图形更直接地说明这是什么类型的文件。
+ *
+ * **文件夹不给字形**。它已经有展开箭头表明层级，再顶一个「目」字既是噪音，
+ * 又让「数学分析」看起来像「目数学分析」。留空即可。
  */
 const KIND_ICON: Record<string, string> = {
-  folder: "目",
+  folder: "",
   md: "文",
   base: "表",
   asset: "图",
@@ -84,14 +90,14 @@ function renderLabel({ option }: { option: TreeOption }) {
   const key = String(option.key ?? "");
   const node = byKey.value.get(key);
   const label = String(option.label ?? "");
-  const children: ReturnType<typeof h>[] = [
-    h(
-      "span",
-      { class: "tree-row__icon", "aria-hidden": "true" },
-      KIND_ICON[node?.kind ?? "md"] ?? KIND_ICON.md,
-    ),
-    h("span", { class: "tree-row__label" }, label),
-  ];
+  const children: ReturnType<typeof h>[] = [];
+  const glyph = KIND_ICON[node?.kind ?? "md"] ?? KIND_ICON.md;
+  // 文件夹的字形为空，此时**不渲染**这个 span：留一个空元素会占掉字宽，
+  // 文件夹名反而比文档名更靠右，层级看起来是错的。
+  if (glyph) {
+    children.push(h("span", { class: "tree-row__icon", "aria-hidden": "true" }, glyph));
+  }
+  children.push(h("span", { class: "tree-row__label" }, label));
 
   if (node) {
     // A draft is only ever visible to an administrator (F2), and it needs to be
@@ -129,12 +135,50 @@ function handleUpdateSelected(keys: Array<string | number>): void {
 function handleUpdateExpanded(keys: Array<string | number>): void {
   store.expandedKeys = keys.map(String);
 }
+
+/**
+ * 当前文档变化时，把目录树滚到它那一行。
+ *
+ * 分两步且顺序不能反：先展开祖先文件夹，等 Vue 把新展开的行渲染出来，
+ * 再调 scrollTo。反过来做的话目标行还不存在于虚拟列表里，滚动会落空。
+ *
+ * 树是虚拟滚动的，几千个节点里只有可视区的行有 DOM，所以不能用
+ * querySelector + scrollIntoView —— 目标行大概率压根没被渲染。必须用
+ * n-tree 自己的 scrollTo，它按 key 算偏移。
+ *
+ * immediate: 首次进入文档页时 activeNodeId 已经有值，也要定位一次。
+ */
+watch(
+  () => store.activeNodeId,
+  async (nodeId) => {
+    if (!nodeId) return;
+    store.revealNode(nodeId);
+    await nextTick();
+    treeRef.value?.scrollTo({ key: nodeId });
+  },
+  { immediate: true },
+);
+
+/**
+ * 树数据晚于 activeNodeId 到达时（直接粘贴文档链接进浏览器的情形），
+ * 补一次定位。只监听长度而不是整个数组，避免每次收藏变更都重滚一遍。
+ */
+watch(
+  () => store.flatNodes.length,
+  async (len) => {
+    if (!len || !store.activeNodeId) return;
+    store.revealNode(store.activeNodeId);
+    await nextTick();
+    treeRef.value?.scrollTo({ key: store.activeNodeId });
+  },
+);
 </script>
 
 <template>
   <div class="file-tree">
     <n-tree
       v-if="options.length"
+      ref="treeRef"
       :data="options"
       :selected-keys="selectedKeys"
       :expanded-keys="store.expandedKeys"

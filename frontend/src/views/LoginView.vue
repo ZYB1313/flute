@@ -19,6 +19,8 @@ import { useRoute, useRouter } from "vue-router";
 import { getMyCodes } from "@/api/siteApi";
 import type { BuyerCode } from "@/api/adminTypes";
 import { toApiError } from "@/api/client";
+import PurchaseFlow from "@/components/auth/PurchaseFlow.vue";
+import { FEEDBACK_EMAIL } from "@/constants/site";
 import { useAuthStore } from "@/stores/auth";
 import { useSiteStore } from "@/stores/site";
 import { useUiStore } from "@/stores/ui";
@@ -30,11 +32,36 @@ const router = useRouter();
 const route = useRoute();
 const message = useMessage();
 
-/** Current theme name, for the login-page toggle's tooltip. */
-const themeLabel = computed<string>(() => {
-  const map: Record<string, string> = { light: "浅色", dark: "深色", system: "跟随系统" };
-  return map[ui.themeMode] ?? "主题";
-});
+/**
+ * 登录页固定深色。
+ *
+ * 星空背景在浅色底上几乎看不见（星点是亮的），所以这一页不参与主题切换，
+ * 进来就置为深色。离开登录页后顶栏的切换照常工作 —— 这里只是把**进入时的**
+ * 呈现定为深色，不锁死全局偏好。
+ */
+/** 记住上次登录用的邮箱，仅用于自动填充输入框（不是保存凭证，更不是密码）。 */
+const LAST_EMAIL_KEY = "kbsite.last_email";
+
+/** 购买浮窗开关。 */
+const purchaseOpen = ref(false);
+
+function openPurchase(): void {
+  purchaseOpen.value = true;
+}
+
+/**
+ * 付款成功拿到码：填进注册输入框并切到注册页。
+ *
+ * 切模式而不是只填值：用户可能是在登录页点开的购买，付完当然要去注册。
+ */
+function onCodeAcquired(codeValue: string): void {
+  activationCode.value = codeValue;
+  if (mode.value !== "register") {
+    switchMode("register");
+    activationCode.value = codeValue;
+  }
+  showToast("激活码已填入，请获取验证码完成注册");
+}
 
 type Mode = "login" | "register";
 
@@ -107,11 +134,19 @@ const lookupEmailValid = computed(() =>
 );
 
 onMounted(() => {
+  ui.setThemeForLogin();
   // Drive the A1 resend countdown once per second.
   resendTimer = setInterval(() => auth.tickResend(), 1000);
   // Load the public config for the board and the afdian entry point. Failure is
   // non-fatal: the page keeps its static brand and simply shows no board.
   void site.load();
+  // 回填上次用过的邮箱。只填输入框，不自动发码、不自动登录。
+  try {
+    const last = localStorage.getItem(LAST_EMAIL_KEY);
+    if (last && !email.value) email.value = last;
+  } catch {
+    // 读不到就留空，用户自己输。
+  }
 });
 
 /**
@@ -179,29 +214,64 @@ async function copyCode(value: string): Promise<void> {
 
 onBeforeUnmount(() => {
   if (resendTimer) clearInterval(resendTimer);
+  if (toastTimer) clearTimeout(toastTimer);
 });
 
+/**
+ * 切换方向：登录在左、注册在右，据此决定新面板从哪侧滑入。
+ *
+ * 存方向而不是只存 mode：Vue 的 <transition> 需要知道「往哪个方向走」才能
+ * 选对进离场曲线，否则来回切换都是同一个方向，看着像闪变而不是滑动。
+ */
+const slideDir = ref<"to-register" | "to-login">("to-register");
+
 function switchMode(next: Mode): void {
+  if (next === mode.value) return;
+  slideDir.value = next === "register" ? "to-register" : "to-login";
   mode.value = next;
   code.value = "";
   devCode.value = null;
   auth.error = null;
 }
 
+/**
+ * 底部浮窗提示。
+ *
+ * 用自绘浮窗而不是 naive 的 message：规格要求提示出现在**页面下方**并停留
+ * 足够久让用户去翻邮箱，而 message 默认从顶部弹出、3 秒即消失。
+ */
+const toast = ref<string | null>(null);
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function showToast(text: string, ms = 6000): void {
+  toast.value = text;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.value = null;
+  }, ms);
+}
+
 async function requestCode(): Promise<void> {
   if (!emailValid.value || sending.value) return;
   sending.value = true;
   try {
-    const returned = await auth.requestCode(email.value.trim(), mode.value);
+    const addr = email.value.trim();
+    const returned = await auth.requestCode(addr, mode.value);
     devCode.value = returned;
+    // 只记住邮箱地址，用于下次自动填充。**不是保存登录凭证，更不是密码**。
+    try {
+      localStorage.setItem(LAST_EMAIL_KEY, addr);
+    } catch {
+      // 隐私模式下写不进去也无妨，自动填充只是便利。
+    }
     if (returned) {
-      message.success(`开发模式：验证码 ${returned}（已自动填入）`);
+      showToast(`开发模式：验证码 ${returned}（已自动填入）`);
       code.value = returned;
     } else {
-      message.success(`验证码已发送至 ${email.value.trim()}`);
+      showToast("验证码已发送，请注意查收收件箱和垃圾箱");
     }
   } catch {
-    message.error(auth.error ?? "验证码发送失败");
+    showToast(auth.error ?? "验证码发送失败，请稍后重试");
   } finally {
     sending.value = false;
   }
@@ -230,14 +300,16 @@ async function submit(): Promise<void> {
 
 <template>
   <div class="login">
-    <button
-      class="login__theme"
-      type="button"
-      :title="`主题：${themeLabel}（点击切换）`"
-      @click="ui.cycleTheme()"
-    >
-      {{ ui.isDark ? "深色" : "浅色" }}
-    </button>
+    <!-- Galaxy 星空背景（参照 reactbits 的 galaxy 背景）。
+         纯 CSS 多层星点 + 缓慢漂移，不引第三方库、不用 canvas：
+         登录页是第一屏，多一个 JS 动画库就多一份首屏负担，而星点用
+         radial-gradient 平铺即可得到同等观感，且天然尊重减少动效设置。 -->
+    <div class="login__galaxy" aria-hidden="true">
+      <span class="login__stars login__stars--far" />
+      <span class="login__stars login__stars--mid" />
+      <span class="login__stars login__stars--near" />
+      <span class="login__nebula" />
+    </div>
 
     <form class="login__card" @submit.prevent="submit">
       <div class="login__brand">
@@ -361,6 +433,12 @@ async function submit(): Promise<void> {
       </div>
 
       <div class="login__tabs" role="tablist">
+        <!-- 滑动指示条：一个实体在两个标签间平移，比各自闪变背景更有方向感。 -->
+        <span
+          class="login__tab-glide"
+          :class="{ 'login__tab-glide--right': isRegister }"
+          aria-hidden="true"
+        />
         <button
           type="button"
           role="tab"
@@ -419,15 +497,30 @@ async function submit(): Promise<void> {
         </div>
       </label>
 
-      <label v-if="isRegister" class="login__field">
-        <span class="login__label">激活码</span>
-        <n-input
-          v-model:value="activationCode"
-          placeholder="站长发放的激活码，如 KB-XXXX-XXXX-XXXX-XXXX"
-          size="large"
-          autocomplete="off"
-        />
-      </label>
+      <transition :name="`login-slide-${slideDir}`" mode="out-in">
+        <div v-if="isRegister" key="register" class="login__field-group">
+          <label class="login__field">
+            <span class="login__label">
+              激活码
+              <button
+                type="button"
+                class="login__buy-link"
+                data-test="open-purchase"
+                @click="openPurchase"
+              >
+                没有激活码？点此购买
+              </button>
+            </span>
+            <n-input
+              v-model:value="activationCode"
+              placeholder="站长发放的激活码，如 KB-XXXX-XXXX-XXXX-XXXX"
+              size="large"
+              autocomplete="off"
+            />
+          </label>
+        </div>
+        <div v-else key="login" class="login__field-group login__field-group--empty" />
+      </transition>
 
       <p v-if="devCode" class="login__dev">
         开发模式已直接返回验证码：<code>{{ devCode }}</code>
@@ -449,7 +542,26 @@ async function submit(): Promise<void> {
       <p class="login__hint">
         登录使用邮箱验证码，无需密码。首次使用请在「激活码注册」中填写站长发放的激活码。
       </p>
+
+      <footer class="login__footer">
+        问题反馈邮箱：<a class="login__feedback" :href="`mailto:${FEEDBACK_EMAIL}`">{{
+          FEEDBACK_EMAIL
+        }}</a>
+      </footer>
     </form>
+
+    <!-- 底部浮窗：发码结果提示。固定在页面下方，停留 6 秒够用户去翻邮箱。 -->
+    <transition name="login-toast">
+      <div v-if="toast" class="login__toast" role="status" data-test="login-toast">
+        {{ toast }}
+      </div>
+    </transition>
+
+    <PurchaseFlow
+      v-model:open="purchaseOpen"
+      :email="email"
+      @acquired="onCodeAcquired"
+    />
 
     <div v-if="auth.booting" class="login__boot">
       <n-spin :size="20" />
@@ -464,35 +576,90 @@ async function submit(): Promise<void> {
   display: grid;
   place-items: center;
   padding: var(--sp-5);
-  background:
-    radial-gradient(
-      1200px 600px at 50% -10%,
-      var(--c-accent-soft),
-      transparent 60%
-    ),
-    var(--c-bg);
+  overflow: hidden;
+  /* 深空底色。登录页固定深色，所以这里用确定的深色值而不是主题变量：
+     星空的星点是亮的，浅色底上会整片消失。 */
+  background: radial-gradient(120% 90% at 50% 0%, #131a2e 0%, #080b14 55%, #05070d 100%);
 }
 
-.login__theme {
+/* ---- Galaxy 星空 -------------------------------------------------------
+   三层星点以不同速度缓慢平移，形成视差。用 radial-gradient 平铺而不是
+   canvas/第三方库：登录页是第一屏，省一份 JS 与一份运行时开销。 */
+.login__galaxy {
   position: absolute;
-  top: var(--sp-4);
-  right: var(--sp-4);
-  width: 34px;
-  height: 34px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-  background: var(--c-bg-elev);
-  color: var(--c-text-muted);
-  cursor: pointer;
-  font-size: var(--fs-base);
-  box-shadow: var(--shadow-1);
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
 }
 
-.login__theme:hover {
-  border-color: var(--c-accent);
-  color: var(--c-text);
+.login__stars {
+  position: absolute;
+  inset: -50% -50% -50% -50%;
+  background-repeat: repeat;
+  opacity: 0.9;
+}
+
+.login__stars--far {
+  background-image:
+    radial-gradient(1px 1px at 20px 30px, rgba(255, 255, 255, 0.7), transparent),
+    radial-gradient(1px 1px at 90px 120px, rgba(255, 255, 255, 0.5), transparent),
+    radial-gradient(1px 1px at 160px 60px, rgba(255, 255, 255, 0.6), transparent),
+    radial-gradient(1px 1px at 230px 180px, rgba(255, 255, 255, 0.45), transparent);
+  background-size: 260px 220px;
+  animation: login-drift 160s linear infinite;
+}
+
+.login__stars--mid {
+  background-image:
+    radial-gradient(1.6px 1.6px at 50px 80px, rgba(190, 215, 255, 0.85), transparent),
+    radial-gradient(1.4px 1.4px at 200px 40px, rgba(255, 240, 220, 0.7), transparent),
+    radial-gradient(1.5px 1.5px at 130px 200px, rgba(210, 225, 255, 0.75), transparent);
+  background-size: 340px 300px;
+  animation: login-drift 110s linear infinite reverse;
+}
+
+.login__stars--near {
+  background-image:
+    radial-gradient(2.2px 2.2px at 80px 150px, rgba(255, 255, 255, 0.95), transparent),
+    radial-gradient(2px 2px at 300px 90px, rgba(170, 200, 255, 0.9), transparent);
+  background-size: 420px 380px;
+  animation:
+    login-drift 75s linear infinite,
+    login-twinkle 5.5s ease-in-out infinite;
+}
+
+/* 星云：两团低饱和光晕，给星空一点层次而不是纯黑加白点。 */
+.login__nebula {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(45% 35% at 22% 28%, rgba(88, 120, 255, 0.18), transparent 70%),
+    radial-gradient(40% 32% at 78% 68%, rgba(150, 90, 255, 0.14), transparent 70%);
+  animation: login-nebula 24s ease-in-out infinite alternate;
+}
+
+@keyframes login-drift {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-260px, -220px, 0); }
+}
+
+@keyframes login-twinkle {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@keyframes login-nebula {
+  from { opacity: 0.7; transform: scale(1); }
+  to { opacity: 1; transform: scale(1.06); }
+}
+
+/* 卡片浮在星空之上，用半透明玻璃质感而不是实心底，让背景透出来。 */
+.login__card {
+  position: relative;
+  z-index: 1;
+  background: color-mix(in srgb, var(--c-bg-elev) 82%, transparent);
+  backdrop-filter: blur(14px) saturate(1.1);
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 .login__card {
@@ -544,6 +711,7 @@ async function submit(): Promise<void> {
 }
 
 .login__tabs {
+  position: relative;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--sp-1);
@@ -552,7 +720,28 @@ async function submit(): Promise<void> {
   border-radius: var(--r-md);
 }
 
+/* 滑动指示条：宽度占一半减去内边距，靠 translateX 在两个位置间平移。
+   用百分比而不是量 DOM：两个标签等宽，百分比天然对齐且随窗口自适应。 */
+.login__tab-glide {
+  position: absolute;
+  top: var(--sp-1);
+  left: var(--sp-1);
+  width: calc(50% - var(--sp-1) - 2px);
+  height: calc(100% - var(--sp-1) * 2);
+  border-radius: var(--r-sm);
+  background: var(--c-bg-elev);
+  box-shadow: var(--shadow-1);
+  transition: transform 420ms cubic-bezier(0.34, 1.06, 0.4, 1);
+  z-index: 0;
+}
+
+.login__tab-glide--right {
+  transform: translateX(calc(100% + var(--sp-1) + 2px));
+}
+
 .login__tab {
+  position: relative;
+  z-index: 1;
   border: 0;
   background: none;
   padding: 7px 0;
@@ -561,13 +750,73 @@ async function submit(): Promise<void> {
   font-family: inherit;
   font-size: var(--fs-sm);
   color: var(--c-text-muted);
+  transition: color 260ms ease;
 }
 
 .login__tab--active {
-  background: var(--c-bg-elev);
   color: var(--c-text);
   font-weight: 600;
-  box-shadow: var(--shadow-1);
+}
+
+/* 注册字段区的进出场：往注册走时新内容从右滑入，回登录时反向。 */
+.login-slide-to-register-enter-active,
+.login-slide-to-login-enter-active {
+  transition:
+    opacity 300ms ease,
+    transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.login-slide-to-register-leave-active,
+.login-slide-to-login-leave-active {
+  transition: opacity 180ms ease, transform 220ms ease;
+}
+
+.login-slide-to-register-enter-from {
+  opacity: 0;
+  transform: translateX(26px);
+}
+
+.login-slide-to-register-leave-to {
+  opacity: 0;
+  transform: translateX(-18px);
+}
+
+.login-slide-to-login-enter-from {
+  opacity: 0;
+  transform: translateX(-26px);
+}
+
+.login-slide-to-login-leave-to {
+  opacity: 0;
+  transform: translateX(18px);
+}
+
+.login__field-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+/* 登录态下这块是空的，但保留一个极小的占位高度，避免切换时卡片高度突变。 */
+.login__field-group--empty {
+  min-height: 0;
+}
+
+.login__buy-link {
+  float: right;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: var(--fs-xs);
+  color: var(--c-accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.login__buy-link:hover {
+  opacity: 0.8;
 }
 
 .login__field {
@@ -788,5 +1037,86 @@ async function submit(): Promise<void> {
   place-items: center;
   background: color-mix(in srgb, var(--c-bg) 70%, transparent);
   z-index: var(--z-overlay);
+}
+
+/* ---- 页脚反馈邮箱 ---- */
+.login__footer {
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--c-border);
+  text-align: center;
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
+}
+
+.login__feedback {
+  color: var(--c-accent);
+  text-decoration: none;
+}
+
+.login__feedback:hover {
+  text-decoration: underline;
+}
+
+/* ---- 底部浮窗 ----
+   固定在视口下方而不是卡片内：用户视线在表单上，提示从下方升起不遮挡输入。 */
+.login__toast {
+  position: fixed;
+  left: 50%;
+  bottom: var(--sp-6);
+  transform: translateX(-50%);
+  z-index: 300;
+  max-width: min(92vw, 460px);
+  padding: var(--sp-3) var(--sp-5);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-bg-elev) 94%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-accent) 32%, var(--c-border));
+  box-shadow: 0 14px 40px -14px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(10px);
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
+.login-toast-enter-active {
+  transition:
+    opacity 280ms ease,
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.login-toast-leave-active {
+  transition: opacity 240ms ease, transform 280ms ease;
+}
+
+.login-toast-enter-from {
+  opacity: 0;
+  transform: translate(-50%, 22px);
+}
+
+.login-toast-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 14px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login__stars,
+  .login__nebula {
+    animation: none;
+  }
+  .login__tab-glide,
+  .login-slide-to-register-enter-active,
+  .login-slide-to-register-leave-active,
+  .login-slide-to-login-enter-active,
+  .login-slide-to-login-leave-active,
+  .login-toast-enter-active,
+  .login-toast-leave-active {
+    transition-duration: 1ms;
+  }
+  .login-slide-to-register-enter-from,
+  .login-slide-to-register-leave-to,
+  .login-slide-to-login-enter-from,
+  .login-slide-to-login-leave-to {
+    transform: none;
+  }
 }
 </style>

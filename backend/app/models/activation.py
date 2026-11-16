@@ -113,6 +113,24 @@ class ActivationCode(UUIDPkMixin, TimestampMixin, Base):
 
     code_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     code_prefix: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    #: Fernet ciphertext of the code, so a buyer can be shown THEIR code after
+    #: paying (and an operator can re-issue one that was lost).
+    #:
+    #: Why this exists despite "codes are hash-only": the owner asked for the
+    #: paid code to be displayed, copyable and auto-filled after checkout. A
+    #: SHA-256 digest cannot be reversed, so that request is impossible with
+    #: hashes alone. The afdian channel already solved the same problem the same
+    #: way (``AfdianOrder.code_encrypted``), so this follows an established
+    #: pattern rather than inventing one.
+    #:
+    #: The safety property is preserved: the key is derived from SECRET_KEY and
+    #: never stored beside the data, so a database dump alone still yields no
+    #: usable code. Redemption continues to verify against ``code_hash`` -- this
+    #: column is for DISPLAY to the entitled buyer, never for authentication.
+    #:
+    #: Nullable: codes minted before this column existed have no ciphertext and
+    #: simply cannot be re-displayed (they still redeem normally).
+    code_encrypted: Mapped[str | None] = mapped_column(String(512), nullable=True)
     batch: Mapped[str] = mapped_column(String(120), nullable=False, default="default")
     kind: Mapped[CodeKind] = mapped_column(
         str_enum(CodeKind, length=16),

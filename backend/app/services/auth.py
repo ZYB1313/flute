@@ -380,6 +380,38 @@ def user_to_out(user: User) -> UserOut:
 # ---------------------------------------------------------------------
 # verification codes (A1)
 # ---------------------------------------------------------------------
+
+#: 演示账号地址。站长要求它只在本地可用。
+#:
+#: 写死而不是做成配置项：这是一个**已知的公开账号**，做成可配置就等于给线上
+#: 留了一个「不小心又打开」的开关。要换演示账号应该改代码并重新部署，而不是
+#: 在后台点一下。
+_DEMO_ACCOUNT_EMAIL = "demo@example.com"
+
+
+def _reject_demo_account_offline(addr: str, cfg: Settings) -> None:
+    """Reject the demo account outside development.
+
+    为什么按环境判断而不是按账号状态：把 demo 账号置为 disabled 会连本地演示
+    一起关掉，站长自己就没法验收了。环境是这里唯一正确的区分维度。
+
+    staging 也算线上：预发环境通常挂着真实数据与真实邮件通道，公开演示账号
+    在那里同样是敞开的门。
+
+    Args:
+        addr: 规范化后的邮箱地址。
+        cfg: 当前配置。
+
+    Raises:
+        Forbidden: 非开发环境下使用演示账号。
+    """
+    if addr == _DEMO_ACCOUNT_EMAIL and cfg.app_env != "development":
+        raise Forbidden(
+            "演示账号仅供本地体验，线上请使用自己的账号登录",
+            code=ErrorCode.ACCOUNT_DISABLED,
+        )
+
+
 async def send_verification_code(
     session: AsyncSession,
     *,
@@ -421,6 +453,10 @@ async def send_verification_code(
     cfg = settings or get_settings()
     store = cache or get_cache(cfg)
     addr = _norm_email(email)
+
+    # 演示账号只允许本地使用。拦在**发码之前**而不是登录那一步：否则任何人都
+    # 能拿这个公开地址反复触发发信，把站长的邮件额度烧光，即使他们最终登不进去。
+    _reject_demo_account_offline(addr, cfg)
 
     if purpose == "register":
         if not cfg.registration_enabled:
@@ -803,6 +839,9 @@ async def login_with_code(
     """
     cfg = settings or get_settings()
     addr = _norm_email(email)
+    # 与发码处同一道闸。两处都要有：发码拦截防的是刷邮件，这里防的是拿着
+    # 旧验证码或绕过发码直接打登录接口。
+    _reject_demo_account_offline(addr, cfg)
     user = await get_user_by_email(session, addr)
     if user is None:
         # Do not reveal whether the address exists until the code is right?
@@ -1065,9 +1104,7 @@ async def complete_admin_login(
     if user is None or user.status != UserStatus.ACTIVE or user.role != UserRole.ADMIN:
         raise Unauthorized(_ADMIN_CREDENTIAL_FAILURE, code=ErrorCode.UNAUTHENTICATED)
 
-    accepted, method = await verify_login_code(
-        session, user=user, code=code, settings=cfg
-    )
+    accepted, method = await verify_login_code(session, user=user, code=code, settings=cfg)
     if not accepted:
         await _audit_totp_failure(session, user=user, ip=request_ip, method=method)
         raise Unauthorized(_TOTP_CODE_FAILURE, code=ErrorCode.UNAUTHENTICATED)

@@ -108,6 +108,14 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "ai_temperature",
         "ai_max_tokens",
         "ai_system_prompt",
+        # ---------- Activation-code pool watchdog ----------
+        # The owner asked for "top up automatically when stock drops below 100".
+        # Stored as config rather than env so the threshold can be tuned from the
+        # console without a redeploy, and so the enabled flag is a real stop
+        # switch an operator can reach while something is going wrong.
+        "code_auto_restock_enabled",
+        "code_restock_threshold",
+        "code_restock_target",
     }
 )
 

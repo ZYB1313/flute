@@ -659,7 +659,11 @@ async def get_order_status(
 
     # Terminal or expired: report as-is, do not query the gateway.
     if order.status != PaymentOrderStatus.PENDING or order.expire_at <= _now():
-        return OrderStatusOut(out_trade_no=order.out_trade_no, status=order.status.value)
+        return OrderStatusOut(
+            out_trade_no=order.out_trade_no,
+            status=order.status.value,
+            activation_code=await _code_for_paid_order(session, order),
+        )
 
     cfg = await config_service.hupijiao_settings(session)
     if not cfg.appid or not cfg.appsecret:
@@ -712,7 +716,35 @@ async def get_order_status(
         amount_matched=True,
         ip=ip,
     )
-    return OrderStatusOut(out_trade_no=locked.out_trade_no, status=locked.status.value)
+    return OrderStatusOut(
+        out_trade_no=locked.out_trade_no,
+        status=locked.status.value,
+        activation_code=await _code_for_paid_order(session, locked),
+    )
+
+
+async def _code_for_paid_order(
+    session: AsyncSession, order: PaymentOrder
+) -> str | None:
+    """The buyer's own code, but ONLY once the order is actually paid.
+
+    Args:
+        session: database session.
+        order: the order being reported.
+
+    Returns:
+        str | None: plaintext for a paid order with a recoverable code; None for
+        pending/cancelled orders and for codes minted before migration 0017.
+
+    The guard on ``status`` is the security boundary: without it, anyone holding
+    an order number could poll a PENDING order and read the code that was merely
+    reserved for it -- i.e. take the goods without paying.
+    """
+    if order.status != PaymentOrderStatus.PAID or order.code_id is None:
+        return None
+    from app.services.code_pool_service import code_plaintext_for_order
+
+    return await code_plaintext_for_order(session, code_id=order.code_id)
 
 
 # ---------------------------------------------------------------------------

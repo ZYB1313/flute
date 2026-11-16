@@ -104,19 +104,26 @@ class OrderStatusOut(_Base):
     the poll endpoint cannot become an information leak about other orders. The
     buyer identifies the order by the ``out_trade_no`` they were just given.
 
-    Note this carries NO activation code. In the pool model a code's plaintext is
-    unrecoverable after generation, and the buyer does not need one anyway: a
-    paid order has already bound a licence to their email, so they simply sign in
-    with an emailed verification code. The frontend shows "已开通，请登录" rather
-    than a code to copy.
+    ``activation_code`` is populated **only for a paid order**, and only with the
+    code locked to THAT order. The owner asked for the paid code to be displayed,
+    copyable and auto-filled into the registration form; migration 0017 added a
+    Fernet ciphertext column to make that possible (hashes alone cannot be
+    reversed). Authorisation rests on the order number being an unguessable
+    capability the buyer was just handed -- the same basis on which they may poll
+    the status at all. It is never populated for a pending or cancelled order, so
+    polling cannot be used to preview codes that have not been bought.
 
     Attributes:
         out_trade_no: the order polled.
         status: ``pending``, ``paid`` or ``cancelled``.
+        activation_code: the buyer's own code once paid; None otherwise, or when
+            the code predates the ciphertext column. The frontend then falls back
+            to "已开通，请用邮箱登录".
     """
 
     out_trade_no: str
     status: str
+    activation_code: str | None = None
 
 
 # ---------------------------------------------------------------------------

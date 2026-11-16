@@ -56,6 +56,13 @@ vi.mock("naive-ui", () => ({
     name: "NTag",
     template: '<span class="stub-tag"><slot /></span>',
   },
+  // 顶栏现在无条件挂载「问题反馈」弹窗，它用到 NModal。与上面三个同理：
+  // 工厂替换整个模块后，漏掉的组件不是渲染成占位，而是在 setup 阶段直接抛错。
+  NModal: {
+    name: "NModal",
+    props: ["show"],
+    template: '<div class="stub-modal"><slot /></div>',
+  },
   useMessage: () => ({
     success: vi.fn(),
     error: vi.fn(),
