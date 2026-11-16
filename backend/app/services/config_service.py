@@ -32,7 +32,7 @@ import json
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,13 +42,22 @@ from app.core.errors import BadRequest, ErrorCode, NotFound
 from app.models.enums import CodeKind
 from app.models.site_config import CONFIG_KEYS, SECRET_KEYS, SiteConfig
 
+if TYPE_CHECKING:
+    # Imported for the annotation only. captcha_service imports nothing from
+    # this module at runtime, but keeping it out of the runtime import graph
+    # avoids any future cycle if that ever changes.
+    from app.services.captcha_service import CaptchaSettings
+
 __all__ = [
     "MASK",
     "HupijiaoSettings",
+    "MailSettings",
+    "captcha_settings",
     "get_config",
     "get_secret",
     "hupijiao_settings",
     "list_admin",
+    "mail_settings",
     "notice_board",
     "public_payload",
     "set_config",
@@ -196,6 +205,14 @@ PUBLIC_KEYS: frozenset[str] = frozenset(
         "afdian_entry_visible",
         "hupijiao_enabled",
         "ai_enabled",
+        # The login page must know whether to render the captcha widget, and
+        # the widget needs the scenario id to initialise. Both are public by
+        # design -- the scene id appears in the page's own script anyway. The
+        # AccessKey pair is NOT here; it lives in SECRET_KEYS.
+        "captcha_enabled",
+        "captcha_scene_id",
+        "captcha_prefix",
+        "captcha_region",
     }
 )
 
@@ -418,6 +435,17 @@ async def public_payload(session: AsyncSession) -> dict[str, Any]:
         if row.is_secret or row.key in SECRET_KEYS:
             continue
         payload[row.key] = row.value
+
+    # Captcha defaults must be present even when no row exists. The enforcement
+    # side falls back to Settings, so a deployment that turns captcha on through
+    # the ENVIRONMENT alone would otherwise leave the login page thinking it is
+    # off -- the widget never renders, every send-code is rejected, and the user
+    # sees an error with no way to satisfy it.
+    env = get_settings()
+    payload.setdefault("captcha_enabled", env.captcha_enabled)
+    payload.setdefault("captcha_scene_id", env.captcha_scene_id)
+    payload.setdefault("captcha_prefix", env.captcha_prefix)
+    payload.setdefault("captcha_region", env.captcha_region)
     return payload
 
 
@@ -714,4 +742,125 @@ async def hupijiao_settings(session: AsyncSession) -> HupijiaoSettings:
         code_kind=code_kind,
         code_expire_days=code_expire_days,
         order_ttl_minutes=order_ttl_minutes,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class MailSettings:
+    """Resolved mail configuration for one send.
+
+    WHY THIS EXISTS
+    ---------------
+    The admin console has always exposed a full SMTP form and ``site_config``
+    has always had the ``smtp_*`` keys -- but the sender read only environment
+    variables, so saving that form changed nothing. An operator would configure
+    Alibaba Cloud DirectMail, see "saved", and still get no mail, with no way to
+    tell whether they had mistyped something or the site was broken. This object
+    is the missing wire between the two.
+
+    Frozen for the same reason as :class:`HupijiaoSettings`: one send reads host,
+    port, credentials and TLS mode, and an admin saving the form mid-send must
+    not produce a connection opened against one host and authenticated with
+    another host's password.
+
+    Attributes:
+        backend: ``dev`` / ``smtp`` / ``resend``.
+        host: SMTP server. For Alibaba Cloud DirectMail: ``smtpdm.aliyun.com``.
+        port: SMTP port. DirectMail supports 465 (implicit TLS), 80 and 25.
+        user: SMTP username, usually the full sender address.
+        password: SMTP password. NEVER logged; excluded from ``repr``.
+        sender: envelope From address. Must be a verified DirectMail sender.
+        use_tls: implicit TLS from the first byte (port 465 style).
+        starttls: plaintext connect then upgrade (port 587 / 25 style).
+        resend_api_key: credential for the Resend HTTP backend. Never logged.
+    """
+
+    backend: str
+    host: str
+    port: int
+    user: str
+    password: str
+    sender: str
+    use_tls: bool
+    starttls: bool
+    resend_api_key: str
+
+    def __repr__(self) -> str:
+        """Return a log-safe representation with both credentials masked.
+
+        Returns:
+            str: description carrying no secret material.
+        """
+        return (
+            f"MailSettings(backend={self.backend!r}, host={self.host!r}, "
+            f"port={self.port!r}, user={self.user!r}, password={MASK!r}, "
+            f"sender={self.sender!r}, use_tls={self.use_tls!r}, "
+            f"starttls={self.starttls!r}, resend_api_key={MASK!r})"
+        )
+
+
+async def mail_settings(session: AsyncSession) -> MailSettings:
+    """Resolve mail configuration, database-first with env fallback.
+
+    Same ordering as :func:`hupijiao_settings`: an operator's admin form wins,
+    and the environment supplies whatever they have not set. That keeps secret
+    -manager injection working while letting the site owner switch on DirectMail
+    from the console without a redeploy.
+
+    Args:
+        session: database session.
+
+    Returns:
+        MailSettings: a frozen snapshot for this send. Never raises on a missing
+        or malformed value; each field degrades to its env fallback so a
+        half-filled form cannot 500 the login page.
+    """
+    env = get_settings()
+
+    backend = _as_str(await get_config(session, "mail_backend"), env.mail_backend)
+    host = _as_str(await get_config(session, "smtp_host"), env.smtp_host)
+    port = _as_int(await get_config(session, "smtp_port"), env.smtp_port, minimum=1, maximum=65535)
+    user = _as_str(await get_config(session, "smtp_user"), env.smtp_user)
+    # Credentials go through get_secret (decrypts server-side), never get_config.
+    password = _as_str(await get_secret(session, "smtp_password"), env.smtp_password)
+    sender = _as_str(await get_config(session, "smtp_from"), env.smtp_from)
+    use_tls = _as_bool(await get_config(session, "smtp_use_tls"), env.smtp_use_tls)
+    starttls = _as_bool(await get_config(session, "smtp_starttls"), env.smtp_starttls)
+
+    return MailSettings(
+        backend=backend,
+        host=host,
+        port=port,
+        user=user,
+        password=password,
+        sender=sender,
+        use_tls=use_tls,
+        starttls=starttls,
+        resend_api_key=env.resend_api_key,
+    )
+
+
+async def captcha_settings(session: AsyncSession) -> CaptchaSettings:
+    """Resolve captcha configuration, database-first with env fallback.
+
+    Args:
+        session: database session.
+
+    Returns:
+        CaptchaSettings: a frozen snapshot. Defaults to disabled so a site that
+        has not activated the service keeps working.
+    """
+    from app.services.captcha_service import CaptchaSettings as _CaptchaSettings
+
+    env = get_settings()
+    return _CaptchaSettings(
+        enabled=_as_bool(await get_config(session, "captcha_enabled"), env.captcha_enabled),
+        scene_id=_as_str(await get_config(session, "captcha_scene_id"), env.captcha_scene_id),
+        access_key_id=_as_str(
+            await get_config(session, "captcha_access_key_id"), env.captcha_access_key_id
+        ),
+        access_key_secret=_as_str(
+            await get_secret(session, "captcha_access_key_secret"),
+            env.captcha_access_key_secret,
+        ),
     )

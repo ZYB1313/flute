@@ -62,10 +62,16 @@ class SendCodeIn(_Base):
         email: recipient address.
         purpose: ``login``, ``register`` or ``purchase``. Separate purposes keep
             a code requested for one flow from completing the other.
+        captcha_verify_param: the ``captchaVerifyParam`` produced by Aliyun
+            Captcha 2.0's client script, forwarded verbatim to the server-side
+            check. Optional at the schema level because the feature is off by
+            default; when it is ON, the service layer rejects an empty value
+            rather than skipping the check.
     """
 
     email: EmailStr = Field(max_length=320)
     purpose: CodePurpose = "login"
+    captcha_verify_param: str = Field(default="", max_length=8192)
 
 
 class SendCodeOut(_Base):

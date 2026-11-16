@@ -37,6 +37,12 @@ export const useAuthStore = defineStore("auth", () => {
   const submitting = ref(false);
   /** Last failure message, for the login form's inline error. */
   const error = ref<string | null>(null);
+  /**
+   * Last failure's business code. The captcha widget needs to tell "solve the
+   * challenge again" (40119) apart from "wait out the throttle" -- the message
+   * text alone is not a reliable signal.
+   */
+  const errorCode = ref<number | null>(null);
   /** Seconds remaining before another code may be requested (A1 throttle). */
   const resendAfter = ref(0);
 
@@ -105,6 +111,7 @@ export const useAuthStore = defineStore("auth", () => {
 
   function fail(err: unknown): void {
     const apiErr = toApiError(err);
+    errorCode.value = apiErr.code;
     // An unregistered address is not a failure to show as a scary error: the
     // flow simply continues into registration.
     if (apiErr.code === ErrCode.EMAIL_NOT_REGISTERED) {
@@ -121,15 +128,20 @@ export const useAuthStore = defineStore("auth", () => {
    * Args:
    *   email: recipient address.
    *   purpose: `login`, `register` or `purchase`.
+   *   captchaVerifyParam: Aliyun captcha token; empty when the feature is off.
    *
    * Returns:
    *   Promise<string | null>: the code itself in dev mail mode, else null.
    */
-  async function requestCode(email: string, purpose: CodePurpose): Promise<string | null> {
+  async function requestCode(
+    email: string,
+    purpose: CodePurpose,
+    captchaVerifyParam = "",
+  ): Promise<string | null> {
     submitting.value = true;
     error.value = null;
     try {
-      const out = await authApi.sendCode(email, purpose);
+      const out = await authApi.sendCode(email, purpose, captchaVerifyParam);
       resendAfter.value = out.resend_after;
       return out.dev_code;
     } catch (err) {
@@ -297,6 +309,7 @@ export const useAuthStore = defineStore("auth", () => {
     booting,
     submitting,
     error,
+    errorCode,
     resendAfter,
     isSignedIn,
     isAdmin,

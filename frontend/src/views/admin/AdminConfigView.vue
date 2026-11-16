@@ -94,7 +94,8 @@ const GROUPS: GroupSchema[] = [
   },
   {
     title: "邮件（SMTP）",
-    description: "验证码邮件发送。生产环境需在此或环境变量中配置真实 SMTP。",
+    description:
+      "验证码邮件发送。此处填写后立即生效，无需重启。用阿里云邮件推送时：主机填 smtpdm.aliyun.com，端口 465 并打开「使用 TLS」（关闭 STARTTLS），用户名与发件人填已验证的发信地址，密码填该地址的 SMTP 密码。",
     fields: [
       { key: "mail_backend", label: "邮件后端", control: "text", hint: "smtp / resend / dev" },
       { key: "smtp_host", label: "SMTP 主机", control: "text" },
@@ -104,6 +105,19 @@ const GROUPS: GroupSchema[] = [
       { key: "smtp_from", label: "发件人地址", control: "text" },
       { key: "smtp_use_tls", label: "使用 TLS", control: "switch" },
       { key: "smtp_starttls", label: "使用 STARTTLS", control: "switch" },
+    ],
+  },
+  {
+    title: "人机验证（阿里云验证码 2.0）",
+    description:
+      "开启后，用户点「获取验证码」需先通过滑块，可挡住脚本批量刷邮件。需先在阿里云开通验证码 2.0、新建 Web/H5 验证场景，并给 RAM 子账号授予 AliyunYundunAFSFullAccess。未开通时请保持关闭，站点照常可用。身份标在控制台概览页，场景 ID 在场景管理页。",
+    fields: [
+      { key: "captcha_enabled", label: "启用人机验证", control: "switch" },
+      { key: "captcha_scene_id", label: "场景 ID", control: "text" },
+      { key: "captcha_prefix", label: "身份标", control: "text" },
+      { key: "captcha_region", label: "地域", control: "text", hint: "cn 中国内地 / sgp 新加坡" },
+      { key: "captcha_access_key_id", label: "AccessKey ID", control: "text" },
+      { key: "captcha_access_key_secret", label: "AccessKey Secret", control: "secret" },
     ],
   },
   {

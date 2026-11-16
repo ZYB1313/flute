@@ -234,6 +234,24 @@ class Settings(BaseSettings):
     smtp_starttls: bool = False
     resend_api_key: str = ""
 
+    # ---------- Aliyun Captcha 2.0 (human verification) ----------
+    # Off by default: the site must work before the owner has activated the
+    # service. Turning it on without credentials fails open with an error log
+    # rather than locking every reader out (see captcha_service).
+    #
+    # Captcha 1.0 was retired on 2026-04-01; only 2.0's VerifyIntelligentCaptcha
+    # is implemented here.
+    captcha_enabled: bool = False
+    captcha_scene_id: str = ""
+    # 身份标 (prefix). Shown on the console overview page; the client script
+    # needs it alongside region. Public by nature -- it ships in the page.
+    captcha_prefix: str = ""
+    captcha_access_key_id: str = ""
+    captcha_access_key_secret: str = ""
+    # Front-end script region. The console's Web/H5 scenario is served from
+    # this endpoint; kept configurable because Aliyun publishes overseas ones.
+    captcha_region: str = "cn"
+
     # ---------- activation codes ----------
     activation_code_prefix: str = "KB"
     activation_code_length: int = Field(default=16, ge=8, le=32)

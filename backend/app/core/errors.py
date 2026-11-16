@@ -76,6 +76,10 @@ class ErrorCode:
     EMAIL_NOT_REGISTERED: Final[int] = 40116
     EMAIL_DOMAIN_BLOCKED: Final[int] = 40117
     REGISTRATION_DISABLED: Final[int] = 40118
+    #: Human verification was required and not satisfied. Distinct from a rate
+    #: limit so the client knows to re-show the captcha rather than start a
+    #: countdown timer.
+    CAPTCHA_REQUIRED: Final[int] = 40119
 
     # 401xx -- activation code
     ACTIVATION_CODE_INVALID: Final[int] = 40120

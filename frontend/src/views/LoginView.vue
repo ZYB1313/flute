@@ -21,6 +21,7 @@ import type { BuyerCode } from "@/api/adminTypes";
 import { toApiError } from "@/api/client";
 import PurchaseFlow from "@/components/auth/PurchaseFlow.vue";
 import { FEEDBACK_EMAIL } from "@/constants/site";
+import { refreshCaptcha, runWithCaptcha, setupCaptcha } from "@/composables/useAliyunCaptcha";
 import { useAuthStore } from "@/stores/auth";
 import { useSiteStore } from "@/stores/site";
 import { useUiStore } from "@/stores/ui";
@@ -139,7 +140,11 @@ onMounted(() => {
   resendTimer = setInterval(() => auth.tickResend(), 1000);
   // Load the public config for the board and the afdian entry point. Failure is
   // non-fatal: the page keeps its static brand and simply shows no board.
-  void site.load();
+  void site.load().then(() => {
+    // 尽早初始化：官方要求脚本加载与验证请求间隔大于 2 秒，以便采集完整的
+    // 环境信息并预载图片资源。放在配置读回之后，因为需要场景 ID 与身份标。
+    void setupCaptcha(captchaOpts.value, requestCode);
+  });
   // 回填上次用过的邮箱。只填输入框，不自动发码、不自动登录。
   try {
     const last = localStorage.getItem(LAST_EMAIL_KEY);
@@ -251,12 +256,21 @@ function showToast(text: string, ms = 6000): void {
   }, ms);
 }
 
-async function requestCode(): Promise<void> {
-  if (!emailValid.value || sending.value) return;
+/**
+ * 发送验证码。
+ *
+ * 开启人机验证时，真正的发送由阿里云 SDK 在用户通过滑块后回调触发
+ * （见 useAliyunCaptcha 的说明）；这里的 verifyParam 就是那次回调带来的。
+ * 未开启时 verifyParam 为空串，流程与接入前完全一致。
+ */
+async function requestCode(verifyParam = ""): Promise<{ captchaResult: boolean; bizResult: boolean }> {
+  if (!emailValid.value || sending.value) {
+    return { captchaResult: true, bizResult: false };
+  }
   sending.value = true;
   try {
     const addr = email.value.trim();
-    const returned = await auth.requestCode(addr, mode.value);
+    const returned = await auth.requestCode(addr, mode.value, verifyParam);
     devCode.value = returned;
     // 只记住邮箱地址，用于下次自动填充。**不是保存登录凭证，更不是密码**。
     try {
@@ -270,11 +284,37 @@ async function requestCode(): Promise<void> {
     } else {
       showToast("验证码已发送，请注意查收收件箱和垃圾箱");
     }
+    return { captchaResult: true, bizResult: true };
   } catch {
-    showToast(auth.error ?? "验证码发送失败，请稍后重试");
+    const msg = auth.error ?? "验证码发送失败，请稍后重试";
+    showToast(msg);
+    // 后端明确要求重新验证时，告诉 SDK 这次不算通过，它会换一道题。
+    const needsCaptcha = auth.errorCode === 40119;
+    if (needsCaptcha) refreshCaptcha();
+    return { captchaResult: !needsCaptcha, bizResult: false };
   } finally {
     sending.value = false;
   }
+}
+
+/** 验证码场景配置，来自公开站点配置。未开通时 enabled 为 false。 */
+const captchaOpts = computed(() => ({
+  enabled: Boolean(site.config?.captcha_enabled),
+  sceneId: String(site.config?.captcha_scene_id ?? ""),
+  prefix: String(site.config?.captcha_prefix ?? ""),
+  region: String(site.config?.captcha_region ?? "cn"),
+  button: "#login-send-code",
+  element: "#login-captcha-element",
+}));
+
+/**
+ * 按钮点击入口。
+ *
+ * 开启验证时把动作交给 SDK 接管（它会在验证通过后回调 requestCode）；
+ * 关闭时直接发送。两条路径都不会重复发码。
+ */
+async function onSendClick(): Promise<void> {
+  await runWithCaptcha(captchaOpts.value, requestCode);
 }
 
 async function submit(): Promise<void> {
@@ -486,16 +526,20 @@ async function submit(): Promise<void> {
             autocomplete="one-time-code"
           />
           <n-button
+            id="login-send-code"
             size="large"
             secondary
             :disabled="!emailValid || sending || auth.resendAfter > 0"
             :loading="sending"
-            @click="requestCode"
+            @click="onSendClick"
           >
             {{ auth.resendAfter > 0 ? `${auth.resendAfter}s` : "获取验证码" }}
           </n-button>
         </div>
       </label>
+
+      <!-- 阿里云验证码的渲染容器。未开启时脚本不加载，这里始终是空元素。 -->
+      <div id="login-captcha-element" />
 
       <transition :name="`login-slide-${slideDir}`" mode="out-in">
         <div v-if="isRegister" key="register" class="login__field-group">

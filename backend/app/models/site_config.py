@@ -116,6 +116,16 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "code_auto_restock_enabled",
         "code_restock_threshold",
         "code_restock_target",
+        # ---------- Aliyun Captcha 2.0 ----------
+        # Console-editable so the owner can switch human verification on after
+        # activating the service, without a redeploy. The secret is in
+        # SECRET_KEYS below, never in the public payload.
+        "captcha_enabled",
+        "captcha_scene_id",
+        "captcha_prefix",
+        "captcha_region",
+        "captcha_access_key_id",
+        "captcha_access_key_secret",
     }
 )
 
@@ -133,6 +143,10 @@ SECRET_KEYS: frozenset[str] = frozenset(
         "afdian_token",
         "afdian_webhook_secret",
         "ai_api_key",
+        # Aliyun AccessKey Secret. A leaked one lets an attacker call the
+        # captcha API on the owner's bill, so it gets the same encryption and
+        # masking as every other credential here.
+        "captcha_access_key_secret",
         # I16 / 门禁一：上游接口地址与 Key 同等敏感。
         #
         # 它不是凭据，但门禁明确要求「前端抓包与 DOM 内不存在 Key 与 base_url」。

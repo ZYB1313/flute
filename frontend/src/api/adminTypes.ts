@@ -55,6 +55,15 @@ export interface PublicSiteConfig {
   afdian_entry_visible: boolean;
   /** Whether the hupijiao purchase flow is on, so the page shows its button. */
   hupijiao_enabled: boolean;
+  /**
+   * Aliyun Captcha 2.0. All optional because an older backend simply omits
+   * them, and an absent value must mean "off" rather than break the page.
+   * The AccessKey pair is never sent here -- only these public identifiers.
+   */
+  captcha_enabled?: boolean;
+  captcha_scene_id?: string;
+  captcha_prefix?: string;
+  captcha_region?: string;
 }
 
 // ---------------------------------------------------------------------------

@@ -25,13 +25,22 @@ import logging
 import smtplib
 from abc import ABC, abstractmethod
 from email.message import EmailMessage
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import httpx
 
 from app.core.config import Settings, get_settings
 
-__all__ = ["EmailSender", "MailDeliveryError", "get_email_sender", "reset_email_sender"]
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+__all__ = [
+    "EmailSender",
+    "MailDeliveryError",
+    "get_email_sender",
+    "reset_email_sender",
+    "send_code_with_db_settings",
+]
 
 logger = logging.getLogger("kbsite.mail")
 
@@ -262,6 +271,68 @@ class EmailSender:
             f"-- {self._cfg.site_name}"
         )
         await self._backend.send(to, subject, body)
+
+
+def _backend_for(cfg: Settings) -> _Backend:
+    """Build a backend from an already-resolved settings snapshot.
+
+    Args:
+        cfg: settings whose mail fields have been overridden with the admin's
+            database values.
+
+    Returns:
+        _Backend: the selected transport.
+
+    Raises:
+        MailDeliveryError: when required credentials are absent.
+    """
+    return EmailSender._build_backend(cfg)
+
+
+async def send_code_with_db_settings(session: AsyncSession, to: str, code: str) -> None:
+    """Send a verification code using the admin's saved mail configuration.
+
+    WHY THIS IS SEPARATE FROM :func:`get_email_sender`
+    -------------------------------------------------
+    The process-wide sender is built once from environment variables and cached.
+    That is right for a deployer who injects SMTP credentials at boot, but it
+    means an operator who fills in the console's SMTP form -- e.g. switching on
+    Alibaba Cloud DirectMail -- sees "saved" and still gets no mail. This
+    function resolves ``site_config`` first and only then builds the transport,
+    so the console form actually controls delivery.
+
+    A fresh backend per send is deliberate: it is a cheap object (no connection
+    is opened until ``send``), and caching it would reintroduce exactly the
+    staleness this function exists to remove.
+
+    Args:
+        session: database session, used to read the admin's configuration.
+        to: recipient address.
+        code: the numeric verification code.
+
+    Raises:
+        MailDeliveryError: when the configuration is incomplete or delivery fails.
+    """
+    from app.services.config_service import mail_settings
+
+    resolved = await mail_settings(session)
+    env = get_settings()
+    # Override only the mail fields; everything else (site name, code TTL) keeps
+    # coming from Settings, which is where those belong.
+    cfg = env.model_copy(
+        update={
+            "mail_backend": resolved.backend,
+            "smtp_host": resolved.host,
+            "smtp_port": resolved.port,
+            "smtp_user": resolved.user,
+            "smtp_password": resolved.password,
+            "smtp_from": resolved.sender,
+            "smtp_use_tls": resolved.use_tls,
+            "smtp_starttls": resolved.starttls,
+        }
+    )
+    sender = EmailSender(cfg)
+    await sender.send_verification_code(to, code)
 
 
 _sender: EmailSender | None = None

@@ -285,6 +285,7 @@ async def send_code(
         email=str(payload.email),
         purpose=payload.purpose,
         request_ip=request_ip(request),
+        captcha_verify_param=payload.captcha_verify_param,
     )
     body = SendCodeOut(sent=True, resend_after=resend_after, dev_code=dev_code)
     return ok(body.model_dump())

@@ -80,7 +80,7 @@ from app.schemas.auth import (
     UserOut,
 )
 from app.services.audit import write_audit, write_audit_durable
-from app.services.email import get_email_sender
+from app.services.email import send_code_with_db_settings
 from app.services.totp_service import (
     begin_enrolment as totp_begin_enrolment,
 )
@@ -420,10 +420,12 @@ async def send_verification_code(
     request_ip: str | None,
     cache: Cache | None = None,
     settings: Settings | None = None,
+    captcha_verify_param: str = "",
 ) -> tuple[str | None, int]:
     """Issue a fresh code for ``email`` and dispatch it.
 
     Enforces these limits before sending:
+      * human verification must pass, when the owner has enabled it,
       * registration must be open (for ``register`` purpose),
       * the email domain must be allowed (A7) -- for ``register`` AND
         ``purchase``, since both end in an account being created,
@@ -439,6 +441,9 @@ async def send_verification_code(
         request_ip: client address for abuse review.
         cache: cache override (for the hourly counter).
         settings: configuration override.
+        captcha_verify_param: Aliyun Captcha 2.0 token from the client script,
+            forwarded verbatim. Ignored while captcha is disabled; required
+            (and rejected when empty) once it is enabled.
 
     Returns:
         tuple[str | None, int]: ``(dev_code_or_None, resend_after_seconds)``.
@@ -457,6 +462,21 @@ async def send_verification_code(
     # 演示账号只允许本地使用。拦在**发码之前**而不是登录那一步：否则任何人都
     # 能拿这个公开地址反复触发发信，把站长的邮件额度烧光，即使他们最终登不进去。
     _reject_demo_account_offline(addr, cfg)
+
+    # 人机验证。放在邮件限流**之前**：机器人不该先消耗掉真实用户的发信额度
+    # 再被拒。开关关闭时这一步完全不动作，也不发起任何外部请求。
+    from app.services.captcha_service import verify_captcha
+    from app.services.config_service import captcha_settings
+
+    captcha_cfg = await captcha_settings(session)
+    verdict = await verify_captcha(
+        captcha_cfg, verify_param=captcha_verify_param, client_ip=request_ip
+    )
+    if not verdict.passed:
+        raise Forbidden(
+            "请先完成安全验证",
+            code=ErrorCode.CAPTCHA_REQUIRED,
+        )
 
     if purpose == "register":
         if not cfg.registration_enabled:
@@ -520,7 +540,9 @@ async def send_verification_code(
     )
     await session.flush()
 
-    await get_email_sender(cfg).send_verification_code(addr, code)
+    # 走数据库优先的配置：站长在后台填的 SMTP（例如阿里云邮件推送）必须真的生效。
+    # 之前这里用进程级缓存的 sender，只读环境变量，后台表单改了等于没改。
+    await send_code_with_db_settings(session, addr, code)
 
     await write_audit(
         session,

@@ -23,12 +23,23 @@ import type {
  *   email: recipient address.
  *   purpose: `login`, `register` or `purchase`; the purposes are kept apart
  *     server-side so a code requested for one flow cannot complete the other.
+ *   captchaVerifyParam: the token Aliyun Captcha hands back after the user
+ *     solves the challenge. Empty when the feature is off; the server rejects
+ *     an empty value only when it has captcha enabled.
  *
  * Returns:
  *   Promise<SendCodeOut>: includes `dev_code` only in dev mail mode.
  */
-export function sendCode(email: string, purpose: CodePurpose): Promise<SendCodeOut> {
-  return apiPost<SendCodeOut>("/auth/send-code", { email, purpose });
+export function sendCode(
+  email: string,
+  purpose: CodePurpose,
+  captchaVerifyParam = "",
+): Promise<SendCodeOut> {
+  return apiPost<SendCodeOut>("/auth/send-code", {
+    email,
+    purpose,
+    captcha_verify_param: captchaVerifyParam,
+  });
 }
 
 /**
