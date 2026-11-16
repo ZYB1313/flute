@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Final
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.errors import BadRequest, ErrorCode, NotFound
 from app.models.enums import CodeKind
 from app.models.site_config import CONFIG_KEYS, SECRET_KEYS, SiteConfig
@@ -864,3 +864,28 @@ async def captcha_settings(session: AsyncSession) -> CaptchaSettings:
             env.captcha_access_key_secret,
         ),
     )
+
+
+async def verify_code_ttl_seconds(session: AsyncSession, env: Settings) -> int:
+    """Resolve how long a verification code stays valid, database-first.
+
+    Used by BOTH the code row's expiry and the mail template's stated minutes.
+    Sharing one resolver is the point: if the two read the value differently,
+    the mail promises a validity the code does not have, and readers blame the
+    site for "expiring codes" when it was the mail that lied.
+
+    Args:
+        session: database session.
+        env: settings providing the fallback and the sane bounds.
+
+    Returns:
+        int: seconds, clamped to [60, 86400]; env value when unset or absurd.
+    """
+    raw = await get_config(session, "verify_code_ttl_seconds")
+    try:
+        value = int(raw) if raw is not None else env.verify_code_ttl_seconds
+    except (TypeError, ValueError):
+        value = env.verify_code_ttl_seconds
+    if value < 60 or value > 86400:
+        return env.verify_code_ttl_seconds
+    return value

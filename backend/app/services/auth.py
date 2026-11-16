@@ -540,12 +540,17 @@ async def send_verification_code(
 
     code = generate_verification_code(cfg.verify_code_length)
     now = _now()
+    # 有效期同样数据库优先：后台改了这个值，码的真实寿命与邮件里写的
+    # 分钟数必须同时跟着变，否则邮件就是在说谎。与发信入口共用同一解析器。
+    from app.services.config_service import verify_code_ttl_seconds
+
+    ttl_seconds = await verify_code_ttl_seconds(session, cfg)
     session.add(
         VerificationCode(
             email=addr,
             code_hash=hash_verification_code(addr, code),
             purpose=purpose,
-            expire_at=now + timedelta(seconds=cfg.verify_code_ttl_seconds),
+            expire_at=now + timedelta(seconds=ttl_seconds),
             created_at=now,
             request_ip=request_ip,
         )

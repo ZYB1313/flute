@@ -20,6 +20,7 @@ import { getMyCodes } from "@/api/siteApi";
 import type { BuyerCode } from "@/api/adminTypes";
 import { toApiError } from "@/api/client";
 import PurchaseFlow from "@/components/auth/PurchaseFlow.vue";
+import LightfallBackground from "@/components/common/LightfallBackground.vue";
 import { FEEDBACK_EMAIL } from "@/constants/site";
 import { refreshCaptcha, runWithCaptcha, setupCaptcha } from "@/composables/useAliyunCaptcha";
 import { useAuthStore } from "@/stores/auth";
@@ -340,16 +341,9 @@ async function submit(): Promise<void> {
 
 <template>
   <div class="login">
-    <!-- Galaxy 星空背景（参照 reactbits 的 galaxy 背景）。
-         纯 CSS 多层星点 + 缓慢漂移，不引第三方库、不用 canvas：
-         登录页是第一屏，多一个 JS 动画库就多一份首屏负担，而星点用
-         radial-gradient 平铺即可得到同等观感，且天然尊重减少动效设置。 -->
-    <div class="login__galaxy" aria-hidden="true">
-      <span class="login__stars login__stars--far" />
-      <span class="login__stars login__stars--mid" />
-      <span class="login__stars login__stars--near" />
-      <span class="login__nebula" />
-    </div>
+    <!-- Lightfall 光流背景（用户提供的 WebGL 源码移植，见 useLightfall.ts）。
+         DPR 封顶 1.25、30fps、页签隐藏暂停；WebGL 不可用时组件内部回退 CSS 星空。 -->
+    <LightfallBackground />
 
     <form class="login__card" @submit.prevent="submit">
       <div class="login__brand">
@@ -626,78 +620,9 @@ async function submit(): Promise<void> {
   background: radial-gradient(120% 90% at 50% 0%, #131a2e 0%, #080b14 55%, #05070d 100%);
 }
 
-/* ---- Galaxy 星空 -------------------------------------------------------
-   三层星点以不同速度缓慢平移，形成视差。用 radial-gradient 平铺而不是
-   canvas/第三方库：登录页是第一屏，省一份 JS 与一份运行时开销。 */
-.login__galaxy {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
+/* 背景由 LightfallBackground.vue 自带样式（WebGL 光流 + CSS 星空回退）。 */
 
-.login__stars {
-  position: absolute;
-  inset: -50% -50% -50% -50%;
-  background-repeat: repeat;
-  opacity: 0.9;
-}
-
-.login__stars--far {
-  background-image:
-    radial-gradient(1px 1px at 20px 30px, rgba(255, 255, 255, 0.7), transparent),
-    radial-gradient(1px 1px at 90px 120px, rgba(255, 255, 255, 0.5), transparent),
-    radial-gradient(1px 1px at 160px 60px, rgba(255, 255, 255, 0.6), transparent),
-    radial-gradient(1px 1px at 230px 180px, rgba(255, 255, 255, 0.45), transparent);
-  background-size: 260px 220px;
-  animation: login-drift 160s linear infinite;
-}
-
-.login__stars--mid {
-  background-image:
-    radial-gradient(1.6px 1.6px at 50px 80px, rgba(190, 215, 255, 0.85), transparent),
-    radial-gradient(1.4px 1.4px at 200px 40px, rgba(255, 240, 220, 0.7), transparent),
-    radial-gradient(1.5px 1.5px at 130px 200px, rgba(210, 225, 255, 0.75), transparent);
-  background-size: 340px 300px;
-  animation: login-drift 110s linear infinite reverse;
-}
-
-.login__stars--near {
-  background-image:
-    radial-gradient(2.2px 2.2px at 80px 150px, rgba(255, 255, 255, 0.95), transparent),
-    radial-gradient(2px 2px at 300px 90px, rgba(170, 200, 255, 0.9), transparent);
-  background-size: 420px 380px;
-  animation:
-    login-drift 75s linear infinite,
-    login-twinkle 5.5s ease-in-out infinite;
-}
-
-/* 星云：两团低饱和光晕，给星空一点层次而不是纯黑加白点。 */
-.login__nebula {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(45% 35% at 22% 28%, rgba(88, 120, 255, 0.18), transparent 70%),
-    radial-gradient(40% 32% at 78% 68%, rgba(150, 90, 255, 0.14), transparent 70%);
-  animation: login-nebula 24s ease-in-out infinite alternate;
-}
-
-@keyframes login-drift {
-  from { transform: translate3d(0, 0, 0); }
-  to { transform: translate3d(-260px, -220px, 0); }
-}
-
-@keyframes login-twinkle {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
-}
-
-@keyframes login-nebula {
-  from { opacity: 0.7; transform: scale(1); }
-  to { opacity: 1; transform: scale(1.06); }
-}
-
-/* 卡片浮在星空之上，用半透明玻璃质感而不是实心底，让背景透出来。 */
+/* 卡片浮在光流之上，用半透明玻璃质感而不是实心底，让背景透出来。 */
 .login__card {
   position: relative;
   z-index: 1;
@@ -1143,10 +1068,6 @@ async function submit(): Promise<void> {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .login__stars,
-  .login__nebula {
-    animation: none;
-  }
   .login__tab-glide,
   .login-slide-to-register-enter-active,
   .login-slide-to-register-leave-active,

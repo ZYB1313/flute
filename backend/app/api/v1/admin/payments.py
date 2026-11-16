@@ -99,6 +99,36 @@ async def orders(
     return page_of(rows, page=paging.page, size=paging.size, total=total)
 
 
+@router.post("/probe", summary="虎皮椒凭据一键自检")
+async def probe_hupijiao(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """Check the stored hupijiao credentials without creating an order.
+
+    站长填完 appid/密钥后最想知道的就是「填对没有」。真下一单要扫码、要花钱、
+    失败还分不清是凭据错还是网络问题。这里用不存在的订单号查单：网关先验
+    appid 与签名再找订单，所以「订单不存在」恰恰证明凭据正确。
+
+    Args:
+        session: request-scoped database session.
+        current: the acting admin (audit subject).
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with ``{reachable, config_ok, code, message}``.
+    """
+    from app.services.config_service import hupijiao_settings
+    from app.services.hupijiao_service import HupijiaoClient
+
+    cfg = await hupijiao_settings(session)
+    client = HupijiaoClient(
+        appid=cfg.appid,
+        appsecret=cfg.appsecret,
+        gateway=cfg.gateway,
+        query_gateway=cfg.query_gateway,
+    )
+    result = await client.probe_credentials()
+    logger.info("admin=%s probed hupijiao: %s", current.user.email, result["code"])
+    return ok(result)
+
+
 @router.get("/pool", summary="激活码池存量")
 async def pool_status(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
     """Report activation-code pool stock by status.

@@ -60,13 +60,15 @@ class _Backend(ABC):
     """One concrete delivery mechanism."""
 
     @abstractmethod
-    async def send(self, to: str, subject: str, body_text: str) -> None:
-        """Deliver a plaintext message.
+    async def send(self, to: str, subject: str, body_text: str, body_html: str = "") -> None:
+        """Deliver a message, with an optional HTML alternative part.
 
         Args:
             to: recipient address.
             subject: subject line.
             body_text: plaintext body.
+            body_html: optional HTML body; transports that support multipart
+                attach it, others ignore it.
 
         Raises:
             MailDeliveryError: on any delivery failure.
@@ -76,13 +78,14 @@ class _Backend(ABC):
 class _DevBackend(_Backend):
     """Logs the message instead of sending it (A8)."""
 
-    async def send(self, to: str, subject: str, body_text: str) -> None:
+    async def send(self, to: str, subject: str, body_text: str, body_html: str = "") -> None:
         """Print the message to the log.
 
         Args:
             to: recipient address.
             subject: subject line.
             body_text: plaintext body.
+            body_html: HTML alternative; the dev backend logs the text part.
         """
         # DEV_MODE only. The production guard forbids MAIL_BACKEND=dev, so
         # printing the body (which contains the code) is safe here and is
@@ -106,36 +109,34 @@ class _SmtpBackend(_Backend):
         """
         self._cfg = cfg
 
-    async def send(self, to: str, subject: str, body_text: str) -> None:
+    async def send(self, to: str, subject: str, body_text: str, body_html: str = "") -> None:
         """Deliver via SMTP.
 
         Args:
             to: recipient address.
             subject: subject line.
             body_text: plaintext body.
+            body_html: HTML alternative part.
 
         Raises:
             MailDeliveryError: when the SMTP handshake or transfer fails.
         """
-        await asyncio.to_thread(self._send_sync, to, subject, body_text)
+        await asyncio.to_thread(self._send_sync, to, subject, body_text, body_html)
 
-    def _send_sync(self, to: str, subject: str, body_text: str) -> None:
+    def _send_sync(self, to: str, subject: str, body_text: str, body_html: str = "") -> None:
         """Blocking SMTP delivery, run in a worker thread.
 
         Args:
             to: recipient address.
             subject: subject line.
             body_text: plaintext body.
+            body_html: HTML alternative part attached when non-empty.
 
         Raises:
             MailDeliveryError: wrapping any SMTP/OS error.
         """
         cfg = self._cfg
-        msg = EmailMessage()
-        msg["From"] = cfg.smtp_from or cfg.smtp_user
-        msg["To"] = to
-        msg["Subject"] = subject
-        msg.set_content(body_text)
+        msg = build_code_message(cfg, to, subject, body_text, body_html)
 
         try:
             if cfg.smtp_use_tls and not cfg.smtp_starttls:
@@ -171,13 +172,14 @@ class _ResendBackend(_Backend):
         """
         self._cfg = cfg
 
-    async def send(self, to: str, subject: str, body_text: str) -> None:
+    async def send(self, to: str, subject: str, body_text: str, body_html: str = "") -> None:
         """POST the message to Resend.
 
         Args:
             to: recipient address.
             subject: subject line.
             body_text: plaintext body.
+            body_html: HTML alternative part.
 
         Raises:
             MailDeliveryError: on HTTP or transport failure.
@@ -196,12 +198,110 @@ class _ResendBackend(_Backend):
                         "to": [to],
                         "subject": subject,
                         "text": body_text,
+                        "html": body_html or None,
                     },
                 )
                 resp.raise_for_status()
         except (httpx.HTTPError, ValueError) as exc:
             logger.error("Resend delivery to %s failed: %s", to, exc)
             raise MailDeliveryError("邮件发送失败，请稍后重试") from exc
+
+
+# 站主提供的阿里云邮件推送模板。HTML 属性串天然很长，这里按标签边界拆成
+# 相邻字面量拼接，正文与样式逐字保持原样；占位符 {site}/{code}/{ttl} 由
+# render_code_mail 填入。
+_CODE_HTML_TEMPLATE = (
+    "<div style=\"max-width:520px;margin:0 auto;padding:32px 24px;"
+    "background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,"
+    "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;"
+    "color:#333333;line-height:1.7;\">\n"
+    "  <p style=\"margin:0 0 16px 0;font-size:15px;\">你好，</p>\n"
+    "  <p style=\"margin:0 0 20px 0;font-size:15px;\">\n"
+    "    你正在使用邮箱验证码登录 <b>{site}</b>（面向大学生的AI赋能课业知识库）。\n"
+    "  </p>\n"
+    "  <div style=\"margin:24px 0;padding:16px;background:#f0f7ff;"
+    "border-left:4px solid #1890ff;border-radius:4px;text-align:center;\">\n"
+    "    <span style=\"font-size:14px;color:#666666;\">验证码</span><br>\n"
+    "    <span style=\"font-size:34px;font-weight:bold;letter-spacing:10px;"
+    "color:#1890ff;\">{code}</span>\n"
+    "  </div>\n"
+    "  <p style=\"margin:0 0 24px 0;font-size:14px;color:#666666;\">"
+    "有效期：<b>{ttl} 分钟</b></p>\n"
+    "  <p style=\"margin:0 0 8px 0;font-size:14px;color:#666666;\">\n"
+    "    如果这不是你本人的操作，说明有人输入了你的邮箱地址，<br>\n"
+    "    你可以忽略本邮件，账号不会发生任何变化。\n"
+    "  </p>\n"
+    "  <p style=\"margin:0 0 24px 0;font-size:14px;color:#666666;\">\n"
+    "    验证码请勿转发给他人，Flute 客服不会向你索要验证码。\n"
+    "  </p>\n"
+    "  <p style=\"margin:0;font-size:14px;color:#999999;\">—— {site}</p>\n"
+    "  <hr style=\"margin:28px 0 16px 0;border:none;border-top:1px solid #eeeeee;\">\n"
+    "  <p style=\"margin:0;font-size:12px;color:#bbbbbb;\">"
+    "此邮件由系统自动发送，请勿直接回复。</p>\n"
+    "</div>"
+)
+
+
+def render_code_mail(cfg: Settings, code: str) -> tuple[str, str, str]:
+    """Render the verification-code mail as subject + plaintext + HTML.
+
+    WHY BOTH PARTS
+    --------------
+    The HTML template (blue card, oversized code) is what the owner designed.
+    The plaintext part stays because a few mail clients -- and every
+    spam/forensics tool -- render only text; dropping it makes the mail
+    undeliverable-looking in exactly the clients least able to complain.
+
+    The TTL is rendered FROM CONFIG, not copied from the template source. The
+    template the owner pasted says "10 minutes" because that was their draft;
+    the real lifetime is ``verify_code_ttl_seconds``. Hardcoding it would make
+    the mail promise a validity the code does not have.
+
+    Args:
+        cfg: resolved settings (site name, TTL).
+        code: the numeric verification code.
+
+    Returns:
+        tuple[str, str, str]: ``(subject, text_body, html_body)``.
+    """
+    from html import escape
+
+    ttl_min = max(1, cfg.verify_code_ttl_seconds // 60)
+    site = escape(cfg.site_name)
+    subject = f"{cfg.site_name} 验证码"
+    text = (
+        f"你的验证码是：{code}\n\n"
+        f"验证码 {ttl_min} 分钟内有效，请勿泄露给他人。\n"
+        f"如果你没有请求此验证码，请忽略本邮件。\n\n"
+        f"-- {cfg.site_name}"
+    )
+    html_body = _CODE_HTML_TEMPLATE.format(site=site, code=escape(code), ttl=ttl_min)
+    return subject, text, html_body
+
+
+def build_code_message(
+    cfg: Settings, to: str, subject: str, text: str, html: str
+) -> EmailMessage:
+    """Assemble a multipart/alternative mail so every client shows something.
+
+    Args:
+        cfg: resolved settings (sender address).
+        to: recipient address.
+        subject: subject line.
+        text: plaintext body.
+        html: HTML body.
+
+    Returns:
+        EmailMessage: ready to hand to a transport.
+    """
+    msg = EmailMessage()
+    msg["From"] = cfg.smtp_from or cfg.smtp_user
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg.set_content(text)
+    if html:
+        msg.add_alternative(html, subtype="html")
+    return msg
 
 
 class EmailSender:
@@ -262,15 +362,8 @@ class EmailSender:
         Raises:
             MailDeliveryError: when delivery fails.
         """
-        ttl_min = max(1, self._cfg.verify_code_ttl_seconds // 60)
-        subject = f"{self._cfg.site_name} 验证码"
-        body = (
-            f"你的验证码是：{code}\n\n"
-            f"验证码 {ttl_min} 分钟内有效，请勿泄露给他人。\n"
-            f"如果你没有请求此验证码，请忽略本邮件。\n\n"
-            f"-- {self._cfg.site_name}"
-        )
-        await self._backend.send(to, subject, body)
+        subject, text, html = render_code_mail(self._cfg, code)
+        await self._backend.send(to, subject, text, html)
 
 
 def _backend_for(cfg: Settings) -> _Backend:
@@ -318,12 +411,13 @@ async def send_code_with_db_settings(
     Raises:
         MailDeliveryError: when the configuration is incomplete or delivery fails.
     """
-    from app.services.config_service import mail_settings
+    from app.services.config_service import mail_settings, verify_code_ttl_seconds
 
     resolved = await mail_settings(session)
     env = get_settings()
-    # Override only the mail fields; everything else (site name, code TTL) keeps
-    # coming from Settings, which is where those belong.
+    ttl_seconds = await verify_code_ttl_seconds(session, env)
+    # Override only the mail fields; the code TTL is resolved database-first so
+    # the mail's stated validity matches the code's real lifetime.
     cfg = env.model_copy(
         update={
             "mail_backend": resolved.backend,
@@ -334,6 +428,7 @@ async def send_code_with_db_settings(
             "smtp_from": resolved.sender,
             "smtp_use_tls": resolved.use_tls,
             "smtp_starttls": resolved.starttls,
+            "verify_code_ttl_seconds": ttl_seconds,
         }
     )
     sender = EmailSender(cfg)

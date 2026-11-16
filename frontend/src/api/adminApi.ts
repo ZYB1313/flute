@@ -108,6 +108,23 @@ export function checkCaptcha(): Promise<CaptchaCheckOut> {
   return adminPost<CaptchaCheckOut>("/admin/config/captcha-check");
 }
 
+/** 虎皮椒凭据自检结果。 */
+export interface PaymentProbeOut {
+  reachable: boolean;
+  config_ok: boolean;
+  code: string;
+  message: string;
+}
+
+/**
+ * 用查单接口探测虎皮椒凭据是否正确，不创建订单、不扣钱。
+ *
+ * 「订单不存在」恰恰是凭据正确的证明：网关先验签名再找订单。
+ */
+export function probePayment(): Promise<PaymentProbeOut> {
+  return adminPost<PaymentProbeOut>("/admin/payments/probe");
+}
+
 // ---------------------------------------------------------------------------
 // afdian sales channel
 // ---------------------------------------------------------------------------

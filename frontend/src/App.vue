@@ -24,9 +24,12 @@ import {
 } from "naive-ui";
 import { computed, onMounted, ref, watch } from "vue";
 
+import WelcomeOverlay from "@/components/common/WelcomeOverlay.vue";
+import { useAuthStore } from "@/stores/auth";
 import { useUiStore } from "@/stores/ui";
 
 const ui = useUiStore();
+const auth = useAuthStore();
 
 const naiveTheme = computed(() => (ui.isDark ? darkTheme : null));
 
@@ -112,6 +115,8 @@ watch(
       <n-dialog-provider>
         <n-message-provider :max="3" placement="top">
           <router-view />
+          <!-- 全屏欢迎：注册成功 / 本地 demo 登录后一次性播放，淡出即卸载。 -->
+          <WelcomeOverlay v-if="auth.welcomePending" @done="auth.clearWelcome" />
         </n-message-provider>
       </n-dialog-provider>
     </n-loading-bar-provider>

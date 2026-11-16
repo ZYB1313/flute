@@ -129,6 +129,10 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # Per-address hourly mail cap. The owner asked to tune this from the
         # console instead of editing server env and restarting.
         "mail_rate_limit_per_hour",
+        # How long a verification code stays valid. Surfaced in the console
+        # because the same number appears in the mail template -- an admin who
+        # changes the real TTL without the mail following would make the mail lie.
+        "verify_code_ttl_seconds",
     }
 )
 

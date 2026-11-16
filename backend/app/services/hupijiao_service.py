@@ -100,7 +100,43 @@ class HupijiaoError(ServiceUnavailable):
     Derives from ``ServiceUnavailable`` (503) rather than a 500: the failure is
     upstream, and that distinction tells an operator to check the gateway or
     their credentials rather than our code.
+
+    Attributes:
+        gateway_errcode: the gateway's own ``errcode`` when it answered with a
+            business error; None for transport/parse failures. The probe
+            endpoint classifies on this instead of parsing message text.
+        gateway_errmsg: the gateway's own ``errmsg``, likewise.
     """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int = 0,
+        gateway_errcode: int | None = None,
+        gateway_errmsg: str | None = None,
+    ) -> None:
+        """Attach the gateway's raw error identifiers, if any.
+
+        Args:
+            message: operator-facing message.
+            code: business error code for the API envelope.
+            gateway_errcode: upstream ``errcode``.
+            gateway_errmsg: upstream ``errmsg``.
+        """
+        super().__init__(message, code=code)
+        self.gateway_errcode = gateway_errcode
+        self.gateway_errmsg = gateway_errmsg
+
+
+#: 网关错误码 → (站长能看懂的话, 短代码)。只覆盖凭据/签名/账户这类
+#: 「填错或没开通」的错误；其余归到 gateway_<n> 原样报号。
+_PROBE_MESSAGES: dict[int, tuple[str, str]] = {
+    40101: ("商户 appid 不存在。请核对后台填的商户 ID 与虎皮椒后台一致。", "appid"),
+    40102: ("通信密钥不正确（签名校验失败）。请重新复制粘贴通信密钥，注意首尾别带空格。", "sign"),
+    40103: ("商户账户被禁用或已欠费。请登录虎皮椒商户后台查看账户状态。", "account"),
+    40301: ("商户账户被禁用或已欠费。请登录虎皮椒商户后台查看账户状态。", "account"),
+}
 
 
 def _signable_items(params: dict[str, Any]) -> list[tuple[str, str]]:
@@ -350,9 +386,15 @@ class HupijiaoClient:
         if errcode != _ERRCODE_OK:
             errmsg = str(body.get("errmsg") or "")
             logger.error("hupijiao 返回错误 errcode=%s errmsg=%s", errcode, errmsg)
+            try:
+                gateway_code: int | None = int(errcode)
+            except (TypeError, ValueError):
+                gateway_code = None
             raise HupijiaoError(
                 f"虎皮椒支付网关返回错误：{errmsg or errcode}",
                 code=ErrorCode.UPSTREAM_ERROR,
+                gateway_errcode=gateway_code,
+                gateway_errmsg=errmsg or None,
             )
         return body
 
@@ -438,3 +480,59 @@ class HupijiaoClient:
             open_order_id=str(data.get("open_order_id") or ""),
             found=True,
         )
+
+    async def probe_credentials(self) -> dict[str, Any]:
+        """Check whether the stored credentials actually authenticate, cheaply.
+
+        Uses a query for a deliberately non-existent order: the gateway verifies
+        appid + signature BEFORE looking the order up, so an empty ``data``
+        (order not found) is exactly the "credentials are fine" answer. This is
+        the payment equivalent of the captcha probe -- the operator learns
+        "did I paste the secret right" without paying for a real order.
+
+        Returns:
+            dict[str, Any]: ``{reachable, config_ok, code, message}``.
+            ``code`` is one of ``no_credentials`` / ``network`` / ``sign`` /
+            ``appid`` / ``ok`` / ``gateway_<n>``.
+        """
+        if not self._appid or not self._appsecret:
+            return {
+                "reachable": False,
+                "config_ok": False,
+                "code": "no_credentials",
+                "message": "还没填商户 ID 或通信密钥。请先填这两项再检测。",
+            }
+        try:
+            result = await self.query_order(out_trade_no="selfcheck-nonexistent-order")
+        except HupijiaoError as exc:
+            gc = exc.gateway_errcode
+            if gc is None:
+                return {
+                    "reachable": False,
+                    "config_ok": False,
+                    "code": "network",
+                    "message": (
+                        "连不上虎皮椒网关。请检查服务器网络、网关地址是否填对"
+                        f"（当前错误：{exc}）。"
+                    ),
+                }
+            message, code = _PROBE_MESSAGES.get(
+                gc, (f"网关返回错误 {gc}：{exc.gateway_errmsg or '未说明'}。", f"gateway_{gc}")
+            )
+            return {"reachable": True, "config_ok": False, "code": code, "message": message}
+        except Exception:  # 任何意外都归为网络类，绝不泄漏凭据
+            logger.exception("hupijiao probe unexpected failure")
+            return {
+                "reachable": False,
+                "config_ok": False,
+                "code": "network",
+                "message": "检测时出现意外错误，请稍后重试或检查后台日志。",
+            }
+        # 网关正常应答（订单不存在正是预期结果）= 签名与凭据通过认证。
+        _ = result
+        return {
+            "reachable": True,
+            "config_ok": True,
+            "code": "ok",
+            "message": "配置正确！签名与商户凭据已通过虎皮椒网关验证，可以收款。",
+        }

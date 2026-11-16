@@ -45,6 +45,16 @@ export const useAuthStore = defineStore("auth", () => {
   const errorCode = ref<number | null>(null);
   /** Seconds remaining before another code may be requested (A1 throttle). */
   const resendAfter = ref(0);
+  /**
+   * 一次性欢迎动画标记。注册成功、或本地 demo 登录时置真；App.vue 的
+   * WelcomeOverlay 消费后调 clearWelcome。只在内存里，刷新即消失 ——
+   * 欢迎只在「进入的那一刻」出现，不应在每次刷新时重播。
+   */
+  const welcomePending = ref(false);
+
+  function clearWelcome(): void {
+    welcomePending.value = false;
+  }
 
   /**
    * Whether a session is established.
@@ -164,6 +174,15 @@ export const useAuthStore = defineStore("auth", () => {
     error.value = null;
     try {
       applySession(await authApi.login(email, code));
+      // 本地测试专用：demo 账号登录也触发欢迎动画，方便站长反复预览。
+      // 用主机名判断「本地」而不是 import.meta.env.DEV —— 本地全栈跑的是
+      // 生产构建（DEV 恒为 false），用 DEV 会导致本地也不触发。线上域名
+      // 不是 localhost，此分支天然不命中；且演示账号本就只允许本地登录。
+      const host = window.location.hostname;
+      const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
+      if (isLocal && email.trim().toLowerCase() === "demo@example.com") {
+        welcomePending.value = true;
+      }
     } catch (err) {
       fail(err);
     } finally {
@@ -188,6 +207,8 @@ export const useAuthStore = defineStore("auth", () => {
     error.value = null;
     try {
       applySession(await authApi.register(email, code, activationCode));
+      // 新用户注册成功 → 首次进入播放全屏欢迎动画。
+      welcomePending.value = true;
     } catch (err) {
       fail(err);
     } finally {
@@ -311,6 +332,8 @@ export const useAuthStore = defineStore("auth", () => {
     error,
     errorCode,
     resendAfter,
+    welcomePending,
+    clearWelcome,
     isSignedIn,
     isAdmin,
     canReadContent,

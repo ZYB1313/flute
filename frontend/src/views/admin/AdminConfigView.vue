@@ -39,6 +39,7 @@ import {
   checkCaptcha,
   getAllConfig,
   getPublicPreview,
+  probePayment,
   putConfig,
   sendTestMail,
 } from "@/api/adminApi";
@@ -114,6 +115,14 @@ const GROUPS: GroupSchema[] = [
         min: 1,
         max: 1000,
         hint: "防刷上限，默认 20。调小更省邮件额度，调大方便测试；改完立即生效",
+      },
+      {
+        key: "verify_code_ttl_seconds",
+        label: "验证码有效期（秒）",
+        control: "number",
+        min: 60,
+        max: 86400,
+        hint: "默认 300（5 分钟）。邮件里写的分钟数会自动跟着变，不会邮件说 10 分钟、实际 5 分钟作废",
       },
     ],
   },
@@ -359,6 +368,32 @@ async function onCaptchaCheck(): Promise<void> {
   }
 }
 
+const payProbing = ref(false);
+const payProbeMsg = ref("");
+const payProbeOk = ref(false);
+
+/**
+ * 检测虎皮椒凭据是否填对。不下单、不扣钱。
+ *
+ * 原理：用不存在的订单号查单，网关先验签名再找订单，所以「订单不存在」
+ * 恰恰是凭据正确的证明。先保存再测，避免测到旧配置。
+ */
+async function onPayProbe(): Promise<void> {
+  payProbing.value = true;
+  payProbeMsg.value = "";
+  try {
+    await save();
+    const out = await probePayment();
+    payProbeOk.value = out.config_ok;
+    payProbeMsg.value = out.message;
+  } catch (err) {
+    payProbeOk.value = false;
+    payProbeMsg.value = toApiError(err).message;
+  } finally {
+    payProbing.value = false;
+  }
+}
+
 /**
  * Coerce a switch binding. Naive's NSwitch emits a boolean, but `form[key]` is
  * typed `unknown`, so this narrows it for the template.
@@ -543,6 +578,23 @@ onMounted(() => {
             </p>
             <p v-else class="cfg__selfcheck-hint">
               会先保存配置再检测。不用真人滑滑块，点一下就知道密钥和场景填对没有。
+            </p>
+          </div>
+
+          <!-- 支付分组：检测凭据是否填对，不创建订单、不扣钱。 -->
+          <div v-if="group.title.startsWith('虎皮椒')" class="cfg__selfcheck">
+            <n-button secondary :loading="payProbing" data-test="pay-probe" @click="onPayProbe">
+              检测收款配置是否正确
+            </n-button>
+            <p
+              v-if="payProbeMsg"
+              class="cfg__selfcheck-result"
+              :class="{ 'cfg__selfcheck-result--ok': payProbeOk }"
+            >
+              {{ payProbeMsg }}
+            </p>
+            <p v-else class="cfg__selfcheck-hint">
+              会先保存配置再检测。不会创建订单、不会扣钱，点一下就知道 AppID 与密钥填对没有。
             </p>
           </div>
         </n-card>
