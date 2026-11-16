@@ -280,11 +280,12 @@ async function requestCode(verifyParam = ""): Promise<{ captchaResult: boolean; 
       // 隐私模式下写不进去也无妨，自动填充只是便利。
     }
     if (returned) {
-      showToast(`开发模式：验证码 ${returned}（已自动填入）`);
+      // 本地 dev 模式直接回码：保留自动填入的便利，但送达说明同样展示，
+      // 与真实发信路径同一口径。
       code.value = returned;
-    } else {
-      showToast("验证码已发送，请注意查收收件箱和垃圾箱");
     }
+    // 这是一句需要读清的致歉说明，停留 10 秒而不是默认 6 秒。
+    showToast("因技术原因，邮件送达速度较慢，敬请理解", 10000);
     return { captchaResult: true, bizResult: true };
   } catch {
     const msg = auth.error ?? "验证码发送失败，请稍后重试";

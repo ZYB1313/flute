@@ -211,7 +211,8 @@ class Settings(BaseSettings):
     verify_code_length: int = Field(default=6, ge=4, le=10)
     verify_code_ttl_seconds: int = 300
     verify_code_max_attempts: int = 3
-    verify_code_resend_interval_seconds: int = 60
+    # 120s：真实邮件送达可能较慢，60s 就解禁会诱导用户狂点重发、把还没到的码作废。
+    verify_code_resend_interval_seconds: int = 120
     mail_rate_limit_per_hour: int = 20
 
     # ---------- email domain policy (A7, optional) ----------

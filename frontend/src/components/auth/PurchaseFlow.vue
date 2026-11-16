@@ -45,6 +45,8 @@ const sending = ref(false);
 const creating = ref(false);
 const errText = ref("");
 const copied = ref(false);
+/** 发码成功后的送达说明，与登录页同一口径。 */
+const sentNotice = ref("");
 
 const outTradeNo = ref("");
 const qrcodeUrl = ref("");
@@ -93,9 +95,11 @@ async function sendCode(): Promise<void> {
   if (!emailValid.value || sending.value) return;
   sending.value = true;
   errText.value = "";
+  sentNotice.value = "";
   try {
     // purpose=purchase：购买码与登录码互不通用，避免一个码两用。
     await auth.requestCode(email.value.trim(), "purchase");
+    sentNotice.value = "因技术原因，邮件送达速度较慢，敬请理解";
   } catch {
     errText.value = auth.error ?? "验证码发送失败，请稍后重试";
   } finally {
@@ -303,6 +307,7 @@ function retry(): void {
               </div>
             </label>
             <p v-if="errText" class="pf__error" role="alert">{{ errText }}</p>
+            <p v-if="sentNotice" class="pf__hint" role="status">{{ sentNotice }}</p>
             <n-button
               type="primary"
               size="large"

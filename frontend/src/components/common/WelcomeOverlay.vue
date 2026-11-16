@@ -27,14 +27,14 @@ let holdTimer: ReturnType<typeof setTimeout> | null = null;
 let leaveTimer: ReturnType<typeof setTimeout> | null = null;
 let safetyTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** 第一行写完并填充后：浮现第二行，停留，然后淡出。 */
+/** 第一行写完并填充后：浮现第二行，停留，然后淡出。整体节奏放慢，供读者看清。 */
 function onFirstLineDone(): void {
   secondLineVisible.value = true;
   phase.value = "hold";
   holdTimer = setTimeout(() => {
     phase.value = "leave";
-    leaveTimer = setTimeout(() => emit("done"), 950);
-  }, 1600);
+    leaveTimer = setTimeout(() => emit("done"), 1400);
+  }, 2600);
 }
 
 /** 点击任意处可跳过动画（不想等的用户不应被锁住）。 */
@@ -42,14 +42,14 @@ function skip(): void {
   if (phase.value === "leave") return;
   phase.value = "leave";
   if (holdTimer) clearTimeout(holdTimer);
-  leaveTimer = setTimeout(() => emit("done"), 500);
+  leaveTimer = setTimeout(() => emit("done"), 700);
 }
 
 onMounted(() => {
-  // 兜底：无论动画回调是否触发，12 秒后一定淡出，绝不永久挡屏。
+  // 兜底：无论动画回调是否触发，20 秒后一定淡出，绝不永久挡屏。
   safetyTimer = setTimeout(() => {
     if (phase.value !== "leave") skip();
-  }, 12000);
+  }, 20000);
 });
 
 onBeforeUnmount(() => {
@@ -77,9 +77,9 @@ onBeforeUnmount(() => {
         stroke-color="#8ab4ff"
         fill-color="#f2f6ff"
         :stroke-width="1.6"
-        :draw-duration="1.7"
-        :fill-delay="0.25"
-        :stagger="0.07"
+        :draw-duration="2.8"
+        :fill-delay="0.4"
+        :stagger="0.12"
         shadow
         shadow-color="#5b8cff"
         @done="onFirstLineDone"
@@ -103,7 +103,7 @@ onBeforeUnmount(() => {
   background: radial-gradient(120% 90% at 50% 0%, #101625 0%, #0a0e18 55%, #06080f 100%);
   cursor: pointer;
   opacity: 1;
-  transition: opacity 900ms ease;
+  transition: opacity 1400ms ease;
 }
 
 .welcome--leave {
@@ -135,8 +135,8 @@ onBeforeUnmount(() => {
   opacity: 0;
   transform: translateY(14px);
   transition:
-    opacity 800ms ease,
-    transform 800ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 1200ms ease,
+    transform 1200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .welcome__sub--in {

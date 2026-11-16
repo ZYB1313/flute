@@ -23,9 +23,10 @@ onMounted(() => {
   if (!canvas.value || !container.value) return;
   stop = startLightfall(canvas.value, container.value, {
     // 深色底上的冷色光流：蓝/紫/青，与站点强调色同族。
+    // 站主要求放慢流速、光粒子减半：speed 0.22→0.1，streakCount 5→2（向下取整的一半）。
     colors: ["#5b8cff", "#9b6bff", "#28b6d8", "#8ab4ff"],
-    speed: 0.22,
-    streakCount: 5,
+    speed: 0.1,
+    streakCount: 2,
     streakWidth: 0.9,
     streakLength: 1.1,
     glow: 1.05,
