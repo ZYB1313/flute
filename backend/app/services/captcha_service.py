@@ -35,13 +35,14 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import urlencode
 
 import httpx
 
 from app.services.aliyun_sign import build_authorization
 
-__all__ = ["CaptchaResult", "CaptchaSettings", "verify_captcha"]
+__all__ = ["CaptchaResult", "CaptchaSettings", "probe_captcha", "verify_captcha"]
 
 logger = logging.getLogger("kbsite.captcha")
 
@@ -131,19 +132,7 @@ async def verify_captcha(
         return CaptchaResult(passed=True, degraded=True, reason="unconfigured")
 
     body = urlencode({"CaptchaVerifyParam": verify_param, "SceneId": cfg.scene_id}).encode("utf-8")
-    authorization, headers = build_authorization(
-        access_key_id=cfg.access_key_id,
-        access_key_secret=cfg.access_key_secret,
-        method="POST",
-        host=_ENDPOINT,
-        action=_ACTION,
-        version=_VERSION,
-        date=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        nonce=uuid.uuid4().hex,
-        body=body,
-        content_type="application/x-www-form-urlencoded",
-    )
-    headers["Authorization"] = authorization
+    headers = _signed_headers(cfg, body)
 
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
@@ -176,3 +165,98 @@ async def verify_captcha(
     if not passed:
         logger.info("captcha rejected ip=%s code=%s", client_ip, verify_code)
     return CaptchaResult(passed=passed, verify_code=verify_code)
+
+
+def _signed_headers(cfg: CaptchaSettings, body: bytes) -> dict[str, str]:
+    """Build the signed header set for one captcha API call.
+
+    Args:
+        cfg: resolved captcha configuration.
+        body: the exact form-encoded bytes that will be sent.
+
+    Returns:
+        dict[str, str]: headers including Authorization, ready to send.
+    """
+    authorization, headers = build_authorization(
+        access_key_id=cfg.access_key_id,
+        access_key_secret=cfg.access_key_secret,
+        method="POST",
+        host=_ENDPOINT,
+        action=_ACTION,
+        version=_VERSION,
+        date=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        nonce=uuid.uuid4().hex,
+        body=body,
+        content_type="application/x-www-form-urlencoded",
+    )
+    headers["Authorization"] = authorization
+    return headers
+
+
+#: 探测结果码 → 给站长看的大白话。
+_PROBE_MESSAGES: dict[str, str] = {
+    "F002": "配置正确！密钥、签名、场景都通了（这是故意用空参数探测的预期结果）。",
+    "F003": "配置正确！密钥、签名、场景都通了（这是故意用非法参数探测的预期结果）。",
+    "F005": "密钥正确，但场景 ID 不对。请到验证码控制台「场景管理」核对场景 ID。",
+    "F006": "密钥正确，但场景 ID 不属于这个账号。请核对场景 ID 与 AccessKey 是否同一账号。",
+    "F012": "密钥正确，但场景 ID 与前端配置不一致。请核对后台填的场景 ID。",
+    "Forbidden.AccountAccessDenied": "服务未开通或已欠费。请到阿里云控制台开通验证码 2.0。",
+    "Forbidden.RAMUserAccessDenied": "RAM 子账号没有权限。请授予 AliyunYundunAFSFullAccess。",
+    "InvalidAccessKeyId.NotFound": "AccessKey ID 不存在，请核对是否填错。",
+    "SignatureDoesNotMatch": "AccessKey Secret 不正确，请重新复制粘贴。",
+    "MissingParameter": "请求缺少参数，请把后台各项填完整。",
+    "InvalidParameter": "参数不合法，请检查场景 ID 与地域是否匹配。",
+}
+
+
+async def probe_captcha(cfg: CaptchaSettings) -> dict[str, Any]:
+    """Probe whether the captcha configuration is correct, without a human.
+
+    用一个**故意非法**的验证参数去问阿里云：若走到业务判定层返回 F002/F003，
+    说明签名与密钥已经通过认证 —— 配置正确。若返回 403/签名类错误，则是开通、
+    权限或密钥问题，错误码翻译成大白话直接给站长。
+
+    这让"配置对不对"从"找个读者滑一次滑块试试"变成"点一下按钮看结果"。
+
+    Args:
+        cfg: resolved captcha configuration.
+
+    Returns:
+        dict[str, Any]: ``{reachable, config_ok, code, message}``。
+
+    Raises:
+        httpx.HTTPError: 网络不通时向上抛，由调用方转成友好提示。
+    """
+    if not cfg.access_key_id or not cfg.access_key_secret:
+        return {
+            "reachable": False,
+            "config_ok": False,
+            "code": "no_credentials",
+            "message": "还没填 AccessKey。请先填 AccessKey ID 与 Secret。",
+        }
+
+    body = urlencode({"CaptchaVerifyParam": "probe", "SceneId": cfg.scene_id}).encode("utf-8")
+    headers = _signed_headers(cfg, body)
+    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        resp = await client.post(f"https://{_ENDPOINT}/", headers=headers, content=body)
+    payload = resp.json()
+
+    api_code = str(payload.get("Code") or "")
+    result = payload.get("Result") or {}
+    verify_code = str(result.get("VerifyCode") or "")
+
+    if payload.get("Success"):
+        # 走到业务判定层 = 认证已通过。F002/F003 是探测的预期结果。
+        ok_codes = {"F002", "F003", "T001"}
+        config_ok = verify_code in ok_codes
+        message = _PROBE_MESSAGES.get(verify_code, f"服务已连通，返回码 {verify_code}。")
+        return {
+            "reachable": True,
+            "config_ok": config_ok,
+            "code": verify_code,
+            "message": message,
+        }
+
+    fallback = f"阿里云返回错误：{api_code}（{payload.get('Message', '')}）"
+    message = _PROBE_MESSAGES.get(api_code, fallback)
+    return {"reachable": True, "config_ok": False, "code": api_code, "message": message}

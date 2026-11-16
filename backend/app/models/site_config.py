@@ -126,6 +126,9 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "captcha_region",
         "captcha_access_key_id",
         "captcha_access_key_secret",
+        # Per-address hourly mail cap. The owner asked to tune this from the
+        # console instead of editing server env and restarting.
+        "mail_rate_limit_per_hour",
     }
 )
 

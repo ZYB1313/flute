@@ -507,9 +507,21 @@ async def send_verification_code(
     # Hourly mail cap per address. incr returns -1 when Redis is down; a
     # telemetry-grade counter failing open is acceptable here because the
     # authoritative per-endpoint throttle lives in the ratelimit middleware.
+    #
+    # 上限值数据库优先：站长要能在后台图形界面调，而不是改服务器环境变量再重启。
+    from app.services.config_service import get_config
+
+    raw_cap = await get_config(session, "mail_rate_limit_per_hour")
+    try:
+        cap = int(raw_cap) if raw_cap is not None else cfg.mail_rate_limit_per_hour
+    except (TypeError, ValueError):
+        cap = cfg.mail_rate_limit_per_hour
+    if cap < 1:
+        cap = cfg.mail_rate_limit_per_hour
+
     mail_key = store.key("mailcount", addr)
     used = await store.incr(mail_key, ttl=3600)
-    if used > cfg.mail_rate_limit_per_hour:
+    if used > cap:
         raise Conflict(
             "验证码请求过于频繁，请稍后再试",
             code=ErrorCode.RATE_LIMITED,

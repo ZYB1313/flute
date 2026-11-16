@@ -76,6 +76,38 @@ export function getPublicPreview(): Promise<PublicSiteConfig> {
   return adminGet<PublicSiteConfig>("/admin/config/public-preview");
 }
 
+/** 测试邮件结果。 */
+export interface TestMailOut {
+  sent: boolean;
+  backend: string;
+}
+
+/**
+ * 用当前保存的邮件配置真发一封测试信。
+ *
+ * 收到即证明整条发信链路通；失败时错误原因直接返回给后台显示。
+ */
+export function sendTestMail(to: string): Promise<TestMailOut> {
+  return adminPost<TestMailOut>("/admin/config/test-mail", { to });
+}
+
+/** 验证码连通性自检结果。 */
+export interface CaptchaCheckOut {
+  reachable: boolean;
+  config_ok: boolean;
+  code: string;
+  message: string;
+}
+
+/**
+ * 不弹滑块，直接探测验证码配置是否正确。
+ *
+ * 后端用故意非法的参数问阿里云：走到业务判定层即证明密钥与签名正确。
+ */
+export function checkCaptcha(): Promise<CaptchaCheckOut> {
+  return adminPost<CaptchaCheckOut>("/admin/config/captcha-check");
+}
+
 // ---------------------------------------------------------------------------
 // afdian sales channel
 // ---------------------------------------------------------------------------

@@ -16,11 +16,11 @@ because they are enforced here rather than hoped for:
 * **Every write is audited** with the acting admin's id, because a config change
   is exactly the kind of event someone later needs to attribute.
 
-Note on SMTP: the ``smtp_*`` keys are editable here, but the mail service
-currently reads its transport settings from the environment, not from
-SiteConfig. Wiring those together is separate work (batch 12), so there is
-deliberately no "send test email" button -- one would appear to validate a
-configuration that the running mailer does not actually use.
+Note on SMTP: the ``smtp_*`` keys are editable here AND the mail service reads
+them database-first (``config_service.mail_settings``), so saving the form takes
+effect immediately. The ``/test-mail`` endpoint below sends one real labelled
+test message through that same resolved configuration, so an operator can
+verify the whole channel with one click instead of asking a reader to try.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import CurrentAdmin
 from app.core.deps import DbSession
@@ -120,3 +121,102 @@ async def public_preview(session: DbSession, current: CurrentAdmin) -> dict[str,
     payload = await config_service.public_payload(session)
     payload["notice_board"] = await config_service.notice_board(session)
     return ok(payload)
+
+
+class TestMailIn(BaseModel):
+    """Recipient for the one-click test mail.
+
+    Attributes:
+        to: 收信邮箱。站长填自己的邮箱，收到即证明整条发信链路通。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    to: str = Field(min_length=3, max_length=254)
+
+
+@router.post("/test-mail", summary="发送测试邮件")
+async def send_test_mail(
+    payload: TestMailIn, session: DbSession, current: CurrentAdmin
+) -> dict[str, Any]:
+    """Send one real test message with the saved mail configuration.
+
+    为什么需要它：站长配完 SMTP 后，唯一的验证方式本来是"找个读者试登录"——
+    失败了还分不清是配置错还是对方邮箱的问题。这个按钮把验证变成一次点击：
+    收到信 = 链路通；报错 = 错误原因直接显示在后台。
+
+    Args:
+        payload: 收件地址。
+        session: 请求级数据库会话。
+        current: 操作管理员。
+
+    Returns:
+        dict[str, Any]: ``ok`` 信封，``{sent: true, backend: ...}``。
+
+    Raises:
+        BadRequest: 邮箱格式不对。
+        ServiceUnavailable: 发信失败，detail 带可读原因。
+    """
+    from app.core.errors import BadRequest, ErrorCode, ServiceUnavailable
+    from app.services.email import MailDeliveryError, send_code_with_db_settings
+
+    addr = payload.to.strip().lower()
+    if "@" not in addr or addr.startswith("@") or addr.endswith("@"):
+        raise BadRequest("邮箱格式不正确", code=ErrorCode.BAD_REQUEST)
+
+    resolved = await config_service.mail_settings(session)
+    try:
+        # 复用真实发码通道（含数据库优先解析），但正文写明是测试信。
+        await send_code_with_db_settings(session, addr, "000000", test_mode=True)
+    except MailDeliveryError as exc:
+        raise ServiceUnavailable(f"测试邮件发送失败：{exc}", code=ErrorCode.BAD_REQUEST) from exc
+
+    logger.info("admin=%s sent test mail via %s", current.user.email, resolved.backend)
+    return ok({"sent": True, "backend": resolved.backend})
+
+
+@router.post("/captcha-check", summary="人机验证连通性自检")
+async def captcha_check(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """Probe the captcha configuration without a human challenge.
+
+    原理：拿一个**故意非法**的验证参数去问阿里云。返回 F002/F003（参数为空/
+    格式不合法）恰恰证明**签名、密钥、场景全部正确**——请求已经通过了身份
+    认证、走到了业务判定层。若返回 403 类错误则是密钥/权限/开通问题，错误
+    码会原样告诉站长。
+
+    这样站长不用先找真人滑一次滑块就能确认配置，排查成本从"来回试"变成
+    "点一下看结果"。
+
+    Args:
+        session: 请求级数据库会话。
+        current: 操作管理员。
+
+    Returns:
+        dict[str, Any]: ``ok`` 信封，``{reachable, config_ok, code, message}``。
+    """
+    import httpx
+
+    from app.services.captcha_service import probe_captcha
+
+    cfg = await config_service.captcha_settings(session)
+    if not cfg.enabled:
+        return ok(
+            {
+                "reachable": False,
+                "config_ok": False,
+                "code": "disabled",
+                "message": "人机验证开关未打开。先填好下方各项，再打开开关后点自检。",
+            }
+        )
+    try:
+        result = await probe_captcha(cfg)
+    except httpx.HTTPError:
+        return ok(
+            {
+                "reachable": False,
+                "config_ok": False,
+                "code": "network",
+                "message": "连不上阿里云验证码服务，请检查服务器网络。",
+            }
+        )
+    return ok(result)

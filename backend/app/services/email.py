@@ -289,7 +289,9 @@ def _backend_for(cfg: Settings) -> _Backend:
     return EmailSender._build_backend(cfg)
 
 
-async def send_code_with_db_settings(session: AsyncSession, to: str, code: str) -> None:
+async def send_code_with_db_settings(
+    session: AsyncSession, to: str, code: str, *, test_mode: bool = False
+) -> None:
     """Send a verification code using the admin's saved mail configuration.
 
     WHY THIS IS SEPARATE FROM :func:`get_email_sender`
@@ -309,6 +311,9 @@ async def send_code_with_db_settings(session: AsyncSession, to: str, code: str) 
         session: database session, used to read the admin's configuration.
         to: recipient address.
         code: the numeric verification code.
+        test_mode: send an explicitly-labelled TEST message instead of a real
+            code, so the operator can verify the whole channel with one click.
+            The body says it is a test and the digits must not be used.
 
     Raises:
         MailDeliveryError: when the configuration is incomplete or delivery fails.
@@ -332,6 +337,18 @@ async def send_code_with_db_settings(session: AsyncSession, to: str, code: str) 
         }
     )
     sender = EmailSender(cfg)
+    if test_mode:
+        await sender._backend.send(
+            to,
+            f"{cfg.site_name} 测试邮件",
+            (
+                f"这是一封测试邮件，说明 {cfg.site_name} 的邮件通道配置正确。\n\n"
+                "收到本邮件即代表验证码可以正常发送，无需任何操作。\n"
+                "（本邮件不包含真实验证码。）\n\n"
+                f"-- {cfg.site_name}"
+            ),
+        )
+        return
     await sender.send_verification_code(to, code)
 
 

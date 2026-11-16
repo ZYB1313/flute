@@ -36,9 +36,11 @@ import {
 import { computed, onMounted, reactive, ref } from "vue";
 
 import {
+  checkCaptcha,
   getAllConfig,
   getPublicPreview,
   putConfig,
+  sendTestMail,
 } from "@/api/adminApi";
 import { toApiError } from "@/api/client";
 import type { ConfigEntry, NoticeBoard, PublicSiteConfig } from "@/api/adminTypes";
@@ -105,6 +107,14 @@ const GROUPS: GroupSchema[] = [
       { key: "smtp_from", label: "发件人地址", control: "text" },
       { key: "smtp_use_tls", label: "使用 TLS", control: "switch" },
       { key: "smtp_starttls", label: "使用 STARTTLS", control: "switch" },
+      {
+        key: "mail_rate_limit_per_hour",
+        label: "每个邮箱每小时最多发几封",
+        control: "number",
+        min: 1,
+        max: 1000,
+        hint: "防刷上限，默认 20。调小更省邮件额度，调大方便测试；改完立即生效",
+      },
     ],
   },
   {
@@ -300,6 +310,55 @@ async function save(): Promise<void> {
   }
 }
 
+/** 测试邮件收件地址。默认填站长自己的常用邮箱，可改。 */
+const testMailTo = ref("");
+const testMailSending = ref(false);
+
+/**
+ * 发一封测试邮件验证整条发信链路。
+ *
+ * 先保存再发：否则站长刚改完配置没保存就点测试，测的还是旧配置，
+ * 结果对不上会让人更困惑。
+ */
+async function onTestMail(): Promise<void> {
+  const to = testMailTo.value.trim();
+  if (!to.includes("@")) {
+    message.warning("请先填一个能收信的邮箱地址");
+    return;
+  }
+  testMailSending.value = true;
+  try {
+    await save();
+    const out = await sendTestMail(to);
+    message.success(`测试邮件已发出（通道：${out.backend}），请去 ${to} 查收，记得看垃圾箱`);
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    testMailSending.value = false;
+  }
+}
+
+const captchaChecking = ref(false);
+const captchaCheckMsg = ref("");
+const captchaCheckOk = ref(false);
+
+/** 不弹滑块，直接探测验证码配置是否正确。同样先保存再测。 */
+async function onCaptchaCheck(): Promise<void> {
+  captchaChecking.value = true;
+  captchaCheckMsg.value = "";
+  try {
+    await save();
+    const out = await checkCaptcha();
+    captchaCheckOk.value = out.config_ok;
+    captchaCheckMsg.value = out.message;
+  } catch (err) {
+    captchaCheckOk.value = false;
+    captchaCheckMsg.value = toApiError(err).message;
+  } finally {
+    captchaChecking.value = false;
+  }
+}
+
 /**
  * Coerce a switch binding. Naive's NSwitch emits a boolean, but `form[key]` is
  * typed `unknown`, so this narrows it for the template.
@@ -444,6 +503,48 @@ onMounted(() => {
               @update:value="setText(field.key, $event)"
             />
           </n-form-item>
+
+          <!-- 邮件分组：一键发测试信，配完立刻能验证，不用找读者试。 -->
+          <div v-if="group.title.startsWith('邮件')" class="cfg__selfcheck">
+            <n-input
+              v-model:value="testMailTo"
+              placeholder="填你自己的邮箱，用来收测试信"
+              class="cfg__selfcheck-input"
+            />
+            <n-button
+              secondary
+              :loading="testMailSending"
+              data-test="test-mail"
+              @click="onTestMail"
+            >
+              发送测试邮件
+            </n-button>
+            <p class="cfg__selfcheck-hint">
+              会先保存配置再发。收到信 = 邮件通道没问题；报错会把原因直接显示出来。
+            </p>
+          </div>
+
+          <!-- 人机验证分组：不弹滑块直接探测配置对不对。 -->
+          <div v-if="group.title.startsWith('人机验证')" class="cfg__selfcheck">
+            <n-button
+              secondary
+              :loading="captchaChecking"
+              data-test="captcha-check"
+              @click="onCaptchaCheck"
+            >
+              检测配置是否正确
+            </n-button>
+            <p
+              v-if="captchaCheckMsg"
+              class="cfg__selfcheck-result"
+              :class="{ 'cfg__selfcheck-result--ok': captchaCheckOk }"
+            >
+              {{ captchaCheckMsg }}
+            </p>
+            <p v-else class="cfg__selfcheck-hint">
+              会先保存配置再检测。不用真人滑滑块，点一下就知道密钥和场景填对没有。
+            </p>
+          </div>
         </n-card>
       </n-form>
 
@@ -519,5 +620,41 @@ onMounted(() => {
 .cfg__actions-hint {
   font-size: var(--fs-xs);
   color: var(--c-text-faint);
+}
+
+.cfg__selfcheck {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-3);
+  border-top: 1px dashed var(--c-border);
+}
+
+.cfg__selfcheck-input {
+  width: 260px;
+}
+
+.cfg__selfcheck-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
+}
+
+.cfg__selfcheck-result {
+  flex-basis: 100%;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-sm);
+  border-radius: var(--r-md);
+  color: var(--c-danger);
+  background: color-mix(in srgb, var(--c-danger) 9%, transparent);
+}
+
+.cfg__selfcheck-result--ok {
+  color: var(--c-success, #2fbf6b);
+  background: color-mix(in srgb, var(--c-success, #2fbf6b) 10%, transparent);
 }
 </style>
