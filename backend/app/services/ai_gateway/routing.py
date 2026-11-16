@@ -59,6 +59,7 @@ from app.models.ai_channel import ModelChannel
 from app.services.ai_gateway.breaker import CircuitBreaker
 
 __all__ = [
+    "MODEL_DEEPSEEK_FLASH",
     "MODEL_FLASH_47",
     "MODEL_FLASH_250414",
     "NoChannelAvailable",
@@ -71,6 +72,15 @@ __all__ = [
 #: A4 种子的两行 model 名，与迁移 0010 的 ``_A4_SEED`` 逐字一致。
 MODEL_FLASH_47: str = "glm-4.7-flash"
 MODEL_FLASH_250414: str = "glm-4-flash-250414"
+
+#: 付费通道。站主要求「glm 不能用时优先用它」。
+#:
+#: 站主给的型号字面是 ``deepseek-v1-flash-1017``，但实测该标识在
+#: ``api.deepseek.com`` 上**不被接受**（400/404 模型不存在），``GET /models``
+#: 也只列出 ``deepseek-flash`` 与 ``deepseek-v4-pro``，且 ``deepseek-flash``
+#: 真发一条 1-token 请求成功。所以入库与路由都用**实测可用**的标识；
+#: 站主给的字面名记在通道行的 name 里供追溯。
+MODEL_DEEPSEEK_FLASH: str = "deepseek-flash"
 
 
 class RoutingMode(enum.Enum):
@@ -95,9 +105,15 @@ class RoutingMode(enum.Enum):
 #: 顺序即优先级：列表第 0 项是首选。次选不是「凑数」，而是 A11「两者均不可用时才
 #: 降级为拒答」这句话能成立的前提。
 _PREFERENCE: dict[RoutingMode, tuple[str, ...]] = {
-    RoutingMode.CHAT: (MODEL_FLASH_250414, MODEL_FLASH_47),
-    RoutingMode.FEYNMAN: (MODEL_FLASH_47, MODEL_FLASH_250414),
-    RoutingMode.QUIZ: (MODEL_FLASH_47, MODEL_FLASH_250414),
+    # 付费通道放在**每个模式的末尾**：GLM 免费通道可用时不花钱，GLM 两条都
+    # 熔断/禁用/限速时自动落到付费通道，而不是直接拒答。这正符合站主
+    # 「glm 不能用的话优先使用」的诉求，也保住 A11「两者均不可用才拒答」。
+    #
+    # 反过来把付费放首位不符合「免费优先、付费兜底」的成本取向；站主要的是
+    # 「不稳定时的后备」，不是「永远走付费」。
+    RoutingMode.CHAT: (MODEL_FLASH_250414, MODEL_FLASH_47, MODEL_DEEPSEEK_FLASH),
+    RoutingMode.FEYNMAN: (MODEL_FLASH_47, MODEL_FLASH_250414, MODEL_DEEPSEEK_FLASH),
+    RoutingMode.QUIZ: (MODEL_FLASH_47, MODEL_FLASH_250414, MODEL_DEEPSEEK_FLASH),
 }
 
 

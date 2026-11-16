@@ -19,6 +19,8 @@ import type {
   BatchProgress,
   ChannelCreatePayload,
   ChannelRow,
+  ChannelBalanceOut,
+  ChannelBalanceRow,
   ChannelUsageRow,
   CodeBatchCreatePayload,
   CodeBatchResult,
@@ -178,6 +180,21 @@ export function toggleChannel(
 /** 按天只读用量表。 */
 export function listChannelUsage(day?: string): Promise<{ items: ChannelUsageRow[] }> {
   return adminGet<{ items: ChannelUsageRow[] }>("/admin/channels/usage", day ? { day } : undefined);
+}
+
+/** 单通道实时余额。点「刷新余额」按钮时调用。 */
+export function getChannelBalance(channelId: string): Promise<ChannelBalanceOut> {
+  return adminGet<ChannelBalanceOut>(`/admin/channels/${channelId}/balance`);
+}
+
+/** 所有通道余额一次拉取，用于整页刷新。 */
+export function listChannelBalances(): Promise<{
+  items: ChannelBalanceRow[];
+  floor_cny: string;
+}> {
+  return adminGet<{ items: ChannelBalanceRow[]; floor_cny: string }>(
+    "/admin/channels/balances",
+  );
 }
 
 // ---------------------------------------------------------------------------

@@ -72,6 +72,15 @@ beat_schedule = {
         "schedule": crontab(hour=4, minute=30),
         "options": {"queue": "maintenance"},
     },
+    # Paid-channel balance watchdog. Five minutes: the owner asked for
+    # "auto-suspend at <= 1 CNY and auto-resume on recovery", and a prepaid
+    # balance can drain fast under load -- hourly would be too slow to protect
+    # the budget, and the check itself is one cheap HTTP GET per paid channel.
+    "channel-balance-guard": {
+        "task": "app.tasks.ai_gateway_tasks.check_channel_balances",
+        "schedule": crontab(minute="*/5"),
+        "options": {"queue": "maintenance"},
+    },
 }
 
 # Register the schedule on the app so `celery -A app.tasks.celery_app beat`

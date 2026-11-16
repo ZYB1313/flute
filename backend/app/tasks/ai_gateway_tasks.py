@@ -59,9 +59,14 @@ from app.services.ai_gateway.metrics import (
     parse_usage_key,
     usage_glob,
 )
+from app.services.channel_balance import check_channel_balances
 from app.tasks.celery_app import app, run_async, task_session
 
-__all__ = ["flush_channel_usage", "flush_channel_usage_async"]
+__all__ = [
+    "check_channel_balances_task",
+    "flush_channel_usage",
+    "flush_channel_usage_async",
+]
 
 logger = logging.getLogger("kbsite.tasks.ai_gateway")
 
@@ -219,3 +224,26 @@ def flush_channel_usage() -> dict[str, Any]:
         dict[str, Any]: ``{"flushed": int}``。
     """
     return run_async(_flush_today_async())
+
+
+async def _check_balances_async() -> dict[str, Any]:
+    from app.core.config import get_settings
+    from app.core.security import derive_fernet_key
+
+    async with task_session() as session:
+        return await check_channel_balances(
+            session, derive_fernet_key(get_settings().secret_key)
+        )
+
+
+@app.task(name="app.tasks.ai_gateway_tasks.check_channel_balances")
+def check_channel_balances_task() -> dict[str, Any]:
+    """Celery entry point: paid-channel balance watchdog (every 5 minutes).
+
+    beat 每 5 分钟调度它（见 :mod:`app.tasks.beat`）。余额 <= 下限自动停用、
+    恢复后自动恢复，均记审计。查询失败不改任何状态。
+
+    Returns:
+        dict[str, Any]: ``{"checked": int, "suspended": int, "resumed": int}``。
+    """
+    return run_async(_check_balances_async())

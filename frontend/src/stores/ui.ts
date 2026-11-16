@@ -174,10 +174,47 @@ export const useUiStore = defineStore("ui", () => {
     }
   });
 
+  /**
+   * 切换主题，并让新主题的颜色**从页面顶部向下铺开**。
+   *
+   * 用 View Transitions API：浏览器先给旧页面拍一张快照，回调里应用新主题，
+   * 再用 clip-path 把「新页面」这层从上往下揭开。整页所有元素一起变色，
+   * 不是逐个组件闪变。
+   *
+   * 不支持 View Transitions 的环境（旧 Safari/Firefox）与开了「减少动态效果」
+   * 的用户直接即时切换 —— 动效是锦上添花，不能成为切换的前提。
+   */
+  function applyThemeWithReveal(next: ThemeMode): void {
+    const reduce =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+    };
+    if (reduce || typeof doc.startViewTransition !== "function") {
+      themeMode.value = next;
+      return;
+    }
+    const vt = doc.startViewTransition(() => {
+      themeMode.value = next;
+    });
+    void vt.ready.then(() => {
+      document.documentElement.animate(
+        { clipPath: ["inset(0 0 100% 0)", "inset(0 0 0% 0)"] },
+        {
+          duration: 520,
+          easing: "cubic-bezier(0.4, 0, 0.2, 1)",
+          pseudoElement: "::view-transition-new(root)",
+        },
+      );
+    });
+  }
+
   function cycleTheme(): void {
     const order: ThemeMode[] = ["light", "dark", "system"];
     const next = order[(order.indexOf(themeMode.value) + 1) % order.length];
-    themeMode.value = next ?? "system";
+    applyThemeWithReveal(next ?? "system");
   }
 
   function cycleFont(): void {

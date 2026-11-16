@@ -109,13 +109,14 @@ const licenseBadge = computed(() => {
   return null;
 });
 
-/** Expiry date in the local calendar, for the badge tooltip. */
-const expireText = computed(() => {
-  const raw = auth.user?.license_expire_at;
-  if (!raw) return "长期有效";
-  const date = new Date(raw);
-  return Number.isNaN(date.getTime()) ? raw : date.toLocaleDateString("zh-CN");
-});
+// 到期日文本暂时不展示（模板中对应块已注释，初期可能是永久许可）。
+// 恢复展示时加回：
+//   const expireText = computed(() => {
+//     const raw = auth.user?.license_expire_at;
+//     if (!raw) return "长期有效";
+//     const date = new Date(raw);
+//     return Number.isNaN(date.getTime()) ? raw : date.toLocaleDateString("zh-CN");
+//   });
 
 const themeLabel = computed(() => {
   const map: Record<string, string> = { light: "浅色", dark: "深色", system: "跟随系统" };
@@ -268,13 +269,13 @@ watch(
       <n-tag v-if="licenseBadge" :type="licenseBadge.type" size="small" round :bordered="false">
         {{ licenseBadge.text }}
       </n-tag>
-      <!-- 这个日期是**许可证到期日**，不是当前日期。原来只甩一串裸日期，
-           读者会以为顶栏时钟坏了（显示的是明年）。加上「有效期至」前缀后
-           语义自明，不必再靠 title 悬停才能看懂。 -->
+      <!-- 到期日期暂时不显示：初期发放的可能是永久许可，顶着一个具体日期
+           反而让读者困惑（以为是倒计时）。数据结构保留，需要时把下面这块恢复即可。
       <span class="app-header__expire" :title="`访问权限有效期至 ${expireText}`">
         <span class="app-header__expire-label">有效期至</span>
         {{ expireText }}
       </span>
+      -->
 
       <n-dropdown
         trigger="click"
@@ -445,14 +446,14 @@ watch(
 }
 
 .app-header__search {
-  flex: 1;
-  min-width: 8rem;
-  max-width: 30rem;
+  flex: 0 1 13rem;
+  min-width: 7.5rem;
+  max-width: 13rem;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   height: 32px;
-  padding: 0 var(--sp-3);
+  padding: 0 var(--sp-2);
   border: 1px solid var(--c-border);
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
@@ -495,22 +496,33 @@ watch(
 }
 
 .app-header__icon-btn {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
+  /* 单行不换行：之前「浅色/字号」两个字被 30px 宽的方框挤成竖排两行，
+     看着像溢出。文本标签需要按内容撑开宽度。 */
+  height: 26px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
   border: 1px solid transparent;
   border-radius: var(--r-md);
-  background: none;
   cursor: pointer;
-  color: var(--c-text-muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
+  font-weight: 560;
+  letter-spacing: 0.04em;
   font-family: inherit;
+  /* 与当前主题相反的底色：深色模式下按钮是浅色的、浅色模式下是深色的，
+     一眼可辨「这是能切的开关」，也避免与背景同色而看不见。 */
+  background: var(--c-text);
+  color: var(--c-bg);
+  transition:
+    opacity 200ms ease,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .app-header__icon-btn:hover {
-  background: var(--c-bg-hover);
-  border-color: var(--c-border);
+  opacity: 0.85;
+  transform: translateY(-1px);
 }
 
 .app-header__expire {

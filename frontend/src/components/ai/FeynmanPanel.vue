@@ -33,11 +33,15 @@ const reader = useReaderStore();
  * 表现为「本轮中断」或拒答 —— 故障看起来像 AI 坏了，其实是输入对不上。
  * 改成下拉后只能选到真实章节，从源头消除这类失配。
  *
+ * 数据源必须是 `flatNodes` 而不是 `tree`：`tree` 在本 store 里从未被组装
+ * （store 注释写明"flat list 原样保存，tree 由使用方派生"），读它永远是空数组，
+ * 下拉就会显示「没有可选章节」。这是上线后第一版就暴露的缺陷。
+ *
  * 仍保留 `tag` + `filterable`：允许输入自定义主题（书里的小节名不在文档标题里），
  * 但**默认行为是选择**，不是打字。
  */
 const chapterOptions = computed(() =>
-  reader.tree
+  reader.flatNodes
     .filter((n) => n.kind !== "folder")
     .map((n) => ({ label: n.title, value: n.title })),
 );

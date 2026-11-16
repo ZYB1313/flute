@@ -19,12 +19,18 @@ import { NButton, NInput, NInputNumber, NSpin, NSwitch, NTag, useMessage } from 
 
 import {
   createChannel,
+  getChannelBalance,
+  listChannelBalances,
   listChannelUsage,
   listChannels,
   rotateChannelKey,
   toggleChannel,
 } from "@/api/adminConsole";
-import type { ChannelRow, ChannelUsageRow } from "@/api/adminConsoleTypes";
+import type {
+  ChannelBalanceOut,
+  ChannelRow,
+  ChannelUsageRow,
+} from "@/api/adminConsoleTypes";
 import { toApiError } from "@/api/client";
 
 const message = useMessage();
@@ -33,6 +39,15 @@ const channels = ref<ChannelRow[]>([]);
 const usage = ref<ChannelUsageRow[]>([]);
 const loading = ref(false);
 const usageDay = ref("");
+
+/**
+ * 各通道最新一次查到的余额。键为通道 id。
+ *
+ * 只在进页与点「刷新」时查，不自动轮询：余额接口是**付费上游的真实查询**，
+ * 有些服务商对查询也限流，自动轮询等于自己给自己制造 429。
+ */
+const balances = ref<Record<string, ChannelBalanceOut>>({});
+const balanceLoading = ref("");
 
 /** 新增表单。提交后整体清空，绝不把凭据留在内存或 DOM 里。 */
 const adding = ref(false);
@@ -67,6 +82,24 @@ async function refresh(): Promise<void> {
     ]);
     channels.value = channelData.items;
     usage.value = usageData.items;
+    // 余额是顺带的一次批量查询；失败只让余额列显示「—」，不让整页报错。
+    try {
+      const b = await listChannelBalances();
+      const map: Record<string, ChannelBalanceOut> = {};
+      for (const item of b.items) {
+        map[item.channel_id] = {
+          supported: item.balance !== null,
+          currency: item.currency,
+          balance: item.balance,
+          floor_cny: b.floor_cny,
+          auto_disabled_reason: item.auto_disabled_reason,
+          enabled: item.enabled,
+        };
+      }
+      balances.value = map;
+    } catch {
+      balances.value = {};
+    }
   } catch (err) {
     message.error(toApiError(err).message);
   } finally {
@@ -75,6 +108,25 @@ async function refresh(): Promise<void> {
 }
 
 onMounted(refresh);
+
+/** 单通道实时刷新：用户点「刷新」时才打上游。 */
+async function onRefreshBalance(channelId: string): Promise<void> {
+  balanceLoading.value = channelId;
+  try {
+    balances.value = { ...balances.value, [channelId]: await getChannelBalance(channelId) };
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    balanceLoading.value = "";
+  }
+}
+
+/** 余额是否已低于后端给的下限（后端回 floor_cny，前端不硬编码）。 */
+function isLowBalance(channelId: string): boolean {
+  const b = balances.value[channelId];
+  if (!b || b.balance === null) return false;
+  return Number(b.balance) <= Number(b.floor_cny);
+}
 
 async function onCreate(): Promise<void> {
   const d = draft.value;
@@ -209,12 +261,24 @@ function fmtDate(iso: string | null): string {
           <tr>
             <th>名称</th><th>模型</th><th>Key</th><th>权重</th>
             <th>上游并发</th><th>RPM</th><th>TPM</th>
-            <th>健康分</th><th>冷却剩余</th><th>成功/失败</th><th>启停</th><th>操作</th>
+            <th>健康分</th><th>冷却剩余</th><th>成功/失败</th>
+            <th>余额</th><th>启停</th><th>操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="row in channels" :key="row.id" data-test="channel-row">
-            <td>{{ row.name }}</td>
+            <td>
+              {{ row.name }}
+              <NTag
+                v-if="row.auto_disabled_reason === 'balance_low'"
+                size="small"
+                type="error"
+                class="ch-auto-tag"
+                :bordered="false"
+              >
+                余额不足已自动停用
+              </NTag>
+            </td>
             <td>{{ row.model }}</td>
             <td>
               <code v-if="row.key_configured">{{ row.key_mask }}</code>
@@ -227,6 +291,24 @@ function fmtDate(iso: string | null): string {
             <td>{{ row.health_score }}</td>
             <td>{{ row.cooldown_until ? fmtDate(row.cooldown_until) : "—" }}</td>
             <td>{{ row.success_count }} / {{ row.fail_count }}</td>
+            <td class="ch-balance-cell" data-test="channel-balance">
+              <template v-if="balances[row.id]?.balance != null">
+                <span :class="{ 'ch-balance-low': isLowBalance(row.id) }">
+                  ¥ {{ balances[row.id]?.balance }}
+                </span>
+              </template>
+              <span v-else class="ch-balance-na">—</span>
+              <NButton
+                size="tiny"
+                quaternary
+                data-test="channel-balance-refresh"
+                :loading="balanceLoading === row.id"
+                title="实时刷新余额"
+                @click="onRefreshBalance(row.id)"
+              >
+                刷新
+              </NButton>
+            </td>
             <td>
               <NSwitch
                 :value="row.enabled"
@@ -241,7 +323,7 @@ function fmtDate(iso: string | null): string {
             </td>
           </tr>
           <tr v-if="channels.length === 0">
-            <td colspan="12" class="ch-empty">还没有通道，点右上「加通道」。</td>
+            <td colspan="13" class="ch-empty">还没有通道，点右上「加通道」。</td>
           </tr>
         </tbody>
       </table>
@@ -365,5 +447,26 @@ function fmtDate(iso: string | null): string {
   background: var(--c-bg-elev);
   border: 1px solid var(--c-border);
   border-radius: var(--r-sm);
+}
+
+.ch-balance-cell {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  white-space: nowrap;
+}
+
+.ch-balance-low {
+  color: var(--c-danger);
+  font-weight: 640;
+}
+
+.ch-balance-na {
+  color: var(--c-text-faint);
+}
+
+.ch-auto-tag {
+  margin-left: var(--sp-1);
+  vertical-align: middle;
 }
 </style>

@@ -284,8 +284,15 @@ watch(
 </template>
 
 <style scoped>
-.palette :deep(.n-card) {
-  width: min(680px, 92vw);
+/* 注意：`n-modal` 的 class 属性会**透传到 preset 的卡片本身**，所以 `.palette`
+   就是那张卡片，不是它的外层容器。早先写成 `.palette :deep(.n-card)` 是把它当
+   外层，选择器永远不命中——面板因此一直是默认的全宽居中。 */
+.palette {
+  width: min(560px, 92vw);
+  /* 模态容器是 flex 垂直居中的。给下边距留白，居中算法会把卡片整体往上抬
+     约边距的一半（≈7vh），落在视口上三分之一处。
+     不用 transform：n-modal 的进场动画自己用 transform，叠加会打架。 */
+  margin-bottom: 14vh;
   padding: 0;
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-3);
@@ -299,14 +306,14 @@ watch(
 .palette__body {
   display: flex;
   flex-direction: column;
-  max-height: min(70vh, 560px);
+  max-height: min(58vh, 480px);
 }
 
 .palette__input-row {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  padding: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--c-border);
 }
 
@@ -322,7 +329,7 @@ watch(
   outline: none;
   background: transparent;
   color: var(--c-text);
-  font-size: var(--fs-lg);
+  font-size: var(--fs-base);
   font-family: inherit;
 }
 

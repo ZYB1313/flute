@@ -124,7 +124,34 @@ export interface ChannelRow {
   success_count: number;
   fail_count: number;
   enabled: boolean;
+  /**
+   * 余额看门狗自动停用的原因（目前仅 "balance_low"）。null 表示正常启用或
+   * 人工停用——界面据此区分「机器因余额停的」和「你自己停的」。
+   */
+  auto_disabled_reason: string | null;
   created_at: string | null;
+}
+
+/** 单通道余额查询结果。 */
+export interface ChannelBalanceOut {
+  supported: boolean;
+  currency: string | null;
+  /** 字符串形式的金额，避免 JS 浮点误差；null 表示查不到。 */
+  balance: string | null;
+  floor_cny: string;
+  auto_disabled_reason: string | null;
+  enabled: boolean;
+}
+
+/** 全通道余额列表的一项。 */
+export interface ChannelBalanceRow {
+  channel_id: string;
+  name: string;
+  provider: string;
+  enabled: boolean;
+  auto_disabled_reason: string | null;
+  currency: string | null;
+  balance: string | null;
 }
 
 /** 新增通道的入参。base_url 只进不出。 */

@@ -321,6 +321,11 @@ class AuditAction(StrEnum):
     #: the Key itself -- ``detail_json`` carries the channel id and nothing else.
     CHANNEL_KEY_ROTATE = "channel_key_rotate"
     CHANNEL_TOGGLE = "channel_toggle"
+    #: The balance watchdog suspending or restoring a paid channel. Kept apart
+    #: from CHANNEL_TOGGLE because an operator filtering for "who switched this
+    #: channel off" must not get automated budget actions mixed in -- those are
+    #: not a person's decision and should be trivially separable.
+    CHANNEL_BALANCE_GUARD = "channel_balance_guard"
     TAG_CREATE = "tag_create"
     TAG_UPDATE = "tag_update"
     TAG_DELETE = "tag_delete"

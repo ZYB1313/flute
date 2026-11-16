@@ -98,7 +98,7 @@ onMounted(async () => {
       <header class="tags-view__head">
         <h1 class="tags-view__title">标签</h1>
         <p class="tags-view__subtitle">
-          按主题浏览文档。计数只统计你有权访问的内容。
+          按主题浏览文档。
         </p>
         <input
           v-model="filter"

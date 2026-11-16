@@ -97,6 +97,10 @@ def _channel_out(channel: ModelChannel, *, key_mask: str) -> dict[str, Any]:
         "success_count": channel.success_count,
         "fail_count": channel.fail_count,
         "enabled": channel.enabled,
+        # Why the balance watchdog disabled this row, if it did. The admin UI
+        # shows "余额不足已自动停用" for this value, so an operator can tell a
+        # machine action from their own earlier click (I16 honesty).
+        "auto_disabled_reason": channel.auto_disabled_reason,
         "created_at": channel.created_at.isoformat() if channel.created_at else None,
     }
 
@@ -395,3 +399,82 @@ async def usage_table(
             ]
         }
     )
+
+
+@router.get("/{channel_id}/balance")
+async def get_channel_balance(
+    channel_id: str,
+    _admin: CurrentAdmin,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Live balance for one paid channel (I16 实时刷新按钮调它).
+
+    Args:
+        channel_id: the channel row.
+        _admin: admin-only, like every other endpoint in this router.
+        session: request session.
+
+    Returns:
+        dict: ``{"supported": bool, "currency": str|None, "balance": str|None,
+        "floor_cny": str, "auto_disabled_reason": str|None}``. ``supported`` is
+        false for providers with no balance API -- the UI then says "该服务商不
+        提供余额查询" instead of showing a fake zero.
+
+    The plaintext Key is decrypted here only to sign the upstream request and
+    is never echoed, per C7.
+    """
+    from app.services.channel_balance import balance_floor_cny, fetch_balance
+
+    row = (
+        await session.execute(
+            select(ModelChannel).where(ModelChannel.id == parse_uuid_param(channel_id))
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFound("通道不存在", code=ErrorCode.NOT_FOUND)
+
+    info = await fetch_balance(row, _fernet())
+    return ok(
+        {
+            "supported": info is not None or row.provider.strip().lower() in {"deepseek"},
+            "currency": info.currency if info else None,
+            "balance": str(info.amount) if info else None,
+            # The floor is echoed so the UI can show the exact rule in force
+            # ("低于 1.00 元自动停用") instead of hardcoding it in the frontend.
+            "floor_cny": str(balance_floor_cny()),
+            "auto_disabled_reason": row.auto_disabled_reason,
+            "enabled": row.enabled,
+        }
+    )
+
+
+@router.get("/balances", summary="所有通道余额（实时刷新用）")
+async def list_channel_balances(
+    _admin: CurrentAdmin,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Balances for every paid channel in one call (the refresh button).
+
+    Returns:
+        dict: ``{"items": [...], "floor_cny": str}``; each item mirrors the
+        single-channel shape plus ``channel_id`` and ``name``. Channels whose
+        provider has no balance API come back with ``balance: null``.
+    """
+    from app.services.channel_balance import balance_floor_cny, fetch_balance
+
+    rows = (await session.execute(select(ModelChannel).order_by(ModelChannel.name))).scalars().all()
+    items = []
+    for row in rows:
+        info = await fetch_balance(row, _fernet())
+        items.append(
+            {
+                "channel_id": str(row.id),
+                "name": row.name,
+                "provider": row.provider,
+                "enabled": row.enabled,
+                "auto_disabled_reason": row.auto_disabled_reason,
+                "currency": info.currency if info else None,
+                "balance": str(info.amount) if info else None,
+            }
+        )
+    return ok({"items": items, "floor_cny": str(balance_floor_cny())})

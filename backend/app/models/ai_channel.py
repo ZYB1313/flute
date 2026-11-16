@@ -149,6 +149,16 @@ class ModelChannel(UUIDPkMixin, TimestampMixin, Base):
     enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
+    #: Why the balance watchdog disabled this row (``balance_low``), or NULL.
+    #:
+    #: Without this marker the guard cannot distinguish "I stopped this because
+    #: the prepaid balance ran out" from "an operator stopped it on purpose",
+    #: and resuming on balance recovery would silently undo a human decision.
+    #: An operator disabling a channel clears nothing here; the guard only ever
+    #: resumes rows whose marker it set itself.
+    auto_disabled_reason: Mapped[str | None] = mapped_column(
+        String(60), nullable=True
+    )
     health_score: Mapped[int] = mapped_column(
         Integer, nullable=False, default=100, server_default=text("100")
     )
