@@ -114,7 +114,7 @@ defineExpose({ openTab, openQuiz, open });
         :disabled="!slug"
         @click="openTab('chat')"
       >
-        <span aria-hidden="true">💬</span> AI 问答
+        <span class="ai-dock__launch-mark" aria-hidden="true">问</span> AI 问答
       </button>
       <button
         class="ai-dock__launch"
@@ -123,7 +123,7 @@ defineExpose({ openTab, openQuiz, open });
         :disabled="!slug"
         @click="openTab('feynman')"
       >
-        <span aria-hidden="true">🧠</span> 费曼讲解
+        <span class="ai-dock__launch-mark" aria-hidden="true">讲</span> 费曼讲解
       </button>
       <button
         class="ai-dock__launch"
@@ -132,7 +132,7 @@ defineExpose({ openTab, openQuiz, open });
         :disabled="!slug"
         @click="openQuiz"
       >
-        <span aria-hidden="true">📝</span> 命题测验
+        <span class="ai-dock__launch-mark" aria-hidden="true">测</span> 命题测验
       </button>
     </div>
 
@@ -257,9 +257,36 @@ defineExpose({ openTab, openQuiz, open });
   border-radius: var(--r-md);
 }
 
+.ai-dock__launch {
+  transition:
+    border-color 220ms ease,
+    background-color 220ms ease,
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .ai-dock__launch:hover:not(:disabled) {
   border-color: var(--c-accent);
   background: var(--c-accent-soft);
+  transform: translateY(-1px);
+}
+
+/* 文本标签取代 emoji：单字方块，继承主题色，跨平台一致。 */
+.ai-dock__launch-mark {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font-size: var(--fs-xs);
+  font-weight: 680;
+  line-height: 1;
+}
+
+.ai-dock__launch:disabled .ai-dock__launch-mark {
+  background: var(--c-bg-sunken);
+  color: var(--c-text-faint);
 }
 
 .ai-dock__launch:disabled {

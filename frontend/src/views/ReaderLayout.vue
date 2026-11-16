@@ -13,7 +13,7 @@
  * circulating without attribution.
  */
 import { useMessage } from "naive-ui";
-import { onBeforeUnmount, onMounted, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, watch } from "vue";
 import { useRoute } from "vue-router";
 
 import AppHeader from "@/components/layout/AppHeader.vue";
@@ -29,6 +29,16 @@ const ui = useUiStore();
 const auth = useAuthStore();
 const route = useRoute();
 const message = useMessage();
+
+/**
+ * 文档栏只在「有文档上下文」的页面出现。
+ *
+ * 首页是挑书的入口，此时还没有选中任何一本书，侧栏必然显示「这里还没有内容」
+ * 外加一个 0 计数 —— 一整条空白栏占掉近 300px，却没有任何可操作信息。
+ * 标签/收藏/图谱/学习/画线同理：它们是跨书的数据面，文档树对它们没有意义。
+ */
+const SIDEBAR_ROUTES = new Set(["space", "doc"]);
+const showSidebar = computed(() => SIDEBAR_ROUTES.has(String(route.name ?? "")));
 
 /**
  * Apply the UI store's font size to the prose root.
@@ -97,17 +107,33 @@ watch(
     <AppHeader />
 
     <button
+      v-if="showSidebar"
       class="reader-layout__drawer-toggle"
       type="button"
       :aria-expanded="!ui.sidebarCollapsed"
       aria-label="切换文档目录"
       @click="ui.toggleSidebar()"
     >
-      {{ ui.sidebarCollapsed ? "☰" : "✕" }}
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+        <path
+          v-if="ui.sidebarCollapsed"
+          d="M2.5 4h11M2.5 8h11M2.5 12h11"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+        />
+        <path
+          v-else
+          d="M4 4l8 8M12 4l-8 8"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+        />
+      </svg>
     </button>
 
     <div class="reader-layout__body">
-      <AppSidebar />
+      <AppSidebar v-if="showSidebar" />
 
       <!-- The sidebar's sibling is this COLUMN, not the main pane: the footer
            lives inside it so that it spans only the content width. When the
@@ -117,7 +143,13 @@ watch(
            "colour break" at the foot of the table of contents. -->
       <div class="reader-layout__content">
         <main class="reader-layout__main">
-          <router-view />
+          <!-- 方向性转场：往右导航时新页从右侧滑入、旧页往左退出，反之镜像。
+               mode=out-in 保证同一时刻只有一个页面在位，不会两页叠着抢滚动条。 -->
+          <router-view v-slot="{ Component }">
+            <transition :name="`page-${ui.navDirection}`" mode="out-in">
+              <component :is="Component" />
+            </transition>
+          </router-view>
         </main>
 
         <footer v-if="auth.user" class="reader-layout__footer">
@@ -131,7 +163,7 @@ watch(
     <!-- Clicking the backdrop on a narrow viewport closes the drawer; on wide
          screens the sidebar is not an overlay, so there is nothing to dismiss. -->
     <div
-      v-if="!ui.sidebarCollapsed"
+      v-if="showSidebar && !ui.sidebarCollapsed"
       class="reader-layout__backdrop"
       @click="ui.toggleSidebar()"
     />
@@ -147,6 +179,59 @@ watch(
   flex-direction: column;
   height: 100%;
   min-height: 0;
+}
+
+/* ---- 方向性页面转场 ----------------------------------------------------
+   位移量刻意小（22px）：这是「整页平移」的方向暗示，不是幻灯片式大幅横移。
+   过大位移会让长文档在切换时把滚动容器撑出横向滚动条。
+   进场用减速曲线（快出慢停），离场用加速曲线，符合物理直觉。 */
+.page-forward-enter-active,
+.page-back-enter-active {
+  transition:
+    opacity 300ms ease,
+    transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.page-forward-leave-active,
+.page-back-leave-active {
+  transition:
+    opacity 180ms ease,
+    transform 240ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.page-forward-enter-from {
+  opacity: 0;
+  transform: translateX(22px);
+}
+
+.page-forward-leave-to {
+  opacity: 0;
+  transform: translateX(-16px);
+}
+
+.page-back-enter-from {
+  opacity: 0;
+  transform: translateX(-22px);
+}
+
+.page-back-leave-to {
+  opacity: 0;
+  transform: translateX(16px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-forward-enter-active,
+  .page-back-enter-active,
+  .page-forward-leave-active,
+  .page-back-leave-active {
+    transition-duration: 1ms;
+  }
+  .page-forward-enter-from,
+  .page-forward-leave-to,
+  .page-back-enter-from,
+  .page-back-leave-to {
+    transform: none;
+  }
 }
 
 .reader-layout__body {

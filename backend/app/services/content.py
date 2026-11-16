@@ -652,6 +652,7 @@ async def search_nodes(
     *,
     page: int = 1,
     size: int = 20,
+    match_any: bool = False,
 ) -> SearchOut:
     """Chinese-aware full-text search over visible nodes (B9).
 
@@ -669,6 +670,18 @@ async def search_nodes(
         query: raw user input, already non-empty.
         page: 1-based page.
         size: page size, clamped by the caller.
+        match_any: OR the bigrams instead of AND-ing them. **Only the RAG path
+            sets this**; the reader-facing search keeps AND semantics.
+
+            Why it exists: ``kb_bigram_tokenize`` emits overlapping pairs, so a
+            natural-language question produces grams that straddle word
+            boundaries and can never appear in prose. Measured on the demo
+            vault: 「什么是罗尔定理」 yields 13 grams including ``是罗``, and AND
+            returns **0** rows even though the book has a whole chapter on the
+            theorem. AND is right for a search box (the user typed those words
+            deliberately) and wrong for a question (most grams are grammatical
+            filler). OR + a relevance floor in the caller keeps C4 intact: the
+            floor can only *remove* hits, so an empty result still refuses.
 
     Returns:
         SearchOut: hits with snippets, total, and paging echoed back.
@@ -677,7 +690,23 @@ async def search_nodes(
         LicenseExpired: when the licence gate failed (A6).
     """
     started = datetime.now(tz=None)
-    tsquery = func.websearch_to_tsquery("simple", func.kb_bigram_tokenize(query))
+    tokens = func.kb_bigram_tokenize(query)
+    if match_any:
+        # to_tsquery with ' | ' between grams. The tokeniser emits runs of
+        # spaces (it pads non-CJK segments), so a naive replace(' ', ' | ')
+        # produces empty operands -- ``极 | 极限 | 限 |  | epsilon`` -- and
+        # PostgreSQL rejects the whole query with a syntax error. Collapse each
+        # whitespace RUN into one separator, and trim the ends first so there is
+        # no leading/trailing operand either.
+        #
+        # Done in SQL so tokenisation stays in exactly one place (the same
+        # function the stored vector uses) rather than being reimplemented here.
+        tsquery = func.to_tsquery(
+            "simple",
+            func.regexp_replace(func.btrim(tokens), r"\s+", " | ", "g"),
+        )
+    else:
+        tsquery = func.websearch_to_tsquery("simple", tokens)
     rank = func.ts_rank(NodeContent.search_vector, tsquery)
 
     id_stmt = (

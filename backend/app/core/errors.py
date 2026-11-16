@@ -333,6 +333,84 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "-"
 
 
+#: 字段名 → 读者能看懂的说法。K4 要求错误人话化，而字段名本身是英文标识符，
+#: 直接拼进提示等于把内部结构泄漏给读者，且读者也不知道该改哪里。
+_FIELD_LABELS: dict[str, str] = {
+    "turn_index": "题目序号",
+    "question_count": "题数",
+    "chapter": "章节",
+    "level": "熟练度",
+    "user_text": "你的回答",
+    "history": "对话历史",
+    "round_id": "本轮标识",
+    "closing": "收尾请求",
+    "email": "邮箱",
+    "code": "验证码",
+    "password": "密码",
+    "slug": "知识库标识",
+    "messages": "对话内容",
+    "mode": "模式",
+    "answers": "作答",
+    "submission_id": "提交标识",
+    "session_type": "会话类型",
+    "days": "天数",
+    "status": "状态",
+    "count": "数量",
+    "seats": "可用次数",
+    "name": "名称",
+    "title": "标题",
+}
+
+
+def _humanise_validation(loc: str, err: dict[str, Any]) -> str:
+    """Turn one Pydantic error into a sentence a reader can act on (K4).
+
+    Args:
+        loc: dotted field path, already stripped of body/query/path prefixes.
+        err: one entry from ``exc.errors()``.
+
+    Returns:
+        str: a Chinese sentence. Never contains the raw English ``msg``.
+
+    The raw error still goes to the log verbatim, so nothing is lost for
+    debugging -- only the *reader-facing* text is translated. Before this, a
+    Feynman round-trip bug surfaced as
+    ``turn_index: Input should be greater than or equal to 1`` in the chat panel,
+    which tells a student nothing and violates K4's "no English exceptions".
+    """
+    leaf = loc.rsplit(".", 1)[-1] if loc else ""
+    label = _FIELD_LABELS.get(leaf, "提交的内容")
+    kind = str(err.get("type", ""))
+    ctx = err.get("ctx") or {}
+
+    if kind in {"greater_than_equal", "greater_than"}:
+        bound = ctx.get("ge", ctx.get("gt"))
+        return f"{label}太小了，请从 {bound} 开始" if bound is not None else f"{label}太小了"
+    if kind in {"less_than_equal", "less_than"}:
+        bound = ctx.get("le", ctx.get("lt"))
+        return f"{label}太大了，最多 {bound}" if bound is not None else f"{label}太大了"
+    if kind in {"string_too_short", "too_short"}:
+        return f"{label}不能为空"
+    if kind in {"string_too_long", "too_long"}:
+        limit = ctx.get("max_length")
+        return f"{label}太长了，请精简到 {limit} 字以内" if limit else f"{label}太长了"
+    if kind == "missing":
+        return f"缺少{label}"
+    if kind in {"enum", "literal_error"}:
+        return f"{label}的取值不在允许范围内"
+    if kind in {"int_parsing", "int_type", "float_parsing", "float_type"}:
+        return f"{label}需要填写数字"
+    if kind in {"string_type", "string_parsing"}:
+        return f"{label}需要填写文字"
+    if kind in {"list_type", "too_long_list"}:
+        return f"{label}的条目数量不符合要求"
+    if kind == "value_error":
+        return f"{label}不符合要求"
+    if kind == "extra_forbidden":
+        return f"{label}不是可接受的字段"
+    return f"{label}不符合要求，请检查后重试"
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Install the unified exception handlers on the application.
 
@@ -383,8 +461,8 @@ def register_exception_handlers(app: FastAPI) -> None:
         problems: list[str] = []
         for err in exc.errors()[:8]:
             loc = ".".join(str(p) for p in err.get("loc", ()) if p not in ("body", "query", "path"))
-            problems.append(f"{loc or '请求'}: {err.get('msg', '无效')}")
-        msg = "；".join(problems) if problems else "字段校验未通过"
+            problems.append(_humanise_validation(loc, err))
+        msg = "；".join(problems) if problems else "提交的内容不符合要求，请检查后重试"
         logger.warning(
             "validation_error path=%s ip=%s errors=%s",
             request.url.path,

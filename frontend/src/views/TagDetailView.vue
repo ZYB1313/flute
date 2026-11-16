@@ -182,7 +182,7 @@ watch(
         <li v-for="node in nodes" :key="node.id">
           <button class="tag-row" type="button" @click="open(node)">
             <span class="tag-row__icon" aria-hidden="true">
-              {{ node.kind === "base" ? "🗂️" : "📄" }}
+              {{ node.kind === "base" ? "表" : "文" }}
             </span>
             <span class="tag-row__body">
               <span class="tag-row__title">

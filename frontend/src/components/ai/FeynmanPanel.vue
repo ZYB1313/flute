@@ -21,8 +21,32 @@ import { NButton, NInput, NInputNumber, NSelect } from "naive-ui";
 
 import { LEVEL_LABELS, MAX_QUESTIONS, MIN_QUESTIONS, type FeynmanLevel } from "@/api/feynman";
 import { useFeynmanStore } from "@/stores/feynman";
+import { useReaderStore } from "@/stores/reader";
 
 const store = useFeynmanStore();
+const reader = useReaderStore();
+
+/**
+ * 章节下拉选项：来自当前书**真实存在**的文档标题。
+ *
+ * 原来是自由输入框，用户得凭记忆手打章节名，打错一个字后端就检索不到资料，
+ * 表现为「本轮中断」或拒答 —— 故障看起来像 AI 坏了，其实是输入对不上。
+ * 改成下拉后只能选到真实章节，从源头消除这类失配。
+ *
+ * 仍保留 `tag` + `filterable`：允许输入自定义主题（书里的小节名不在文档标题里），
+ * 但**默认行为是选择**，不是打字。
+ */
+const chapterOptions = computed(() =>
+  reader.tree
+    .filter((n) => n.kind !== "folder")
+    .map((n) => ({ label: n.title, value: n.title })),
+);
+
+/** 章节控件的绑定代理。 */
+const chapterModel = computed<string>({
+  get: () => store.chapter,
+  set: (value) => store.setChapter(value ?? ""),
+});
 
 /** 用户本轮的讲述草稿（组件本地态：它不是会话上下文，切模式无需保留）。 */
 const draft = ref<string>("");
@@ -101,12 +125,22 @@ function onKeydown(event: KeyboardEvent): void {
       </p>
       <label class="feynman__field">
         <span class="feynman__label">章节</span>
-        <NInput
+        <NSelect
           class="feynman__chapter"
-          :value="store.chapter"
-          placeholder="要检验的章节或主题"
-          @update:value="store.setChapter"
-        />
+          v-model:value="chapterModel"
+          :options="chapterOptions"
+          :consistent-menu-width="false"
+          filterable
+          tag
+          placeholder="选择要检验的章节"
+          :max-tag-count="1"
+        >
+          <template #empty>
+            <span class="feynman__chapter-empty">
+              这本书还没有可选章节，可直接输入主题
+            </span>
+          </template>
+        </NSelect>
       </label>
       <label class="feynman__field">
         <span class="feynman__label">熟练度</span>
@@ -275,6 +309,35 @@ function onKeydown(event: KeyboardEvent): void {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
+}
+
+/* 章节下拉的展开动效。
+   naive-ui 把菜单渲染到 body 上的 .n-base-select-menu，scoped 选择器管不到它，
+   所以这里用 :deep 穿透到控件自身的触发器，菜单本体的入场由下方全局规则负责。 */
+.feynman__chapter :deep(.n-base-selection) {
+  transition:
+    box-shadow 240ms ease,
+    border-color 240ms ease;
+}
+
+.feynman__chapter :deep(.n-base-selection--active) {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-accent) 16%, transparent);
+}
+
+/* 箭头随展开旋转，给出明确的方向反馈。 */
+.feynman__chapter :deep(.n-base-suffix__arrow) {
+  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.feynman__chapter :deep(.n-base-selection--active .n-base-suffix__arrow) {
+  transform: rotate(180deg);
+}
+
+.feynman__chapter-empty {
+  display: block;
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-sm);
+  color: var(--c-text-faint);
 }
 
 .feynman__label {

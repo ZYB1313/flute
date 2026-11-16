@@ -178,7 +178,7 @@ onMounted(() => void load());
           <div class="star-row">
             <button class="star-row__main" type="button" @click="open(node)">
               <span class="star-row__icon" aria-hidden="true">
-                {{ node.kind === "base" ? "🗂️" : "📄" }}
+                {{ node.kind === "base" ? "表" : "文" }}
               </span>
               <span class="star-row__body">
                 <span class="star-row__title">

@@ -216,7 +216,7 @@ function goLogin(): void {
       :title="`主题：${ui.isDark ? '深色' : '浅色'}（点击切换）`"
       @click="ui.cycleTheme()"
     >
-      {{ ui.isDark ? "🌙" : "☀️" }}
+      {{ ui.isDark ? "深色" : "浅色" }}
     </button>
 
     <div class="purchase__card">

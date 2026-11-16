@@ -24,12 +24,18 @@ import { useReaderStore, type TreeNode } from "@/stores/reader";
 const store = useReaderStore();
 const router = useRouter();
 
-/** Kind glyph per node type. Folders are the only stateful one (open/close). */
+/**
+ * 每种节点类型的字形。
+ *
+ * 用单字文本标签而不是 emoji：emoji 在 Windows/苹果/安卓上是三套不同的彩色
+ * 图形，无法与站点配色统一，在深色底上也过于跳脱。文本标签继承主题色，
+ * 跨平台一致，且「文/表/图」比图形更直接地说明这是什么类型的文件。
+ */
 const KIND_ICON: Record<string, string> = {
-  folder: "📁",
-  md: "📄",
-  base: "🗂️",
-  asset: "🖼️",
+  folder: "目",
+  md: "文",
+  base: "表",
+  asset: "图",
 };
 
 /**
@@ -79,7 +85,11 @@ function renderLabel({ option }: { option: TreeOption }) {
   const node = byKey.value.get(key);
   const label = String(option.label ?? "");
   const children: ReturnType<typeof h>[] = [
-    h("span", { class: "tree-row__icon", "aria-hidden": "true" }, node ? (node.kind === "folder" ? "📁" : KIND_ICON[node.kind] ?? "📄") : "📄"),
+    h(
+      "span",
+      { class: "tree-row__icon", "aria-hidden": "true" },
+      KIND_ICON[node?.kind ?? "md"] ?? KIND_ICON.md,
+    ),
     h("span", { class: "tree-row__label" }, label),
   ];
 

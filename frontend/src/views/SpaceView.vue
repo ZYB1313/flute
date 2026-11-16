@@ -115,13 +115,13 @@ function open(nodeId: string): void {
       <div v-else class="space-view__groups">
         <section v-for="group in groups" :key="group.folderId ?? '__root__'" class="doc-group">
           <h2 class="doc-group__title">
-            <span aria-hidden="true">📁</span>
+            <span class="doc-group__mark" aria-hidden="true">目</span>
             {{ group.folderName }}
           </h2>
           <ul class="doc-group__list">
             <li v-for="doc in group.docs" :key="doc.id">
               <button class="doc-row" type="button" @click="open(doc.id)">
-                <span class="doc-row__icon" aria-hidden="true">📄</span>
+                <span class="doc-row__icon" aria-hidden="true">文</span>
                 <span class="doc-row__body">
                   <span class="doc-row__title">
                     {{ doc.title }}

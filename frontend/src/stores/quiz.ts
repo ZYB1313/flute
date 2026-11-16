@@ -153,6 +153,8 @@ export const useQuizStore = defineStore("quiz", () => {
     // 「永假」（TS2367）。旗标是本函数内的普通布尔，分析准确。
     let gotQuestions = false;
     let degraded = false;
+    /** 出题前收到的正文（通常是拒答说明）。跨重试累积，终态时优先如实转述。 */
+    let preface = "";
     const controller = new AbortController();
     activeController = controller;
 
@@ -184,6 +186,13 @@ export const useQuizStore = defineStore("quiz", () => {
           if (event.type === "delta") {
             if (degraded) {
               degradedReply.value += event.text;
+            } else {
+              // 出题**之前**的 delta 也要留住。后端在「本章节检索不到资料」时
+              // 只发 delta(拒答模板) + done，不发 questions 也不发 degraded
+              // （quiz.py 的 _refusal）。以前这里直接丢弃，用户看到的是
+              // 「本次没有出成题，请稍后重试」——把「书里没有这章」误报成
+              // 「系统故障」，读者会一直重试而永远不可能成功。
+              preface += event.text;
             }
             continue;
           }
@@ -199,7 +208,17 @@ export const useQuizStore = defineStore("quiz", () => {
           // usage/done：done 意味着流自然结束；questions 前的 done 属异常静默流，
           // 按未产出处理（落到「本次没有出成题」的人话错误）。
           if (event.type === "done" && !gotQuestions && !degraded) {
-            terminalError = "本次没有出成题，请稍后重试";
+            const said = preface.trim();
+            if (said) {
+              // 后端明确说了原因（通常是「本书未收录相关内容」）：照实转述，
+              // 走 degraded 态展示，而不是报一个让读者反复重试的假故障。
+              notice.value = "本次改为普通讲解";
+              degradedReply.value = said;
+              degraded = true;
+              status.value = "degraded";
+            } else {
+              terminalError = "本次没有出成题，请稍后重试";
+            }
             break;
           }
         }
@@ -232,7 +251,15 @@ export const useQuizStore = defineStore("quiz", () => {
       // 流自然结束但既没有 questions 也没有 degraded：视为一次未产出的失败，
       // 不再重试（上游说了 done）。
       if (terminalError === null) {
-        terminalError = "本次没有出成题，请稍后重试";
+        const said = preface.trim();
+        if (said) {
+          notice.value = "本次改为普通讲解";
+          degradedReply.value = said;
+          degraded = true;
+          status.value = "degraded";
+        } else {
+          terminalError = "本次没有出成题，请稍后重试";
+        }
       }
       break;
     }

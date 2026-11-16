@@ -97,6 +97,7 @@ async def scoped_search(
     space_id: uuid.UUID,
     page: int = 1,
     size: int = 20,
+    match_any: bool = False,
 ) -> SearchOut:
     """Full-text search confined to one space (H1 / C4 / H5 case 1).
 
@@ -107,6 +108,8 @@ async def scoped_search(
         space_id: the only book results may come from.
         page: 1-based page.
         size: page size.
+        match_any: OR the bigrams (RAG only). Space confinement is unaffected --
+            loosening the *text* match must never loosen the *scope*.
 
     Returns:
         SearchOut: hits, all of which belong to ``space_id``.
@@ -116,7 +119,12 @@ async def scoped_search(
             service, A6).
     """
     return await search_nodes(
-        session, narrow_scope_to_space(scope, space_id), query, page=page, size=size
+        session,
+        narrow_scope_to_space(scope, space_id),
+        query,
+        page=page,
+        size=size,
+        match_any=match_any,
     )
 
 

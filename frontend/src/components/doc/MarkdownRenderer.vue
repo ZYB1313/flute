@@ -271,7 +271,8 @@ watch(
 <template>
   <div class="md-render">
     <p v-if="truncated" class="md-render__truncated">
-      ⚠️ 文档过长，正文已在 {{ Math.round((body.length || 0) / 1024) }}KB 处截断显示，
+      <span class="md-render__truncated-mark" aria-hidden="true">提示</span>
+      文档过长，正文已在 {{ Math.round((body.length || 0) / 1024) }}KB 处截断显示，
       完整内容请在原知识库查看。
     </p>
     <!-- Sanitised by renderMarkdown() -> DOMPurify before it reaches here. -->
@@ -288,6 +289,17 @@ watch(
   background: color-mix(in srgb, var(--c-warning) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--c-warning) 30%, transparent);
   border-radius: var(--r-md);
+}
+
+.md-render__truncated-mark {
+  display: inline-block;
+  margin-right: var(--sp-2);
+  padding: 1px 6px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--c-warning) 22%, transparent);
+  font-size: var(--fs-xs);
+  font-weight: 680;
+  line-height: 1.5;
 }
 
 /* Prose typography lives in base.css under :where(.prose). Dead wikilinks get

@@ -26,6 +26,7 @@ P1-2 的变异测试正是靠 admin 路径抓到过这个。
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Sequence
 
@@ -39,9 +40,64 @@ from app.services.rag_context import Passage, strip_markup
 from app.services.scope import ContentScope
 
 __all__ = [
+    "MIN_PASSAGE_SCORE",
     "build_learning_profile",
+    "normalize_question",
     "retrieve_passages",
 ]
+
+#: OR 匹配后的相关度下限。低于它的命中视为「只共享了虚词」，不算证据。
+#:
+#: 数值来自实测而非拍脑袋（demo 库 ts_rank）：
+#:   真实术语头名 0.083–0.096（罗尔定理 / 微分中值定理 / 行列式 / 极限）
+#:   完全无关的问句头名仅 0.0154（「量子色动力学里的渐近自由是什么xyz」）
+#: 0.03 落在两个分布之间，既放行真命中，也挡住噪声。
+MIN_PASSAGE_SCORE: float = 0.03
+
+#: 全部命中都低于下限时的兜底门槛：头名达到它就单独放行一篇。
+#:
+#: 为什么需要兜底：短问句只有一个实词时 ts_rank 天然偏低，统一阈值会误杀精确命中。
+#: 为什么定在 0.025 而不是更低：实测无关问句的头名是 0.0154，门槛必须**高于它**，
+#: 否则 C4 的拒答门禁会被这条兜底绕过 —— 那正是「书里没有却硬答」的漏洞。
+#: 兜底只看最高分那一篇，不会把一堆低分噪声一起放进来。
+FALLBACK_PASSAGE_SCORE: float = 0.025
+
+#: 问句里剥离的疑问/礼貌成分。它们不携带检索意图，却会生成
+#: 「是罗」这类跨词 bigram，在 AND 语义下直接把整条查询打成零命中。
+_QUESTION_NOISE: tuple[str, ...] = (
+    "请问一下", "请问", "请告诉我", "告诉我", "我想知道", "想知道", "帮我讲讲",
+    "帮我", "麻烦", "一下", "什么是", "是什么", "什么叫", "怎么样", "怎么理解",
+    "如何理解", "如何", "怎样", "为什么", "能否", "可以", "能不能", "是不是",
+    "有没有", "你好", "您好", "谢谢", "多谢", "拜托", "解释", "介绍一下",
+    "介绍", "讲讲", "说说", "谈谈", "吗", "呢", "吧", "啊", "呀", "嘛",
+)
+
+#: 全角/半角标点。``kb_bigram_tokenize`` 会把标点也切成 gram（实测「微分中值定理？」
+#: 会多出 ``理？`` 与 ``？``），在 AND 下足以让精确术语也落空。
+_PUNCT_RE = re.compile(r"[\s，。！？；：、,.!?;:~`\"'“”‘’（）()\[\]【】《》<>—\-_/\\|]+")
+
+
+def normalize_question(query: str) -> str:
+    """Strip interrogative filler and punctuation from a natural-language question.
+
+    Args:
+        query: the user's raw question.
+
+    Returns:
+        str: the retrieval-oriented form. May be empty -- a pure greeting has no
+        retrieval intent and must keep triggering the C4 refusal.
+
+    Only the *search input* is rewritten. The question actually sent to the model
+    is untouched, so the answer still addresses what the user asked rather than
+    the stripped keyword soup.
+    """
+    text = query.strip()
+    for noise in _QUESTION_NOISE:
+        text = text.replace(noise, " ")
+    text = _PUNCT_RE.sub(" ", text).strip()
+    # 剥完只剩一两个字符时不要拿去检索：单字 bigram 命中率极高但毫无区分度，
+    # 会把整本书都当成证据。宁可拒答，也不给模型一堆无关段落。
+    return text if len(text) >= 2 else ""
 
 #: 计入「最近错因」的记录类型。
 #:
@@ -73,13 +129,27 @@ async def retrieve_passages(
         :data:`app.services.rag_context.REFUSAL_TEMPLATE` instead of asking the
         model, which would be exactly the "自由发挥" C4 forbids.
     """
-    if not query.strip():
+    cleaned = normalize_question(query)
+    if not cleaned:
         # 空 query 交给 websearch_to_tsquery 会得到一个空 tsquery，而空 tsquery 在
         # PostgreSQL 里**匹配一切**。那会让「什么都没问」变成「整本书都是证据」，
         # 既撑爆 C5 预算，也让 C4 的「检索为空 → 拒答」永远不触发。
+        #
+        # 归一化后为空同样走这里：「您好」「谢谢」剥掉寒暄后什么都不剩，本就该拒答，
+        # 不能因为放宽了匹配就把问候语当成检索词。
         return []
 
-    result = await scoped_search(session, scope, query, space_id=space_id, size=limit)
+    result = await scoped_search(
+        session, scope, cleaned, space_id=space_id, size=limit, match_any=True
+    )
+    hits = [hit for hit in result.items if hit.score >= MIN_PASSAGE_SCORE]
+    if not hits and result.items:
+        # OR 会把「只碰巧共享一个虚词 bigram」的文档也捞进来。相关度下限把它们挡掉，
+        # 挡完为空仍然拒答 —— 这一步只可能**减少**证据，绝不会让模型拿到无依据的
+        # prompt，所以 C4 的语义没有被放宽。
+        best = max(hit.score for hit in result.items)
+        if best >= FALLBACK_PASSAGE_SCORE:
+            hits = [max(result.items, key=lambda h: h.score)]
     return [
         Passage(
             title=hit.title,
@@ -88,7 +158,7 @@ async def retrieve_passages(
             text=strip_markup(hit.snippet),
             score=hit.score,
         )
-        for hit in result.items
+        for hit in hits
     ]
 
 

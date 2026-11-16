@@ -212,7 +212,12 @@ watch(
   >
     <div class="palette__body" @keydown="onKeydown">
       <div class="palette__input-row">
-        <span class="palette__icon" aria-hidden="true">🔍</span>
+        <span class="palette__icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+            <circle cx="7" cy="7" r="4.2" stroke="currentColor" stroke-width="1.5" />
+            <path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </span>
         <input
           ref="inputRef"
           v-model="query"

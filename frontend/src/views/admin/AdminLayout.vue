@@ -108,7 +108,7 @@ function backToSite(): void {
             :title="`主题：${themeLabel}（点击切换）`"
             @click="ui.cycleTheme()"
           >
-            {{ ui.isDark ? "🌙 深色" : "☀️ 浅色" }}
+            {{ ui.isDark ? "深色" : "浅色" }}
           </n-button>
           <span class="admin__email">{{ adminAuth.admin?.email }}</span>
           <n-button size="small" secondary @click="onSignOut">退出</n-button>

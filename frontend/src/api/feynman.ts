@@ -169,7 +169,13 @@ export async function* streamFeynmanTurn(
           chapter: params.chapter,
           level: params.level,
           question_count: params.questionCount,
-          turn_index: params.turnIndex,
+          // 后端契约是 1-based（`turn_index: Field(ge=1)`，且开场判定依赖
+          // `turn_index == 1`），而 store 内部用 0-based 计数。换算放在**发送
+          // 边界**这一处：store 的 isLastTurn / progressLabel 仍按 0-based 算，
+          // 两边各自自洽，不必把整个状态机改成 1-based。
+          //
+          // 之前直接透传 0，首轮即被 Pydantic 拒绝，界面显示英文校验错误。
+          turn_index: params.turnIndex + 1,
           user_text: params.userText,
           history: params.history,
           closing: params.closing,

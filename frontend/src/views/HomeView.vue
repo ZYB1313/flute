@@ -12,10 +12,26 @@ import { computed, onMounted } from "vue";
 import { useRouter } from "vue-router";
 
 import EmptyState from "@/components/common/EmptyState.vue";
+import { spaceInitials, spacePalette } from "@/composables/useSpacePalette";
 import { useReaderStore } from "@/stores/reader";
 
 const store = useReaderStore();
 const router = useRouter();
+
+/**
+ * 每张卡片的专属配色，作为 CSS 变量注入。
+ *
+ * 用内联变量而不是给每本书写一个 class：书的数量由站长决定，class 写不完；
+ * 变量则让同一套样式规则自动适配任意配色。
+ */
+function cardVars(slug: string): Record<string, string> {
+  const p = spacePalette(slug);
+  return {
+    "--space-hue": p.hue,
+    "--space-hue2": p.hue2,
+    "--space-soft": p.soft,
+  };
+}
 
 const visibilityLabel = computed(() => {
   const map: Record<string, string> = {
@@ -57,21 +73,45 @@ function open(slug: string): void {
       />
 
       <ul v-else class="home__grid">
-        <li v-for="space in store.spaces" :key="space.id">
-          <button class="space-card" type="button" @click="open(space.slug)">
-            <span class="space-card__icon" aria-hidden="true">📚</span>
+        <li
+          v-for="(space, index) in store.spaces"
+          :key="space.id"
+          class="home__cell"
+          :style="{ '--enter-delay': `${index * 55}ms` }"
+        >
+          <button
+            class="space-card"
+            type="button"
+            :style="cardVars(space.slug)"
+            :aria-label="`打开知识库 ${space.name}`"
+            @click="open(space.slug)"
+          >
+            <span class="space-card__mark" aria-hidden="true">
+              <span class="space-card__mark-ring" />
+              <span class="space-card__mark-core">{{ spaceInitials(space.name) }}</span>
+            </span>
             <span class="space-card__body">
               <span class="space-card__name">{{ space.name }}</span>
               <span class="space-card__desc">
                 {{ space.description || "暂无简介" }}
               </span>
               <span class="space-card__meta">
-                <span>{{ space.node_count }} 个条目</span>
+                <span class="space-card__count">{{ space.node_count }} 个条目</span>
                 <span class="space-card__sep">·</span>
                 <span>{{ visibilityLabel(space.visibility) }}</span>
               </span>
             </span>
-            <span class="space-card__arrow" aria-hidden="true">→</span>
+            <span class="space-card__arrow" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+                <path
+                  d="M3 8h9M8.5 4.5 12 8l-3.5 3.5"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
           </button>
         </li>
       </ul>
@@ -128,34 +168,126 @@ function open(slug: string): void {
   gap: var(--sp-4);
 }
 
+/* 入场：每张卡片按索引错峰浮现，让「有几本书」这件事在第一眼就有节奏感。
+   动画只跑一次（forwards），不会在滚动或重渲染时反复触发。 */
+.home__cell {
+  animation: home-cell-in 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--enter-delay, 0ms);
+}
+
+@keyframes home-cell-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .space-card {
+  position: relative;
   display: flex;
   align-items: flex-start;
-  gap: var(--sp-3);
+  gap: var(--sp-4);
   width: 100%;
   padding: var(--sp-5);
   border: 1px solid var(--c-border);
-  border-radius: var(--r-lg);
+  border-radius: 18px;
   background: var(--c-bg-elev);
   cursor: pointer;
   text-align: left;
   font-family: inherit;
+  overflow: hidden;
+  /* 非线性缓动：位移用回弹曲线，颜色用线性，两者分开才不显得机械。 */
   transition:
-    border-color var(--t-fast),
-    box-shadow var(--t-fast),
-    transform var(--t-fast);
+    border-color 220ms ease,
+    box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 卡片左上角的专属色晕：让整张卡片带上这本书的颜色，而不只是图标有色。 */
+.space-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    120% 90% at 0% 0%,
+    var(--space-soft) 0%,
+    transparent 62%
+  );
+  opacity: 0.85;
+  pointer-events: none;
+  transition: opacity 320ms ease;
 }
 
 .space-card:hover {
-  border-color: var(--c-accent);
-  box-shadow: var(--shadow-2);
-  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--space-hue) 55%, transparent);
+  box-shadow:
+    0 10px 30px -12px color-mix(in srgb, var(--space-hue) 45%, transparent),
+    var(--shadow-2);
+  transform: translateY(-3px);
 }
 
-.space-card__icon {
+.space-card:hover::before {
+  opacity: 1;
+}
+
+.space-card:focus-visible {
+  outline: 2px solid var(--space-hue);
+  outline-offset: 2px;
+}
+
+/* 图标：圆角矩形 + 最外圈专属色描边。 */
+.space-card__mark {
+  position: relative;
   flex: none;
-  font-size: 26px;
-  line-height: 1.2;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+}
+
+.space-card__mark-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 15px;
+  padding: 2px;
+  background: linear-gradient(140deg, var(--space-hue), var(--space-hue2));
+  /* 用双层遮罩把渐变裁成 2px 环，而不是加一圈实心 border：
+     渐变 border 在 Safari 上需要 -webkit-mask 才稳。 */
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.space-card:hover .space-card__mark-ring {
+  transform: rotate(-8deg) scale(1.06);
+}
+
+.space-card__mark-core {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: linear-gradient(
+    150deg,
+    color-mix(in srgb, var(--space-hue) 22%, var(--c-bg-sunken)),
+    color-mix(in srgb, var(--space-hue2) 12%, var(--c-bg-sunken))
+  );
+  color: var(--space-hue);
+  font-size: var(--fs-base);
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 
 .space-card__body {
@@ -199,16 +331,50 @@ function open(slug: string): void {
   opacity: 0.6;
 }
 
+.space-card__count {
+  color: color-mix(in srgb, var(--space-hue) 72%, var(--c-text-muted));
+  font-weight: 560;
+}
+
 .space-card__arrow {
   flex: none;
   align-self: center;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
   color: var(--c-text-faint);
-  font-size: var(--fs-lg);
-  transition: transform var(--t-fast);
+  transition:
+    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 220ms ease,
+    background-color 220ms ease;
 }
 
 .space-card:hover .space-card__arrow {
-  transform: translateX(3px);
-  color: var(--c-accent);
+  transform: translateX(4px);
+  color: var(--space-hue);
+  background: var(--space-soft);
+}
+
+/* 尊重系统的「减少动态效果」设置：位移与旋转全部关掉，只留颜色变化。 */
+@media (prefers-reduced-motion: reduce) {
+  .home__cell {
+    animation: none;
+  }
+  .space-card,
+  .space-card__mark-ring,
+  .space-card__arrow {
+    transition-duration: 1ms;
+  }
+  .space-card:hover {
+    transform: none;
+  }
+  .space-card:hover .space-card__mark-ring {
+    transform: none;
+  }
+  .space-card:hover .space-card__arrow {
+    transform: none;
+  }
 }
 </style>

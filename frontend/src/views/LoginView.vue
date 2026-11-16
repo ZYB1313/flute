@@ -236,7 +236,7 @@ async function submit(): Promise<void> {
       :title="`主题：${themeLabel}（点击切换）`"
       @click="ui.cycleTheme()"
     >
-      {{ ui.isDark ? "🌙" : "☀️" }}
+      {{ ui.isDark ? "深色" : "浅色" }}
     </button>
 
     <form class="login__card" @submit.prevent="submit">
@@ -274,7 +274,7 @@ async function submit(): Promise<void> {
         class="login__buy login__buy--primary"
         @click="router.push({ name: 'purchase' })"
       >
-        🎓 开通会员
+        开通会员
       </button>
 
       <!-- Sales entry point: shown only when the operator switched the afdian
@@ -287,7 +287,7 @@ async function submit(): Promise<void> {
         target="_blank"
         rel="noopener noreferrer"
       >
-        💛 前往爱发电购买激活码
+        前往爱发电购买激活码
       </a>
 
       <!-- Buyer self-service code lookup, placed at the TOP of the card on

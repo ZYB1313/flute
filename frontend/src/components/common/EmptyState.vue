@@ -28,29 +28,36 @@ const props = withDefaults(
   { variant: "empty", title: undefined, description: undefined, traceId: null },
 );
 
+/**
+ * 图标用**两字文本标签**而不是 emoji。
+ *
+ * emoji 在不同系统上是不同的彩色图形（Windows 的Segoe、苹果的彩色字体、
+ * 安卓的又一套），既无法与站点配色统一，也在深色底上显得突兀。文本标签
+ * 继承主题色，跨平台一致，且语义比图形更直接。
+ */
 const COPY: Record<Variant, { icon: string; title: string; description: string }> = {
   empty: {
-    icon: "📚",
+    icon: "空",
     title: "这里还没有内容",
     description: "该知识库下没有对你可见的文档，或内容尚未发布。",
   },
   "no-result": {
-    icon: "🔍",
+    icon: "无",
     title: "没有找到匹配的内容",
     description: "换个更短的关键词试试。中文搜索按词组匹配，不需要加空格或引号。",
   },
   "no-access": {
-    icon: "🔒",
+    icon: "限",
     title: "无权访问",
     description: "该内容不在你的授权范围内。如有疑问请联系站长确认激活码覆盖的知识库。",
   },
   expired: {
-    icon: "⏳",
+    icon: "期",
     title: "订阅已到期",
     description: "你的访问权限已过期，登录状态仍然有效。请联系站长续期后即可继续阅读。",
   },
   error: {
-    icon: "⚠️",
+    icon: "错",
     title: "加载失败",
     description: "网络异常或服务暂时不可用，请稍后重试。",
   },
@@ -88,9 +95,17 @@ const body = computed(() => props.description ?? copy.value.description);
 }
 
 .empty-state__icon {
-  font-size: 40px;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  border: 1px solid var(--c-border-strong);
+  background: var(--c-bg-sunken);
+  color: var(--c-text-faint);
+  font-size: var(--fs-lg);
+  font-weight: 640;
   line-height: 1;
-  opacity: 0.75;
   margin-bottom: var(--sp-2);
 }
 

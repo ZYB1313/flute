@@ -9,16 +9,16 @@
  */
 import { NAvatar, NDropdown, NTag } from "naive-ui";
 import type { DropdownOption } from "naive-ui";
-import { computed } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { clearRenderCache } from "@/composables/useMarkdown";
 import { useAuthStore } from "@/stores/auth";
-import { useReaderStore } from "@/stores/reader";
+
 import { useUiStore } from "@/stores/ui";
 
 const auth = useAuthStore();
-const reader = useReaderStore();
+
 const ui = useUiStore();
 const route = useRoute();
 const router = useRouter();
@@ -30,23 +30,62 @@ const router = useRouter();
  * you know they exist.
  */
 const navItems = [
-  { route: "home", label: "首页", icon: "🏠" },
-  { route: "tags", label: "标签", icon: "🏷️" },
+  { route: "home", label: "首页" },
+  { route: "tags", label: "标签" },
   // The collection is a browsing mode like tags and the graph, so it belongs
   // beside them rather than buried in the avatar menu. Unlike the sidebar's
   // starred section -- which lists only the OPEN library -- this entry shows
   // every starred note across all libraries.
-  { route: "starred", label: "收藏", icon: "★" },
-  { route: "graph", label: "图谱", icon: "🕸️" },
+  { route: "starred", label: "收藏" },
+  { route: "graph", label: "图谱" },
   // 「我的学习」（C8）与浏览类入口并列：它是读者自己的数据面（看板/复习队列/
   // 导出/清空），不该藏进头像菜单 —— 用户想清空自己的数据时得找得到。
-  { route: "learning", label: "我的学习", icon: "📊" },
+  { route: "learning", label: "我的学习" },
   // 画线栏（I4）：与「我的学习」并列，同属读者自己的数据面。
-  { route: "highlights", label: "我的画线", icon: "🖍️" },
+  { route: "highlights", label: "我的画线" },
 ] as const;
 
+/** 常驻口号，取代原来重复显示的知识库名。 */
+const SLOGAN = "让知识真正被看见";
+
+/**
+ * 导航条上滑动的高亮块位置。
+ *
+ * 为什么用「一个绝对定位的块 + transform」而不是给每个按钮加背景：
+ * 后者切换时是「这里消失、那里出现」的两段闪变；前者是一个实体从旧位置
+ * **滑到**新位置，方向感与页面转场一致，也是用户要的「高亮框平移」。
+ */
+const navRef = ref<HTMLElement | null>(null);
+const indicator = ref({ x: 0, width: 0, ready: false });
+
+/** 量出当前激活按钮的位置，把高亮块移过去。 */
+function syncIndicator(): void {
+  const nav = navRef.value;
+  if (!nav) return;
+  const active = nav.querySelector<HTMLElement>("[data-active='true']");
+  if (!active) {
+    indicator.value = { ...indicator.value, ready: false };
+    return;
+  }
+  indicator.value = {
+    x: active.offsetLeft,
+    width: active.offsetWidth,
+    ready: true,
+  };
+}
+
+/**
+ * 页面转场方向：目标在当前项右侧就往右推，左侧就往左推。
+ *
+ * 存进 ui store 而不是组件本地：真正做位移动画的是 ReaderLayout 里的
+ * <router-view> 外壳，它需要知道方向才能选对进场/离场曲线。
+ */
 function goRoute(name: string): void {
   if (route.name === name) return;
+  const from = navItems.findIndex((i) => i.route === route.name);
+  const to = navItems.findIndex((i) => i.route === name);
+  // 非导航页（文档页等）找不到索引时按「往右」处理，保证方向始终有定义。
+  ui.setNavDirection(from >= 0 && to >= 0 && to < from ? "back" : "forward");
   void router.push({ name });
 }
 
@@ -131,10 +170,34 @@ function goHome(): void {
   void router.push({ name: "home" });
 }
 
-function selectSpace(slug: string): void {
-  reader.clearDoc();
-  void router.push({ name: "space", params: { slug } });
-}
+/**
+ * 高亮块需要在三种时机重新量位置：挂载后、路由变化后、窗口尺寸变化后。
+ *
+ * 用 ResizeObserver 而不是只监听 window.resize：顶栏宽度还会因为「许可证徽标
+ * 出现/消失」「口号在窄屏隐藏」而变化，这些都不触发 window.resize。
+ */
+let navObserver: ResizeObserver | null = null;
+
+onMounted(() => {
+  void nextTick(syncIndicator);
+  if (typeof ResizeObserver !== "undefined" && navRef.value) {
+    navObserver = new ResizeObserver(() => syncIndicator());
+    navObserver.observe(navRef.value);
+  }
+  window.addEventListener("resize", syncIndicator);
+});
+
+onBeforeUnmount(() => {
+  navObserver?.disconnect();
+  navObserver = null;
+  window.removeEventListener("resize", syncIndicator);
+});
+
+// 路由变了要等 DOM 上的 data-active 更新完再量，否则量到的是上一个按钮。
+watch(
+  () => route.name,
+  () => void nextTick(syncIndicator),
+);
 </script>
 
 <template>
@@ -145,39 +208,41 @@ function selectSpace(slug: string): void {
       :title="APP_TITLE"
       @click="goHome"
     >
-      <img class="app-header__logo" src="/flute.jpg" alt="Flute" />
-      <span class="app-header__title">{{ reader.currentSpace?.name || APP_TITLE }}</span>
+      <img class="app-header__logo" src="/flute.jpg" alt="" />
+      <span class="app-header__title">{{ APP_TITLE }}</span>
     </button>
 
-    <nav v-if="reader.spaces.length" class="app-header__spaces" aria-label="知识库切换">
-      <button
-        v-for="space in reader.spaces"
-        :key="space.id"
-        class="app-header__space"
-        :class="{ 'app-header__space--active': space.slug === reader.currentSpaceSlug }"
-        type="button"
-        @click="selectSpace(space.slug)"
-      >
-        {{ space.name }}
-      </button>
-    </nav>
+    <!-- 口号常驻在 logo 右侧。原来这里是知识库名 + 下面一排同名的知识库按钮，
+         同一个名字出现两次却都不承载新信息；换成口号后品牌表达稳定，
+         知识库切换交给首页卡片与侧边栏，不再挤占顶栏。 -->
+    <span class="app-header__slogan">{{ SLOGAN }}</span>
 
-    <nav class="app-header__nav" aria-label="浏览方式">
+    <nav ref="navRef" class="app-header__nav" aria-label="浏览方式">
+      <span
+        class="app-header__nav-glide"
+        :class="{ 'app-header__nav-glide--ready': indicator.ready }"
+        :style="{ transform: `translateX(${indicator.x}px)`, width: `${indicator.width}px` }"
+        aria-hidden="true"
+      />
       <button
         v-for="item in navItems"
         :key="item.route"
         class="app-header__nav-item"
         :class="{ 'app-header__nav-item--active': route.name === item.route }"
+        :data-active="route.name === item.route ? 'true' : 'false'"
+        :aria-current="route.name === item.route ? 'page' : undefined"
         type="button"
         @click="goRoute(item.route)"
       >
-        <span class="app-header__nav-icon" aria-hidden="true">{{ item.icon }}</span>
         <span class="app-header__nav-label">{{ item.label }}</span>
       </button>
     </nav>
 
     <button class="app-header__search" type="button" @click="openSearch">
-      <span aria-hidden="true">🔍</span>
+      <svg class="app-header__search-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.2" stroke="currentColor" stroke-width="1.5" />
+        <path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+      </svg>
       <span class="app-header__search-text">搜索文档…</span>
       <kbd class="app-header__kbd">Ctrl K</kbd>
     </button>
@@ -189,7 +254,7 @@ function selectSpace(slug: string): void {
         :title="`主题：${themeLabel}（点击切换）`"
         @click="ui.cycleTheme()"
       >
-        {{ ui.isDark ? "🌙" : "☀️" }}
+        {{ ui.isDark ? "深色" : "浅色" }}
       </button>
       <button
         class="app-header__icon-btn"
@@ -197,13 +262,19 @@ function selectSpace(slug: string): void {
         :title="`字号：${fontLabel}（点击切换）`"
         @click="ui.cycleFont()"
       >
-        字
+        字号
       </button>
 
       <n-tag v-if="licenseBadge" :type="licenseBadge.type" size="small" round :bordered="false">
         {{ licenseBadge.text }}
       </n-tag>
-      <span class="app-header__expire" :title="`有效期至 ${expireText}`">{{ expireText }}</span>
+      <!-- 这个日期是**许可证到期日**，不是当前日期。原来只甩一串裸日期，
+           读者会以为顶栏时钟坏了（显示的是明年）。加上「有效期至」前缀后
+           语义自明，不必再靠 title 悬停才能看懂。 -->
+      <span class="app-header__expire" :title="`访问权限有效期至 ${expireText}`">
+        <span class="app-header__expire-label">有效期至</span>
+        {{ expireText }}
+      </span>
 
       <n-dropdown
         trigger="click"
@@ -264,53 +335,79 @@ function selectSpace(slug: string): void {
   white-space: nowrap;
 }
 
-.app-header__spaces {
-  display: flex;
-  gap: var(--sp-1);
-  overflow-x: auto;
-  scrollbar-width: none;
+/* 口号：常驻、不参与交互，所以用 aria 之外的纯装饰排版。
+   左侧一道渐变竖线把它与 logo 分隔，视觉上属于品牌区而不是导航区。 */
+.app-header__slogan {
   flex: none;
-  max-width: 22rem;
-}
-
-.app-header__spaces::-webkit-scrollbar {
-  display: none;
-}
-
-.app-header__space {
-  border: 1px solid transparent;
-  background: none;
-  color: var(--c-text-muted);
-  border-radius: var(--r-md);
-  padding: 3px 10px;
+  position: relative;
+  padding-left: var(--sp-3);
   font-size: var(--fs-sm);
-  cursor: pointer;
+  letter-spacing: 0.06em;
+  color: var(--c-text-muted);
   white-space: nowrap;
-  font-family: inherit;
+  background: linear-gradient(
+    92deg,
+    var(--c-text-muted),
+    color-mix(in srgb, var(--c-accent) 65%, var(--c-text-muted))
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
-.app-header__space:hover {
-  background: var(--c-bg-hover);
-  color: var(--c-text);
-}
-
-.app-header__space--active {
-  background: var(--c-accent-soft);
-  color: var(--c-accent);
-  border-color: color-mix(in srgb, var(--c-accent) 25%, transparent);
+.app-header__slogan::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 16px;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    var(--c-border-strong),
+    transparent
+  );
 }
 
 .app-header__nav {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--sp-1);
   flex: none;
 }
 
+/* 滑动高亮块：一个实体在按钮之间平移，而不是各自闪变背景。
+   缓动带轻微过冲（cubic-bezier 的 1.06），让方向感更明确。 */
+.app-header__nav-glide {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 30px;
+  margin-top: -15px;
+  border-radius: var(--r-md);
+  background: var(--c-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--c-accent) 28%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 420ms cubic-bezier(0.34, 1.06, 0.4, 1),
+    width 420ms cubic-bezier(0.34, 1.06, 0.4, 1),
+    opacity 200ms ease;
+  z-index: 0;
+}
+
+.app-header__nav-glide--ready {
+  opacity: 1;
+}
+
 .app-header__nav-item {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   height: 30px;
   padding: 0 var(--sp-3);
   border: 1px solid transparent;
@@ -321,23 +418,30 @@ function selectSpace(slug: string): void {
   font-family: inherit;
   font-size: var(--fs-sm);
   white-space: nowrap;
+  transition: color 240ms ease;
 }
 
 .app-header__nav-item:hover {
-  background: var(--c-bg-hover);
   color: var(--c-text);
 }
 
 .app-header__nav-item--active {
-  background: var(--c-accent-soft);
   color: var(--c-accent);
-  border-color: color-mix(in srgb, var(--c-accent) 25%, transparent);
   font-weight: 560;
 }
 
-.app-header__nav-icon {
-  font-size: var(--fs-sm);
+.app-header__nav-label {
   line-height: 1;
+}
+
+.app-header__search-icon {
+  flex: none;
+  opacity: 0.8;
+}
+
+.app-header__expire-label {
+  opacity: 0.7;
+  margin-right: 3px;
 }
 
 .app-header__search {
@@ -424,12 +528,19 @@ function selectSpace(slug: string): void {
   line-height: 0;
 }
 
-/* Narrow screens: drop the secondary labels before dropping the controls. */
+/* Narrow screens: drop the secondary labels before dropping the controls.
+   导航文字**不再隐藏** —— 去掉 emoji 后文字就是唯一的可辨识信息，
+   隐藏它会让窄屏只剩一排空按钮。改为收窄内边距并优先牺牲口号。 */
+@media (max-width: 1180px) {
+  .app-header__slogan {
+    display: none;
+  }
+}
+
 @media (max-width: 900px) {
   .app-header__search-text,
   .app-header__expire,
-  .app-header__kbd,
-  .app-header__nav-label {
+  .app-header__kbd {
     display: none;
   }
 
@@ -442,11 +553,23 @@ function selectSpace(slug: string): void {
     padding: 0;
     justify-content: center;
   }
+
+  .app-header__icon-btn {
+    width: auto;
+    padding: 0 var(--sp-2);
+    font-size: var(--fs-xs);
+  }
 }
 
 @media (max-width: 680px) {
-  .app-header__spaces {
+  .app-header__title {
     display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-header__nav-glide {
+    transition-duration: 1ms;
   }
 }
 </style>

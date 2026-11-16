@@ -135,7 +135,10 @@ describe("FeynmanPanel：setup 态参数控件（D3）", () => {
     const start = wrapper.find(".feynman__start");
     expect((start.element as HTMLButtonElement).disabled).toBe(true);
 
-    await wrapper.find(".feynman__chapter").setValue("导数");
+    // 章节控件已从自由输入框改为下拉（选项来自当前书的真实文档）。本用例的挂载
+    // 环境没有文档树，下拉里没有任何 option 可选，所以直接驱动 store —— 这正是
+    // 用户在下拉里选中一项后发生的事，断言意图（参数齐备才可开轮）不变。
+    store.setChapter("导数");
     await flushPromises();
     expect((wrapper.find(".feynman__start").element as HTMLButtonElement).disabled).toBe(false);
   });

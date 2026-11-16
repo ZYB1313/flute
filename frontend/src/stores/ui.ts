@@ -81,6 +81,20 @@ export const useUiStore = defineStore("ui", () => {
   const searchOpen = ref(false);
 
   /**
+   * 页面转场方向。顶栏点击导航时写入，阅读区外壳据此选择进场/离场位移方向。
+   *
+   * 放在 store 而不是组件本地：写它的是顶栏，读它的是内容区外壳，两者是兄弟
+   * 组件，没有父子传参通路。用 provide/inject 也行，但 store 已经是本项目
+   * 跨组件 UI 状态的既有归属地，不再引入第二套机制。
+   */
+  const navDirection = ref<"forward" | "back">("forward");
+
+  /** 记录下一次页面转场的方向。 */
+  function setNavDirection(dir: "forward" | "back"): void {
+    navDirection.value = dir;
+  }
+
+  /**
    * The theme actually applied.
    *
    * `system` resolves through matchMedia so the site follows an OS theme
@@ -188,6 +202,8 @@ export const useUiStore = defineStore("ui", () => {
     fontScale,
     sidebarCollapsed,
     searchOpen,
+    navDirection,
+    setNavDirection,
     systemPrefersDark,
     resolvedTheme,
     isDark,
