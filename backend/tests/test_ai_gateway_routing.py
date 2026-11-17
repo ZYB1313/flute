@@ -35,10 +35,12 @@ import uuid
 from app.models.ai_channel import ModelChannel
 from app.services.ai_gateway.breaker import BreakerState, CircuitBreaker, FailureKind
 from app.services.ai_gateway.routing import (
+    MODEL_DEEPSEEK_FLASH,
     MODEL_FLASH_47,
     MODEL_FLASH_250414,
     NoChannelAvailable,
     RoutingMode,
+    preferred_models_for,
     rank_candidates,
 )
 
@@ -566,3 +568,196 @@ def test_ranking_never_returns_a_disabled_channel() -> None:
 
     for mode in RoutingMode:
         assert _rank([off], mode) == []
+
+
+# ---------------------------------------------------------------------------
+# 站主要求：有请求排队时优先接入 DeepSeek，加快响应
+# ---------------------------------------------------------------------------
+#
+# 为什么这不是「把付费通道放首位」
+# ------------------------------
+# 既有偏好表把付费通道放在每个模式的末尾，理由是「免费优先、付费兜底」的成本
+# 取向。站主这次的诉求不是推翻它，而是补一个**它没覆盖的情形**：首选通道已经
+# 满载、请求要在它上面排队（``ai_queue_wait_seconds`` 默认 30 秒），而付费通道
+# 明明空闲。此时死守偏好顺序会让用户白等最多 30 秒，然后才落到那条一开始就能
+# 立刻服务的通道 —— 排序键里偏好等级压过拥堵度，正是这个后果的来源。
+#
+# 所以规则是**条件性**的：只有首选确实要排队、且 DeepSeek 确实接得下时才提前。
+# 都空闲时仍走免费通道（成本取向不变），都满载时仍按原偏好（不无谓花钱）。
+
+
+def test_idle_deepseek_wins_over_a_saturated_preferred_channel() -> None:
+    """首选满载、DeepSeek 空闲 → DeepSeek 排第一（站主：排队时优先接它）。
+
+    会让这条测试失败的生产改动：把偏好等级继续放在拥堵度之前比较（即现状），
+    或只在「首选被熔断」时才考虑付费通道 —— 满载不是熔断，通道是健康的，
+    只是槽位用尽，现状会让请求在它上面等到 30 秒预算耗尽。
+    """
+    saturated = _channel(model=_SEED_250414, name="glm-full", upstream=30)
+    deepseek = _channel(
+        model=MODEL_DEEPSEEK_FLASH,
+        name="deepseek-paid-fallback",
+        base_url="https://api.deepseek.com",
+        upstream=5,
+        weight=30,
+    )
+
+    ranked = _rank(
+        [saturated, deepseek],
+        RoutingMode.CHAT,
+        inflight={saturated.id: 24, deepseek.id: 0},
+        slots={saturated.id: 24, deepseek.id: 4},
+    )
+
+    assert ranked[0] is deepseek
+    # 免费通道仍在候选里：DeepSeek 万一失败，仍要能落回它而不是直接拒答。
+    assert saturated in ranked
+
+
+def test_the_rule_holds_for_every_routing_mode() -> None:
+    """三个模式都适用（站主说的是「所有 AI 服务」，不只普通问答）。
+
+    会让这条测试失败的生产改动：只给 CHAT 加这条例外，忘了费曼与命题 ——
+    它们的首选是 1 并发的 4.7-Flash，最容易满载，恰恰是最需要这条规则的模式。
+    """
+    for mode in RoutingMode:
+        preferred_model = preferred_models_for(mode)[0]
+        saturated = _channel(model=preferred_model, name="glm-full", upstream=1)
+        deepseek = _channel(
+            model=MODEL_DEEPSEEK_FLASH,
+            name="deepseek-paid-fallback",
+            base_url="https://api.deepseek.com",
+            upstream=5,
+            weight=30,
+        )
+
+        ranked = _rank(
+            [saturated, deepseek],
+            mode,
+            inflight={saturated.id: 1, deepseek.id: 0},
+            slots={saturated.id: 1, deepseek.id: 4},
+        )
+
+        assert ranked[0] is deepseek, f"{mode} 没有让空闲的 DeepSeek 优先"
+
+
+def test_free_channel_still_wins_when_nothing_is_queued() -> None:
+    """都空闲时仍走免费通道（成本取向没被这次改动推翻）。
+
+    会让这条测试失败的生产改动：无条件把 DeepSeek 提到偏好表首位。那样每次
+    提问都花钱，而免费通道明明闲着 —— 站主要的是「排队时才优先」，不是「永远
+    走付费」。这条与上一条互为正对照，缺了它就无法区分两种实现。
+    """
+    free = _channel(model=_SEED_250414, name="glm-free", upstream=30)
+    deepseek = _channel(
+        model=MODEL_DEEPSEEK_FLASH,
+        name="deepseek-paid-fallback",
+        base_url="https://api.deepseek.com",
+        upstream=5,
+        weight=30,
+    )
+
+    ranked = _rank([deepseek, free], RoutingMode.CHAT)
+
+    assert ranked[0] is free
+
+
+def test_deepseek_does_not_jump_a_queue_it_would_also_join() -> None:
+    """DeepSeek 自己也满载时不提前（提前只是换个地方排队，白花钱）。
+
+    会让这条测试失败的生产改动：只判断「首选满载」就把 DeepSeek 提到最前，
+    不看它接不接得下。那样两条都满载时请求会先在付费通道排队、失败再回免费
+    通道，既花了钱又没更快。
+    """
+    saturated = _channel(model=_SEED_250414, name="glm-full", upstream=30)
+    deepseek_full = _channel(
+        model=MODEL_DEEPSEEK_FLASH,
+        name="deepseek-full",
+        base_url="https://api.deepseek.com",
+        upstream=5,
+        weight=30,
+    )
+
+    ranked = _rank(
+        [saturated, deepseek_full],
+        RoutingMode.CHAT,
+        inflight={saturated.id: 24, deepseek_full.id: 4},
+        slots={saturated.id: 24, deepseek_full.id: 4},
+    )
+
+    assert ranked[0] is saturated
+
+
+def test_an_unconfigured_deepseek_never_jumps_the_queue() -> None:
+    """没填 Key 的 DeepSeek 不参与这条规则（种子行就是空 Key）。
+
+    会让这条测试失败的生产改动：在 ``channel_is_configured`` 过滤之前就按
+    model 名把 DeepSeek 提前。空 Key 通道请求必失败、计入 fail_count、连续
+    三次把自己熔断 —— 这正是 P1-1 交接文档第 4 节警告的事。
+    """
+    saturated = _channel(model=_SEED_250414, name="glm-full", upstream=30)
+    unconfigured = _channel(
+        model=MODEL_DEEPSEEK_FLASH,
+        name="deepseek-empty",
+        key="",
+        base_url="https://api.deepseek.com",
+    )
+
+    ranked = _rank(
+        [saturated, unconfigured],
+        RoutingMode.CHAT,
+        inflight={saturated.id: 24},
+        slots={saturated.id: 24, unconfigured.id: 4},
+    )
+
+    assert ranked == [saturated]
+
+
+def test_a_tripped_deepseek_never_jumps_the_queue() -> None:
+    """已熔断的 DeepSeek 不参与这条规则（不能把请求送去已知故障的通道）。
+
+    会让这条测试失败的生产改动：把提前逻辑写在熔断过滤之前，或用
+    ``allow_request`` 判定 —— 后者还会顺手烧掉试探名额（见模块 docstring）。
+    """
+    saturated = _channel(model=_SEED_250414, name="glm-full", upstream=30)
+    deepseek = _channel(
+        model=MODEL_DEEPSEEK_FLASH,
+        name="deepseek-tripped",
+        base_url="https://api.deepseek.com",
+    )
+
+    ranked = _rank(
+        [saturated, deepseek],
+        RoutingMode.CHAT,
+        inflight={saturated.id: 24},
+        slots={saturated.id: 24, deepseek.id: 4},
+        breakers={deepseek.id: _open_breaker()},
+    )
+
+    assert ranked == [saturated]
+
+
+def test_partially_loaded_preferred_channel_is_not_treated_as_queued() -> None:
+    """首选只是有点忙、还没满 → 不算排队，仍走免费通道。
+
+    会让这条测试失败的生产改动：把判定写成「拥堵度 > 0」而不是「>= 1」。
+    那样只要有一个在途请求就切付费，免费通道的 30 并发几乎永远用不上，
+    成本取向被实质推翻，而用户并没有真的在排队。
+    """
+    busy_but_free = _channel(model=_SEED_250414, name="glm-busy", upstream=30)
+    deepseek = _channel(
+        model=MODEL_DEEPSEEK_FLASH,
+        name="deepseek-paid-fallback",
+        base_url="https://api.deepseek.com",
+        upstream=5,
+        weight=30,
+    )
+
+    ranked = _rank(
+        [busy_but_free, deepseek],
+        RoutingMode.CHAT,
+        inflight={busy_but_free.id: 23, deepseek.id: 0},
+        slots={busy_but_free.id: 24, deepseek.id: 4},
+    )
+
+    assert ranked[0] is busy_but_free

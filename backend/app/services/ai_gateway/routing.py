@@ -204,6 +204,12 @@ def rank_candidates(
 ) -> list[ModelChannel]:
     """按 A11 偏好与拥堵度给可用通道排序。
 
+    在 A11 之上有一条**条件性例外**（站主要求：有请求排队时优先接入 DeepSeek）：
+    当偏好表内的可用通道**全部满载**、而 DeepSeek 尚有空位时，把它提到最前，
+    免得请求在免费通道上白等 ``ai_queue_wait_seconds``（默认 30 秒）才落到一条
+    从一开始就接得下的通道。都空闲时仍走免费通道，都满载时仍按原偏好 ——
+    见 :func:`_should_prefer_paid_when_queued`。
+
     Args:
         channels: 全部通道行（含 disabled 的，由本函数过滤）。
         mode: 哪个功能在要通道。
@@ -231,15 +237,31 @@ def rank_candidates(
             continue
         usable.append(channel)
 
-    def sort_key(channel: ModelChannel) -> tuple[int, float, int, str]:
-        """排序键，四项依次比较。
+    # 站主要求：**有请求排队时优先接入 DeepSeek**，加快响应。
+    #
+    # 为什么需要这条例外：排序键里偏好等级压过拥堵度，所以一条**满载**的免费
+    # 通道仍然排在空闲的付费通道之前。而满载意味着请求要挂在它的队列上等
+    # （``ai_queue_wait_seconds`` 默认 30 秒），等预算耗尽才轮到付费通道 ——
+    # 那条通道从第一秒起就接得下。用户白等半分钟，纯粹是排序造成的。
+    #
+    # 为什么是条件性的、不是把付费放首位：都空闲时仍走免费（成本取向不变），
+    # 都满载时仍按原偏好（提前只是换个地方排队，白花钱）。只有「首选确实要
+    # 排队」且「DeepSeek 确实接得下」两个条件同时成立才提前。
+    #
+    # 放在过滤**之后**是必须的：空 Key 与已熔断的通道已被剔除，所以它们不可能
+    # 借这条规则被选中（空 Key 请求必失败并把自己熔断，P1-1 交接文档第 4 节）。
+    jump_ahead = _should_prefer_paid_when_queued(usable, preference, inflight, slots)
+
+    def sort_key(channel: ModelChannel) -> tuple[int, int, float, int, str]:
+        """排序键，五项依次比较。
 
         Args:
             channel: 通道。
 
         Returns:
-            tuple[int, float, int, str]: ``(偏好等级, 拥堵度, 负健康分, 名字)``。
-            健康分取负是因为要**降序**（分高的在前），而元组比较是升序的。
+            tuple[int, int, float, int, str]: ``(排队让位标记, 偏好等级, 拥堵度,
+            负健康分, 名字)``。健康分取负是因为要**降序**（分高的在前），而元组
+            比较是升序的。
         """
         try:
             rank = preference.index(channel.model)
@@ -248,6 +270,7 @@ def rank_candidates(
             # 不能剔除它，否则「加一行」就是加一行永远选不中的死数据。
             rank = len(preference)
         return (
+            0 if (jump_ahead and channel.model == MODEL_DEEPSEEK_FLASH) else 1,
             rank,
             _congestion(channel, inflight, slots),
             -channel.health_score,
@@ -255,3 +278,48 @@ def rank_candidates(
         )
 
     return sorted(usable, key=sort_key)
+
+
+def _should_prefer_paid_when_queued(
+    usable: list[ModelChannel],
+    preference: tuple[str, ...],
+    inflight: dict[uuid.UUID, int],
+    slots: dict[uuid.UUID, int],
+) -> bool:
+    """判断「首选要排队、而付费通道接得下」是否同时成立。
+
+    只在两个条件都成立时返回 True，这样调用方才敢把付费通道提到最前：
+
+    1. **每一条偏好表内的可用通道都已满载**（拥堵度 >= 1）。只要还有一条免费
+       通道接得下，就不该花钱 —— 站主要的是「排队时优先」，不是「永远走付费」。
+       用 ``>= 1`` 而不是 ``> 0``：有点忙但没满不构成排队，否则一个在途请求就
+       切付费，免费通道的并发额度几乎永远用不上。
+    2. **至少有一条 DeepSeek 通道尚未满载**。它自己也满的话，提前只是换个地方
+       排队，既花了钱又没更快。
+
+    Args:
+        usable: 已过滤掉未配置与已熔断的通道。
+        preference: 当前模式的模型偏好顺序。
+        inflight: 各通道在途数。
+        slots: 各通道槽位数。
+
+    Returns:
+        bool: True 表示应把 DeepSeek 提到候选最前。
+    """
+    # 只看**免费**通道：DeepSeek 自己也在偏好表末尾（作为兜底），若把它算进来，
+    # 它空闲就会让「全部满载」不成立，这条例外于是永远不触发 —— 实测踩过。
+    free = [
+        channel
+        for channel in usable
+        if channel.model in preference and channel.model != MODEL_DEEPSEEK_FLASH
+    ]
+    # 免费通道一条可用的都没有（全熔断/全没配 Key）：原有的偏好排序已经会把
+    # DeepSeek 排在前面，不需要这条例外，也不该由它来改变语义。
+    if not free:
+        return False
+    if any(_congestion(channel, inflight, slots) < 1.0 for channel in free):
+        return False
+    return any(
+        channel.model == MODEL_DEEPSEEK_FLASH and _congestion(channel, inflight, slots) < 1.0
+        for channel in usable
+    )
