@@ -198,7 +198,9 @@ class AfdianClient:
                 signature -- which is exactly what the admin "test connection"
                 button needs to surface.
         """
-        await self._post(_PING_URL, {})
+        # 平台要求 params 为 {"ping":""}；空 {} 会被拒「params was not valid
+        # json string」（真机实测）。签名覆盖的正是这个字符串。
+        await self._post(_PING_URL, {"ping": ""})
         return True
 
     async def query_orders(self, page: int = 1) -> dict[str, Any]:

@@ -66,6 +66,17 @@ const order = ref<CreateOrderOut | null>(null);
 const emailValid = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim()));
 const codeValid = computed(() => code.value.trim().length >= 4);
 
+/**
+ * Afdian mode (compliance): Hupijiao is disabled, so the purchase page shows the
+ * creator's Afdian homepage instead of the email-verification-code + QR flow.
+ * The buyer pays on Afdian (entering their registration email in the custom
+ * info field); the code then appears in the persistent floating widget.
+ */
+const afdianMode = computed(
+  () => !!site.config?.afdian_enabled && !site.config?.hupijiao_enabled,
+);
+const afdianUrl = computed(() => site.config?.afdian_home_url || "");
+
 // ---------------------------------------------------------------------------
 // timers: one for the resend countdown, one for payment polling
 // ---------------------------------------------------------------------------
@@ -226,8 +237,32 @@ function goLogin(): void {
         <p class="purchase__slogan">开通会员，让知识被看见</p>
       </div>
 
+      <!-- AFDIAN MODE: homepage link replaces the verification-code area ---- -->
+      <section v-if="afdianMode" class="purchase__step" data-test="purchase-afdian">
+        <p class="purchase__hint">
+          出于合规考虑，本站通过爱发电完成购买。请前往主页下单，并在
+          <strong>自定义信息</strong> 中填写你的注册邮箱；支付成功后激活码会与该邮箱
+          一对一绑定，并显示在页面右下角的常驻浮窗中。
+        </p>
+        <a
+          class="purchase__afdian-link"
+          :href="afdianUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-test="purchase-afdian-link"
+        >
+          前往爱发电主页购买 →
+        </a>
+        <p class="purchase__hint purchase__hint--center">{{ afdianUrl }}</p>
+        <p class="purchase__hint">
+          购买后回到本站，右下角浮窗会高亮显示你的激活码（可自动/手动复制）。
+          注册并登录成功后，浮窗将不再显示。
+        </p>
+        <n-button text class="purchase__back" @click="goLogin">← 返回登录 / 注册</n-button>
+      </section>
+
       <!-- STEP 1: email + verification code ------------------------------ -->
-      <section v-if="step === 'email'" class="purchase__step">
+      <section v-else-if="step === 'email'" class="purchase__step">
         <p class="purchase__hint">
           输入邮箱并获取验证码。支付成功后，会员权限将自动绑定到该邮箱，用邮箱验证码即可登录。
         </p>
@@ -455,6 +490,20 @@ function goLogin(): void {
 
 .purchase__hint--center {
   text-align: center;
+}
+
+.purchase__afdian-link {
+  display: block;
+  padding: 12px 16px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--c-accent, #2f6feb);
+  color: #fff;
+  font-weight: 700;
+  text-align: center;
+  text-decoration: none;
+}
+.purchase__afdian-link:hover {
+  filter: brightness(1.08);
 }
 
 .purchase__error {

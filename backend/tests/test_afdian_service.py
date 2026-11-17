@@ -370,3 +370,44 @@ async def test_the_minted_code_is_redeemable_through_the_existing_activation_pat
             session, raw_code=result.code, user=other, request_ip="127.0.0.1"
         )
     assert exc_info.value.code == ErrorCode.ACTIVATION_CODE_USED
+
+
+@pytest.mark.asyncio
+async def test_redeeming_marks_the_order_redeemed_and_hides_the_code(
+    session: AsyncSession,
+) -> None:
+    """注册兑换成功后，该邮箱的激活码必须从查码接口消失（站主要求）。
+
+    会让这条测试失败的生产改动：redeem_activation_code 不回填
+    afdian_orders.redeemed_at/status —— 那样浮窗会永远显示一个已用过的码，
+    违反「注册登录成功进入网站后永不再显示」。
+    """
+    from sqlalchemy import select
+
+    from app.models.afdian import AfdianOrder, AfdianOrderStatus
+    from app.models.enums import UserRole, UserStatus
+    from app.models.user import User
+    from app.services.auth import redeem_activation_code
+
+    result = await afdian_service.intake_order(session, _order(remark="hide@example.com"))
+    assert result.code
+
+    # 兑换前：查码接口能查到（浮窗据此显示）。
+    before = await afdian_service.find_codes_by_email(session, "hide@example.com")
+    assert len(before) == 1
+
+    user = User(email="hide@example.com", role=UserRole.USER, status=UserStatus.ACTIVE)
+    session.add(user)
+    await session.flush()
+    await redeem_activation_code(session, raw_code=result.code, user=user, request_ip="127.0.0.1")
+
+    order = await session.scalar(
+        select(AfdianOrder).where(AfdianOrder.out_trade_no == result.out_trade_no)
+    )
+    assert order is not None
+    assert order.status == AfdianOrderStatus.REDEEMED
+    assert order.redeemed_at is not None
+
+    # 兑换后：查码接口不再返回（浮窗据此永不再显）。
+    after = await afdian_service.find_codes_by_email(session, "hide@example.com")
+    assert after == []

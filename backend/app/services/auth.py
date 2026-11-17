@@ -61,6 +61,7 @@ from app.core.security import (
     verify_verification_code,
 )
 from app.models.activation import ActivationCode, License
+from app.models.afdian import AfdianOrder, AfdianOrderStatus
 from app.models.enums import (
     ActivationCodeStatus,
     AuditAction,
@@ -774,6 +775,17 @@ async def redeem_activation_code(
         )
     )
     await session.flush()
+
+    # 爱发电订单回填：码被兑换后订单标 REDEEMED，查码接口（浮窗的数据源）
+    # 只返回 ISSUED/MANUAL，于是「注册登录成功进入网站后永不再显示」成立。
+    # 与许可证创建同事务，不会出现「码已用但订单仍显示」的窗口。
+    afdian_order = await session.scalar(
+        select(AfdianOrder).where(AfdianOrder.code_id == code_row.id)
+    )
+    if afdian_order is not None:
+        afdian_order.status = AfdianOrderStatus.REDEEMED
+        afdian_order.redeemed_at = now
+        await session.flush()
 
     await write_audit(
         session,

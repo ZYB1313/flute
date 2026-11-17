@@ -110,6 +110,31 @@ async def test_ping_succeeds_on_ec_200() -> None:
     assert await client.ping() is True
 
 
+async def test_ping_sends_the_platform_required_ping_param() -> None:
+    """ping 的 params 必须是 ``{"ping":""}``，空 ``{}`` 会被平台拒绝。
+
+    真机实测：params 为 ``{}`` 时平台回「params was not valid json string」，
+    连通自检按钮因此永远报错。会让这条测试失败的生产改动：继续用空字典调 ping。
+    """
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"ec": 200, "em": "pong", "data": {}})
+
+    client = AfdianClient(_CREDS, transport=_mock(handler))
+    await client.ping()
+
+    assert json.loads(captured["params"]) == {"ping": ""}
+    # 签名仍须覆盖实际发送的 params 字符串。
+    assert captured["sign"] == build_sign(
+        token=_CREDS.token,
+        params=captured["params"],
+        ts=captured["ts"],
+        user_id=captured["user_id"],
+    )
+
+
 async def test_signature_failure_surfaces_as_a_distinct_error() -> None:
     """The platform's 400005 means bad credentials -- an actionable message."""
 
