@@ -40,6 +40,7 @@ writes it to the database.
 from __future__ import annotations
 
 import logging
+import pathlib
 import uuid
 from typing import Any
 
@@ -71,9 +72,7 @@ async def _update_batch_status(
     values: dict[str, Any] = {"status": status}
     if report is not None:
         values["report_json"] = report
-    await session.execute(
-        update(UploadBatch).where(UploadBatch.id == batch_id).values(**values)
-    )
+    await session.execute(update(UploadBatch).where(UploadBatch.id == batch_id).values(**values))
     await session.commit()
 
 
@@ -81,6 +80,7 @@ async def _run_zip_import_async(
     batch_id: uuid.UUID,
     space_id: uuid.UUID,
     file_path: str,
+    publish: bool = True,
 ) -> dict[str, Any]:
     """Execute the zip import pipeline inside an async context.
 
@@ -93,6 +93,9 @@ async def _run_zip_import_async(
         batch_id: the UploadBatch row tracking this import.
         space_id: target library.
         file_path: path to the uploaded zip file on disk.
+        publish: forwarded to the service. Must NOT be dropped: an operator who
+            chose "stage as drafts" would otherwise get published nodes, i.e.
+            unreviewed content visible to readers.
 
     Returns:
         dict[str, Any]: the import report.
@@ -110,6 +113,7 @@ async def _run_zip_import_async(
                     batch_id=batch_id,
                     space_id=space_id,
                     zip_stream=zip_file,
+                    publish=publish,
                 )
             report: dict[str, Any] = report_obj.to_dict()
             await session.commit()
@@ -125,6 +129,14 @@ async def _run_zip_import_async(
             report = {"error": str(exc)}
             await _update_batch_status(session, batch_id, "failed", report)
             raise
+        finally:
+            # 落盘归档用完即删。同步路径用内存流不留文件，异步路径落了盘，
+            # 不清理会让共享卷被上传包慢慢塞满（磁盘只有 40GB）。
+            # 放在 finally：成功、失败、异常三条路都要清。
+            try:
+                pathlib.Path(file_path).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("could not remove uploaded archive %s", file_path)
 
 
 @app.task(
@@ -139,6 +151,7 @@ def run_zip_import(
     batch_id: str,
     space_id: str,
     file_path: str,
+    publish: bool = True,
 ) -> dict[str, Any]:
     """Import a zip archive into a library.
 
@@ -147,14 +160,15 @@ def run_zip_import(
         batch_id: UUID of the UploadBatch row.
         space_id: UUID of the target Space.
         file_path: absolute path to the zip file on disk.
+        publish: publish imported nodes immediately, or stage them as drafts.
 
     Returns:
         dict[str, Any]: the import report.
     """
     bid = uuid.UUID(batch_id)
     sid = uuid.UUID(space_id)
-    logger.info("starting zip import batch=%s space=%s", bid, sid)
-    return run_async(_run_zip_import_async(bid, sid, file_path))
+    logger.info("starting zip import batch=%s space=%s publish=%s", bid, sid, publish)
+    return run_async(_run_zip_import_async(bid, sid, file_path, publish))
 
 
 async def _run_git_sync_async(
@@ -237,6 +251,4 @@ def run_git_sync(
     bid = uuid.UUID(batch_id)
     sid = uuid.UUID(space_id)
     logger.info("starting git sync batch=%s repo=%s branch=%s", bid, git_url, git_branch)
-    return run_async(
-        _run_git_sync_async(bid, sid, git_url, git_branch, git_token)
-    )
+    return run_async(_run_git_sync_async(bid, sid, git_url, git_branch, git_token))

@@ -282,7 +282,9 @@ export function listAdminSpaces(): Promise<AdminSpaceOut[]> {
  *     reports the outcome.
  *
  * Returns:
- *   Promise<ImportReport>: per-file added/updated/skipped/failed lists.
+ *   Promise<ImportUploadOut>: 默认走**后台导入**，返回 `batch_id` 与
+ *   `dispatched`，调用方据此轮询 `/imports/{id}/progress`。带 `sync=true`
+ *   时才返回完整的 per-file 报告（小库与自动化测试用）。
  *
  * Throws:
  *   ApiError: on transport or business failure, including a rejected archive
@@ -294,17 +296,19 @@ export function uploadImportZip(
   options: {
     publish?: boolean;
     onProgress?: (percent: number) => void;
+    /** 当场导入而非派发后台。默认 false（后台），2G 机器上应始终保持后台。 */
+    sync?: boolean;
   } = {},
-): Promise<ImportReport> {
+): Promise<ImportReport & { batch_id?: string; dispatched?: boolean; message?: string }> {
   const form = new FormData();
   form.append("file", file);
-  return adminUpload<ImportReport>(
+  return adminUpload<ImportReport & { batch_id?: string; dispatched?: boolean; message?: string }>(
     // `space_id` and `publish` are query parameters on the route, not form
     // fields: FastAPI reads them from the query string, and putting them in the
     // multipart body would leave them at their defaults.
     `/admin/imports?space_id=${encodeURIComponent(spaceId)}&publish=${
       options.publish === false ? "false" : "true"
-    }`,
+    }${options.sync ? "&sync=true" : ""}`,
     form,
     { onProgress: options.onProgress },
   );

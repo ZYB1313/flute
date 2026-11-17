@@ -163,9 +163,20 @@ async function onUpload(event: Event): Promise<void> {
         uploadPercent.value = p;
       },
     });
-    const payload = result as unknown as { unchanged?: boolean; message?: string; batch_id?: string };
+    const payload = result as unknown as {
+      unchanged?: boolean;
+      message?: string;
+      batch_id?: string;
+      dispatched?: boolean;
+    };
     if (payload.unchanged) {
       message.info(payload.message ?? "已导入，无变更");
+    } else if (payload.dispatched === false) {
+      // 派发失败：批次已被标为 failed，不能让站长以为在后台跑着。
+      message.error(payload.message ?? "导入任务派发失败，请稍后重试");
+    } else if (payload.dispatched) {
+      // 后台导入：字节已到达，解析入库在 worker 里继续，下面会轮询进度。
+      message.success("已加入后台导入队列，正在处理，可在此查看进度");
     } else {
       message.success("上传完成");
     }

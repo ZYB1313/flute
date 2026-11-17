@@ -435,7 +435,7 @@ async def test_same_archive_twice_returns_no_change_without_rerun(
 
     first = await admin_client.post(
         "/api/v1/admin/imports",
-        params={"space_id": str(space.id)},
+        params={"space_id": str(space.id), "sync": "true"},
         files={"file": ("book.zip", payload, "application/zip")},
     )
     assert first.status_code == 200, first.text
@@ -445,7 +445,7 @@ async def test_same_archive_twice_returns_no_change_without_rerun(
 
     second = await admin_client.post(
         "/api/v1/admin/imports",
-        params={"space_id": str(space.id)},
+        params={"space_id": str(space.id), "sync": "true"},
         files={"file": ("book.zip", payload, "application/zip")},
     )
     assert second.status_code == 200, second.text
@@ -470,14 +470,14 @@ async def test_different_archive_is_imported_normally(
 
     first = await admin_client.post(
         "/api/v1/admin/imports",
-        params={"space_id": str(space.id)},
+        params={"space_id": str(space.id), "sync": "true"},
         files={"file": ("a.zip", _zip_bytes({"甲.md": "# 甲\n\n原文。\n"}), "application/zip")},
     )
     assert first.status_code == 200, first.text
 
     second = await admin_client.post(
         "/api/v1/admin/imports",
-        params={"space_id": str(space.id)},
+        params={"space_id": str(space.id), "sync": "true"},
         files={
             "file": ("b.zip", _zip_bytes({"甲.md": "# 甲\n\n改过的正文。\n"}), "application/zip")
         },

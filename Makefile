@@ -13,8 +13,17 @@
 COMPOSE        ?= docker compose
 CORE_FILE      := deploy/docker-compose.core.yml
 FULL_FILE      := deploy/docker-compose.yml
+LOWMEM_FILE    := deploy/docker-compose.low-memory.yml
 DC_CORE        := $(COMPOSE) -f $(CORE_FILE)
+# 全栈默认叠加低内存档（目标机 2 核 2G）：1 个 uvicorn worker、celery 并发 1、
+# redis 96MB、postgres 30 连接，并给每个容器加内存上限。
+# 大机器上想跑不限额的默认档：make up-full KBSTACK_PROFILE=default
+# 后端栈不叠加：本档还定义了 worker/beat/nginx/frontend。
+ifeq ($(KBSTACK_PROFILE),default)
 DC_FULL        := $(COMPOSE) -f $(FULL_FILE)
+else
+DC_FULL        := $(COMPOSE) -f $(FULL_FILE) -f $(LOWMEM_FILE)
+endif
 BACKEND        := backend
 ENV_FILE       := .env
 

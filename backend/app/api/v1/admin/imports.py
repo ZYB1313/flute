@@ -48,8 +48,16 @@ async def upload_zip(
     current: CurrentAdmin,
     space_id: str = "",
     publish: bool = True,
+    sync: bool = False,
 ) -> dict[str, Any]:
     """Upload a zip file and import its contents into a space.
+
+    默认**后台导入**：请求把归档落到共享卷、建好批次、派发给 worker 后立刻
+    返回 ``batch_id``，前端用 ``/{batch_id}/progress`` 轮询。这样上传大包时
+    重活落在有独立内存上限的 worker 容器里，不会把接待读者的 API 进程堵住
+    ——2 核 2G 机器上此前"一上传全站卡死"就是这么来的。
+
+    ``sync=true`` 保留原来的当场导入，供小库与自动化测试使用。
 
     Args:
         file: the uploaded zip file.
@@ -60,9 +68,11 @@ async def upload_zip(
             immediately, so every reader with access to the space sees them
             without a second manual step.  Pass False to stage the import as
             drafts and review before publishing.
+        sync: run the import inside this request instead of dispatching it.
 
     Returns:
-        dict[str, Any]: ``ok`` envelope with the import report.
+        dict[str, Any]: ``ok`` envelope. Async path returns ``batch_id`` and
+        ``dispatched``; sync path returns the full import report as before.
     """
     if not space_id:
         raise BadRequest("缺少 space_id 参数", code=ErrorCode.BAD_REQUEST)
@@ -79,6 +89,21 @@ async def upload_zip(
         target_type="upload_batch",
         target_id=f"zip:{file.filename}",
     )
+
+    if not sync:
+        from app.services.import_dispatch import dispatch_zip_import
+
+        payload = await file.read()
+        result = await dispatch_zip_import(
+            session,
+            space_id=sid,
+            zip_bytes=payload,
+            label=file.filename,
+            created_by=current.user_id,
+            publish=publish,
+        )
+        await session.commit()
+        return ok(result)
 
     stream = file.file
     batch, report = await import_service.import_zip(
@@ -539,9 +564,7 @@ async def replace_node(
         content.body_sha256 = digest
         content.word_count = len(text)
     else:
-        session.add(
-            NodeContent(node_id=nid, body=text, body_sha256=digest, word_count=len(text))
-        )
+        session.add(NodeContent(node_id=nid, body=text, body_sha256=digest, word_count=len(text)))
 
     node.sha256 = digest
     node.size = len(raw)

@@ -99,6 +99,12 @@ $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $DeployDir   = Join-Path $ProjectRoot 'deploy'
 $CoreCompose = Join-Path $DeployDir 'docker-compose.core.yml'
 $FullCompose = Join-Path $DeployDir 'docker-compose.yml'
+# 2GB 主机的低内存档。叠在完整栈之上，后者的值被它覆盖：
+# redis maxmemory 1gb->96mb、postgres 100 连接->30、uvicorn 2 worker->1、
+# celery 并发->1，并给每个容器加上内存上限。
+# 只用于完整栈：本档还定义了 worker/beat/nginx/frontend，套到后端栈会凭空
+# 多出这些服务。默认开启，因为本项目的目标部署机就是 2 核 2G。
+$LowMemCompose = Join-Path $DeployDir 'docker-compose.low-memory.yml'
 $EnvFile     = Join-Path $ProjectRoot '.env'
 $EnvExample  = Join-Path $ProjectRoot '.env.example'
 $BackupDir   = Join-Path $ProjectRoot 'backup'
@@ -245,6 +251,17 @@ function Invoke-Compose {
     $all = @()
     $all += $script:DockerArgs
     $all += @('-f', $ComposeFile)
+    # 完整栈自动叠加低内存档（2 核 2G 目标机）。放在 -f 之后、--env-file 之前，
+    # compose 按文件顺序合并，后者覆盖前者。后端栈不叠：本档定义了
+    # worker/beat/nginx/frontend，套上去会凭空多出这些服务。
+    # 设 KBSTACK_PROFILE=default 可临时回到未限额的默认档（例如在大机器上压测）。
+    if ($ComposeFile -eq $FullCompose -and $env:KBSTACK_PROFILE -ne 'default') {
+        if (Test-Path -LiteralPath $LowMemCompose) {
+            $all += @('-f', $LowMemCompose)
+        } else {
+            Write-Warn2 "low-memory profile not found at $LowMemCompose; starting with DEFAULT limits (unsafe on a 2GB host)."
+        }
+    }
     $all += @('--env-file', $EnvFile)
     $all += $Arguments
 
@@ -313,6 +330,12 @@ function Show-Help {
     Write-Host '  .\scripts\dev.ps1 doctor'
     Write-Host '  .\scripts\dev.ps1 up'
     Write-Host '  .\scripts\dev.ps1 health'
+    Write-Host ''
+    Write-Host 'Resource profile (full stack only):' -ForegroundColor White
+    Write-Host '  default behaviour = low-memory profile, sized for a 2 vCPU / 2GB host.'
+    Write-Host '  To start WITHOUT limits (big machine, load testing):'
+    Write-Host '    $env:KBSTACK_PROFILE = "default"; .\scripts\dev.ps1 full'
+    Write-Host '  Clear it again with: Remove-Item Env:\KBSTACK_PROFILE'
     Write-Host ''
 }
 
@@ -487,6 +510,11 @@ switch ($Command) {
     'full' {
         Assert-DockerEngine
         Assert-Delivered -RelativePath 'frontend\package.json' -Batch '14'
+        if ($env:KBSTACK_PROFILE -eq 'default') {
+            Write-Warn2 'profile: DEFAULT (no memory limits) -- do NOT use this on a 2GB host.'
+        } else {
+            Write-Step 'profile: low-memory (2 vCPU / 2GB target: 1 uvicorn worker, celery concurrency 1, redis 96mb, pg 30 conns)'
+        }
         Write-Step 'starting the full stack'
         Invoke-Compose -ComposeFile $FullCompose -Arguments @('up', '-d', '--build') -What 'compose up (full)' -MustSucceed
         Write-Step 'full stack is up: http://localhost'

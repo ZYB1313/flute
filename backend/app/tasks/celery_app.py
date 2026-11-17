@@ -243,6 +243,22 @@ def run_async(coro: Coroutine[Any, Any, T]) -> T:
     and tears the loop down. Each call is self-contained: no loop or session
     state leaks between calls.
 
+    WHY THE ENGINE POOL MUST BE DISPOSED HERE
+    -----------------------------------------
+    The task engine is a process-global cache, but its asyncpg pool holds
+    connections bound to the loop that OPENED them. ``asyncio.run`` closes that
+    loop on the way out, so the next task in the same worker process would reuse
+    dead-loop connections and fail with::
+
+        got Future ... attached to a different loop
+
+    That is not a rare race: it is EVERY second task. It stayed hidden only
+    because the zip-import task had no caller until imports were moved off the
+    request path. Disposing inside the still-running loop returns the pool to a
+    clean state, so the next ``asyncio.run`` builds fresh connections on its own
+    loop. ``dispose(close=False)`` would leak the sockets; the default waits for
+    them properly.
+
     Args:
         coro: the coroutine to execute.
 
@@ -252,7 +268,17 @@ def run_async(coro: Coroutine[Any, Any, T]) -> T:
     Raises:
         Exception: re-raises whatever the coroutine raises.
     """
-    return asyncio.run(coro)
+
+    async def _runner() -> T:
+        try:
+            return await coro
+        finally:
+            # Only touch the engine if this task actually created one: a task
+            # that never queried the database must not pay for a dispose.
+            if _task_engine is not None:
+                await _task_engine.dispose()
+
+    return asyncio.run(_runner())
 
 
 # ---------------------------------------------------------------------------

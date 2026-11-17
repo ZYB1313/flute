@@ -151,6 +151,19 @@ make up-full
 
 首次运行会拉取 postgres/redis 镜像并构建后端镜像，需要几分钟。看到 `Container kbsite-app Started` 就成功了。启动后直接打开 <http://localhost>（前台）或 <http://localhost/admin/login>（后台）。
 
+> **资源档位：`full` 默认就是低内存档**（目标机 2 核 2G）。脚本会自动叠加
+> `deploy/docker-compose.low-memory.yml`，把 uvicorn 压到 1 个 worker、celery 并发 1、
+> redis 上限 96MB、postgres 连接 30，并给每个容器加内存上限。启动时会打印
+> `profile: low-memory` 一行，可据此确认。
+>
+> 想在大机器上跑**不限额**的默认档（例如做压测对比）：
+> ```powershell
+> $env:KBSTACK_PROFILE = "default"; .\scripts\dev.ps1 full
+> Remove-Item Env:\KBSTACK_PROFILE   # 用完清掉，避免下次误用
+> ```
+> 后端栈 `up` **不叠加**此档：低内存档还定义了 worker/beat/nginx/frontend，
+> 套到后端栈会凭空多出这些服务。
+
 > ⚠️ **用 `full`，不要用 `up`。** `up` 走的是另一套 core 编排（项目名 `kb-site-core`），与全栈（`kb-site`）**容器同名但项目不同**。如果全栈已在运行，再跑 `up` 会报 `container name "/kbsite-xxx" is already in use`。这不是故障，是两套编排撞名——统一用 `full` 即可。详见[常见报错](#常见报错)。
 >
 > 只想跑后端做接口调试时才用 `up`，且先 `full-down` 停掉全栈。
@@ -167,7 +180,7 @@ make up-full
 {
   "status": "ok",
   "service": "kb-site",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "environment": "development",
   "dev_mode": true,
   "uptime_seconds": 12.34,
@@ -1186,7 +1199,8 @@ docker compose -f deploy/docker-compose.yml exec worker \
 | [docs/项目交接总纲.md](docs/项目交接总纲.md) | 接手开发 | 当前状态、验证基线、遗留缺陷、环境事实 |
 | [docs/上线与运维手册.md](docs/上线与运维手册.md) | **非技术站长** | 买服务器/域名→配置→启动→搬数据→接支付→升级，一步步教 |
 | [docs/管理员使用指南.md](docs/管理员使用指南.md) | 站长 | 后台日常：账号/两步验证/审计/上传/AI/支付/故障排查 |
-| [docs/项目概述.md](docs/项目概述.md) | 开发 | 架构心智模型、请求流动、鉴权设计、邮件与人机验证接线（§4.4） |
+| [docs/项目概述.md](docs/项目概述.md) | 开发 | 架构心智模型、请求流动、鉴权设计、邮件与人机验证接线（§4.4）、性能实测（§8.4.1） |
+| [docs/小白版_性能优化建议.md](docs/小白版_性能优化建议.md) | **非技术站长** | 2核2G 压力评估与优化建议清单，第 1/2/3 项已实施，其余待审批 |
 | [docs/00-文件清单与交付计划.md](docs/00-文件清单与交付计划.md) | 开发 | 完整文件清单 |
 | `docs/PROJECT_OVERVIEW.md` | 开发 | ⚠️ **项目启动时的背景模板**，其中「尚不存在需新建」各项现已全部建成。判断现状请看《项目概述》与《项目交接总纲》，勿据此文件 |
 | `docs/HANDOFF_*.md` | 开发 | 各阶段过程记录（早期已归档清理） |
