@@ -29,7 +29,7 @@ const routes = [
     path: "/purchase",
     name: "purchase",
     component: () => import("@/views/PurchaseView.vue"),
-    meta: { public: true, title: "开通会员" },
+    meta: { public: true, title: "注册" },
   },
   {
     path: "/expired",

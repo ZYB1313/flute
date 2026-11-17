@@ -380,7 +380,7 @@ async function submit(): Promise<void> {
         target="_blank"
         rel="noopener noreferrer"
       >
-        前往爱发电购买激活码
+        前往爱发电赞助激活码
       </a>
 
       <!-- Buyer self-service code lookup, placed at the TOP of the card on
@@ -393,12 +393,12 @@ async function submit(): Promise<void> {
            lookup — paying binds the licence to their email and they sign in. -->
       <div v-if="afdianEntryVisible" class="login__lookup">
         <button type="button" class="login__lookup-toggle" @click="toggleLookup">
-          {{ lookupOpen ? "收起激活码查询 ▲" : "已购买？点此查询激活码 ▼" }}
+          {{ lookupOpen ? "收起激活码查询 ▲" : "已赞助？点此查询激活码 ▼" }}
         </button>
 
         <div v-if="lookupOpen" class="login__lookup-panel">
           <p class="login__lookup-note">
-            输入你在爱发电下单时使用的邮箱，查询自动发放的激活码。若刚完成支付还没显示，请点「刷新重试」或稍后再来。
+            输入你在爱发电赞助时填写的邮箱，查询自动发放的激活码。若刚完成赞助还没显示，请点「刷新重试」或稍后再来。
           </p>
 
           <div class="login__code-row">
@@ -406,7 +406,7 @@ async function submit(): Promise<void> {
               v-model:value="lookupEmail"
               type="text"
               inputmode="email"
-              placeholder="购买时使用的邮箱"
+              placeholder="赞助时填写的邮箱"
               size="large"
               :disabled="lookingUp"
               autocomplete="email"
@@ -533,7 +533,7 @@ async function submit(): Promise<void> {
                 data-test="open-purchase"
                 @click="openPurchase"
               >
-                没有激活码？点此购买
+                没有激活码？点此赞助
               </button>
             </span>
             <n-input
@@ -597,11 +597,13 @@ async function submit(): Promise<void> {
 <style scoped>
 .login {
   position: relative;
-  min-height: 100%;
+  height: 100%;
   display: grid;
-  place-items: center;
-  padding: var(--sp-5);
-  overflow: hidden;
+  /* safe：内容超高时回退 start，避免居中裁切顶部、保证能滚到页脚。 */
+  place-items: safe center;
+  /* 底部预留常驻浮窗高度，页脚客服邮箱不被遮挡、滚动可达。 */
+  padding: var(--sp-5) var(--sp-5) 150px;
+  overflow-y: auto;
   /* 深空底色。登录页固定深色，所以这里用确定的深色值而不是主题变量：
      星空的星点是亮的，浅色底上会整片消失。 */
   background: radial-gradient(120% 90% at 50% 0%, #131a2e 0%, #080b14 55%, #05070d 100%);

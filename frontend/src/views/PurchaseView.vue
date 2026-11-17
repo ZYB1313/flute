@@ -41,6 +41,7 @@ import { useRouter } from "vue-router";
 import { createOrder, getOrderStatus } from "@/api/paymentApi";
 import type { CreateOrderOut } from "@/api/adminTypes";
 import { toApiError } from "@/api/client";
+import PurchaseFlow from "@/components/auth/PurchaseFlow.vue";
 import { useAuthStore } from "@/stores/auth";
 import { useSiteStore } from "@/stores/site";
 import { useUiStore } from "@/stores/ui";
@@ -76,6 +77,8 @@ const afdianMode = computed(
   () => !!site.config?.afdian_enabled && !site.config?.hupijiao_enabled,
 );
 const afdianUrl = computed(() => site.config?.afdian_home_url || "");
+/** 赞助须知弹窗（复用 PurchaseFlow 的须知页，爱发电模式下下一步跳主页）。 */
+const noticeOpen = ref(false);
 
 // ---------------------------------------------------------------------------
 // timers: one for the resend countdown, one for payment polling
@@ -234,15 +237,15 @@ function goLogin(): void {
       <div class="purchase__brand">
         <img class="purchase__logo" src="/flute.jpg" alt="Flute" />
         <h1 class="purchase__title">{{ site.config?.site_name || "Flute" }}</h1>
-        <p class="purchase__slogan">开通会员，让知识被看见</p>
+        <p class="purchase__slogan">让知识真正被看见</p>
       </div>
 
       <!-- AFDIAN MODE: homepage link replaces the verification-code area ---- -->
       <section v-if="afdianMode" class="purchase__step" data-test="purchase-afdian">
         <p class="purchase__hint">
-          出于合规考虑，本站通过爱发电完成购买。请前往主页下单，并在
-          <strong>自定义信息</strong> 中填写你的注册邮箱；支付成功后激活码会与该邮箱
-          一对一绑定，并显示在页面右下角的常驻浮窗中。
+          请前往爱发电，赞助作者，永久使用。在作者主页赞助作者的第一个发电（18.80），并在
+          <strong>自定义信息</strong> 中准确填写你的注册邮箱；激活码会与该邮箱
+          一对一绑定，并显示在页面底部的常驻浮窗中。
         </p>
         <a
           class="purchase__afdian-link"
@@ -251,13 +254,16 @@ function goLogin(): void {
           rel="noopener noreferrer"
           data-test="purchase-afdian-link"
         >
-          前往爱发电主页购买 →
+          前往爱发电主页赞助 →
         </a>
         <p class="purchase__hint purchase__hint--center">{{ afdianUrl }}</p>
         <p class="purchase__hint">
-          购买后回到本站，右下角浮窗会高亮显示你的激活码（可自动/手动复制）。
+          赞助后回到本站，底部浮窗会高亮显示你的激活码（可自动/手动复制）。
           注册并登录成功后，浮窗将不再显示。
         </p>
+        <n-button text class="purchase__back" data-test="purchase-notice-open" @click="noticeOpen = true">
+          赞助须知
+        </n-button>
         <n-button text class="purchase__back" @click="goLogin">← 返回登录 / 注册</n-button>
       </section>
 
@@ -382,17 +388,23 @@ function goLogin(): void {
         <n-button type="primary" size="large" block @click="goLogin">前往登录</n-button>
       </section>
     </div>
+
+    <!-- 赞助须知弹窗：爱发电模式下读完须知下一步跳作者主页。 -->
+    <PurchaseFlow v-model:open="noticeOpen" :email="email" />
   </div>
 </template>
 
 <style scoped>
 .purchase {
   position: relative;
-  min-height: 100%;
+  height: 100%;
   display: grid;
-  place-content: center;
+  /* safe：内容超高时回退 start，避免居中裁切、保证能滚到底。 */
+  place-content: safe center;
   justify-items: center;
-  padding: var(--sp-7) var(--sp-5);
+  /* 底部预留常驻浮窗高度，内容不被遮挡、滚动可达。 */
+  padding: var(--sp-7) var(--sp-5) 150px;
+  overflow-y: auto;
 }
 
 .purchase__theme {

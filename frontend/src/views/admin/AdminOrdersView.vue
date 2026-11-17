@@ -288,7 +288,7 @@ onMounted(load);
 <template>
   <div class="orders">
     <n-alert type="warning" :bordered="false" class="orders__notice">
-      爱发电渠道暂不启用，已由虎皮椒支付替代。本页仅用于查询历史订单；登录页入口的显隐由「站点配置 → 爱发电售卖（暂不启用）→ 显示爱发电入口」控制。
+      爱发电为当前赞助渠道：买家赞助后回调自动发码并绑定邮箱，本页可查订单与发码状态，也可手动同步/补绑。登录页入口的显隐由「站点配置 → 爱发电赞助（当前渠道）→ 显示爱发电入口」控制。
     </n-alert>
     <div class="orders__toolbar">
       <n-space align="center" :size="12" wrap>

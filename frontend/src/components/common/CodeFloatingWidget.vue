@@ -14,6 +14,7 @@
  */
 import { NButton, useMessage } from "naive-ui";
 import { computed, onMounted, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 
 import { getMyCodes } from "@/api/siteApi";
 import { useAuthStore } from "@/stores/auth";
@@ -21,6 +22,7 @@ import { useSiteStore } from "@/stores/site";
 
 const auth = useAuthStore();
 const site = useSiteStore();
+const route = useRoute();
 const message = useMessage();
 
 const STORAGE_KEY = "kbsite.afdian.widget";
@@ -41,6 +43,16 @@ const loggedIn = computed(() => !!auth.user);
 const visible = computed(
   () => !!code.value && !loggedIn.value && !collapsed.value && site.config?.afdian_enabled,
 );
+
+/** 查询态收起：登录/注册页默认收起成小按钮，避免遮挡表单；购买页默认展开。 */
+const lookupCollapsed = ref(false);
+const onAuthPage = computed(() => route.name === "login");
+const lookupVisible = computed(
+  () => !loggedIn.value && !!site.config?.afdian_enabled && !(onAuthPage.value && lookupCollapsed.value),
+);
+watch(onAuthPage, (isAuth) => {
+  lookupCollapsed.value = isAuth;
+});
 
 function readStored(): WidgetState | null {
   try {
@@ -121,6 +133,7 @@ function onLookup(): void {
 }
 
 onMounted(() => {
+  lookupCollapsed.value = onAuthPage.value;
   const stored = readStored();
   if (stored) {
     email.value = stored.email;
@@ -160,14 +173,24 @@ watch(loggedIn, (now) => {
   </div>
 
   <!-- Unregistered buyer without a stored code: look it up by email. -->
-  <div v-else-if="!loggedIn && site.config?.afdian_enabled" class="cfw cfw--lookup" data-test="code-widget-lookup">
-    <span class="cfw__title">已购买？查我的激活码</span>
+  <div v-else-if="lookupVisible" class="cfw cfw--lookup" data-test="code-widget-lookup">
+    <div class="cfw__head">
+      <span class="cfw__title">已赞助？查我的激活码</span>
+      <button
+        class="cfw__tuck"
+        type="button"
+        data-test="code-widget-lookup-tuck"
+        @click="lookupCollapsed = true"
+      >
+        收起
+      </button>
+    </div>
     <div class="cfw__row">
       <input
         v-model="email"
         class="cfw__input"
         type="email"
-        placeholder="购买时填写的邮箱"
+        placeholder="赞助时填写的邮箱"
         data-test="code-widget-email"
         @keyup.enter="onLookup"
       />
@@ -176,15 +199,27 @@ watch(loggedIn, (now) => {
       </NButton>
     </div>
   </div>
+
+  <!-- 登录/注册页收起后的小入口：不遮挡表单，点开再查。 -->
+  <button
+    v-else-if="!loggedIn && site.config?.afdian_enabled && onAuthPage"
+    class="cfw-pill"
+    type="button"
+    data-test="code-widget-pill"
+    @click="lookupCollapsed = false"
+  >
+    已赞助？查激活码
+  </button>
 </template>
 
 <style scoped>
 .cfw {
   position: fixed;
-  right: 16px;
-  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 12px;
   z-index: 950;
-  width: 280px;
+  width: min(340px, calc(100vw - 24px));
   padding: 14px 16px;
   border-radius: 12px;
   background: var(--c-surface, #fff);
@@ -230,7 +265,21 @@ watch(loggedIn, (now) => {
   gap: 8px;
 }
 .cfw--lookup {
-  width: 260px;
+  width: min(300px, calc(100vw - 24px));
+}
+.cfw-pill {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 12px;
+  z-index: 950;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--c-accent, #2f6feb);
+  background: var(--c-surface, #fff);
+  color: var(--c-accent, #2f6feb);
+  font-size: 12px;
+  cursor: pointer;
 }
 .cfw__row {
   display: flex;

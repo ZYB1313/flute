@@ -26,6 +26,13 @@ import { NButton, NCheckbox, NInput, NSpin } from "naive-ui";
 import { toApiError } from "@/api/client";
 import { createOrder, getOrderStatus } from "@/api/paymentApi";
 import { useAuthStore } from "@/stores/auth";
+import { useSiteStore } from "@/stores/site";
+
+const site = useSiteStore();
+/** 合规切换后走爱发电：须知文案与下一步动作随之变化，虎皮椒流程保留作后备。 */
+const afdianMode = computed(
+  () => !!site.config?.afdian_enabled && !site.config?.hupijiao_enabled,
+);
 
 const props = defineProps<{ open: boolean; email: string }>();
 const emit = defineEmits<{
@@ -186,17 +193,28 @@ function retry(): void {
   agreed.value = false;
   errText.value = "";
 }
+
+/** 须知读完后的下一步：爱发电模式跳作者主页（新标签），否则进入虎皮椒下单页。 */
+function proceed(): void {
+  if (afdianMode.value) {
+    const url = site.config?.afdian_home_url;
+    if (url) window.open(url, "_blank", "noopener");
+    close();
+    return;
+  }
+  step.value = "pay";
+}
 </script>
 
 <template>
   <transition name="pf-mask">
-    <div v-if="open" class="pf" role="dialog" aria-modal="true" aria-label="购买激活码">
+    <div v-if="open" class="pf" role="dialog" aria-modal="true" :aria-label="afdianMode ? '赞助激活码' : '购买激活码'">
       <div class="pf__backdrop" @click="close" />
       <transition name="pf-card" mode="out-in">
         <!-- 第一步：购买须知。内部滚动，读完勾选才能继续。 -->
         <section v-if="step === 'notice'" key="notice" class="pf__card">
           <header class="pf__head">
-            <h2 class="pf__title">激活码购买须知</h2>
+            <h2 class="pf__title">{{ afdianMode ? "激活码赞助须知" : "激活码购买须知" }}</h2>
             <button class="pf__close" type="button" aria-label="关闭" @click="close">
               关闭
             </button>
@@ -213,8 +231,11 @@ function retry(): void {
               现阶段所有激活码均为永久激活：激活成功后，账号的访问权限长期有效，不再另行收取订阅费用。后续如调整计费方式（例如改为按年订阅或分区授权），将提前在站内公告说明；已激活的账号按激活当时的规则继续有效，不受后续调整影响。
             </p>
 
-            <h3>三、购买与发放</h3>
-            <p>1. 下单并支付成功后，激活码将通过页面直接展示的方式发放，同时权限已绑定到你的邮箱。</p>
+            <h3>{{ afdianMode ? "三、赞助与发放" : "三、购买与发放" }}</h3>
+            <p v-if="afdianMode">
+              1. 请在爱发电作者主页赞助第一个发电方案（18.80 元），并在自定义信息中准确填写你的注册邮箱。赞助成功后，激活码自动与该邮箱一对一绑定，并在本站页面底部的常驻浮窗中展示。
+            </p>
+            <p v-else>1. 下单并支付成功后，激活码将通过页面直接展示的方式发放，同时权限已绑定到你的邮箱。</p>
             <p>
               2. 请在收到激活码后及时复制保存。因个人原因丢失、截图遗失或未保存导致的损失，需由用户自行承担，可联系客服协助查询发放记录。
             </p>
@@ -268,9 +289,9 @@ function retry(): void {
               block
               :disabled="!agreed"
               data-test="purchase-next"
-              @click="step = 'pay'"
+              @click="proceed"
             >
-              购买
+              {{ afdianMode ? "前往爱发电赞助" : "购买" }}
             </n-button>
           </div>
         </section>
