@@ -26,7 +26,7 @@ there is nothing to invalidate.
 from __future__ import annotations
 
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -89,6 +89,8 @@ def _channel_out(channel: ModelChannel, *, key_mask: str) -> dict[str, Any]:
         "key_mask": key_mask,
         "key_configured": bool(key_mask),
         "weight": channel.weight,
+        # 免费/付费分类（站主要求）。非敏感字段，运营要在列表里核对路由按什么分配。
+        "tier": channel.tier,
         "upstream_max_concurrency": channel.upstream_max_concurrency,
         "upstream_max_rpm": channel.upstream_max_rpm,
         "upstream_max_tpm": channel.upstream_max_tpm,
@@ -131,6 +133,7 @@ class ChannelCreateIn(BaseModel):
         upstream_max_rpm: real upstream requests-per-minute.
         upstream_max_tpm: real upstream tokens-per-minute.
         weight: share of the global valve.
+        tier: free / paid classification, chosen at creation (站主要求).
         enabled: whether to admit traffic immediately.
     """
 
@@ -145,6 +148,8 @@ class ChannelCreateIn(BaseModel):
     upstream_max_rpm: int = Field(ge=1, le=100_000)
     upstream_max_tpm: int = Field(ge=1, le=100_000_000)
     weight: int = Field(default=1, ge=1, le=100)
+    #: 只收 free/paid。默认 free：既有调用方不填也保持升级前行为。
+    tier: Literal["free", "paid"] = "free"
     enabled: bool = True
 
 
@@ -226,6 +231,7 @@ async def create_channel(
         upstream_max_rpm=body.upstream_max_rpm,
         upstream_max_tpm=body.upstream_max_tpm,
         weight=body.weight,
+        tier=body.tier,
         enabled=body.enabled,
     )
     session.add(channel)

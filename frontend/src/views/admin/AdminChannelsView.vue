@@ -15,7 +15,7 @@
  * 上游能力字段因此只在**新增时**填一次，之后要改就停用旧的、加一条新的。
  */
 import { computed, onMounted, ref } from "vue";
-import { NButton, NInput, NInputNumber, NSpin, NSwitch, NTag, useMessage } from "naive-ui";
+import { NButton, NInput, NInputNumber, NSelect, NSpin, NSwitch, NTag, useMessage } from "naive-ui";
 
 import {
   createChannel,
@@ -68,8 +68,15 @@ function emptyDraft() {
     upstream_max_rpm: 60,
     upstream_max_tpm: 100000,
     weight: 1,
+    tier: "free" as "free" | "paid",
   };
 }
+
+/** 免费/付费分类选项（站主要求：接入 API 时区分）。新增时选定，之后不可改。 */
+const tierOptions = [
+  { label: "免费模型", value: "free" },
+  { label: "付费模型", value: "paid" },
+];
 
 const enabledCount = computed(() => channels.value.filter((c) => c.enabled).length);
 
@@ -249,6 +256,14 @@ function fmtDate(iso: string | null): string {
           <span>权重</span>
           <NInputNumber v-model:value="draft.weight" :min="1" :max="100" />
         </label>
+        <label class="ch-field">
+          <span>分类（免费/付费）</span>
+          <NSelect
+            v-model:value="draft.tier"
+            data-test="channel-tier-select"
+            :options="tierOptions"
+          />
+        </label>
       </div>
       <div class="ch-form__actions">
         <NButton data-test="channel-create-save" type="primary" @click="onCreate">保存通道</NButton>
@@ -259,7 +274,7 @@ function fmtDate(iso: string | null): string {
       <table class="ch-table">
         <thead>
           <tr>
-            <th>名称</th><th>模型</th><th>Key</th><th>权重</th>
+            <th>名称</th><th>模型</th><th>分类</th><th>Key</th><th>权重</th>
             <th>上游并发</th><th>RPM</th><th>TPM</th>
             <th>健康分</th><th>冷却剩余</th><th>成功/失败</th>
             <th>余额</th><th>启停</th><th>操作</th>
@@ -280,6 +295,11 @@ function fmtDate(iso: string | null): string {
               </NTag>
             </td>
             <td>{{ row.model }}</td>
+            <td>
+              <NTag size="small" :type="row.tier === 'paid' ? 'warning' : 'success'" :bordered="false">
+                {{ row.tier === "paid" ? "付费" : "免费" }}
+              </NTag>
+            </td>
             <td>
               <code v-if="row.key_configured">{{ row.key_mask }}</code>
               <NTag v-else size="small" type="warning">未配置</NTag>
@@ -323,7 +343,7 @@ function fmtDate(iso: string | null): string {
             </td>
           </tr>
           <tr v-if="channels.length === 0">
-            <td colspan="13" class="ch-empty">还没有通道，点右上「加通道」。</td>
+            <td colspan="14" class="ch-empty">还没有通道，点右上「加通道」。</td>
           </tr>
         </tbody>
       </table>

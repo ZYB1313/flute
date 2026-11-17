@@ -146,6 +146,15 @@ class ModelChannel(UUIDPkMixin, TimestampMixin, Base):
     weight: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
     )
+    #: 免费 / 付费分类（站主要求：接入 API 时分免费模型/付费模型）。
+    #:
+    #: 普通字符串而非枚举：``provider`` 同款做法，取值合法性在 API 层用
+    #: ``Literal["free", "paid"]`` 把关，避免枚举 CHECK 与迁移一致性门禁的纠缠。
+    #: 路由按它分配：免费有空位走免费；免费全满载、付费有空位时付费提前。
+    #: 既有行升级后由 server_default 落 'free'，行为与升级前完全一致。
+    tier: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="free", server_default=text("'free'")
+    )
     enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )

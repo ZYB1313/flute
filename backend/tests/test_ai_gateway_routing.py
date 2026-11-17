@@ -601,6 +601,7 @@ def test_idle_deepseek_wins_over_a_saturated_preferred_channel() -> None:
         upstream=5,
         weight=30,
     )
+    deepseek.tier = "paid"
 
     ranked = _rank(
         [saturated, deepseek],
@@ -630,6 +631,7 @@ def test_the_rule_holds_for_every_routing_mode() -> None:
             upstream=5,
             weight=30,
         )
+        deepseek.tier = "paid"
 
         ranked = _rank(
             [saturated, deepseek],
@@ -735,6 +737,51 @@ def test_a_tripped_deepseek_never_jumps_the_queue() -> None:
     )
 
     assert ranked == [saturated]
+
+
+def test_tier_paid_jumps_a_saturated_free_channel_even_for_an_unknown_model() -> None:
+    """分类是通道属性：将来加的付费模型（路由表没写过）也享受排队提前。
+
+    会让这条测试失败的生产改动：继续按 model 名认付费通道。那样 A13「加一行
+    只是扩容」就失效 —— 新付费通道满载时永远排在免费后面白等 30 秒。
+    """
+    free = _channel(model=_SEED_250414, name="glm-full", upstream=30)
+    paid_new = _channel(model="some-future-paid-model", name="new-paid", upstream=50)
+    paid_new.tier = "paid"
+
+    ranked = _rank(
+        [free, paid_new],
+        RoutingMode.CHAT,
+        inflight={free.id: 24, paid_new.id: 0},
+        slots={free.id: 24, paid_new.id: 40},
+    )
+
+    assert ranked[0] is paid_new
+
+
+def test_tier_free_deepseek_row_is_not_treated_as_paid() -> None:
+    """分类以通道行的 tier 为准：标成免费的 DeepSeek 行不享受提前。
+
+    会让这条测试失败的生产改动：按 model 名（deepseek-flash）认付费。站主在
+    后台把某条 DeepSeek 标成免费（比如赠送额度），它就该按免费对待。
+    """
+    free_glm = _channel(model=_SEED_250414, name="glm-full", upstream=30)
+    free_ds = _channel(
+        model=MODEL_DEEPSEEK_FLASH,
+        name="deepseek-free-tier",
+        base_url="https://api.deepseek.com",
+    )
+    free_ds.tier = "free"
+
+    ranked = _rank(
+        [free_glm, free_ds],
+        RoutingMode.CHAT,
+        inflight={free_glm.id: 24, free_ds.id: 0},
+        slots={free_glm.id: 24, free_ds.id: 4},
+    )
+
+    # 两条都算免费：免费组里还有空位（free_ds），不触发「全满载才提前」。
+    assert ranked[0] is free_glm
 
 
 def test_partially_loaded_preferred_channel_is_not_treated_as_queued() -> None:

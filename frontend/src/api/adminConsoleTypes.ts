@@ -116,6 +116,8 @@ export interface ChannelRow {
   key_mask: string;
   key_configured: boolean;
   weight: number;
+  /** 免费/付费分类（新增时选定）。路由按它做成本感知分配。 */
+  tier: "free" | "paid";
   upstream_max_concurrency: number;
   upstream_max_rpm: number;
   upstream_max_tpm: number;
@@ -165,6 +167,8 @@ export interface ChannelCreatePayload {
   upstream_max_rpm: number;
   upstream_max_tpm: number;
   weight?: number;
+  /** 不填默认免费，与后端默认一致。 */
+  tier?: "free" | "paid";
   enabled?: boolean;
 }
 

@@ -108,6 +108,7 @@ function channelRow(over: Record<string, unknown> = {}) {
     key_mask: "sk-****cdef",
     key_configured: true,
     weight: 1,
+    tier: "free",
     upstream_max_concurrency: 30,
     upstream_max_rpm: 200,
     upstream_max_tpm: 1000000,
