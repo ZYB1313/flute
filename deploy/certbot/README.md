@@ -38,8 +38,8 @@ curl http://yourdomain.com/nginx-health
 # 创建 certbot 需要的目录
 mkdir -p deploy/certbot/conf deploy/certbot/www
 
-# 申请证书（standalone 模式会临时占用 80 端口，所以先停 nginx）
-docker compose -f deploy/docker-compose.yml stop nginx
+# webroot 模式需要 nginx 在跑（它负责响应验证请求），所以这一步不要停 nginx。
+# 只有改用下面的 --standalone 时才需要先停：docker compose ... stop nginx
 
 docker run --rm \
   -v "$(pwd)/deploy/certbot/conf:/etc/letsencrypt" \
@@ -65,12 +65,24 @@ docker run --rm \
 成功后证书在 `deploy/certbot/conf/live/yourdomain.com/` 下，包含
 `fullchain.pem`、`privkey.pem`、`chain.pem`。
 
-### 步骤 3：打开 nginx 的 TLS 开关
+### 步骤 3：打开 nginx 的 TLS 开关（放一个文件即可）
 
-编辑 `deploy/nginx/conf.d/app.conf`，文件里有两个标记：
+**现在的实现已经改过了**：不用手工去改 `app.conf`、也不用复制 location 段落。
+路由规则只有一份（`snippets/kb-site.conf`），HTTP 和 HTTPS 共用，不会漂移。
 
-1. **[TLS SWITCH 1]**（HTTP 块内）：取消注释 `return 301 https://$host$request_uri;`，并把该 server 块里从 `location /api/` 到结尾的所有 location 注释掉。这样 80 端口只做跳转和证书续期验证。
-2. **[TLS SWITCH 2]**（文件末尾）：取消注释整个 `server { listen 443 ssl; ... }` 块。
+```bash
+cp deploy/nginx/servers/tls.conf.example deploy/nginx/servers/tls.conf
+```
+
+然后编辑这个新文件，把里面的证书路径域名改成你的真实域名（必须与申请证书时
+`-d` 的值完全一致）。`servers/` 目录已挂载进容器，`*.conf` 会被自动 include。
+
+> 该目录下的文件**不做变量替换**，所以必须写字面域名，不能写 `${NGINX_SERVER_NAME}`。
+
+想让 80 端口只跳转 HTTPS，再把 `deploy/nginx/templates/app.conf.template` 里
+`include /etc/nginx/snippets/kb-site.conf;` 那行换成
+`return 301 https://$host$request_uri;`。**证书还没拿到前不要改**，否则会把所有
+请求跳转到一个还没监听的端口。ACME 验证和 health 探测不受影响。
 
 ### 步骤 4：挂载证书卷
 
@@ -82,22 +94,7 @@ docker run --rm \
       - ./certbot/www:/var/www/certbot:ro
 ```
 
-### 步骤 5：抽出共享配置（避免两份 location 配置漂移）
-
-`app.conf` 的 TLS 块里 `include /etc/nginx/snippets/kb-site.conf;`。你需要新建这个文件，把 HTTP 块里那些 `location` 指令（`/api/`、`/`、静态资源等，**不含** ACME 和 nginx-health）原样搬进去：
-
-```bash
-mkdir -p deploy/nginx/snippets
-# 手工把 location 段落复制到 deploy/nginx/snippets/kb-site.conf
-```
-
-并在 `docker-compose.yml` 的 nginx `volumes` 里加一行：
-
-```yaml
-      - ./nginx/snippets:/etc/nginx/snippets:ro
-```
-
-### 步骤 6：校验并重启
+### 步骤 5：校验并重启
 
 ```bash
 docker compose -f deploy/docker-compose.yml up -d

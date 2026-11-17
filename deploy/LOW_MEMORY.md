@@ -25,7 +25,7 @@
 ```
 容器        空闲实测/推算   上限     依据
 --------    ------------   -----   --------------------------------
-postgres      69MB 实测    384MB   96MB 共享缓冲 + 40 连接 ×4MB + 48MB 清理 ≈ 308MB
+postgres      69MB 实测    384MB   96MB 共享缓冲 + 30 连接 ×4MB + 48MB 清理 ≈ 264MB
 app          140MB 推算    384MB   单个 uvicorn 进程；附件已改为磁盘流式下发
 worker       142MB 推算    288MB   父进程 + 1 子进程，各约 71MB 地板
 beat          71MB 推算    128MB   与 worker 导入相同模块，但不执行任务
@@ -142,10 +142,9 @@ docker exec kbsite-postgres psql -U kbsite -d kbsite -c \
 #    期望（setting 的单位在 unit 列，需换算后对照 low-memory.conf）：
 #      shared_buffers       = 12288  (8kB 单位 → 96MB)
 #      effective_cache_size = 32768  (8kB 单位 → 256MB)
-#      work_mem             = 2048   (kB 单位 → 2MB)
-#      temp_buffers         = 256    (8kB 单位 → 2MB，注意单位是 8kB 不是 kB)
+#      work_mem             = 4096   (kB 单位 → 4MB)
 #      maintenance_work_mem = 49152  (kB 单位 → 48MB)
-#      max_connections      = 40
+#      max_connections      = 30
 #      listen_addresses     = *
 #    listen_addresses 若为 localhost，其他容器将连不上数据库（见 §6 第 1 条）
 
@@ -153,8 +152,8 @@ docker exec kbsite-postgres psql -U kbsite -d kbsite -c \
 docker exec kbsite-postgres psql -U kbsite -d kbsite -c \
   "SELECT count(*) AS used, (SELECT setting::int FROM pg_settings
     WHERE name='max_connections') AS max FROM pg_stat_activity;"
-#    期望：used 远小于 40（本配置下稳态约 8）
-#    接近 40 说明有连接泄漏，先查是哪类连接：
+#    期望：used 远小于 30（本配置下稳态约 8）
+#    接近 30 说明有连接泄漏，先查是哪类连接：
 docker exec kbsite-postgres psql -U kbsite -d kbsite -c \
   "SELECT application_name, state, count(*) FROM pg_stat_activity
    GROUP BY 1,2 ORDER BY 3 DESC;"
@@ -332,7 +331,7 @@ worker 与 beat 会从 `env_file` 继承 `DB_POOL_SIZE=10` / `DB_MAX_OVERFLOW=20
    uvicorn 进程数 × (DB_POOL_SIZE + DB_MAX_OVERFLOW)
    + celery 子进程数 × (TASK_DB_POOL_SIZE + TASK_DB_MAX_OVERFLOW)
    + 迁移/脚本/运维会话若干
-   必须 < max_connections (40)
+   必须 < max_connections (30)
    ```
 
    超过就会看到 `FATAL: too many connections`。要同时提高并发和连接数，必须连带调整
