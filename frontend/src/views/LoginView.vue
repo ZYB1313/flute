@@ -41,9 +41,6 @@ const message = useMessage();
  * 进来就置为深色。离开登录页后顶栏的切换照常工作 —— 这里只是把**进入时的**
  * 呈现定为深色，不锁死全局偏好。
  */
-/** 记住上次登录用的邮箱，仅用于自动填充输入框（不是保存凭证，更不是密码）。 */
-const LAST_EMAIL_KEY = "kbsite.last_email";
-
 /** 购买浮窗开关。 */
 const purchaseOpen = ref(false);
 
@@ -146,13 +143,8 @@ onMounted(() => {
     // 环境信息并预载图片资源。放在配置读回之后，因为需要场景 ID 与身份标。
     void setupCaptcha(captchaOpts.value, requestCode);
   });
-  // 回填上次用过的邮箱。只填输入框，不自动发码、不自动登录。
-  try {
-    const last = localStorage.getItem(LAST_EMAIL_KEY);
-    if (last && !email.value) email.value = last;
-  } catch {
-    // 读不到就留空，用户自己输。
-  }
+  // 邮箱输入框默认必须为空（本地与线上一致）：不回填任何历史邮箱，
+  // 避免共享设备暴露上一个使用者的邮箱、或误向旧地址发码。
 });
 
 /**
@@ -273,12 +265,6 @@ async function requestCode(verifyParam = ""): Promise<{ captchaResult: boolean; 
     const addr = email.value.trim();
     const returned = await auth.requestCode(addr, mode.value, verifyParam);
     devCode.value = returned;
-    // 只记住邮箱地址，用于下次自动填充。**不是保存登录凭证，更不是密码**。
-    try {
-      localStorage.setItem(LAST_EMAIL_KEY, addr);
-    } catch {
-      // 隐私模式下写不进去也无妨，自动填充只是便利。
-    }
     if (returned) {
       // 本地 dev 模式直接回码：保留自动填入的便利，但送达说明同样展示，
       // 与真实发信路径同一口径。
