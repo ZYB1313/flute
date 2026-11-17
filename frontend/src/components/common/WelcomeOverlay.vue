@@ -4,13 +4,15 @@
  *
  * 触发时机（由 App.vue 控制）：
  *   - 新用户注册成功后的首次进入；
- *   - 本地开发环境下 demo@example.com 登录（方便站长反复预览）。
+ *   - 本地环境下 demo@example.com 登录（方便站长反复预览）。
  *
- * 呈现：整页深色覆盖 → 描边文字逐笔写出「欢迎来到Flute，」→ 擦除填充 →
- * 第二行浮现 → 停留片刻 → 整层淡出，露出背后的页面。
+ * 呈现：整页深色覆盖 → 第一行「欢迎来到Flute，」逐笔描边写出并填充 →
+ * 第二行「Flute，探索AI时代新的学习」同样以笔画动画写出 → 停留片刻 →
+ * 整层淡出，露出背后的页面。两行都是 StrokeText 笔画动画，字号收小以
+ * 保证窄屏一行放得下。
  *
- * 性能（2GB 服务器约束）：动画全部是 SVG 属性 + CSS opacity/transform，
- * 走合成器，不触发重排；无 canvas、无第三方库；淡出后立即卸载组件。
+ * 性能（2GB 服务器约束）：动画全部是 SVG 属性 + CSS opacity，走合成器，
+ * 不触发重排；无 canvas、无第三方库；淡出后立即卸载组件。
  * prefers-reduced-motion 时文字直接呈现、短暂停留后淡出。
  */
 import { onBeforeUnmount, onMounted, ref } from "vue";
@@ -21,15 +23,20 @@ const emit = defineEmits<{ done: [] }>();
 
 /** 阶段：draw 描边+填充进行中；hold 完成停留；leave 淡出。 */
 const phase = ref<"draw" | "hold" | "leave">("draw");
+/** 第一行完成后才挂载第二行，让它接着写，而不是两行同时抢注意力。 */
 const secondLineVisible = ref(false);
 
 let holdTimer: ReturnType<typeof setTimeout> | null = null;
 let leaveTimer: ReturnType<typeof setTimeout> | null = null;
 let safetyTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** 第一行写完并填充后：浮现第二行，停留，然后淡出。整体节奏放慢，供读者看清。 */
+/** 第一行写完并填充后：挂载第二行开始它的笔画动画。 */
 function onFirstLineDone(): void {
   secondLineVisible.value = true;
+}
+
+/** 第二行也写完后：停留，然后淡出。整体节奏放慢，供读者看清。 */
+function onSecondLineDone(): void {
   phase.value = "hold";
   holdTimer = setTimeout(() => {
     phase.value = "leave";
@@ -46,10 +53,11 @@ function skip(): void {
 }
 
 onMounted(() => {
-  // 兜底：无论动画回调是否触发，20 秒后一定淡出，绝不永久挡屏。
+  // 兜底：无论动画回调是否触发，25 秒后一定淡出，绝不永久挡屏。
+  // 两行串行描边总时长约 12 秒，兜底必须留足余量。
   safetyTimer = setTimeout(() => {
     if (phase.value !== "leave") skip();
-  }, 20000);
+  }, 25000);
 });
 
 onBeforeUnmount(() => {
@@ -71,12 +79,12 @@ onBeforeUnmount(() => {
     <div class="welcome__center">
       <StrokeText
         text="欢迎来到Flute，"
-        :font-size="88"
+        :font-size="60"
         :font-weight="800"
         :letter-spacing="2"
         stroke-color="#8ab4ff"
         fill-color="#f2f6ff"
-        :stroke-width="1.6"
+        :stroke-width="1.4"
         :draw-duration="2.8"
         :fill-delay="0.4"
         :stagger="0.12"
@@ -84,9 +92,24 @@ onBeforeUnmount(() => {
         shadow-color="#5b8cff"
         @done="onFirstLineDone"
       />
-      <p class="welcome__sub" :class="{ 'welcome__sub--in': secondLineVisible }">
-        我们一起探索AI时代新的学习。
-      </p>
+      <div class="welcome__second">
+        <StrokeText
+          v-if="secondLineVisible"
+          text="Flute，探索AI时代新的学习"
+          :font-size="40"
+          :font-weight="700"
+          :letter-spacing="1"
+          stroke-color="#9b6bff"
+          fill-color="#e6ecfa"
+          :stroke-width="1.2"
+          :draw-duration="2.6"
+          :fill-delay="0.4"
+          :stagger="0.1"
+          shadow
+          shadow-color="#7c4dff"
+          @done="onSecondLineDone"
+        />
+      </div>
     </div>
     <p class="welcome__hint">轻点任意处继续</p>
   </div>
@@ -127,21 +150,13 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 
-.welcome__sub {
-  margin: var(--sp-5, 24px) 0 0;
-  font-size: clamp(18px, 3.4vw, 30px);
-  letter-spacing: 0.14em;
-  color: rgba(226, 233, 248, 0.92);
-  opacity: 0;
-  transform: translateY(14px);
-  transition:
-    opacity 1200ms ease,
-    transform 1200ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.welcome__sub--in {
-  opacity: 1;
-  transform: translateY(0);
+/* 第二行容器：固定最小高度，避免第二行挂载时整块内容跳动。 */
+.welcome__second {
+  margin-top: var(--sp-5, 24px);
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .welcome__hint {
@@ -157,9 +172,6 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .welcome {
-    transition-duration: 200ms;
-  }
-  .welcome__sub {
     transition-duration: 200ms;
   }
 }
