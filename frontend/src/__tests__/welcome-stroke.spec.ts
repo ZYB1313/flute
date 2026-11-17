@@ -65,7 +65,7 @@ describe("欢迎界面呈现", () => {
   it("第二行使用站主改定的短文案", async () => {
     const wrapper = await mountAfterFirstLine();
     const texts = wrapper.findAllComponents(StrokeText).map((s) => s.props("text"));
-    expect(texts).toContain("欢迎来到Flute，");
+    expect(texts).toContain("欢迎");
     expect(texts).toContain("Flute，探索AI时代新的学习");
     expect(wrapper.text()).not.toContain("我们一起探索");
     wrapper.unmount();

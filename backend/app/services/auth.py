@@ -573,7 +573,14 @@ async def send_verification_code(
     # A8: in dev mail mode the code was only logged, so hand it back to the
     # caller for the self-test. The production guard forbids MAIL_BACKEND=dev,
     # so this branch is unreachable in production.
-    dev_code = code if cfg.mail_backend == "dev" else None
+    #
+    # 必须读「解析后的」后端，而不是环境变量：本地环境默认 dev，但站长可能在
+    # 后台配了真实 smtp。若按环境回码，真实发出的验证码会被明文回给调用方——
+    # 任何能调发码接口的人都能据此登录他人邮箱。回码与发信必须同源。
+    from app.services.config_service import mail_settings
+
+    resolved_backend = (await mail_settings(session)).backend
+    dev_code = code if resolved_backend == "dev" else None
     return (dev_code, cfg.verify_code_resend_interval_seconds)
 
 

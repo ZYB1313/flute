@@ -78,7 +78,7 @@ onBeforeUnmount(() => {
     <div class="welcome__glow" aria-hidden="true" />
     <div class="welcome__center">
       <StrokeText
-        text="欢迎来到Flute，"
+        text="欢迎"
         :font-size="60"
         :font-weight="800"
         :letter-spacing="2"
