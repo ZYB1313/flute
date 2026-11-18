@@ -125,7 +125,8 @@ function backToSite(): void {
 <style scoped>
 .admin {
   display: flex;
-  min-height: 100vh;
+  /* 固定壳高：全局 #app 禁滚，后台必须自己管内滚，否则长页面被裁、无法滚动。 */
+  height: 100%;
   background: var(--c-bg);
 }
 
@@ -134,6 +135,7 @@ function backToSite(): void {
   width: 220px;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
   background: var(--c-bg-elev);
   border-right: 1px solid var(--c-border);
 }
@@ -173,6 +175,7 @@ function backToSite(): void {
 .admin__main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
