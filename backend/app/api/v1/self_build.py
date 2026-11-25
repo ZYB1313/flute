@@ -1,0 +1,426 @@
+"""Reader-facing self-built library endpoints (v1.3).
+
+The whole flow is one upload plus polling
+-----------------------------------------
+``POST /self-build/jobs`` accepts a PDF, checks the allowance, stores the bytes,
+creates a job and dispatches the worker — then returns immediately. The frontend
+polls ``GET /self-build/jobs/{id}`` for stage/progress, exactly like the admin zip
+import does. No websocket, no second connection to keep alive.
+
+Why the upload is refused *before* storing bytes when quota is short
+-------------------------------------------------------------------
+Counting pages needs the bytes, so the file is read first, but nothing is written
+to storage and no job row is created until the allowance check passes. A refused
+upload therefore leaves no orphan object and no phantom job in the user's list.
+
+Retry is the user's decision
+----------------------------
+``POST /self-build/jobs/{id}/retry`` re-dispatches the same job. Finished parts
+stay finished (see the task module), so a retry costs nothing for what already
+worked, and the user's page ledger is not charged twice.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, UploadFile
+from sqlalchemy import func, select
+
+from app.api.deps import CurrentUser
+from app.core.deps import DbSession
+from app.core.errors import BadRequest, ErrorCode, NotFound
+from app.models.self_build import ParseJob
+from app.schemas.common import ok
+from app.services import self_build_service
+from app.services.config_service import get_config
+from app.services.parse_quota_service import check_quota, quota_view
+
+logger = logging.getLogger("kbsite.api.selfbuild")
+
+router = APIRouter(prefix="/self-build", tags=["self-build"])
+
+__all__ = ["router"]
+
+#: Fallback upload ceiling (MB); the console can lower it.
+_DEFAULT_MAX_MB = 60
+
+
+def _job_out(
+    job: ParseJob,
+    *,
+    space_slug: str | None = None,
+    queue_ahead: int | None = None,
+    upstream_degraded: bool = False,
+) -> dict[str, Any]:
+    """Project a job for the reader (never exposes storage keys or tokens).
+
+    Args:
+        job: the job row.
+        space_slug: the built book's slug when known, so the frontend navigates
+            by the real identifier instead of reconstructing it from the job id.
+        queue_ahead: how many of the caller's own earlier jobs are still unfinished.
+            None when not computed. Only counts the caller's jobs — showing a
+            site-wide queue depth would leak other users' activity.
+        upstream_degraded: MinerU's shared daily priority budget is exhausted, so
+            work is queued upstream at lower priority. This is NOT a failure and
+            the UI must say "waiting", not "broken".
+    """
+    return {
+        "id": str(job.id),
+        "queue_ahead": queue_ahead,
+        "upstream_degraded": upstream_degraded,
+        "title": job.title,
+        "filename": job.filename,
+        "space_id": str(job.space_id) if job.space_id else None,
+        "space_slug": space_slug,
+        "page_count": job.page_count,
+        "part_count": job.part_count,
+        "stage": job.stage,
+        "progress": job.progress,
+        "status": job.status,
+        "error_code": job.error_code,
+        "error_detail": job.error_detail,
+        "retry_count": job.retry_count,
+        "charged_pages": job.charged_pages,
+        "parts": [
+            {
+                "index": p.get("index"),
+                "pages": p.get("pages"),
+                "done": bool(p.get("done")),
+                "error": p.get("error") or "",
+            }
+            for p in (job.parts_json or [])
+        ],
+        "report": job.report_json or {},
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+    }
+
+
+@router.get("/quota", summary="我的解析额度")
+async def my_quota(session: DbSession, current: CurrentUser) -> dict[str, Any]:
+    """Return the reader's lifetime pool and monthly headroom.
+
+    Args:
+        session: request-scoped database session.
+        current: the authenticated reader.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the allowance and the upload ceiling.
+    """
+    from app.services.credit_service import credit_view
+
+    view = await quota_view(session, user_id=current.user_id)
+    wallet = await credit_view(session, user_id=current.user_id)
+    max_mb = await get_config(session, "selfbuild_max_upload_mb", default=_DEFAULT_MAX_MB)
+    enabled = await get_config(session, "selfbuild_enabled", default=True)
+    split_at = await get_config(
+        session, "selfbuild_split_pages", default=self_build_service.SPLIT_PAGES
+    )
+    return ok(
+        {
+            **view.as_dict(),
+            # v1.4: Credits are the ledger; pages above are a derived view. Both are
+            # sent so the page can show the currency and the familiar page count.
+            "credits_balance": wallet.balance,
+            "credits_per_page": wallet.credits_per_page,
+            "credits_month_remaining": wallet.month_remaining,
+            "enabled": bool(enabled),
+            "max_upload_mb": int(max_mb),
+            "split_pages": int(split_at),
+        }
+    )
+
+
+@router.get("/jobs", summary="我的自建库任务")
+async def list_jobs(session: DbSession, current: CurrentUser) -> dict[str, Any]:
+    """List the reader's own jobs, newest first.
+
+    Args:
+        session: request-scoped database session.
+        current: the authenticated reader.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the job list.
+    """
+    rows = (
+        (
+            await session.execute(
+                select(ParseJob)
+                .where(ParseJob.user_id == current.user_id)
+                .order_by(ParseJob.created_at.desc())
+                .limit(50)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    slugs = await _slugs_for(session, rows)
+    return ok([_job_out(j, space_slug=slugs.get(j.space_id)) for j in rows])
+
+
+@router.post("/jobs", summary="上传 PDF 建库")
+async def create_job(
+    file: UploadFile,
+    session: DbSession,
+    current: CurrentUser,
+    title: str = "",
+) -> dict[str, Any]:
+    """Accept a PDF and start the pipeline.
+
+    Args:
+        file: the uploaded PDF.
+        session: request-scoped database session.
+        current: the authenticated reader.
+        title: optional book name; defaults to the file name without extension.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the new job.
+
+    Raises:
+        BadRequest: feature disabled, wrong file type, too large, unreadable PDF,
+        or insufficient allowance.
+    """
+    enabled = await get_config(session, "selfbuild_enabled", default=True)
+    if not enabled:
+        raise BadRequest("自建库功能当前未开放", code=ErrorCode.BAD_REQUEST)
+
+    filename = (file.filename or "document.pdf").strip()
+    if not filename.lower().endswith(".pdf"):
+        raise BadRequest("目前只支持 PDF 文件", code=ErrorCode.BAD_REQUEST)
+
+    max_mb = int(
+        await get_config(session, "selfbuild_max_upload_mb", default=_DEFAULT_MAX_MB)
+    )
+    data = await file.read()
+    if not data:
+        raise BadRequest("文件为空", code=ErrorCode.BAD_REQUEST)
+    if len(data) > max_mb * 1024 * 1024:
+        raise BadRequest(
+            f"文件超过 {max_mb}MB 上限，请压缩后再上传", code=ErrorCode.BAD_REQUEST
+        )
+
+    try:
+        pages = self_build_service.count_pages(data)
+    except ValueError as exc:
+        detail = "这份 PDF 已加密，无法解析。请提供未加密的文件。" if str(exc) == "encrypted" else (
+            "这份 PDF 无法读取，可能已损坏。请换一份文件。"
+        )
+        raise BadRequest(detail, code=ErrorCode.BAD_REQUEST) from None
+    if pages <= 0:
+        raise BadRequest("这份 PDF 没有可解析的页面", code=ErrorCode.BAD_REQUEST)
+
+    # Refuse before writing anything: no orphan object, no phantom job.
+    await check_quota(session, user_id=current.user_id, pages=pages)
+
+    name = (title or filename.rsplit(".", 1)[0]).strip()[:200] or "我的知识库"
+    job = ParseJob(
+        user_id=current.user_id,
+        title=name,
+        filename=filename[:300],
+        storage_key="",
+        page_count=pages,
+        stage="uploaded",
+        status="pending",
+        error_code="",
+        error_detail="",
+    )
+    session.add(job)
+    await session.flush()
+
+    from app.services.storage import get_storage
+
+    key = f"selfbuild/{current.user_id}/{job.id}.pdf"
+    # storage.put takes a readable stream, not bytes (see StorageBackend.put).
+    await get_storage().put(key, io.BytesIO(data), content_type="application/pdf")
+    job.storage_key = key
+    await session.commit()
+
+    from app.tasks.self_build_tasks import run_self_build
+
+    run_self_build.delay(str(job.id))
+    logger.info("selfbuild job=%s queued pages=%s user=%s", job.id, pages, current.user_id)
+    return ok(_job_out(job))
+
+
+async def _queue_ahead(
+    session: DbSession, job: ParseJob
+) -> int | None:
+    """How many of THIS user's earlier jobs are still unfinished.
+
+    Deliberately per-user, not site-wide: a global queue depth would tell one
+    reader how many books other people are building. None for terminal jobs, so
+    the UI stops showing a queue hint once the work is done.
+    """
+    if job.status not in ("pending", "running"):
+        return None
+    count = await session.scalar(
+        select(func.count())
+        .select_from(ParseJob)
+        .where(
+            ParseJob.user_id == job.user_id,
+            ParseJob.status.in_(("pending", "running")),
+            ParseJob.created_at < job.created_at,
+        )
+    )
+    return int(count or 0)
+
+
+async def _upstream_degraded(session: DbSession) -> bool:
+    """Whether MinerU's shared daily priority budget is used up.
+
+    Reads the same per-account grouping the scheduler uses: tokens of one account
+    share ONE budget, so summing per token would understate congestion.
+    """
+    from datetime import UTC, datetime
+
+    from app.models.self_build import MinerUToken
+
+    today = datetime.now(UTC).date()
+    rows = (
+        (
+            await session.execute(
+                select(MinerUToken).where(MinerUToken.enabled.is_(True))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    groups: dict[str, dict[str, int]] = {}
+    for row in rows:
+        if not row.token_encrypted:
+            continue
+        bucket = groups.setdefault(row.account_group, {"budget": 0, "used": 0})
+        bucket["budget"] = max(bucket["budget"], row.daily_priority_pages)
+        if row.day_key == today:
+            bucket["used"] += row.day_pages
+    if not groups:
+        return False
+    # Degraded only when EVERY usable account is out of budget — one account with
+    # headroom means work still goes out at normal priority.
+    return all(b["used"] >= b["budget"] for b in groups.values())
+
+
+async def _slugs_for(
+    session: DbSession, jobs: list[ParseJob]
+) -> dict[Any, str]:
+    """Resolve built books' slugs in one query (frontend navigates by slug)."""
+    from app.models.space import Space
+
+    ids = [j.space_id for j in jobs if j.space_id]
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(select(Space.id, Space.slug).where(Space.id.in_(ids)))
+    ).all()
+    return dict(rows)
+
+
+async def _own_job(
+    session: DbSession, current: CurrentUser, job_id: uuid.UUID
+) -> ParseJob:
+    """Load a job the caller owns, or 404 (never leak another user's job)."""
+    job = await session.get(ParseJob, job_id)
+    if job is None or job.user_id != current.user_id:
+        raise NotFound("任务不存在", code=ErrorCode.NOT_FOUND)
+    return job
+
+
+@router.get("/jobs/{job_id}", summary="任务进度")
+async def job_progress(
+    job_id: uuid.UUID, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Poll one job's stage, progress and report.
+
+    Args:
+        job_id: the job to read.
+        session: request-scoped database session.
+        current: the authenticated reader.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the job projection.
+    """
+    job = await _own_job(session, current, job_id)
+    slugs = await _slugs_for(session, [job])
+    return ok(
+        _job_out(
+            job,
+            space_slug=slugs.get(job.space_id),
+            queue_ahead=await _queue_ahead(session, job),
+            upstream_degraded=await _upstream_degraded(session),
+        )
+    )
+
+
+@router.post("/jobs/{job_id}/retry", summary="重试解析")
+async def retry_job(
+    job_id: uuid.UUID, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Re-dispatch a failed job, keeping finished parts.
+
+    Args:
+        job_id: the job to retry.
+        session: request-scoped database session.
+        current: the authenticated reader.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the refreshed job.
+
+    Raises:
+        BadRequest: the job is still running or already succeeded.
+    """
+    job = await _own_job(session, current, job_id)
+    if job.status == "running":
+        raise BadRequest("任务仍在进行中，请等待当前进度", code=ErrorCode.BAD_REQUEST)
+    if job.status == "success":
+        raise BadRequest("该任务已完成，无需重试", code=ErrorCode.BAD_REQUEST)
+
+    # Only the unfinished pages need headroom; finished ones are already paid for.
+    remaining = sum(
+        int(p.get("pages") or 0) for p in (job.parts_json or []) if not p.get("done")
+    )
+    if remaining:
+        await check_quota(session, user_id=current.user_id, pages=remaining)
+
+    job.status = "pending"
+    job.retry_count += 1
+    job.error_code = ""
+    job.error_detail = ""
+    await session.commit()
+
+    from app.tasks.self_build_tasks import run_self_build
+
+    run_self_build.delay(str(job.id))
+    slugs = await _slugs_for(session, [job])
+    return ok(_job_out(job, space_slug=slugs.get(job.space_id)))
+
+
+@router.post("/jobs/{job_id}/cancel", summary="取消任务")
+async def cancel_job(
+    job_id: uuid.UUID, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Cancel a job that has not finished.
+
+    Pages already parsed stay charged (the work was done upstream), which the
+    response makes visible rather than silently refunding.
+
+    Args:
+        job_id: the job to cancel.
+        session: request-scoped database session.
+        current: the authenticated reader.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the refreshed job.
+    """
+    job = await _own_job(session, current, job_id)
+    if job.status in ("success", "cancelled"):
+        return ok(_job_out(job))
+    job.status = "cancelled"
+    job.error_code = "cancelled"
+    job.error_detail = "任务已取消。已完成的解析页数不会退回。"
+    await session.commit()
+    slugs = await _slugs_for(session, [job])
+    return ok(_job_out(job, space_slug=slugs.get(job.space_id)))

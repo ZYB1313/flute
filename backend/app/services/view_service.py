@@ -33,9 +33,10 @@ from sqlalchemy.orm import selectinload
 
 from app.core.errors import BadRequest, ErrorCode, NotFound
 from app.core.security import hash_password, random_token, verify_password
-from app.models.enums import ResultView
+from app.models.enums import AuditAction, ResultView
 from app.models.view import View
 from app.schemas.filter_dsl import ConditionGroup
+from app.services.audit import write_audit
 
 __all__ = [
     "create_view",
@@ -384,12 +385,28 @@ async def admin_list_shared_views(
 async def admin_revoke_view_share(
     session: AsyncSession,
     view_id: uuid.UUID,
+    *,
+    actor_user_id: uuid.UUID | None = None,
+    ip: str | None = None,
 ) -> View:
-    """Force-revoke a view's share link (admin only).
+    """Force-revoke a view's share link (admin only), and audit it.
+
+    The audit row is written HERE rather than in a route: revocation is the same
+    state change whoever performs it, and the compliance record must not depend
+    on which surface (console API today, a future maintenance task) triggered it.
+    The HTTP endpoint that used to own this logic was removed in v1.4 as a
+    zero-call surface; moving the audit into the service keeps the security
+    invariant — its own verb, token recorded as a PREFIX only — intact.
+
+    The public token is a bearer credential: anyone holding it can open the
+    share, and the audit table is readable by every admin and exportable as CSV.
+    Eight characters identify which link was killed without being usable.
 
     Args:
         session: database session.
         view_id: view UUID.
+        actor_user_id: the admin performing the revocation, for the audit row.
+        ip: client address, for the audit row.
 
     Returns:
         View: the revoked view.
@@ -405,5 +422,23 @@ async def admin_revoke_view_share(
 
     view.revoked_at = datetime.now(UTC)
     await session.flush()
+
+    token = view.public_token or ""
+    await write_audit(
+        session,
+        action=AuditAction.VIEW_SHARE_REVOKED,
+        actor_user_id=actor_user_id,
+        target_type="view",
+        target_id=str(view_id),
+        ip=ip,
+        detail={
+            "name": view.name,
+            "owner_id": str(view.owner_id) if view.owner_id else None,
+            "public_token_prefix": token[:8] if token else None,
+            # How many times the link was opened before it was killed: for a leak
+            # this is the upper bound on how much was exposed.
+            "visit_count": view.visit_count,
+        },
+    )
     logger.info("admin_revoked_view_share id=%s", view_id)
     return view

@@ -63,6 +63,21 @@ logger = logging.getLogger("kbsite.session_cookies")
 _SECONDS_PER_DAY: Final[int] = 86_400
 
 
+def _forwarded_proto(request: Request | None) -> str | None:
+    """The browser-hop scheme nginx reports, or None without a request.
+
+    Args:
+        request: the incoming request, when one is available.
+
+    Returns:
+        str | None: ``X-Forwarded-Proto`` (``http``/``https``). nginx sets it on
+        every proxied location; a direct-to-app call (tests, scripts) has none.
+    """
+    if request is None:
+        return None
+    return request.headers.get("x-forwarded-proto")
+
+
 def _max_age_seconds(cfg: Settings) -> int:
     """The cookie's max age, matching the refresh token's lifetime.
 
@@ -83,6 +98,7 @@ def set_refresh_cookie(
     refresh_token: str,
     audience: str,
     settings: Settings | None = None,
+    request: Request | None = None,
 ) -> None:
     """Attach the refresh token as an HttpOnly cookie for one audience.
 
@@ -94,6 +110,10 @@ def set_refresh_cookie(
             and the SameSite policy, so the two sessions cannot overwrite each
             other -- an operator who is also a reader keeps both.
         settings: configuration override.
+        request: the incoming request, used to read ``X-Forwarded-Proto`` so the
+            ``Secure`` attribute follows the browser's real scheme. Pass it on
+            every login/refresh path; without it the auto rule falls back to
+            insecure, which is safe on HTTP but would under-protect a TLS hop.
     """
     cfg = settings or get_settings()
     response.set_cookie(
@@ -104,12 +124,14 @@ def set_refresh_cookie(
         # HttpOnly is the entire point: without it, script on the page can read
         # the token and the move to a cookie bought nothing.
         httponly=True,
-        # Resolved from the deployment environment, never hardcoded True. A Secure
-        # cookie is not sent over plain HTTP, and this site serves HTTP until an
-        # operator installs a certificate -- hardcoding it would break login on
-        # every such deployment, with a failure ("signed in, then immediately
-        # signed out") that points nowhere near its cause.
-        secure=cfg.cookie_secure,
+        # Follows the browser's actual scheme (X-Forwarded-Proto), never
+        # hardcoded True and never inferred from APP_ENV alone. A Secure cookie
+        # is not sent over plain HTTP, and this site serves HTTP until an
+        # operator installs a certificate -- the old "production => secure"
+        # rule made the browser drop the cookie on every HTTPS-less deployment,
+        # with a failure ("signed in, then signed out on reload") that points
+        # nowhere near its cause.
+        secure=cfg.cookie_secure_for(_forwarded_proto(request)),
         samesite=cfg.cookie_samesite_for(audience),
     )
 
@@ -119,6 +141,7 @@ def clear_refresh_cookie(
     *,
     audience: str,
     settings: Settings | None = None,
+    request: Request | None = None,
 ) -> None:
     """Delete one audience's refresh cookie.
 
@@ -128,6 +151,8 @@ def clear_refresh_cookie(
             signing out of the console leaves a reader session in the same browser
             intact.
         settings: configuration override.
+        request: the incoming request, for the same scheme-aware ``Secure``
+            resolution :func:`set_refresh_cookie` uses.
 
     Notes:
         ``path`` and ``samesite`` must match what :func:`set_refresh_cookie` used.
@@ -141,7 +166,7 @@ def clear_refresh_cookie(
     response.delete_cookie(
         key=cfg.cookie_name_for(audience),
         path=cfg.session_cookie_path,
-        secure=cfg.cookie_secure,
+        secure=cfg.cookie_secure_for(_forwarded_proto(request)),
         samesite=cfg.cookie_samesite_for(audience),
     )
 

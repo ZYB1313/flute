@@ -41,7 +41,7 @@
  * that decides it -- it assigns the server's `target` to the arrow tail and
  * `source` to the head, so flipping the convention is swapping those two lines.
  */
-import { NSpin } from "naive-ui";
+import { NSelect, NSpin } from "naive-ui";
 import {
   forceCollide,
   forceLink,
@@ -59,7 +59,7 @@ import { useRouter } from "vue-router";
 import EmptyState from "@/components/common/EmptyState.vue";
 import { toApiError } from "@/api/client";
 import * as contentApi from "@/api/content";
-import type { GraphOut } from "@/api/types";
+import type { GraphOut, NodeOut } from "@/api/types";
 import { useReaderStore } from "@/stores/reader";
 
 const store = useReaderStore();
@@ -69,6 +69,76 @@ const graph = ref<GraphOut | null>(null);
 const loading = ref(false);
 const errorMsg = ref<string | null>(null);
 const hovered = ref<string | null>(null);
+
+// ---------------------------------------------------------------------------
+// 1.1: book picker + single-book knowledge list
+// ---------------------------------------------------------------------------
+
+/**
+ * Selected library slug. 1.2：图谱**仅限一本书**（一个知识库）——不再有「全部书籍」
+ * 的全站视图。null 只出现在「尚未选书」的初始态（书目还在加载，或可见书目为空）。
+ */
+const selectedSpace = ref<string | null>(null);
+/** Flat node list of the selected book (folders included, for the list view). */
+const bookNodes = ref<NodeOut[]>([]);
+const bookNodesLoading = ref(false);
+/** Whether the knowledge-list panel is open. */
+const listOpen = ref(false);
+
+/** Dropdown options: every visible book. 1.2：无「全部书籍」项，图谱恒为单书。 */
+const spaceOptions = computed(() =>
+  store.spaces.map((s) => ({ value: s.slug, label: s.name })),
+);
+
+/** The selected book's documents (folders are structure, not knowledge items). */
+const bookDocuments = computed(() => bookNodes.value.filter((n) => n.kind !== "folder"));
+
+/**
+ * Switch the graph (and the knowledge list) to one book.
+ *
+ * Args:
+ *   value: the chosen slug. 空值忽略——单书模式下没有「全站」可切回。
+ */
+function onSpaceChange(value: string | null): void {
+  if (!value || value === selectedSpace.value) {
+    return;
+  }
+  selectedSpace.value = value;
+  focusId.value = null;
+  listOpen.value = false;
+  void load();
+  void loadBookNodes(value);
+}
+
+/**
+ * Fetch the selected book's flat node list for the knowledge-list panel.
+ *
+ * Args:
+ *   slug: the book to list.
+ */
+async function loadBookNodes(slug: string): Promise<void> {
+  bookNodesLoading.value = true;
+  try {
+    const payload = await contentApi.getSpaceTree(slug);
+    // Guard against a stale response landing after another switch.
+    if (selectedSpace.value === slug) {
+      bookNodes.value = payload.nodes;
+    }
+  } catch {
+    if (selectedSpace.value === slug) {
+      bookNodes.value = [];
+    }
+  } finally {
+    bookNodesLoading.value = false;
+  }
+}
+
+/** Open one document from the knowledge list. */
+function openBookDoc(node: NodeOut): void {
+  const slug = selectedSpace.value;
+  if (!slug) return;
+  void router.push({ name: "doc", params: { slug, nodeId: node.id } });
+}
 
 const VIEW = 900;
 const CENTER = VIEW / 2;
@@ -767,7 +837,9 @@ function clearClickTimer(): void {
 }
 
 function openDoc(nodeId: string): void {
-  const slug = store.currentSpaceSlug;
+  // 1.1: when a book is picked, its slug is authoritative -- the reader store's
+  // currentSpaceSlug may point at a different book (or be empty on a deep link).
+  const slug = selectedSpace.value ?? store.currentSpaceSlug;
   if (!slug) {
     // A deep link straight to /graph never loaded a tree, so there is no slug to
     // navigate within. Send the reader home to pick a library first.
@@ -834,22 +906,29 @@ function exitFocus(): void {
   focusId.value = null;
 }
 
+/** Monotonic load id: a stale response must not overwrite a newer selection. */
+let loadSeq = 0;
+
 async function load(): Promise<void> {
+  const seq = ++loadSeq;
+  const requestedSpace = selectedSpace.value;
   loading.value = true;
   errorMsg.value = null;
   try {
-    const payload = await contentApi.getGraph(300);
+    const payload = await contentApi.getGraph(300, requestedSpace ?? undefined);
+    if (seq !== loadSeq) return; // a newer switch already fired
     graph.value = payload;
     focusId.value = null;
     buildSimulation(payload);
   } catch (err) {
+    if (seq !== loadSeq) return;
     graph.value = null;
     errorMsg.value = toApiError(err).message;
     stopSimulation();
     simNodes.value = [];
     simLinks.value = [];
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
@@ -918,7 +997,31 @@ watch(
   { immediate: true },
 );
 
-void load();
+/**
+ * 1.2：图谱仅限单书，初始化即选定一本书再取图。优先当前阅读的书，否则第一本
+ * 可见书目。书目可能还在异步加载，故用 immediate watch 等它到达；一旦选定就不再
+ * 自动改（用户手动切书后 store.spaces 即便刷新也不覆盖其选择）。
+ */
+watch(
+  () => store.spaces,
+  (spaces) => {
+    if (selectedSpace.value !== null || spaces.length === 0) {
+      return;
+    }
+    const current = store.currentSpaceSlug;
+    const slug =
+      current && spaces.some((s) => s.slug === current) ? current : spaces[0]!.slug;
+    selectedSpace.value = slug;
+    void load();
+    void loadBookNodes(slug);
+  },
+  { immediate: true },
+);
+// The book picker needs the visible-library list. A failure here is non-fatal:
+// the dropdown just stays empty and the graph shows the "no book" empty state.
+if (store.spaces.length === 0) {
+  void store.loadSpaces();
+}
 
 onBeforeUnmount(() => {
   clearClickTimer();
@@ -935,6 +1038,29 @@ onBeforeUnmount(() => {
         <p class="graph-view__subtitle">
           箭头由被引用的笔记指向引用它的笔记。单击打开笔记，双击进入其关联子图，拖拽节点可重新布局。
         </p>
+      </div>
+
+      <!-- 1.2: book picker. 图谱恒为单书——下拉只列可见书目，切换即换书并刷新
+           该书的知识清单；没有「全部书籍」的全站视图。 -->
+      <div class="graph-view__picker">
+        <NSelect
+          class="graph-view__space"
+          :value="selectedSpace"
+          :options="spaceOptions"
+          :consistent-menu-width="false"
+          placeholder="选择一本书"
+          aria-label="选择书籍"
+          @update:value="onSpaceChange"
+        />
+        <button
+          v-if="selectedSpace"
+          class="graph-view__list-toggle"
+          type="button"
+          :aria-expanded="listOpen"
+          @click="listOpen = !listOpen"
+        >
+          {{ listOpen ? "收起知识清单" : `知识清单（${bookDocuments.length}）` }}
+        </button>
       </div>
 
       <!-- The gesture rules are stated while they apply. A double click is not
@@ -955,12 +1081,21 @@ onBeforeUnmount(() => {
       <EmptyState variant="error" :description="errorMsg" />
     </div>
 
+    <!-- 1.2：单书模式下没有可见书目时，先提示选书/导入，而不是画一张空图。 -->
+    <EmptyState
+      v-else-if="!selectedSpace && !loading && store.spaces.length === 0"
+      class="graph-view__status"
+      variant="empty"
+      title="还没有可见的书籍"
+      description="图谱按单本书展示。请先导入或解锁一本书，再在这里选择它。"
+    />
+
     <EmptyState
       v-else-if="!loading && graph && !graph.nodes.length"
       class="graph-view__status"
       variant="empty"
       title="图谱为空"
-      description="当前可见范围内没有文档，或文档之间还没有相互引用。"
+      description="这本书里还没有文档，或文档之间还没有相互引用。"
     />
 
     <!-- Bounded region, never a page-scroller: the graph is a map you pan and
@@ -1115,6 +1250,27 @@ onBeforeUnmount(() => {
         </span>
       </div>
     </div>
+
+    <!-- 1.1: single-book knowledge list. A bounded, internally scrolling panel
+         under the map -- the page itself still never scrolls. -->
+    <section v-if="selectedSpace && listOpen" class="graph-view__booklist" aria-label="本书知识清单">
+      <div v-if="bookNodesLoading" class="graph-view__booklist-loading">
+        <n-spin :size="18" />
+      </div>
+      <EmptyState
+        v-else-if="bookDocuments.length === 0"
+        variant="empty"
+        description="这本书还没有可见的知识条目。"
+      />
+      <ul v-else class="graph-view__booklist-items">
+        <li v-for="node in bookDocuments" :key="node.id">
+          <button class="graph-view__booklist-row" type="button" @click="openBookDoc(node)">
+            <span class="graph-view__booklist-title">{{ node.title }}</span>
+            <span class="graph-view__booklist-path">{{ node.path }}</span>
+          </button>
+        </li>
+      </ul>
+    </section>
   </div>
 </template>
 
@@ -1144,6 +1300,105 @@ onBeforeUnmount(() => {
 
 .graph-view__head-text {
   min-width: 0;
+}
+
+/* 1.1: book picker row. Sits beside the title on wide screens and wraps below
+   it on narrow ones; the select is bounded so a long book name cannot stretch
+   the header. */
+.graph-view__picker {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+}
+
+.graph-view__space {
+  width: 200px;
+}
+
+.graph-view__list-toggle {
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elev);
+  color: var(--c-text-muted);
+  border-radius: var(--r-sm);
+  padding: 5px 10px;
+  font-size: var(--fs-xs);
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.graph-view__list-toggle:hover {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+}
+
+/* The knowledge list takes a bounded band under the canvas and scrolls inside
+   itself. flex:none + max-height keeps the map the dominant region; the page
+   root's overflow:hidden still guarantees no page scrollbar. */
+.graph-view__booklist {
+  flex: none;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  background: var(--c-bg-elev);
+  padding: var(--sp-2);
+}
+
+.graph-view__booklist-loading {
+  display: grid;
+  place-items: center;
+  padding: var(--sp-4);
+}
+
+.graph-view__booklist-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.graph-view__booklist-row {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 6px 10px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  color: var(--c-text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.graph-view__booklist-row:hover {
+  background: var(--c-accent-soft);
+}
+
+.graph-view__booklist-title {
+  font-weight: 550;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-view__booklist-path {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
 }
 
 .graph-view__title {

@@ -495,6 +495,7 @@ watch(
               :sha256="doc.body_sha256"
               :truncated="doc.truncated"
               :cross-space-links="doc.cross_space_links"
+              :doc-path="doc.path"
               @rendered="onRendered"
             />
 

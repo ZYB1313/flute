@@ -253,21 +253,44 @@ def _visibility_clauses(scope: ContentScope) -> list[Clause]:
     # Written as a subquery rather than a join because ``apply_node_scope`` is
     # also applied to id-only subqueries (backlink source sets); adding a join
     # would change their shape and their row counts.
+    #
+    # v1.3: a self-built library is ``private`` AND owned by the reader who
+    # uploaded it. "Invisible to readers, full stop" would hide it from its own
+    # owner too, so the gate now admits exactly one reader per private book: the
+    # one whose id is ``Space.owner_id``. Every other reader is still excluded by
+    # the same subquery, and the whitelist/publish gates below still apply, so
+    # this widens nothing for anyone else.
     clauses.append(
         Node.space_id.in_(
-            select(Space.id).where(Space.visibility != SpaceVisibility.PRIVATE)
+            select(Space.id).where(
+                (Space.visibility != SpaceVisibility.PRIVATE)
+                | (Space.owner_id == scope.user_id)
+            )
         )
     )
 
     clauses.append(Node.published_status == PublishStatus.PUBLISHED)
 
     # Gate 2: space whitelist.
+    #
+    # v1.3: widened by "or this is my own private book", mirroring
+    # ``list_visible_spaces``. Without it the shelf would show a self-built book
+    # whose every document 404s — the whitelist names the operator's books, and a
+    # user's own upload is not in it. The owner test is ANDed with ``private`` so
+    # it cannot widen access to any shared book.
+    own_private = Node.space_id.in_(
+        select(Space.id).where(
+            (Space.owner_id == scope.user_id)
+            & (Space.visibility == SpaceVisibility.PRIVATE)
+        )
+    )
     if scope.space_ids is not None:
         if not scope.space_ids:
-            # An empty whitelist means "nothing", not "everything".
-            clauses.append(false())
+            # An empty whitelist means "nothing of the operator's", not
+            # "nothing at all" — the reader may still own a self-built book.
+            clauses.append(own_private)
         else:
-            clauses.append(Node.space_id.in_(list(scope.space_ids)))
+            clauses.append(Node.space_id.in_(list(scope.space_ids)) | own_private)
 
     # Gate 4: visible_scope. ``all`` needs no extra condition; ``batch``
     # requires the user's batch to match; ``users`` requires the user id in

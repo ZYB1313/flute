@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     dev_mode: bool = True
     debug: bool = False
     app_name: str = "kb-site"
-    app_version: str = "1.0.0"
+    app_version: str = "1.2.0"
     api_prefix: str = "/api/v1"
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
@@ -187,7 +187,11 @@ class Settings(BaseSettings):
     jwt_audience_user: str = "kb-site-user"
     jwt_audience_admin: str = "kb-site-admin"
     access_token_ttl_minutes: int = 15
-    refresh_token_ttl_days: int = 7
+    # 1.1: readers stay signed in for 30 days. Every derived value (session row
+    # expired_at, refresh JWT exp, cookie Max-Age) reads this field, so one
+    # change moves all three together. Existing sessions keep their old expiry;
+    # the next refresh rotates them onto the new window.
+    refresh_token_ttl_days: int = 30
     max_active_sessions: int = 3
     # Idle timeout for ADMIN sessions only, in minutes. 0 disables it.
     #
@@ -288,6 +292,11 @@ class Settings(BaseSettings):
     storage_backend: Literal["local", "minio"] = "local"
     storage_local_root: str = "/data/storage"
     signed_url_ttl_seconds: int = 300
+    # 1.2: in-book pictures are served by a REUSABLE signed URL (no single-use
+    # nonce) so an <img> can load them without an Authorization header and the
+    # browser can cache/re-fetch on scroll-back. Longer than the attachment
+    # download TTL because a reading session outlives a single download.
+    asset_url_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     max_upload_mb: int = 200
     max_body_mb: int = 1
 
@@ -384,6 +393,12 @@ class Settings(BaseSettings):
     #: 的对话形状，命题模式是一次性生成、没有历史轮次，预算独立。A13：走环境变量，
     #: 线上不改代码即可调整。
     ai_quiz_context_budget_tokens: int = Field(default=900, ge=200, le=4000)
+    #: 1.1 费曼模式：上下文（压缩费曼提示 + 本轮问答历史 + 检索段 + 学习画像）的
+    #: **总**预算。不沿用 C5 对话的 400：费曼 system 提示本身约一千余 token，400
+    #: 的预算会把历史、资料、画像全部裁光——收尾轮模型看不到任何作答证据，只能
+    #: 概率性输出空清单（「本章无薄弱点」假象的根因）。费曼与命题一样是独立形状，
+    #: 预算独立；C5 的 400 仍只约束普通对话。A13：走环境变量。
+    ai_feynman_context_budget_tokens: int = Field(default=2600, ge=800, le=8000)
 
     # ---------- protection ----------
     watermark_enabled: bool = True
@@ -444,16 +459,16 @@ class Settings(BaseSettings):
     # cross-site POST that CSRF needs.
     session_cookie_samesite_admin: Literal["lax", "strict", "none"] = "strict"
     session_cookie_samesite_user: Literal["lax", "strict", "none"] = "lax"
-    # None means AUTO: secure in production, insecure elsewhere. Do NOT hardcode
-    # True -- a Secure cookie is never sent over plain HTTP, and this site serves
-    # HTTP until an operator adds deploy/nginx/servers/tls.conf. Hardcoding it
-    # would break login on every deployment without a certificate, local
-    # development included, and the failure ("signed in, then immediately signed
-    # out again") points nowhere near its cause.
-    #
-    # Behind a TLS-terminating proxy the browser's hop IS https even though the
-    # app itself sees http, so Secure still works there -- which is why the
-    # production default is secure rather than "whatever scheme the app observes".
+    # None means AUTO: follow the scheme the BROWSER actually used, taken from
+    # X-Forwarded-Proto (nginx always sets it). Do NOT hardcode True and do NOT
+    # infer it from APP_ENV alone -- a Secure cookie is never sent over plain
+    # HTTP, and this site serves HTTP until an operator adds
+    # deploy/nginx/servers/tls.conf. The old "production => secure" rule broke
+    # login on every HTTPS-less production deployment: the browser silently
+    # dropped the refresh cookie, so the next reload found no session and signed
+    # the reader out ("刷新就登出"). Behind a TLS-terminating proxy the forwarded
+    # proto IS https even though the app itself sees http, so Secure still works
+    # there. An explicit true/false here overrides the auto rule.
     session_cookie_secure: bool | None = None
 
     # ---------- rate limits ----------
@@ -629,22 +644,36 @@ class Settings(BaseSettings):
     # ---------- derived session-cookie settings ----------
     @property
     def cookie_secure(self) -> bool:
-        """Whether session cookies carry the ``Secure`` attribute.
+        """Whether session cookies carry the ``Secure`` attribute (no request).
 
         Returns:
-            bool: the explicit setting when one was given, else True in production
-            and False anywhere else.
-
-        Notes:
-            Resolved at access time rather than stored, so a test can flip
-            ``app_env`` on the settings singleton and see the effect. The auto
-            rule is what keeps the site working over plain HTTP in development
-            while still being strict in production -- see the comment on
-            ``session_cookie_secure``.
+            bool: the explicit setting when one was given, else False. Without a
+            request there is no browser hop to inspect, and guessing "production
+            must be https" is exactly the assumption that signed every reader
+            out on HTTP-only deployments. Request-aware callers use
+            :meth:`cookie_secure_for` instead.
         """
         if self.session_cookie_secure is not None:
             return self.session_cookie_secure
-        return self.app_env == "production"
+        return False
+
+    def cookie_secure_for(self, forwarded_proto: str | None) -> bool:
+        """Whether session cookies carry ``Secure`` for THIS request's browser hop.
+
+        Args:
+            forwarded_proto: the ``X-Forwarded-Proto`` value nginx attaches
+                (``http`` or ``https``); None when the header is absent.
+
+        Returns:
+            bool: the explicit setting when one was given; otherwise True only
+            when the browser's own hop was https. A Secure cookie over plain
+            HTTP is silently dropped by the browser, which reads as "signed in,
+            then signed out on the next reload" -- so the auto rule must follow
+            the real scheme, not APP_ENV.
+        """
+        if self.session_cookie_secure is not None:
+            return self.session_cookie_secure
+        return (forwarded_proto or "").strip().lower() == "https"
 
     def cookie_name_for(self, audience: str) -> str:
         """Return the refresh-cookie name for one token audience.

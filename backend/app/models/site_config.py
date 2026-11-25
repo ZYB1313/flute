@@ -133,6 +133,64 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # because the same number appears in the mail template -- an admin who
         # changes the real TTL without the mail following would make the mail lie.
         "verify_code_ttl_seconds",
+        # ---------- self-built library (v1.3) ----------
+        # The operator sells permanent licences at a fixed price, so the parse
+        # allowance is a LIFETIME pool with a monthly ceiling (anti-congestion),
+        # not a monthly reset. Both numbers must be tunable from the console:
+        # unit economics change with model pricing, and a redeploy is the wrong
+        # tool for a pricing decision.
+        "selfbuild_enabled",
+        "selfbuild_lifetime_pages",
+        "selfbuild_monthly_cap_pages",
+        "selfbuild_max_upload_mb",
+        "selfbuild_split_pages",
+        # DashScope (Qwen) build channel. The key is a credential and lives in
+        # SECRET_KEYS below; base_url is masked for the same reason as ai_base_url.
+        "selfbuild_model",
+        "selfbuild_base_url",
+        "selfbuild_api_key",
+        "selfbuild_max_output_tokens",
+        # Visual pass for the image funnel. Off means rule-only filtering, which
+        # is cheaper but keeps more decoration; the guide says so when it is off.
+        "selfbuild_image_vision_enabled",
+        # ---------- Credits: platform currency (v1.4) ----------
+        # Pages were v1.3's unit; a second paid feature would have needed its own
+        # counter. Credits separate "what you buy" from "what you spend it on",
+        # and the exchange rate lives here so pricing changes need no migration.
+        "credits_per_page",
+        "credits_signup_grant",
+        "credits_monthly_cap",
+        # Cost guardrail. MinerU is free today but may charge later; the operator
+        # sets the real per-page cost then, and the console shows live margin.
+        # ``pause_on_negative_margin`` stops NEW purchases (never existing usage)
+        # if a price change would make a sold package loss-making.
+        "selfbuild_cost_per_1k_tokens",
+        "mineru_cost_per_page",
+        "selfbuild_pause_on_negative_margin",
+        # Per-job token budget ceiling, per page. This is what makes the worst-case
+        # cost of one upload computable, i.e. the "never sell at a loss" guarantee.
+        "selfbuild_token_budget_per_page",
+        # ---------- product catalogue & third channel (v1.4) ----------
+        # A JSON list of sellable products (id/label/credits/price/per-channel ids).
+        # Config-driven so adding a package is a console edit, not a deploy.
+        "shop_products",
+        # Own QR code channel, usable after ICP filing. There is no payment
+        # callback for a personal QR code, so settlement is manual: the buyer
+        # quotes the order number and the operator confirms receipt.
+        "manual_pay_enabled",
+        "manual_pay_entry_visible",
+        "manual_pay_qr_url",
+        "manual_pay_payee_name",
+        "manual_pay_notice",
+        # Subscription page copy, editable without a deploy.
+        "shop_notice",
+        # ---------- referral / invite (v1.5) ----------
+        # Bonuses are Credits, not cash, and the inviter is only paid after the
+        # invitee's first successful parse. Caps bound total campaign cost.
+        "invite_enabled",
+        "invite_invitee_credits",
+        "invite_inviter_credits",
+        "invite_inviter_cap_credits",
     }
 )
 
@@ -170,6 +228,12 @@ SECRET_KEYS: frozenset[str] = frozenset(
         # suffix, which "appid" also lacks) is what masks it in the admin GET
         # and excludes it from the public payload.
         "hupijiao_appsecret",
+        # v1.3 self-built library: the DashScope key is a paid credential — a
+        # leaked one lets anyone burn the operator's balance. base_url is masked
+        # for the same reason as ai_base_url (it reveals the upstream entry point
+        # and has no readability value for the operator).
+        "selfbuild_api_key",
+        "selfbuild_base_url",
     }
 )
 

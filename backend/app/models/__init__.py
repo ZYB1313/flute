@@ -15,6 +15,7 @@ from __future__ import annotations
 from app.models.activation import ActivationCode, License
 from app.models.afdian import AfdianOrder
 from app.models.ai_channel import ChannelUsage, ModelChannel
+from app.models.credit import CreditAccount, CreditTransaction
 from app.models.highlight import Highlight
 from app.models.learning import LearningEntry
 from app.models.link import Link
@@ -23,6 +24,7 @@ from app.models.node import Frontmatter, Node, NodeContent, NodeVersion
 from app.models.payment import PaymentCallback, PaymentOrder
 from app.models.prompt_template import PromptTemplate
 from app.models.property_index import PropertyIndex, PropertyValue
+from app.models.self_build import MinerUToken, ParseJob, ParseQuota
 from app.models.session import LoginSession, VerificationCode
 from app.models.share import ShareLink
 from app.models.site_config import CONFIG_KEYS, SiteConfig
@@ -71,6 +73,13 @@ __all__ = [
     "ChannelUsage",
     # skill 转写 (D 组) -- 压缩提示的版本与内容哈希，配置类不属用户态
     "PromptTemplate",
+    # Credits (v1.4) -- 平台通用货币与只追加流水
+    "CreditAccount",
+    "CreditTransaction",
+    # 自建库 (v1.3) -- 解析额度、MinerU 令牌池、解析任务
+    "ParseQuota",
+    "MinerUToken",
+    "ParseJob",
     # user learning state (C 组) -- 两张用户态表
     #
     # 刻意单独成组并留这条注释：C2 / H4 / J5 规定它们不进 search_vector、不进

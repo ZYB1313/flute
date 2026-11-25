@@ -94,6 +94,7 @@ def _session_response(
     pair: TokenPair,
     *,
     audience: str,
+    request: Request | None = None,
 ) -> dict[str, Any]:
     """Set the refresh cookie and project a token pair into a browser body.
 
@@ -109,12 +110,16 @@ def _session_response(
         audience: ``kb-site-admin`` or ``kb-site-user``. Chooses the cookie name
             and its SameSite policy, so the console and the reader sessions cannot
             overwrite each other in one browser.
+        request: the incoming request, forwarded so the cookie's ``Secure``
+            attribute follows the browser's real scheme (X-Forwarded-Proto).
 
     Returns:
         dict[str, Any]: the ``ok``-envelope payload -- access token, expiry and
         user projection, with no refresh token.
     """
-    set_refresh_cookie(response, refresh_token=pair.refresh_token, audience=audience)
+    set_refresh_cookie(
+        response, refresh_token=pair.refresh_token, audience=audience, request=request
+    )
     body = SessionOut(
         access_token=pair.access_token,
         expires_in=pair.expires_in,
@@ -352,6 +357,7 @@ async def register(
             request_ip=ip,
             device_fingerprint=_fingerprint(request),
             user_agent=request.headers.get("user-agent"),
+            invite_code=payload.invite_code,
         )
     except (Unauthorized, NotFound):
         # A wrong guess. Count it under both identifiers; if either tips over the
@@ -367,7 +373,7 @@ async def register(
     # earlier typos.
     await clear_failures(_ACTIVATION_BUCKET, f"ip:{ip}")
     await clear_failures(_ACTIVATION_BUCKET, f"email:{email}")
-    return ok(_session_response(response, pair, audience=pair.audience))
+    return ok(_session_response(response, pair, audience=pair.audience, request=request))
 
 
 @router.post(
@@ -403,7 +409,7 @@ async def login(
         device_fingerprint=_fingerprint(request),
         user_agent=request.headers.get("user-agent"),
     )
-    return ok(_session_response(response, pair, audience=pair.audience))
+    return ok(_session_response(response, pair, audience=pair.audience, request=request))
 
 
 @router.post(
@@ -513,7 +519,7 @@ async def admin_login_route(
         # closed.
         return ok(result.model_dump())
 
-    return ok(_session_response(response, result, audience=result.audience))
+    return ok(_session_response(response, result, audience=result.audience, request=request))
 
 
 @router.post(
@@ -583,7 +589,7 @@ async def admin_totp_route(
         raise
 
     await clear_failures(_ADMIN_LOGIN_BUCKET, f"ip:{ip}")
-    return ok(_session_response(response, pair, audience=pair.audience))
+    return ok(_session_response(response, pair, audience=pair.audience, request=request))
 
 
 @router.post(
@@ -729,7 +735,7 @@ async def admin_enrol_route(
     # exactly once and exist nowhere else afterwards -- only digests are stored --
     # so they must ride along here even though everything else about the session
     # now travels out-of-band.
-    body = _session_response(response, pair, audience=pair.audience)
+    body = _session_response(response, pair, audience=pair.audience, request=request)
     body["recovery_codes"] = codes
     return ok(body)
 
@@ -779,7 +785,7 @@ async def admin_logout_route(
     # refresh, fail, and land back on the login page. That works, but it presents
     # as a broken session rather than a clean sign-out, and the dead token sits in
     # the jar until it expires.
-    clear_refresh_cookie(response, audience=TokenAudience.ADMIN.value)
+    clear_refresh_cookie(response, audience=TokenAudience.ADMIN.value, request=request)
     return ok({"revoked": revoked})
 
 
@@ -863,7 +869,7 @@ async def refresh(
     # caller asked for. The service reads it off the session row, so this cannot
     # drift -- and a caller that asked for the wrong audience gets its own session
     # refreshed under the correct cookie name rather than a mismatched pair.
-    return ok(_session_response(response, pair, audience=pair.audience))
+    return ok(_session_response(response, pair, audience=pair.audience, request=request))
 
 
 @router.post("/logout", summary="登出")
@@ -910,7 +916,7 @@ async def logout(
     # The optional refresh_token in the payload may name a DIFFERENT device to
     # revoke server-side; that has nothing to do with which cookie this browser
     # holds, so the two stay independent by design.
-    clear_refresh_cookie(response, audience=current.session.audience)
+    clear_refresh_cookie(response, audience=current.session.audience, request=request)
     return ok({"revoked": revoked})
 
 

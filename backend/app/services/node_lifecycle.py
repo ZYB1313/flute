@@ -202,6 +202,9 @@ async def recount_space(session: AsyncSession, *, space_id: uuid.UUID) -> dict[s
 
     from app.models.enums import NodeKind
 
+    # 1.2: pictures are ASSET nodes now; they are part of a note, not entries of
+    # their own, so the badge counts documents only (md/base), same口径 as the
+    # reader-side live count in spaces_to_out.
     documents = int(
         (
             await session.execute(
@@ -209,9 +212,18 @@ async def recount_space(session: AsyncSession, *, space_id: uuid.UUID) -> dict[s
                 .select_from(Node)
                 .where(Node.space_id == space_id)
                 .where(Node.deleted_at.is_(None))
-                .where(Node.kind != NodeKind.FOLDER)
+                .where(Node.kind.in_((NodeKind.MD, NodeKind.BASE)))
             )
         ).scalar_one()
+    )
+    # 1.1: keep the denormalised badge in step with the live count. The import
+    # pipeline calls this after every run, and the console's delete/restore paths
+    # already did -- so the home page's cached column can no longer drift to 0
+    # while the book actually has documents.
+    from app.models.space import Space
+
+    await session.execute(
+        update(Space).where(Space.id == space_id).values(node_count=documents)
     )
     tag_count = int(
         (

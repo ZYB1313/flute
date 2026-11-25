@@ -19,10 +19,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/api/feynman", () => ({
   LEVEL_LABELS: { beginner: "入门", intermediate: "进阶", advanced: "精通" },
+  PERSONA_LABELS: { student: "好奇的学生", teacher: "循循善诱的教师" },
+  DEFAULT_PERSONA: "student",
   MIN_QUESTIONS: 3,
   MAX_QUESTIONS: 10,
   DEFAULT_QUESTIONS: 6,
-  SEVERITY_VALUES: ["错误", "未作答", "含糊", "部分正确"],
+  SEVERITY_VALUES: ["错误", "未作答", "讲后仍未通过", "含糊", "部分正确"],
   streamFeynmanTurn: vi.fn(),
   fetchDashboard: vi.fn(),
   fetchReviewDue: vi.fn(),
@@ -240,5 +242,45 @@ describe("LearningView：一键清空的两道闸（不可逆操作）", () => {
 
     expect(wrapper.find(".learning__error").exists()).toBe(true);
     expect(wrapper.find(".learning__notice").exists()).toBe(false);
+  });
+});
+
+describe("LearningView：1.1 来源标注与滚动结构", () => {
+  it("薄弱点按来源标注：费曼讲解 / 命题测验；无来源不显示", async () => {
+    const data = board();
+    data.weaknesses = [
+      { ...data.weaknesses[0], concept_name: "费曼概念", source: "feynman" },
+      {
+        ...data.weaknesses[0],
+        concept_name: "命题概念",
+        source: "quiz_review_queue",
+      },
+      { ...data.weaknesses[0], concept_name: "旧记录概念", source: null },
+    ];
+    mockedDashboard.mockResolvedValue(data);
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    const items = wrapper.findAll(".learning__weak");
+    expect(items.length).toBe(3);
+    expect(items[0].find(".learning__source").text()).toBe("费曼讲解");
+    expect(items[1].find(".learning__source").text()).toBe("命题测验");
+    expect(items[2].find(".learning__source").exists()).toBe(false);
+  });
+
+  it("外层是全高滚动容器，内层负责居中排版（不可下滑的根因修复）", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    // 双层结构：.learning 承接布局高度并内滚，.learning__inner 才是内容列。
+    // 合在一层时内容按自身长高、被外层 overflow:hidden 裁掉，正是原缺陷。
+    const outer = wrapper.find(".learning");
+    const inner = wrapper.find(".learning__inner");
+    expect(outer.exists()).toBe(true);
+    expect(inner.exists()).toBe(true);
+    expect(inner.element.parentElement).toBe(outer.element);
+    // 统计条、清单等内容都在内层里。
+    expect(inner.find(".learning__stats").exists()).toBe(true);
+    expect(inner.find(".learning__weak-list").exists()).toBe(true);
   });
 });

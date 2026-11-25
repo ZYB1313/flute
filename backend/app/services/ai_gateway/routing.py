@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import enum
 import uuid
+from typing import Any
 
 from app.core.errors import AppError, ErrorCode
 from app.models.ai_channel import ModelChannel
@@ -65,6 +66,7 @@ __all__ = [
     "NoChannelAvailable",
     "RoutingMode",
     "channel_is_configured",
+    "describe_status",
     "preferred_models_for",
     "rank_candidates",
 ]
@@ -165,6 +167,95 @@ def channel_is_configured(channel: ModelChannel) -> bool:
     if not channel.key_encrypted.strip():
         return False
     return bool(channel.base_url.strip())
+
+
+def describe_status(
+    channels: list[ModelChannel],
+    gateway: Any,
+    *,
+    global_valve: int,
+    now: float,
+) -> dict[str, Any]:
+    """Merge channel rows with live gateway state into the shape the console renders.
+
+    这是一个**纯函数**：只读传入的通道行与网关单例，不碰数据库、不发请求。它原本
+    挂在 ``admin/ai_status.py`` 的 HTTP 端点里；该端点前端零调用已移除，但函数本身
+    仍是「Key 填错后实时可见失败计数」「不泄漏 Key/base_url」等门禁的测试对象，
+    故迁到路由层（它本就依赖本模块的 :func:`channel_is_configured`），与判定逻辑
+    同处一地，避免两处定义漂移。
+
+    Args:
+        channels: **全部**通道行（含停用与未配 Key 的）。
+        gateway: 网关单例，用来读熔断器、降级态与告警。
+        global_valve: A5 的动态全局阀（各 enabled 通道槽位之和）。由调用方传入而
+            不是在这里重算：算它需要槽位与降级态，网关已经算过一次了。
+        now: 当前时刻（单调秒），用来算冷却剩余。**由调用方给定**，否则这个函数
+            就没法测（冷却剩余依赖时刻，靠真实时钟只能 sleep 着赌）。
+
+    Returns:
+        dict[str, Any]: ``{degraded, alerts, global_valve, channels}``。
+        ``channels`` 每项只含展示列与运行时健康态，**绝不含** Key 与 base_url（C7）。
+    """
+    rows: list[dict[str, Any]] = []
+    for channel in channels:
+        breaker = gateway.breaker_for(channel.id)
+        if breaker is None:
+            # 还没跑过任何请求的通道：显示为 Closed / 0 失败，健康分取库里的镜像值。
+            # 不能显示成 Open —— 那会让运营以为刚加的通道是坏的。
+            state = "closed"
+            success_count = 0
+            fail_count = 0
+            rate_limited = 0
+            health = channel.health_score
+            cooldown = 0.0
+        else:
+            state = breaker.state.value
+            # 读熔断器的**活动窗口**计数，不读 ``channel.fail_count`` 列：DB 列是
+            # 累计镜像（由 Celery 落库），刚发生的失败它还没反映；熔断器窗口每次
+            # 交互即时更新，才是「实时」。窗口只有 60s（A3），是「最近一分钟的成败」。
+            success_count = breaker.success_count
+            fail_count = breaker.failure_count
+            rate_limited = breaker.rate_limited_count
+            health = breaker.health_score
+            cooldown = breaker.cooldown_remaining(now=now)
+
+        rows.append(
+            {
+                "id": str(channel.id),
+                "name": channel.name,
+                "provider": channel.provider,
+                "model": channel.model,
+                "weight": channel.weight,
+                "enabled": channel.enabled,
+                "upstream_max_concurrency": channel.upstream_max_concurrency,
+                "upstream_max_rpm": channel.upstream_max_rpm,
+                "upstream_max_tpm": channel.upstream_max_tpm,
+                "success_count": success_count,
+                "fail_count": fail_count,
+                "state": state,
+                "health_score": health,
+                "cooldown_remaining_seconds": round(cooldown, 1),
+                "rate_limited_count": rate_limited,
+                "suggested_upstream_concurrency": gateway.suggested_concurrency(channel),
+                "usable": channel_is_configured(channel),
+                "key_configured": bool((channel.key_encrypted or "").strip()),
+                # 刻意**不含** base_url 与 key_encrypted（C7）。
+            }
+        )
+
+    return {
+        "degraded": bool(gateway.degraded),
+        "alerts": [
+            {
+                "reason": alert.reason,
+                "raised_at": alert.raised_at,
+                "recovered": alert.recovered,
+            }
+            for alert in gateway.alerts
+        ],
+        "global_valve": global_valve,
+        "channels": rows,
+    }
 
 
 def _congestion(

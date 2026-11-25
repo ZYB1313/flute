@@ -32,19 +32,45 @@ curl http://yourdomain.com/nginx-health
 
 如果这一步就失败，先解决域名解析和端口开放，不要往下走。
 
-### 步骤 2：用 certbot 容器申请证书
+### 步骤 2：先挂载证书目录，再申请证书
+
+**顺序很重要**：nginx 的 `app.conf.template` 已经内置了
+`location ^~ /.well-known/acme-challenge/ { root /var/www/certbot; }`，但
+`/var/www/certbot` 这个卷默认是注释掉的。不先挂载，certbot 写进去的验证文件
+nginx 根本看不到，验证必然失败。
+
+**2a. 建目录并取消注释两行卷挂载**
 
 ```bash
-# 创建 certbot 需要的目录
 mkdir -p deploy/certbot/conf deploy/certbot/www
+```
 
-# webroot 模式需要 nginx 在跑（它负责响应验证请求），所以这一步不要停 nginx。
-# 只有改用下面的 --standalone 时才需要先停：docker compose ... stop nginx
+编辑 `deploy/docker-compose.yml`，把 nginx 服务下这两行的 `#` 去掉：
 
+```yaml
+      - ./certbot/conf:/etc/letsencrypt:ro
+      - ./certbot/www:/var/www/certbot:ro
+```
+
+> 此时**还没有** `servers/tls.conf`，所以 nginx 不会去加载证书，挂载空目录不会让它起不来。
+
+**2b. 重启 nginx 让挂载生效**
+
+```bash
+docker compose -f deploy/docker-compose.yml \
+               -f deploy/docker-compose.low-memory.yml \
+               --env-file .env up -d nginx
+```
+
+**2c. 用 webroot 模式申请（不要加 `-p 80:80`）**
+
+nginx 已经占着 80 端口并负责响应验证请求，certbot 只需往共享目录写文件。
+再映射 `-p 80:80` 会**端口冲突**直接失败。
+
+```bash
 docker run --rm \
   -v "$(pwd)/deploy/certbot/conf:/etc/letsencrypt" \
   -v "$(pwd)/deploy/certbot/www:/var/www/certbot" \
-  -p 80:80 \
   certbot/certbot certonly \
     --webroot -w /var/www/certbot \
     --email you@example.com \
@@ -52,18 +78,21 @@ docker run --rm \
     --agree-tos --no-eff-email
 ```
 
-> 若 `--webroot` 模式因为 nginx 已停而拿不到文件，改用 `--standalone`：
+成功后证书在 `deploy/certbot/conf/live/yourdomain.com/` 下，包含
+`fullchain.pem`、`privkey.pem`、`chain.pem`。
+
+> 只有当你**停掉 nginx**、让 certbot 自己监听 80 时，才用 `--standalone` 并加
+> `-p 80:80`。两者不能同时用：
 > ```bash
+> docker compose -f deploy/docker-compose.yml stop nginx
 > docker run --rm \
 >   -v "$(pwd)/deploy/certbot/conf:/etc/letsencrypt" \
 >   -p 80:80 \
 >   certbot/certbot certonly --standalone \
 >     --email you@example.com -d yourdomain.com \
 >     --agree-tos --no-eff-email
+> # 申请完记得把 nginx 起回来
 > ```
-
-成功后证书在 `deploy/certbot/conf/live/yourdomain.com/` 下，包含
-`fullchain.pem`、`privkey.pem`、`chain.pem`。
 
 ### 步骤 3：打开 nginx 的 TLS 开关（放一个文件即可）
 
@@ -84,15 +113,16 @@ cp deploy/nginx/servers/tls.conf.example deploy/nginx/servers/tls.conf
 `return 301 https://$host$request_uri;`。**证书还没拿到前不要改**，否则会把所有
 请求跳转到一个还没监听的端口。ACME 验证和 health 探测不受影响。
 
-### 步骤 4：挂载证书卷
+### 步骤 4：确认挂载已生效
 
-编辑 `deploy/docker-compose.yml`，找到 `nginx` 服务下的这两行注释并取消注释：
+证书卷已在步骤 2a 取消注释。确认一下容器里真的能看到证书：
 
-```yaml
-    volumes:
-      - ./certbot/conf:/etc/letsencrypt:ro
-      - ./certbot/www:/var/www/certbot:ro
+```bash
+docker compose -f deploy/docker-compose.yml exec nginx \
+    ls /etc/letsencrypt/live/
 ```
+
+应列出你的域名目录。若报「No such file」，说明卷没挂上或 nginx 没重建，回到步骤 2。
 
 ### 步骤 5：校验并重启
 

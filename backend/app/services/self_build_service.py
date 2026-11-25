@@ -1,0 +1,755 @@
+"""Self-built library pipeline: split → parse → merge → build → import (v1.3).
+
+The shape of the whole feature
+------------------------------
+upload PDF → count pages → split above 200 → MinerU per part → merge into ONE
+markdown + ONE images folder → qwen3.8-flash transwrites a file set → pack a zip
+→ the existing ``import_zip`` builds the user's **private** library.
+
+Reusing ``import_zip`` is the load-bearing decision: folder hierarchy, asset
+nodes, wikilinks, the graph and full-text search all come for free, and the new
+book behaves exactly like an admin-imported one (v1.1/v1.2 work applies to it).
+
+Why the split is by page count, not file size
+---------------------------------------------
+MinerU's limit is pages (the operator asked for 200). A 30MB scanned book can be
+40 pages; a 2MB text book can be 800. Splitting on bytes would either fail small
+page-dense files or needlessly fragment large sparse ones.
+
+Cost controls (the operator sells permanent licences)
+-----------------------------------------------------
+* thinking mode OFF on every model call (probed: it otherwise bills reasoning
+  tokens for nothing);
+* the material is chunked by chapter so one call never carries a whole book;
+* the 60-line note cap is machine-checked, not just requested;
+* at most ONE repair retry per chunk, then the finding is reported, not looped.
+
+Nothing here writes user-visible files. Intermediate artifacts live in the
+storage backend under ``selfbuild/{user}/{job}/`` and are cleaned up on finish.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+import re
+import uuid
+import zipfile
+from dataclasses import dataclass
+from typing import Any, Final
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.security import decrypt_secret, derive_fernet_key
+from app.models.self_build import MinerUToken
+from app.services import mineru_client
+from app.services.config_service import get_config, get_secret
+from app.services.setup_service import BuildPayload
+
+logger = logging.getLogger("kbsite.selfbuild")
+
+__all__ = [
+    "SPLIT_PAGES",
+    "STAGE_WEIGHTS",
+    "PdfPart",
+    "call_build_model",
+    "chunk_markdown",
+    "count_pages",
+    "merge_mineru_zips",
+    "progress_for",
+    "split_pdf",
+]
+
+#: Pages per MinerU part (operator-ratified; official docs quote 200 and 600).
+SPLIT_PAGES: Final[int] = 200
+
+#: Stage weights for the progress bar. Parsing dominates real elapsed time, so
+#: it owns the largest share — a bar that jumps to 90% then stalls reads as broken.
+STAGE_WEIGHTS: Final[dict[str, tuple[int, int]]] = {
+    "uploaded": (0, 2),
+    "splitting": (2, 6),
+    "parsing": (6, 70),
+    "merging": (70, 74),
+    "building": (74, 94),
+    "importing": (94, 99),
+    "done": (100, 100),
+}
+
+#: Material chunk ceiling in characters. qwen3.8-flash has a 1M window, but a
+#: whole book in one call produces shallow notes and one failure loses everything.
+_CHUNK_CHARS: Final[int] = 24000
+
+#: Output ceiling per build call. Generous enough for a chapter's notes + practice.
+_MAX_OUTPUT_TOKENS: Final[int] = 16000
+
+#: Total wall-clock ceiling for one model call (see the call site for why httpx's
+#: own timeout is not enough). Fits several calls inside the task's soft limit.
+_MODEL_CALL_TIMEOUT: Final[float] = 420.0
+
+
+@dataclass(frozen=True, slots=True)
+class PdfPart:
+    """One split part of the uploaded document.
+
+    Attributes:
+        index: 0-based part index.
+        data: the PDF bytes for this part.
+        first_page: 1-based first page in the original document.
+        last_page: 1-based last page (inclusive).
+    """
+
+    index: int
+    data: bytes
+    first_page: int
+    last_page: int
+
+    @property
+    def pages(self) -> int:
+        """How many pages this part carries."""
+        return self.last_page - self.first_page + 1
+
+
+def count_pages(data: bytes) -> int:
+    """Count a PDF's pages.
+
+    Args:
+        data: the PDF bytes.
+
+    Returns:
+        int: page count.
+
+    Raises:
+        ValueError: the file is not a readable PDF (encrypted or corrupt). The
+        caller maps this to the ``bad_file`` explanation.
+    """
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted:
+            # An encrypted PDF cannot be parsed by MinerU either; say so plainly
+            # rather than letting the user wait for an upstream failure.
+            try:
+                reader.decrypt("")
+            except Exception as exc:
+                raise ValueError("encrypted") from exc
+        return len(reader.pages)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("unreadable") from exc
+
+
+def split_pdf(data: bytes, *, pages_per_part: int = SPLIT_PAGES) -> list[PdfPart]:
+    """Split a PDF into parts of at most ``pages_per_part`` pages.
+
+    A document at or below the threshold is returned as a single part unchanged
+    (byte-identical), so the common case pays no re-encoding cost.
+
+    Args:
+        data: the PDF bytes.
+        pages_per_part: page ceiling per part.
+
+    Returns:
+        list[PdfPart]: parts in order, covering every page exactly once.
+    """
+    from pypdf import PdfReader, PdfWriter
+
+    total = count_pages(data)
+    if total <= pages_per_part:
+        return [PdfPart(index=0, data=data, first_page=1, last_page=total)]
+
+    reader = PdfReader(io.BytesIO(data))
+    parts: list[PdfPart] = []
+    for start in range(0, total, pages_per_part):
+        end = min(start + pages_per_part, total)
+        writer = PdfWriter()
+        for page_index in range(start, end):
+            writer.add_page(reader.pages[page_index])
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        parts.append(
+            PdfPart(
+                index=len(parts),
+                data=buffer.getvalue(),
+                first_page=start + 1,
+                last_page=end,
+            )
+        )
+    return parts
+
+
+# ---------------------------------------------------------------------------
+# Merging MinerU output
+# ---------------------------------------------------------------------------
+
+
+#: Generic aggregate markdown names MinerU (or a re-layout pass) may emit alongside
+#: the book-named transcription. Used ONLY as a tie-break AFTER two sources are
+#: proven content-equivalent — never to infer content from a name (S16).
+_GENERIC_MD_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(full|merged|merge|output|result|combined|all|concat)([_-]?\d+)?\.md$",
+    re.IGNORECASE,
+)
+
+
+def _md_signature(text: str) -> dict[str, Any]:
+    """Cheap content fingerprint: pure-text volume, image refs, headings.
+
+    Deliberately NOT a full-text diff (two 80k-char books would cost seconds per
+    pair). Volume ratio + reference/heading containment is enough to recognise a
+    re-layout of the SAME book while leaving genuinely different chapters apart.
+    """
+    refs = {
+        m.rsplit("/", 1)[-1]
+        for m in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", text)
+    }
+    refs |= {m.strip().rsplit("/", 1)[-1] for m in re.findall(r"!\[\[([^\]|]+)", text)}
+    headings = {
+        re.sub(r"\s+", "", line.lstrip("#").strip())
+        for line in text.splitlines()
+        if line.lstrip().startswith("#")
+    }
+    headings.discard("")
+    plain = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
+    plain = re.sub(r"!\[\[[^\]]*\]\]", "", plain)
+    plain = re.sub(r"\s+", "", plain)
+    return {"chars": len(plain), "refs": refs, "headings": headings}
+
+
+def _containment(a: set[str], b: set[str]) -> float:
+    """How much of the smaller set sits inside the larger (0 when either empty)."""
+    smaller = min(len(a), len(b))
+    if smaller == 0:
+        return 0.0
+    return len(a & b) / smaller
+
+
+def _is_duplicate_source(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether two markdowns are transcriptions of the SAME material.
+
+    Requires similar pure-text volume AND strong reference/heading overlap. When
+    neither carries references nor headings we cannot prove overlap, so we keep
+    both — dropping real content is worse than keeping a duplicate.
+    """
+    lo, hi = sorted((a["chars"], b["chars"]))
+    if hi == 0 or lo / hi < 0.8:
+        return False
+    if a["refs"] and b["refs"]:
+        return _containment(a["refs"], b["refs"]) >= 0.9
+    if a["headings"] and b["headings"]:
+        return _containment(a["headings"], b["headings"]) >= 0.8
+    return False
+
+
+def _select_primary_sources(
+    md_texts: dict[str, str], part_index: int
+) -> tuple[list[str], list[dict[str, Any]], dict[str, str]]:
+    """Pick ONE primary markdown per equivalence group; register the rest.
+
+    A part zip may ship the book-named transcription AND a ``full.md`` re-layout
+    of the same whole book (operator-observed: 8.35万 vs 8.37万 chars, 445 image
+    refs each). Concatenating both would double the book into the build model and
+    double every image reference, corrupting the repeat-count funnel (S21).
+
+    Returns:
+        tuple: ``(kept_names_in_order, excluded_records, effective_texts)`` where
+        ``effective_texts`` carries the (possibly internally-trimmed) markdown the
+        caller must actually merge.
+    """
+    # A single markdown can itself carry the book twice (a concat pass appended a
+    # re-layout into the same file). Detect a repeated heading sequence and keep
+    # the first copy only.
+    md_texts = dict(md_texts)
+    internal_excluded: list[dict[str, Any]] = []
+    for name in list(md_texts):
+        halves = _internal_duplicate_halves(md_texts[name])
+        if halves is None:
+            continue
+        first, second = halves
+        md_texts[name] = first
+        internal_excluded.append(
+            {
+                "part": part_index + 1,
+                "kept": name.rsplit("/", 1)[-1],
+                "excluded": f"{name.rsplit('/', 1)[-1]}（内部重复后半）",
+                "kept_chars": len(re.sub(r"\s+", "", first)),
+                "excluded_chars": len(re.sub(r"\s+", "", second)),
+                "kept_refs": len(_md_signature(first)["refs"]),
+                "excluded_refs": len(_md_signature(second)["refs"]),
+                "reason": "duplicate_source_internal",
+            }
+        )
+    signatures = {name: _md_signature(text) for name, text in md_texts.items()}
+    groups: list[list[str]] = []
+    for name in sorted(md_texts):
+        for group in groups:
+            if _is_duplicate_source(signatures[name], signatures[group[0]]):
+                group.append(name)
+                break
+        else:
+            groups.append([name])
+
+    kept: list[str] = []
+    excluded: list[dict[str, Any]] = []
+    for group in groups:
+        # Prefer the book-named source over a generic aggregate; then the fuller
+        # text; then name for determinism.
+        primary = min(
+            group,
+            key=lambda n: (
+                1 if _GENERIC_MD_RE.match(n.rsplit("/", 1)[-1]) else 0,
+                -signatures[n]["chars"],
+                n,
+            ),
+        )
+        kept.append(primary)
+        for name in group:
+            if name == primary:
+                continue
+            excluded.append(
+                {
+                    "part": part_index + 1,
+                    "kept": primary.rsplit("/", 1)[-1],
+                    "excluded": name.rsplit("/", 1)[-1],
+                    "kept_chars": signatures[primary]["chars"],
+                    "excluded_chars": signatures[name]["chars"],
+                    "kept_refs": len(signatures[primary]["refs"]),
+                    "excluded_refs": len(signatures[name]["refs"]),
+                    "reason": "duplicate_source",
+                }
+            )
+    kept.sort(key=lambda n: sorted(md_texts).index(n))
+    return kept, internal_excluded + excluded, md_texts
+
+
+def _internal_duplicate_halves(text: str) -> tuple[str, str] | None:
+    """If a markdown repeats its whole heading sequence, return (first, second).
+
+    Guards against a concat pass appending a re-layout INTO the same file (one
+    ``full.md`` that is really the book twice). Requires >=4 headings and the
+    second half mirroring the first; a normal book with recurring section titles
+    (e.g. every chapter ends with 「练习」) does not mirror as a whole sequence.
+    """
+    matches = list(re.finditer(r"(?m)^#{1,2}[^\n]*$", text))
+    if len(matches) < 4 or len(matches) % 2:
+        return None
+    half = len(matches) // 2
+    first_titles = [re.sub(r"\s+", "", m.group()) for m in matches[:half]]
+    second_titles = [re.sub(r"\s+", "", m.group()) for m in matches[half:]]
+    if first_titles != second_titles:
+        return None
+    cut = matches[half].start()
+    first, second = text[:cut], text[cut:]
+    sig_a, sig_b = _md_signature(first), _md_signature(second)
+    lo, hi = sorted((sig_a["chars"], sig_b["chars"]))
+    if hi == 0 or lo / hi < 0.8:
+        return None
+    return first, second
+
+
+def merge_mineru_zips(
+    zips: list[bytes],
+    *,
+    page_offsets: list[int] | None = None,
+    duplicate_sources: list[dict[str, Any]] | None = None,
+) -> tuple[str, dict[str, bytes], list[dict[str, Any]]]:
+    """Merge part zips into ONE markdown plus ONE images folder.
+
+    The operator asked for exactly this shape before the build step. MinerU emits
+    ``*.md`` plus an ``images/`` folder per part; merging naively would collide on
+    image names (every part has ``image_0.jpg``), so each part's pictures are
+    prefixed with its index and every reference is rewritten to match.
+
+    When a part ships several markdowns that are transcriptions of the SAME
+    material (book-named + ``full.md`` re-layout), only the primary is merged and
+    the rest are registered as excluded duplicate sources — never concatenated.
+
+    Args:
+        zips: one result zip per part, in order.
+        page_offsets: optional first-page numbers, for the source map.
+        duplicate_sources: optional list appended with one record per excluded
+            duplicate source, for the job report / audit trail.
+
+    Returns:
+        tuple: ``(merged_markdown, images_by_name, image_meta)``. ``image_meta``
+        carries width/height/repeat/context_hint for the rule funnel.
+    """
+    markdown_chunks: list[str] = []
+    images: dict[str, bytes] = {}
+    seen_hashes: dict[str, int] = {}
+    meta_by_name: dict[str, dict[str, Any]] = {}
+
+    for part_index, blob in enumerate(zips):
+        if not blob:
+            continue
+        try:
+            archive = zipfile.ZipFile(io.BytesIO(blob))
+        except zipfile.BadZipFile:
+            logger.warning("selfbuild: part %s returned a bad zip", part_index)
+            continue
+        with archive:
+            names = archive.namelist()
+            md_texts = {
+                n: archive.read(n).decode("utf-8", errors="replace")
+                for n in names
+                if n.lower().endswith(".md")
+            }
+            md_names, excluded, md_texts = _select_primary_sources(md_texts, part_index)
+            if duplicate_sources is not None:
+                duplicate_sources.extend(excluded)
+            # Rename this part's pictures first, so the markdown rewrite below
+            # can point at the final names. Only pictures referenced by the KEPT
+            # markdowns count toward the repeat funnel — a dropped duplicate must
+            # not inflate header-image repeats (S21).
+            kept_text = "\n".join(md_texts[n] for n in md_names)
+            rename: dict[str, str] = {}
+            for name in names:
+                if not _is_image(name):
+                    continue
+                raw = archive.read(name)
+                leaf = name.rsplit("/", 1)[-1]
+                final = f"p{part_index + 1}-{leaf}"
+                digest = _digest(raw)
+                if leaf in kept_text or name in kept_text:
+                    seen_hashes[digest] = seen_hashes.get(digest, 0) + 1
+                if digest in {v["digest"] for v in meta_by_name.values()}:
+                    # Identical bytes already stored: reuse that name so a repeated
+                    # header image is counted, not duplicated.
+                    existing = next(
+                        k for k, v in meta_by_name.items() if v["digest"] == digest
+                    )
+                    rename[name] = existing
+                    continue
+                images[final] = raw
+                rename[name] = final
+                width, height = _image_size(raw)
+                meta_by_name[final] = {
+                    "name": final,
+                    "width": width,
+                    "height": height,
+                    "digest": digest,
+                    "repeat": 1,
+                }
+            for md_name in md_names:
+                text = md_texts[md_name]
+                for original, final in rename.items():
+                    leaf = original.rsplit("/", 1)[-1]
+                    text = text.replace(original, f"images/{final}")
+                    text = text.replace(f"images/{leaf}", f"images/{final}")
+                    text = text.replace(f"({leaf})", f"(images/{final})")
+                offset = (page_offsets or [])[part_index] if page_offsets else 0
+                if offset:
+                    markdown_chunks.append(f"\n\n<!-- 原文第 {offset} 页起 -->\n\n{text}")
+                else:
+                    markdown_chunks.append(text)
+
+    merged = "\n\n".join(markdown_chunks)
+    # Repeat counts and prose hints drive the zero-cost funnel (S21/S23).
+    meta: list[dict[str, Any]] = []
+    for name, info in meta_by_name.items():
+        repeats = seen_hashes.get(info["digest"], 1)
+        meta.append(
+            {
+                "name": name,
+                "width": info["width"],
+                "height": info["height"],
+                "repeat": repeats,
+                "context_hint": _has_figure_hint(merged, name),
+                "referenced": name in merged,
+            }
+        )
+    return merged, images, meta
+
+
+def _is_image(name: str) -> bool:
+    """Whether a zip entry is a picture we handle."""
+    return bool(
+        re.search(r"\.(png|jpe?g|gif|webp|bmp|avif)$", name, re.IGNORECASE)
+    )
+
+
+def _digest(data: bytes) -> str:
+    """Content hash, for detecting repeated header/footer pictures."""
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def _image_size(data: bytes) -> tuple[int, int]:
+    """Read a picture's pixel size without decoding the whole image."""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as img:
+            return int(img.width), int(img.height)
+    except Exception:
+        return 0, 0
+
+
+_FIGURE_HINT_RE: Final[re.Pattern[str]] = re.compile(
+    r"(图\s*\d+[-–.]\d+|如图所示|下图|示意图|Figure\s*\d+|Fig\.\s*\d+)", re.IGNORECASE
+)
+
+
+def _has_figure_hint(markdown: str, image_name: str) -> bool:
+    """Whether prose near this picture's reference calls it a figure (S23)."""
+    for match in re.finditer(re.escape(image_name), markdown):
+        window = markdown[max(0, match.start() - 200) : match.end() + 200]
+        if _FIGURE_HINT_RE.search(window):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Chunking and the build model call
+# ---------------------------------------------------------------------------
+
+
+def chunk_markdown(markdown: str, *, max_chars: int = _CHUNK_CHARS) -> list[str]:
+    """Split merged markdown into chapter-aligned chunks.
+
+    Cuts at top-level headings when possible so a chunk is a coherent unit; falls
+    back to a hard character cut for books with no headings. Never drops content.
+
+    Args:
+        markdown: the merged source.
+        max_chars: soft ceiling per chunk.
+
+    Returns:
+        list[str]: chunks in order.
+    """
+    if len(markdown) <= max_chars:
+        return [markdown] if markdown.strip() else []
+    sections = re.split(r"(?m)^(?=#{1,2}\s)", markdown)
+    chunks: list[str] = []
+    current = ""
+    for section in sections:
+        if not section:
+            continue
+        if len(section) > max_chars:
+            if current:
+                chunks.append(current)
+                current = ""
+            for start in range(0, len(section), max_chars):
+                chunks.append(section[start : start + max_chars])
+            continue
+        if len(current) + len(section) > max_chars:
+            chunks.append(current)
+            current = section
+        else:
+            current += section
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+async def call_build_model(
+    client: httpx.AsyncClient,
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    max_tokens: int = _MAX_OUTPUT_TOKENS,
+) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
+    """One non-streaming build call, thinking mode disabled.
+
+    The AI gateway only streams (``stream=True`` is hard-coded there), and a
+    batch transwrite wants one complete JSON body — so this is a separate,
+    deliberately small call path rather than a change to the gateway that every
+    chat request depends on.
+
+    Args:
+        client: shared HTTP client.
+        base_url: OpenAI-compatible root (DashScope compatible-mode).
+        api_key: plaintext key, server-side only.
+        model: model id (qwen3.8-flash).
+        messages: system + user messages.
+        max_tokens: output ceiling.
+
+    Returns:
+        tuple: ``(text, tokens_used, error)``.
+    """
+    body = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "stream": False,
+        # Probed: without this the model bills reasoning tokens on every call.
+        "enable_thinking": False,
+    }
+    try:
+        # asyncio.wait_for bounds the WHOLE call. httpx's timeout is per socket
+        # operation, so an upstream dribbling bytes slowly never trips it — that
+        # is how a build hangs forever while looking alive.
+        resp = await asyncio.wait_for(
+            client.post(
+                f"{base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json=body,
+                timeout=300.0,
+            ),
+            timeout=_MODEL_CALL_TIMEOUT,
+        )
+    except (TimeoutError, httpx.HTTPError) as exc:
+        return "", 0, mineru_client.explain_error(exc=exc)
+
+    try:
+        payload = resp.json()
+    except ValueError:
+        return "", 0, mineru_client.PARSE_ERRORS["model_error"]
+
+    if resp.status_code in (401, 403):
+        return "", 0, mineru_client.PARSE_ERRORS["model_key"]
+    if resp.status_code == 429:
+        return "", 0, mineru_client.PARSE_ERRORS["rate_limited"]
+    if resp.status_code >= 300 or "error" in payload:
+        message = str((payload.get("error") or {}).get("message") or "")
+        if "quota" in message.lower() or "balance" in message.lower() or "欠费" in message:
+            return "", 0, mineru_client.PARSE_ERRORS["model_key"]
+        return "", 0, mineru_client.PARSE_ERRORS["model_error"]
+
+    choices = payload.get("choices") or []
+    text = ""
+    if choices:
+        text = str((choices[0].get("message") or {}).get("content") or "")
+    usage = payload.get("usage") or {}
+    tokens = int(usage.get("total_tokens") or 0)
+    if not text.strip():
+        return "", tokens, mineru_client.PARSE_ERRORS["model_error"]
+    return text, tokens, None
+
+
+def progress_for(stage: str, *, done: int = 0, total: int = 1) -> int:
+    """Map a stage plus part progress to a 0-100 percentage.
+
+    Args:
+        stage: current pipeline stage.
+        done: finished units within the stage.
+        total: units in the stage.
+
+    Returns:
+        int: percentage, monotonic within a stage.
+    """
+    start, end = STAGE_WEIGHTS.get(stage, (0, 0))
+    if stage == "done":
+        return 100
+    if total <= 0:
+        return start
+    fraction = min(1.0, max(0.0, done / total))
+    return int(start + (end - start) * fraction)
+
+
+async def build_config(session: AsyncSession) -> dict[str, Any]:
+    """Read the build channel configuration (key decrypted server-side only).
+
+    Args:
+        session: database session.
+
+    Returns:
+        dict: model, base_url, api_key, vision flag, split threshold.
+    """
+    model = await get_config(session, "selfbuild_model", default="qwen3.8-flash")
+    base_url = await get_secret(session, "selfbuild_base_url") or (
+        "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    )
+    api_key = await get_secret(session, "selfbuild_api_key") or ""
+    vision = await get_config(session, "selfbuild_image_vision_enabled", default=True)
+    split_at = await get_config(session, "selfbuild_split_pages", default=SPLIT_PAGES)
+    try:
+        split_pages = max(20, int(split_at))
+    except (TypeError, ValueError):
+        split_pages = SPLIT_PAGES
+    return {
+        "model": str(model),
+        "base_url": str(base_url),
+        "api_key": str(api_key),
+        "vision": bool(vision),
+        "split_pages": split_pages,
+    }
+
+
+async def token_plaintext(session: AsyncSession, token_id: uuid.UUID) -> str:
+    """Decrypt one MinerU token for an upstream call (never returned to a client).
+
+    Args:
+        session: database session.
+        token_id: the picked token row.
+
+    Returns:
+        str: the plaintext token, or "" when unavailable.
+    """
+    row = await session.get(MinerUToken, token_id)
+    if row is None or not row.token_encrypted:
+        return ""
+    settings = get_settings()
+    try:
+        return decrypt_secret(row.token_encrypted, derive_fernet_key(settings.secret_key))
+    except Exception:
+        logger.warning("selfbuild: token %s could not be decrypted", row.name)
+        return ""
+
+
+def pack_library_zip(
+    payload: BuildPayload, images: dict[str, bytes], *, keep_names: set[str]
+) -> bytes:
+    """Pack the built file set plus kept pictures into an import-ready zip.
+
+    Pictures go to ``<topic>/assets/`` next to the notes that embed them (S27),
+    which is exactly the layout ``import_zip`` turns into folder + asset nodes.
+
+    Args:
+        payload: the validated build result.
+        images: merged picture bytes by final name.
+        keep_names: pictures the funnel decided to keep.
+
+    Returns:
+        bytes: the zip archive.
+    """
+    buffer = io.BytesIO()
+    # Which folder embeds which picture, so assets land next to their note.
+    owner: dict[str, str] = {}
+    for file in payload.files:
+        folder = file.path.rsplit("/", 1)[0] if "/" in file.path else "00-Dashboard"
+        for name in re.findall(r"!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]", file.content):
+            leaf = name.strip().rsplit("/", 1)[-1]
+            owner.setdefault(leaf, folder)
+
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for file in payload.files:
+            archive.writestr(file.path, file.content)
+        for name in sorted(keep_names):
+            data = images.get(name)
+            if data is None:
+                continue
+            folder = owner.get(name, "00-Dashboard")
+            archive.writestr(f"{folder}/assets/{name}", data)
+    return buffer.getvalue()
+
+
+def strip_dropped_references(markdown: str, dropped: set[str]) -> str:
+    """Remove reference lines for dropped pictures (S30: no dead links).
+
+    Args:
+        markdown: a note's source.
+        dropped: picture names the funnel discarded.
+
+    Returns:
+        str: the source with those reference lines removed.
+    """
+    if not dropped:
+        return markdown
+    kept_lines: list[str] = []
+    for line in markdown.splitlines():
+        hit = False
+        for name in dropped:
+            if name in line and ("![[" in line or "![" in line):
+                hit = True
+                break
+        if not hit:
+            kept_lines.append(line)
+    return "\n".join(kept_lines)

@@ -53,8 +53,9 @@ _LEVEL_FAIR: Final[str] = "fair"
 _LEVEL_GOOD: Final[str] = "good"
 _LEVEL_MASTERED: Final[str] = "mastered"
 
-#: 概念状态（T33 的 🔴/🟢 的 wire 值）。
+#: 概念状态（T33 的 🔴/🟢 的 wire 值；1.2 T43 增 🟡 半掌握）。
 _CONCEPT_WEAK: Final[str] = "weak"
+_CONCEPT_HALF: Final[str] = "half"
 _CONCEPT_MASTERED: Final[str] = "mastered"
 
 
@@ -255,6 +256,7 @@ async def compute_mastery(
                     select(
                         LearningEntry.concept_name,
                         LearningEntry.chapter,
+                        LearningEntry.severity,
                         LearningEntry.created_at,
                     )
                     .where(LearningEntry.space_id == space_id)
@@ -265,73 +267,112 @@ async def compute_mastery(
         )
         .all()
     )
+    # 1.2 (F73): feynman concepts judged correct and held under re-test. They
+    # count as one correct attempt and flip the concept to 🟢, so an all-correct
+    # feynman round writes the board just like a quiz round does.
+    pass_rows = (
+        (
+            await session.execute(
+                repo.scope_select(
+                    select(
+                        LearningEntry.concept_name,
+                        LearningEntry.chapter,
+                        LearningEntry.created_at,
+                    )
+                    .where(LearningEntry.space_id == space_id)
+                    .where(LearningEntry.entry_type == EntryType.FEYNMAN_PASS)
+                    .order_by(LearningEntry.created_at.asc())
+                )
+            )
+        )
+        .all()
+    )
 
-    # ---- 概念级聚合（T33：最新一次对错定状态，weakness 更晚则压回未掌握） ----
+    # ---- 概念级聚合（T33：最新一次事件定状态） ----
+    # 每个概念维护 attempts/correct/half 三个计数与「最新一次判定」。判定来源有
+    # 三类：quiz 作答（对/错）、feynman_pass（对）、weakness（错或半对）。状态由
+    # 时间最新的那条决定，与来源无关 —— 这就是「🔴 翻 🟢、🟢 答错翻回 🔴」的聚合落地。
     concepts: dict[str, dict[str, Any]] = {}
-    total_attempts = 0
-    total_correct = 0
     chapters: dict[str, dict[str, Any]] = {}
+
+    def _bucket(name: str, chapter: str | None) -> dict[str, Any]:
+        return concepts.setdefault(
+            name,
+            {
+                "concept_name": name,
+                "chapter": chapter,
+                "attempts": 0,
+                "correct": 0,
+                "half": 0,
+                "last_at": None,
+                "last_correct": False,
+                "last_outcome": "wrong",
+            },
+        )
+
+    def _chapter(chapter: str | None) -> dict[str, Any]:
+        return chapters.setdefault(
+            chapter if chapter else "未分章",
+            {"attempts": 0, "correct": 0, "half": 0},
+        )
+
+    def _record(
+        name: str, chapter: str | None, created_at: datetime, *, outcome: str
+    ) -> None:
+        """Record one judgement. outcome: correct / half / wrong."""
+        b = _bucket(name, chapter)
+        ch = _chapter(chapter)
+        b["attempts"] += 1
+        ch["attempts"] += 1
+        if outcome == "correct":
+            b["correct"] += 1
+            ch["correct"] += 1
+        elif outcome == "half":
+            b["half"] += 1
+            ch["half"] += 1
+        if b["last_at"] is None or created_at >= b["last_at"]:
+            b["last_at"] = created_at
+            b["last_correct"] = outcome == "correct"
+            b["last_outcome"] = outcome
+            if chapter:
+                b["chapter"] = chapter
+
+    # 处理次序 weakness → pass → quiz，配合 _record 的 `>=` 让**同一时刻**的
+    # quiz 作答优先于 weakness/pass（now() 在单事务内恒定，必须给并列一个确定
+    # 胜者；这与旧聚合「答对压过同时刻复习队列」的口径一致）。时间不同则严格按
+    # 时间先后，最新事件定状态。
+    for concept_name, chapter, severity, created_at in weakness_rows:
+        if not concept_name:
+            continue
+        # 部分正确 / 含糊 = 半掌握（🟡，半对）；其余 = 未掌握（🔴）。
+        half = severity in ("部分正确", "含糊")
+        _record(str(concept_name), chapter, created_at, outcome="half" if half else "wrong")
+
+    for concept_name, chapter, created_at in pass_rows:
+        if not concept_name:
+            continue
+        _record(str(concept_name), chapter, created_at, outcome="correct")
+
     for concept_name, chapter, payload, created_at in quiz_rows:
         if not concept_name:
             continue
         is_correct = bool(isinstance(payload, dict) and payload.get("is_correct"))
-        bucket = concepts.setdefault(
-            str(concept_name),
-            {
-                "concept_name": str(concept_name),
-                "chapter": chapter,
-                "attempts": 0,
-                "correct": 0,
-                "last_quiz_at": None,
-                "last_quiz_correct": False,
-            },
+        _record(
+            str(concept_name), chapter, created_at, outcome="correct" if is_correct else "wrong"
         )
-        bucket["attempts"] += 1
-        bucket["last_quiz_at"] = created_at
-        bucket["last_quiz_correct"] = is_correct
-        if is_correct:
-            bucket["correct"] += 1
-        total_attempts += 1
-        if is_correct:
-            total_correct += 1
-        chapter_key = chapter if chapter else "未分章"
-        ch = chapters.setdefault(
-            chapter_key, {"attempts": 0, "correct": 0}
-        )
-        ch["attempts"] += 1
-        if is_correct:
-            ch["correct"] += 1
-
-    last_weakness_at: dict[str, datetime] = {}
-    for concept_name, chapter, created_at in weakness_rows:
-        if not concept_name:
-            continue
-        last_weakness_at[str(concept_name)] = created_at
-        existing = concepts.get(str(concept_name))
-        if existing is None:
-            # 只有「加入复习队列」、还没被重新考过的概念：0 次作答，纯弱项。
-            concepts[str(concept_name)] = {
-                "concept_name": str(concept_name),
-                "chapter": chapter,
-                "attempts": 0,
-                "correct": 0,
-                "last_quiz_at": None,
-                "last_quiz_correct": False,
-            }
 
     concept_items: list[dict[str, Any]] = []
     for name, bucket in concepts.items():
-        weak_after_pass = (
-            bucket["last_quiz_correct"]
-            and name in last_weakness_at
-            and last_weakness_at[name] > bucket["last_quiz_at"]
-        )
-        status = (
-            _CONCEPT_MASTERED
-            if bucket["attempts"] > 0 and bucket["last_quiz_correct"] and not weak_after_pass
-            else _CONCEPT_WEAK
-        )
-        last_activity = bucket["last_quiz_at"] or last_weakness_at.get(name)
+        # 1.2（T43）：最新一次判定定三态 —— correct=🟢、half=🟡、wrong=🔴。
+        if bucket["attempts"] == 0:
+            status = _CONCEPT_WEAK
+        elif bucket["last_outcome"] == "correct":
+            status = _CONCEPT_MASTERED
+        elif bucket["last_outcome"] == "half":
+            status = _CONCEPT_HALF
+        else:
+            status = _CONCEPT_WEAK
+        last_activity = bucket["last_at"]
         concept_items.append(
             {
                 "concept_name": name,
@@ -342,18 +383,26 @@ async def compute_mastery(
                 "last_activity_at": last_activity.isoformat() if last_activity else None,
             }
         )
-    # 弱项在前，再按作答次数降序；同名并列按名字定序保证可复现。
+    # 🔴 在前、🟡 次之、🟢 最后；同级按作答次数降序；同名并列按名字定序保证可复现。
+    _status_rank = {_CONCEPT_WEAK: 0, _CONCEPT_HALF: 1, _CONCEPT_MASTERED: 2}
     concept_items.sort(
         key=lambda c: (
-            0 if c["status"] == _CONCEPT_WEAK else 1,
+            _status_rank[c["status"]],
             -c["attempts"],
             c["concept_name"],
         )
     )
 
+    def _accuracy(agg: dict[str, Any]) -> float:
+        # 新 skill（F74/T42）：正确率 = (答对 + 0.5×半对) ÷ 尝试。半对计入正确率
+        # 但不计入答对数。纯 quiz 数据 half=0，退化为旧公式，既有口径不变。
+        if not agg["attempts"]:
+            return 0.0
+        return round((agg["correct"] + 0.5 * agg["half"]) / agg["attempts"] * 100, 1)
+
     chapter_items: list[dict[str, Any]] = []
     for chapter_key, agg in chapters.items():
-        accuracy = round(agg["correct"] / agg["attempts"] * 100, 1) if agg["attempts"] else 0.0
+        accuracy = _accuracy(agg)
         chapter_items.append(
             {
                 "chapter": chapter_key,
@@ -366,12 +415,22 @@ async def compute_mastery(
     # 最弱的章节排最前（正确率升序，并列按名字）。
     chapter_items.sort(key=lambda c: (c["accuracy"], c["chapter"]))
 
+    total_attempts = sum(c["attempts"] for c in chapters.values())
+    total_correct = sum(c["correct"] for c in chapters.values())
+    total_half = sum(c["half"] for c in chapters.values())
+    overall = (
+        round((total_correct + 0.5 * total_half) / total_attempts * 100, 1)
+        if total_attempts
+        else None
+    )
     ranked = [c for c in chapter_items if c["attempts"] > 0]
     stats = {
         "total_attempts": total_attempts,
         "total_correct": total_correct,
-        "accuracy": round(total_correct / total_attempts * 100, 1) if total_attempts else None,
+        "accuracy": overall,
         "weak_concept_count": sum(1 for c in concept_items if c["status"] == _CONCEPT_WEAK),
+        # 1.2（T47）：半掌握概念数（🟡），与 🔴/🟢 并列展示。
+        "half_concept_count": sum(1 for c in concept_items if c["status"] == _CONCEPT_HALF),
         "mastered_concept_count": sum(
             1 for c in concept_items if c["status"] == _CONCEPT_MASTERED
         ),
@@ -379,6 +438,7 @@ async def compute_mastery(
         "strongest_chapter": ranked[-1]["chapter"] if ranked else None,
     }
 
+    # 复习队列含 🔴 与 🟡（T45：🔴 优先、🟡 次之，排序已在 concept_items 定好）。
     review_queue = [
         {
             "concept_name": c["concept_name"],
@@ -386,7 +446,7 @@ async def compute_mastery(
             "last_activity_at": c["last_activity_at"],
         }
         for c in concept_items
-        if c["status"] == _CONCEPT_WEAK
+        if c["status"] in (_CONCEPT_WEAK, _CONCEPT_HALF)
     ]
 
     return {
@@ -489,6 +549,11 @@ async def compute_dashboard(
                 "suggestion": data.get("suggestion"),
                 "question_type": data.get("question_type"),
                 "ref_node_title": data.get("ref_node_title"),
+                # 1.1 (N08): which mode produced this weakness. Feynman rows
+                # carry source="feynman"; the quiz E5 button writes
+                # "quiz_review_queue". Older rows may lack the key -- None, not
+                # a guess, so the UI shows no badge rather than a wrong one.
+                "source": data.get("source"),
                 "created_at": created_at.isoformat() if created_at else None,
             }
         )

@@ -151,6 +151,7 @@ onMounted(async () => {
 
 <template>
   <section class="learning" aria-label="我的学习">
+    <div class="learning__inner">
     <header class="learning__head">
       <h1 class="learning__title">我的学习</h1>
       <NSelect
@@ -221,6 +222,10 @@ onMounted(async () => {
           <span class="learning__stat-label">薄弱概念</span>
         </div>
         <div class="learning__stat">
+          <span class="learning__stat-value">{{ dashboard.stats.half_concept_count ?? 0 }}</span>
+          <span class="learning__stat-label">半掌握</span>
+        </div>
+        <div class="learning__stat">
           <span class="learning__stat-value">{{ dashboard.stats.mastered_concept_count }}</span>
           <span class="learning__stat-label">已掌握</span>
         </div>
@@ -287,6 +292,11 @@ onMounted(async () => {
               <span class="learning__severity" :data-severity="item.severity">
                 {{ item.severity }}
               </span>
+              <!-- 1.1（N08）：来源标注。费曼与命题共用这份薄弱点数据面，
+                   标出来源用户才知道该回哪种模式重练。旧记录无来源则不显示。 -->
+              <span v-if="item.source" class="learning__source" :data-source="item.source">
+                {{ item.source === "feynman" ? "费曼讲解" : "命题测验" }}
+              </span>
               <span v-if="item.chapter" class="learning__chapter">{{ item.chapter }}</span>
             </div>
             <p class="learning__evidence">{{ item.evidence }}</p>
@@ -300,11 +310,23 @@ onMounted(async () => {
     </template>
 
     <EmptyState v-else-if="!errorMsg" description="选择一本书查看学习看板。" />
+    </div>
   </section>
 </template>
 
 <style scoped>
+/* 双层结构（与 HomeView 同款）：外层是页面级滚动锁要求的全高滚动容器，
+   内层才是居中排版列。合在一层时 max-width+margin:auto 会把滚动条一起居中，
+   且 .learning 按内容长高、超出被 reader-layout__main 的 overflow:hidden 裁掉，
+   表现为「看板不可下滑」。拆开后外层 height:100% 承接布局给定的高度并内滚。 */
 .learning {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.learning__inner {
   padding: var(--sp-5);
   display: flex;
   flex-direction: column;
@@ -444,6 +466,19 @@ onMounted(async () => {
   border-radius: var(--sp-2);
   background: var(--c-bg-elev);
   font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.learning__source {
+  padding: 0 var(--sp-2);
+  border-radius: var(--sp-2);
+  background: var(--c-accent-soft);
+  font-size: var(--fs-xs);
+  color: var(--c-accent);
+}
+
+.learning__source[data-source="quiz_review_queue"] {
+  background: var(--c-bg-elev);
   color: var(--c-text-muted);
 }
 

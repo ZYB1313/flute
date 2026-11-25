@@ -24,6 +24,7 @@
 import axios, {
   type AxiosError,
   type AxiosInstance,
+  type AxiosRequestConfig,
   type AxiosResponse,
 } from "axios";
 
@@ -44,6 +45,25 @@ declare module "axios" {
     _replayed?: boolean;
     /** Set on the refresh call itself, which must never trigger a refresh. */
     _isRefresh?: boolean;
+    /** Set on the boot confirmation (/auth/me): transient refresh failures get one retry. */
+    _bootProbe?: boolean;
+  }
+}
+
+/**
+ * The silent refresh reached NO verdict (timeout / 5xx / 429) — distinct from a
+ * refusal. Carries the original request's HTTP status so callers can still read
+ * it, but `transient` is the load-bearing field: the session was never judged,
+ * so local sign-in state must be kept.
+ */
+export class TransientRefreshError extends Error {
+  readonly transient = true as const;
+  readonly httpStatus: number | null;
+
+  constructor(httpStatus: number | null) {
+    super("会话确认暂时不可用");
+    this.name = "TransientRefreshError";
+    this.httpStatus = httpStatus;
   }
 }
 
@@ -115,9 +135,20 @@ export const http: AxiosInstance = axios.create({
 // refresh
 // ---------------------------------------------------------------------------
 
-let refreshInFlight: Promise<boolean> | null = null;
+let refreshInFlight: Promise<RefreshOutcome> | null = null;
 
-async function doRefresh(): Promise<boolean> {
+/**
+ * Result of one silent-refresh attempt.
+ *
+ * "failed" and "transient" are deliberately different: a server that REFUSED the
+ * session (401/403 — revoked, expired, disabled) means sign-out is correct, while
+ * a timeout / dropped connection / 5xx / 429 says nothing about the session. The
+ * old boolean collapsed the two, so one flaky request during a page reload signed
+ * the reader out even though their 30-day session was perfectly alive.
+ */
+type RefreshOutcome = "ok" | "failed" | "transient";
+
+async function doRefresh(): Promise<RefreshOutcome> {
   // The refresh token lives in an HttpOnly cookie the browser attaches on its own,
   // so there is nothing to read here. The ONLY body case is migration: a browser
   // signed in before the cookie change still has a refresh token in localStorage,
@@ -140,13 +171,18 @@ async function doRefresh(): Promise<boolean> {
       // Access token to memory, projection to localStorage. No refresh token is
       // handled here -- it arrived as a cookie and stays one.
       setSession(session.access_token, session.user);
-      return true;
+      return "ok";
     }
-    return false;
-  } catch {
-    // A failed refresh is not an error to report: the caller falls through to
-    // sign-out, which is the correct user-facing outcome.
-    return false;
+    return "failed";
+  } catch (err) {
+    const status = axios.isAxiosError(err) ? (err.response?.status ?? 0) : 0;
+    // 401/403: the server looked at the session and refused it — terminal.
+    if (status === 401 || status === 403) {
+      return "failed";
+    }
+    // No response (timeout, offline, DNS) or a server-side/ratelimit error: the
+    // session was never judged. Keep the local state and let the caller retry.
+    return "transient";
   }
 }
 
@@ -154,15 +190,35 @@ async function doRefresh(): Promise<boolean> {
  * Refresh the access token, coalescing concurrent callers onto one request.
  *
  * Returns:
- *   Promise<boolean>: true when a fresh access token is now stored.
+ *   Promise<RefreshOutcome>: "ok" when a fresh access token is now stored,
+ *   "failed" when the server refused the session, "transient" when the attempt
+ *   could not reach a verdict.
  */
-function tryRefresh(): Promise<boolean> {
+function tryRefresh(): Promise<RefreshOutcome> {
   if (refreshInFlight === null) {
     refreshInFlight = doRefresh().finally(() => {
       refreshInFlight = null;
     });
   }
   return refreshInFlight;
+}
+
+/**
+ * Attempt a silent refresh for the boot path, retrying transient failures once.
+ *
+ * Exported for `stores/auth.ts::boot()`: a reload must not sign the reader out
+ * because ONE refresh request hit a timeout or a 429. A refusal ("failed") is
+ * returned immediately — retrying a revoked session only wastes a round trip.
+ *
+ * Returns:
+ *   Promise<RefreshOutcome>: the verdict of the last attempt.
+ */
+export async function tryRefreshForBoot(): Promise<RefreshOutcome> {
+  const first = await tryRefresh();
+  if (first !== "transient") {
+    return first;
+  }
+  return tryRefresh();
 }
 
 function signOut(): void {
@@ -199,14 +255,26 @@ http.interceptors.response.use(
       // One replay per request. Without `_replayed` a request that keeps
       // getting 401 (revoked session, clock skew) would loop forever.
       if (config && !config._replayed) {
-        const refreshed = await tryRefresh();
-        if (refreshed) {
+        // The boot confirmation gets one extra chance on transient failures:
+        // it is the request that decides "signed in or not" after a reload,
+        // and a single dropped packet must not answer that question.
+        const outcome = config._bootProbe ? await tryRefreshForBoot() : await tryRefresh();
+        if (outcome === "ok") {
           config._replayed = true;
           const token = getAccessToken();
           if (token) {
             config.headers.Authorization = `Bearer ${token}`;
           }
           return http.request(config);
+        }
+        if (outcome === "transient") {
+          // The refresh never reached a verdict (timeout / 5xx / 429). The
+          // session may be perfectly alive; signing out here is what made a
+          // flaky network look like "刷新就登出". Reject this one request and
+          // keep the local session — the next call retries the refresh.
+          // A dedicated error type lets boot() tell "no verdict" apart from a
+          // real refusal: the original 401 alone would read as "refused".
+          return Promise.reject(new TransientRefreshError(status || null));
         }
       }
       signOut();
@@ -266,6 +334,8 @@ export function toApiError(err: unknown): ApiError {
  * Args:
  *   url: path relative to the API base.
  *   params: query string values; axios omits undefined entries.
+ *   config: extra axios config (e.g. the `_bootProbe` flag). Optional; existing
+ *     callers are unaffected.
  *
  * Returns:
  *   Promise<T>: the envelope's `data`.
@@ -276,9 +346,10 @@ export function toApiError(err: unknown): ApiError {
 export async function apiGet<T>(
   url: string,
   params?: Record<string, unknown>,
+  config?: AxiosRequestConfig,
 ): Promise<T> {
   try {
-    return unwrap<T>(await http.get<OkEnvelope<T>>(url, { params }));
+    return unwrap<T>(await http.get<OkEnvelope<T>>(url, { params, ...config }));
   } catch (err) {
     throw toApiError(err);
   }

@@ -311,11 +311,16 @@ async def test_channel_list_never_leaks_key_or_base_url(
 async def test_channel_detail_and_status_never_leak_either(
     admin_client: AsyncClient, session: AsyncSession
 ) -> None:
-    """通道详情与 AI 状态页同样不得泄漏（两个端点都要扫）。"""
+    """通道列表不得泄漏 Key / base_url。
+
+    原先并扫的 ``/admin/ai/status`` 已随零调用接口移除（v1.4）；其纯函数
+    ``describe_status`` 的「不泄漏」断言仍由 test_ai_gateway_api / test_stage_p1_3_gates
+    直接对函数验证，覆盖面不缩水。
+    """
     await _make_channel(session, name="详情通道")
     await session.commit()
 
-    for path in ("/api/v1/admin/channels", "/api/v1/admin/ai/status"):
+    for path in ("/api/v1/admin/channels",):
         response = await admin_client.get(path)
         assert response.status_code == 200, f"{path}: {response.text}"
         assert _FAKE_KEY not in response.text, f"{path} 泄漏 Key"
@@ -664,8 +669,10 @@ async def test_no_admin_endpoint_leaks_private_learning_data(
     )
     await session.commit()
 
+    # 样本只列**现存**端点。dashboard / health/report / ai/status 三个前端零调用
+    # 接口已移除（v1.4），用 self-build 的 credits / economics 与 system/status
+    # 顶上，保持「≥10 个端点都不得泄漏用户私有学习数据」的覆盖面不缩水。
     endpoints = [
-        "/api/v1/admin/dashboard",
         "/api/v1/admin/spaces",
         "/api/v1/admin/users",
         "/api/v1/admin/nodes",
@@ -676,8 +683,8 @@ async def test_no_admin_endpoint_leaks_private_learning_data(
         "/api/v1/admin/channels/usage",
         "/api/v1/admin/activation-codes/batches",
         "/api/v1/admin/system/status",
-        "/api/v1/admin/health/report",
-        "/api/v1/admin/ai/status",
+        "/api/v1/admin/self-build/credits",
+        "/api/v1/admin/self-build/economics",
         f"/api/v1/admin/spaces/{book.id}",
         f"/api/v1/admin/spaces/{book.id}/tags",
         f"/api/v1/admin/spaces/{book.id}/tree",
@@ -725,7 +732,7 @@ async def test_admin_endpoints_reject_a_plain_user_token(session: AsyncSession) 
         headers={"Authorization": f"Bearer {pair.access_token}"},
     ) as client:
         for path in (
-            "/api/v1/admin/dashboard",
+            "/api/v1/admin/self-build/credits",
             "/api/v1/admin/channels",
             "/api/v1/admin/system/status",
             "/api/v1/admin/spaces",

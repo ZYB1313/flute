@@ -45,6 +45,9 @@ PyYAML>=6.0.2,<7.0.0
 jsonschema>=4.23.0,<5.0.0
 Pillow>=11.0.0,<12.0.0
 qrcode[pil]>=8.0,<9.0
+# v1.3 self-built library: count pages and split >200-page PDFs before MinerU.
+# Pure Python (no system deps, no GPU) — fits the 2GB / 40GB box.
+pypdf>=5.1.0,<6.0.0
 
 # ---------- git sync (E3) ----------
 GitPython>=3.1.43,<4.0.0

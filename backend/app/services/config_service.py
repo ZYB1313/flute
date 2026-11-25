@@ -446,6 +446,32 @@ async def public_payload(session: AsyncSession) -> dict[str, Any]:
     payload.setdefault("captcha_scene_id", env.captcha_scene_id)
     payload.setdefault("captcha_prefix", env.captcha_prefix)
     payload.setdefault("captcha_region", env.captcha_region)
+
+    # Referral rules for the unauthenticated login page's 「邀请说明」 panel.
+    # Defaults must be present even with no config row, so the copy never shows
+    # a blank number. These are public promo terms, not credentials.
+    from app.models.credit import (
+        DEFAULT_INVITE_INVITEE_CREDITS,
+        DEFAULT_INVITE_INVITER_CAP_CREDITS,
+        DEFAULT_INVITE_INVITER_CREDITS,
+    )
+
+    invite_defaults = {
+        "invite_enabled": True,
+        "invite_invitee_credits": DEFAULT_INVITE_INVITEE_CREDITS,
+        "invite_inviter_credits": DEFAULT_INVITE_INVITER_CREDITS,
+        "invite_inviter_cap_credits": DEFAULT_INVITE_INVITER_CAP_CREDITS,
+    }
+    invite_rows = (
+        await session.execute(
+            select(SiteConfig).where(SiteConfig.key.in_(invite_defaults.keys()))
+        )
+    ).scalars().all()
+    for row in invite_rows:
+        if not row.is_secret:
+            payload[row.key] = row.value
+    for key, default in invite_defaults.items():
+        payload.setdefault(key, default)
     return payload
 
 

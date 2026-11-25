@@ -45,6 +45,7 @@ __all__ = [
     "MAX_HISTORY_TURNS",
     "REFUSAL_TEMPLATE",
     "Passage",
+    "assemble_feynman_messages",
     "assemble_messages",
     "estimate_tokens",
     "strip_markup",
@@ -155,31 +156,134 @@ def assemble_messages(
         :data:`CONTEXT_BUDGET_TOKENS`。裁剪优先级（保留优先级从高到低）：检索段 →
         历史 → 画像；system 与当前 query 永不裁。
     """
-    window = _trim_history(history)
+    return _assemble(
+        query=query,
+        passages=passages,
+        history=history,
+        profile=profile,
+        system_prompt=system_prompt,
+        budget=CONTEXT_BUDGET_TOKENS,
+        history_turns=MAX_HISTORY_TURNS,
+        history_first=False,
+    )
+
+
+def assemble_feynman_messages(
+    *,
+    query: str,
+    passages: Sequence[Passage],
+    history: Sequence[dict[str, str]],
+    profile: str,
+    system_prompt: str,
+    budget: int,
+    history_turns: int = 12,
+) -> list[dict[str, str]]:
+    """Assemble ONE feynman turn with its own budget and history-first trimming.
+
+    为什么费曼不能复用对话的 400 预算（1.1 根因修复）
+    ------------------------------------------------
+    费曼 system 提示约一千余 token，远超 C5 的 400。沿用对话组装器时
+    ``remaining = max(0, 400 - fixed)`` 恒为 0：资料、历史、画像被整块裁光，
+    收尾轮模型只看到「N 题已走完，请输出清单」而没有任何作答证据，只能概率性
+    输出 ``{"weaknesses":[]}`` —— 这就是「本章无薄弱点」假象的来源。费曼与命题
+    一样是独立形状，预算独立（A13 环境变量 ``AI_FEYNMAN_CONTEXT_BUDGET_TOKENS``）。
+
+    为什么历史优先而不是检索段优先
+    ----------------------------
+    对话里检索段是回答的直接依据；费曼里**本轮问答记录**才是判定与收尾清单的
+    直接依据（D7 的 evidence 必须指明第几题的具体表现）。书内资料只是讲解的
+    佐证，所以裁剪顺序反过来：历史 → 检索段 → 画像。历史窗口也放宽到整轮
+    ``history_turns``（默认 12，覆盖上限 10 题的一问一答），仍按整轮丢最旧。
+
+    Args:
+        query: 本轮指令（**永远保留**，不裁）。
+        passages: 检索段，已按相关度降序。
+        history: 前端重放的历史，oldest first。
+        profile: 学习画像文本，可为空串。
+        system_prompt: 压缩版费曼提示（D1），**永远保留**，不裁。
+        budget: 总 token 预算（来自配置，非 C5 的 400）。
+        history_turns: 最多保留的轮数（一轮 = user + assistant 两条）。
+
+    Returns:
+        list[dict[str, str]]: ``[system, *历史窗口, user(query)]``。
+    """
+    return _assemble(
+        query=query,
+        passages=passages,
+        history=history,
+        profile=profile,
+        system_prompt=system_prompt,
+        budget=budget,
+        history_turns=history_turns,
+        history_first=True,
+    )
+
+
+def _assemble(
+    *,
+    query: str,
+    passages: Sequence[Passage],
+    history: Sequence[dict[str, str]],
+    profile: str,
+    system_prompt: str,
+    budget: int,
+    history_turns: int,
+    history_first: bool,
+) -> list[dict[str, str]]:
+    """Shared assembly core; the two public wrappers pin their own budgets.
+
+    Args:
+        query: 本轮用户问题（永不裁）。
+        passages: 检索段。
+        history: 前端历史。
+        profile: 画像文本。
+        system_prompt: system 提示（永不裁）。
+        budget: 总预算。
+        history_turns: 历史窗口轮数上限。
+        history_first: True 时历史先占预算（费曼），False 时检索段先占（对话）。
+
+    Returns:
+        list[dict[str, str]]: 组装好的消息列表。
+    """
+    window = _trim_history(history, max_turns=history_turns)
 
     # system 与 query 是「永不裁」的两端，先把它们的开销扣掉，剩下的才是检索段 +
     # 历史 + 画像三家分的预算。
     fixed = estimate_tokens(system_prompt) + estimate_tokens(query)
-    remaining = max(0, CONTEXT_BUDGET_TOKENS - fixed)
+    remaining = max(0, budget - fixed)
 
-    # 按 C5 的列举顺序分配：检索段是回答问题的直接依据，优先级最高，先占预算；
-    # 历史拿检索段用完后的剩余（按整轮丢弃最旧的）；画像拿最后的余量。
-    # 反过来（历史先占）会让一场长对话把书内资料整块挤掉，模型只能凭聊天记录自由
-    # 发挥 —— 那正是 C4 要禁的形状。
     parts = [system_prompt]
     used = estimate_tokens(system_prompt)
 
-    passage_block = _render_passages(passages, remaining - used - _SEP_COST)
-    if passage_block:
-        parts.append(passage_block)
-        used += estimate_tokens(passage_block) + _SEP_COST
-
-    history_room = max(0, remaining - used)
-    while window and sum(estimate_tokens(m["content"]) for m in window) > history_room:
-        window = _drop_oldest_turn(window)
-    history_cost = sum(estimate_tokens(m["content"]) for m in window)
-
-    profile_block = _render_profile(profile, remaining - used - history_cost - _SEP_COST)
+    if history_first:
+        # 费曼：本轮问答记录是判定与收尾清单的直接依据，先占预算；资料拿剩余。
+        # 注意 remaining 已扣除 system 与 query，这里**不得**再减 used（system），
+        # 否则系统提示被扣两次，历史会被错误地整块裁光 —— 正是本次要修的根因形状。
+        history_room = max(0, remaining)
+        while window and sum(estimate_tokens(m["content"]) for m in window) > history_room:
+            window = _drop_oldest_turn(window)
+        history_cost = sum(estimate_tokens(m["content"]) for m in window)
+        passage_budget = remaining - history_cost - _SEP_COST
+        passage_block = _render_passages(passages, passage_budget)
+        passage_cost = estimate_tokens(passage_block) + _SEP_COST if passage_block else 0
+        if passage_block:
+            parts.append(passage_block)
+        profile_block = _render_profile(
+            profile, remaining - history_cost - passage_cost - _SEP_COST
+        )
+    else:
+        # 对话：按 C5 的列举顺序分配，检索段是回答问题的直接依据，优先级最高。
+        # 反过来（历史先占）会让一场长对话把书内资料整块挤掉，模型只能凭聊天记录
+        # 自由发挥 —— 那正是 C4 要禁的形状。
+        passage_block = _render_passages(passages, remaining - used - _SEP_COST)
+        if passage_block:
+            parts.append(passage_block)
+            used += estimate_tokens(passage_block) + _SEP_COST
+        history_room = max(0, remaining - used)
+        while window and sum(estimate_tokens(m["content"]) for m in window) > history_room:
+            window = _drop_oldest_turn(window)
+        history_cost = sum(estimate_tokens(m["content"]) for m in window)
+        profile_block = _render_profile(profile, remaining - used - history_cost - _SEP_COST)
     if profile_block:
         parts.append(profile_block)
 
@@ -190,8 +294,10 @@ def assemble_messages(
     ]
 
 
-def _trim_history(history: Sequence[dict[str, str]]) -> list[dict[str, str]]:
-    """Keep at most the last 6 turns, dropping any client-supplied ``system``.
+def _trim_history(
+    history: Sequence[dict[str, str]], *, max_turns: int = MAX_HISTORY_TURNS
+) -> list[dict[str, str]]:
+    """Keep at most the last ``max_turns`` turns, dropping client ``system``.
 
     ``ChatMessage.role`` 允许 ``system``，所以前端**能**在历史里夹带 system 消息。
     原样透传等于让任何人注入自己的 system 提示，直接绕过 D1「运行时注入模型的必须
@@ -200,17 +306,18 @@ def _trim_history(history: Sequence[dict[str, str]]) -> list[dict[str, str]]:
 
     Args:
         history: 前端传来的历史，oldest first。
+        max_turns: 轮数上限（默认 C5 的 6；费曼放宽到整轮题数）。
 
     Returns:
-        list[dict[str, str]]: 只剩 user/assistant、最多 12 条、且不以 assistant
-        开头的窗口。
+        list[dict[str, str]]: 只剩 user/assistant、最多 ``max_turns*2`` 条、
+        且不以 assistant 开头的窗口。
     """
     cleaned = [
         {"role": str(m.get("role", "")), "content": str(m.get("content", ""))}
         for m in history
         if m.get("role") in ("user", "assistant")
     ]
-    window = cleaned[-(MAX_HISTORY_TURNS * 2) :]
+    window = cleaned[-(max_turns * 2) :]
     # 截断可能把窗口切在一轮中间，留下一条没头没尾的回答。按轮对齐：以 assistant
     # 开头就丢掉它。
     if window and window[0]["role"] == "assistant":

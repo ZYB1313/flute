@@ -1,0 +1,274 @@
+/**
+ * 自建库控制台（v1.3）的接线与泄漏测试。
+ *
+ * 两条最值得测的
+ * --------------
+ * 1. **不显示假余额**：MinerU 免费内测，没有货币余额。页面必须显示今日额度与到期，
+ *    而不是编一个「余额」数字让运营据此决策。
+ * 2. **同账号共享额度**：站主三把 token 属同一账号，拥堵按组汇总；把三把余量相加
+ *    会把容量高估三倍。这里断言渲染的是后端给的组数据，不是前端自己求和。
+ *
+ * 外加泄漏门禁：令牌明文/密文不得出现在 DOM 任何位置。
+ */
+import { flushPromises, mount } from "@vue/test-utils";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/api/adminSelfBuild", () => ({
+  listMineruTokens: vi.fn(),
+  createMineruToken: vi.fn(),
+  updateMineruToken: vi.fn(),
+  deleteMineruToken: vi.fn(),
+  listSelfBuildJobs: vi.fn(),
+  listSelfBuildQuotas: vi.fn(),
+  patchSelfBuildQuota: vi.fn(),
+}));
+
+vi.mock("naive-ui", () => ({
+  NButton: {
+    name: "NButton",
+    props: ["type", "size", "secondary", "quaternary", "disabled"],
+    emits: ["click"],
+    template: '<button class="stub-button" @click="$emit(\'click\')"><slot /></button>',
+  },
+  NInput: {
+    name: "NInput",
+    props: ["value", "type", "placeholder", "showPasswordOn"],
+    emits: ["update:value"],
+    template:
+      '<input class="stub-input" :type="type" :value="value" @input="$emit(\'update:value\', $event.target.value)" />',
+  },
+  NInputNumber: {
+    name: "NInputNumber",
+    props: ["value", "min", "max", "size"],
+    emits: ["update:value"],
+    template:
+      '<input class="stub-number" type="number" :value="value" @input="$emit(\'update:value\', Number($event.target.value))" />',
+  },
+  NSpin: { name: "NSpin", template: '<div class="stub-spin" />' },
+  NSwitch: {
+    name: "NSwitch",
+    props: ["value", "size"],
+    emits: ["update:value"],
+    template:
+      '<button class="stub-switch" @click="$emit(\'update:value\', !value)">{{ value ? "on" : "off" }}</button>',
+  },
+  NTag: {
+    name: "NTag",
+    props: ["type", "size"],
+    template: '<span class="stub-tag" :data-type="type"><slot /></span>',
+  },
+  useMessage: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
+}));
+
+import AdminSelfBuildView from "@/views/admin/AdminSelfBuildView.vue";
+import * as api from "@/api/adminSelfBuild";
+
+const SECRET = "sk-super-secret-mineru-token";
+
+function tokenRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "t1",
+    name: "mineru-1",
+    configured: "已配置",
+    account_group: "acct-1",
+    daily_priority_pages: 2000,
+    day_pages: 600,
+    day_key: "2026-11-23",
+    headroom: 1400,
+    enabled: true,
+    expires_at: "2026-12-31T00:00:00+00:00",
+    expired: false,
+    expires_soon: false,
+    success_count: 10,
+    fail_count: 1,
+    fail_rate: 9.1,
+    cooldown_until: null,
+    cooling: false,
+    last_error: "",
+    last_used_at: null,
+    configured_flag: true,
+    ...overrides,
+  };
+}
+
+const SUMMARY = {
+  jobs: [
+    {
+      id: "j1",
+      user_email: "reader@example.com",
+      title: "高等数学",
+      page_count: 450,
+      part_count: 3,
+      stage: "parsing",
+      progress: 40,
+      status: "running",
+      error_code: "",
+      error_detail: "",
+      retry_count: 0,
+      charged_pages: 200,
+      tokens_used: 120000,
+      created_at: null,
+    },
+  ],
+  counters: { running: 1, failed: 2 },
+  total_pages: 1200,
+  total_tokens: 900000,
+  estimated_cost_cny: 2.43,
+  cost_is_estimate: true,
+  price_note: "按 qwen3.8-flash 公开单价估算；实际账单以阿里云控制台为准。",
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(api.listMineruTokens).mockResolvedValue({
+    tokens: [tokenRow()],
+    groups: [
+      { group: "acct-1", budget: 2000, used: 1800, tokens: 3, headroom: 200, congested: false },
+    ],
+  } as never);
+  vi.mocked(api.listSelfBuildJobs).mockResolvedValue(SUMMARY as never);
+  vi.mocked(api.listSelfBuildQuotas).mockResolvedValue([
+    {
+      user_id: "u1",
+      user_email: "reader@example.com",
+      lifetime_pages: 1500,
+      bonus_pages: 0,
+      used_pages: 300,
+      remaining_pages: 1200,
+      month_pages: 300,
+      month_key: "2026-11-01",
+    },
+  ] as never);
+});
+
+describe("自建库控制台", () => {
+  it("展示按账号共享的今日额度，不把多令牌余量相加", async () => {
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const groups = wrapper.findAll(".asb__group");
+    expect(groups.length).toBe(1);
+    // 后端给的组余量是 200（2000-1800），不是 3×1400。
+    expect(groups[0]!.text()).toContain("1800 / 2000");
+    expect(groups[0]!.text()).toContain("余 200");
+    expect(groups[0]!.text()).toContain("3 个令牌");
+    // 「共享」是区块级说明（同账号多令牌共用一份额度），不在每一行里重复。
+    expect(wrapper.text()).toContain("共享");
+    wrapper.unmount();
+  });
+
+  it("额度用满时标注降级排队而不是失败", async () => {
+    vi.mocked(api.listMineruTokens).mockResolvedValue({
+      tokens: [tokenRow()],
+      groups: [
+        { group: "acct-1", budget: 2000, used: 2400, tokens: 3, headroom: 0, congested: true },
+      ],
+    } as never);
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    expect(wrapper.find(".asb__group").text()).toContain("降级排队");
+    wrapper.unmount();
+  });
+
+  it("不显示货币余额，只显示今日额度与到期", async () => {
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const text = wrapper.text();
+    expect(text).not.toContain("MinerU 余额");
+    expect(text).toContain("今日解析额度");
+    expect(text).toContain("到期");
+    wrapper.unmount();
+  });
+
+  it("令牌即将到期与已过期分别预警", async () => {
+    vi.mocked(api.listMineruTokens).mockResolvedValue({
+      tokens: [
+        tokenRow({ id: "a", name: "soon", expires_soon: true }),
+        tokenRow({ id: "b", name: "dead", expired: true }),
+      ],
+      groups: [],
+    } as never);
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const tags = wrapper.findAll(".stub-tag").map((t) => t.text());
+    expect(tags).toContain("即将到期");
+    expect(tags).toContain("已过期");
+    wrapper.unmount();
+  });
+
+  it("费用明确标注为估算并给出依据", async () => {
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const text = wrapper.text();
+    expect(text).toContain("估算费用");
+    expect(text).toContain("实际账单以阿里云控制台为准");
+    wrapper.unmount();
+  });
+
+  it("令牌明文与密文都不出现在页面上", async () => {
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    expect(wrapper.html()).not.toContain(SECRET);
+    expect(wrapper.text()).toContain("已配置");
+    wrapper.unmount();
+  });
+
+  it("新增表单的令牌输入是密码框，提交后清空", async () => {
+    vi.mocked(api.createMineruToken).mockResolvedValue(tokenRow() as never);
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const addBtn = wrapper
+      .findAll(".stub-button")
+      .find((b) => b.text().includes("新增令牌"));
+    await addBtn!.trigger("click");
+    await flushPromises();
+
+    const inputs = wrapper.findAll(".stub-input");
+    const secretInput = inputs.find((i) => i.attributes("type") === "password");
+    expect(secretInput).toBeDefined();
+
+    const nameInput = inputs[0]!;
+    await nameInput.setValue("mineru-2");
+    await secretInput!.setValue(SECRET);
+    const save = wrapper.findAll(".stub-button").find((b) => b.text() === "保存");
+    await save!.trigger("click");
+    await flushPromises();
+
+    expect(api.createMineruToken).toHaveBeenCalled();
+    const payload = vi.mocked(api.createMineruToken).mock.calls[0]![0];
+    expect(payload.token).toBe(SECRET);
+    // 提交后表单关闭，凭据不留在 DOM。
+    expect(wrapper.html()).not.toContain(SECRET);
+    wrapper.unmount();
+  });
+
+  it("展示任务监控与用户额度", async () => {
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const text = wrapper.text();
+    expect(text).toContain("reader@example.com");
+    expect(text).toContain("高等数学");
+    expect(text).toContain("450 / 3");
+    expect(text).toContain("1500");
+    expect(text).toContain("终身授予额不可改");
+    wrapper.unmount();
+  });
+
+  it("调整赠额调用接口", async () => {
+    vi.mocked(api.patchSelfBuildQuota).mockResolvedValue({
+      user_id: "u1",
+      remaining_pages: 1500,
+    } as never);
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const edit = wrapper
+      .findAll(".stub-button")
+      .find((b) => b.text().includes("调整赠额"));
+    await edit!.trigger("click");
+    await flushPromises();
+    const save = wrapper.findAll(".stub-button").find((b) => b.text() === "保存");
+    await save!.trigger("click");
+    await flushPromises();
+    expect(api.patchSelfBuildQuota).toHaveBeenCalledWith("u1", 0);
+    wrapper.unmount();
+  });
+});

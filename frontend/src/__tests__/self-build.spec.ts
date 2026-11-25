@@ -1,0 +1,362 @@
+/**
+ * 自建库（v1.3）的前端接线测试。
+ *
+ * 为什么测这些
+ * ------------
+ * 站主对入口有很具体的形状要求：**始终排在列表最前**、**与其他书按钮同形状**、
+ * **加号图标**、**不加液态玻璃效果**。这些是 typecheck/build 看不见的装配细节，
+ * 只能挂载真实组件断言 DOM。
+ *
+ * 另外三条是产品硬要求：解析页必须有**合规声明**、失败必须**说明原因并给重试按钮**、
+ * 帮助必须是**站内圆形问号按钮**打开的弹窗（不是外链、不是下载）。
+ */
+import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
+
+vi.mock("@/api/selfBuild", () => ({
+  STAGE_LABELS: {
+    uploaded: "已上传，准备解析",
+    splitting: "正在检查页数并拆分",
+    parsing: "正在解析 PDF（这一步最耗时）",
+    merging: "正在合并正文与图片",
+    building: "正在生成学习笔记",
+    importing: "正在建库",
+    done: "已完成",
+  },
+  fetchQuota: vi.fn(),
+  fetchJobs: vi.fn(),
+  fetchJob: vi.fn(),
+  uploadPdf: vi.fn(),
+  retryJob: vi.fn(),
+  cancelJob: vi.fn(),
+  isTerminal: (job: { status: string }) =>
+    job.status === "success" || job.status === "failed" || job.status === "cancelled",
+}));
+
+vi.mock("naive-ui", () => ({
+  NButton: {
+    name: "NButton",
+    props: ["type", "size", "secondary", "quaternary", "disabled", "loading"],
+    emits: ["click"],
+    template:
+      '<button class="stub-button" :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+  },
+  NSpin: { name: "NSpin", template: '<div class="stub-spin" />' },
+  NProgress: {
+    name: "NProgress",
+    props: ["percentage", "type", "height", "indicatorPlacement"],
+    template: '<div class="stub-progress" :data-percentage="percentage" />',
+  },
+  NModal: {
+    name: "NModal",
+    props: ["show", "title", "preset", "bordered", "size"],
+    emits: ["update:show"],
+    template:
+      '<div v-if="show" class="stub-modal" :data-title="title"><slot /></div>',
+  },
+}));
+
+import HomeView from "@/views/HomeView.vue";
+import SelfBuildView from "@/views/SelfBuildView.vue";
+import * as api from "@/api/selfBuild";
+import { useReaderStore } from "@/stores/reader";
+
+const push = vi.fn();
+vi.mock("vue-router", () => ({
+  useRouter: () => ({ push }),
+}));
+
+const QUOTA = {
+  lifetime_pages: 1500,
+  bonus_pages: 0,
+  used_pages: 0,
+  remaining_pages: 1500,
+  month_used: 0,
+  month_cap: 500,
+  month_remaining: 500,
+  enabled: true,
+  max_upload_mb: 60,
+  split_pages: 200,
+};
+
+function job(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "j1",
+    title: "我的教材",
+    filename: "book.pdf",
+    space_id: null,
+    space_slug: null,
+    page_count: 120,
+    part_count: 1,
+    stage: "parsing",
+    progress: 40,
+    status: "running",
+    error_code: "",
+    error_detail: "",
+    retry_count: 0,
+    charged_pages: 0,
+    parts: [],
+    report: {},
+    created_at: null,
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  vi.clearAllMocks();
+  vi.mocked(api.fetchQuota).mockResolvedValue(QUOTA as never);
+  vi.mocked(api.fetchJobs).mockResolvedValue([] as never);
+});
+
+describe("首页自建库入口（站主的形状要求）", () => {
+  function mountHome(spaces: unknown[] = []) {
+    const store = useReaderStore();
+    store.spaces = spaces as never;
+    store.spacesLoading = false;
+    return mount(HomeView);
+  }
+
+  it("入口始终排在列表最前", () => {
+    const wrapper = mountHome([
+      { id: "s1", slug: "math", name: "高等数学", description: "", visibility: "licensed", node_count: 12 },
+    ]);
+    const cards = wrapper.findAll(".space-card");
+    expect(cards.length).toBe(2);
+    expect(cards[0]!.classes()).toContain("space-card--create");
+    expect(cards[0]!.text()).toContain("自建库");
+    expect(cards[1]!.text()).toContain("高等数学");
+    wrapper.unmount();
+  });
+
+  it("没有授权书时入口仍在（新用户正需要它）", () => {
+    const wrapper = mountHome([]);
+    expect(wrapper.find(".space-card--create").exists()).toBe(true);
+    // 空态提示降级为列表下方说明，不再整页替换掉入口。
+    expect(wrapper.text()).toContain("暂无站长提供的知识库");
+    wrapper.unmount();
+  });
+
+  it("与其他书卡片同形状：复用 space-card 几何类", () => {
+    const wrapper = mountHome([
+      { id: "s1", slug: "math", name: "高数", description: "", visibility: "licensed", node_count: 1 },
+    ]);
+    const [create, book] = wrapper.findAll(".space-card");
+    expect(create!.classes()).toContain("space-card");
+    expect(book!.classes()).toContain("space-card");
+    // 同结构：图标位 + 正文 + 箭头
+    expect(create!.find(".space-card__body").exists()).toBe(true);
+    expect(create!.find(".space-card__arrow").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("用加号图标，且不引入液态玻璃组件", () => {
+    const wrapper = mountHome([]);
+    const create = wrapper.find(".space-card--create");
+    expect(create.find(".space-card__plus").exists()).toBe(true);
+    // 加号路径：一横一竖
+    expect(create.find(".space-card__plus svg path").attributes("d")).toContain("M12 5v14");
+    // GlassIcon 渲染 .gi__glass；入口卡片内不得出现。
+    expect(create.find(".gi__glass").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("点击入口跳转自建库页", async () => {
+    const wrapper = mountHome([]);
+    await wrapper.find(".space-card--create").trigger("click");
+    expect(push).toHaveBeenCalledWith({ name: "self-build" });
+    wrapper.unmount();
+  });
+});
+
+describe("自建库页：合规声明与帮助", () => {
+  it("解析页醒目声明严禁违规内容、平台仅解析", async () => {
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const notice = wrapper.find(".sb__notice");
+    expect(notice.exists()).toBe(true);
+    expect(notice.text()).toContain("严禁上传");
+    expect(notice.text()).toContain("仅提供文档格式解析");
+    expect(notice.text()).toContain("不参与内容创作");
+    wrapper.unmount();
+  });
+
+  it("圆形问号帮助按钮打开站内指南弹窗", async () => {
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const help = wrapper.find(".sb__help");
+    expect(help.exists()).toBe(true);
+    expect(help.attributes("aria-label")).toContain("操作指南");
+    expect(wrapper.find(".stub-modal").exists()).toBe(false);
+
+    await help.trigger("click");
+    await nextTick();
+    const modal = wrapper.find(".stub-modal");
+    expect(modal.exists()).toBe(true);
+    expect(modal.attributes("data-title")).toBe("自建库操作指南");
+    const guide = wrapper.find(".sb__guide").text();
+    expect(guide).toContain("三步就能用");
+    expect(guide).toContain("不扣页数");
+    expect(guide).toContain("只有你自己能看到");
+    wrapper.unmount();
+  });
+
+  it("展示终身与本月额度，并说明失败不扣页数", async () => {
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const quota = wrapper.find(".sb__quota");
+    expect(quota.text()).toContain("1500");
+    expect(quota.text()).toContain("500");
+    // v1.4：文案改为 Credits 口径，但「失败与重试不扣」这条承诺必须仍在。
+    expect(quota.text()).toContain("失败与重试不扣");
+    expect(quota.text()).toContain("Credits");
+    wrapper.unmount();
+  });
+});
+
+describe("自建库页：进度与失败重试", () => {
+  it("进行中展示阶段文案与进度条", async () => {
+    vi.mocked(api.fetchJobs).mockResolvedValue([job()] as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    expect(wrapper.find(".sb__running").exists()).toBe(true);
+    expect(wrapper.find(".sb__stage").text()).toContain("正在解析 PDF");
+    expect(wrapper.find(".stub-progress").attributes("data-percentage")).toBe("40");
+    wrapper.unmount();
+  });
+
+  it("多分片时逐片展示状态", async () => {
+    vi.mocked(api.fetchJobs).mockResolvedValue([
+      job({
+        part_count: 2,
+        page_count: 450,
+        parts: [
+          { index: 0, pages: 200, done: true, error: "" },
+          { index: 1, pages: 250, done: false, error: "" },
+        ],
+      }),
+    ] as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const parts = wrapper.findAll(".sb__part");
+    expect(parts.length).toBe(2);
+    expect(parts[0]!.text()).toContain("已完成");
+    expect(parts[1]!.text()).toContain("处理中");
+    wrapper.unmount();
+  });
+
+  it("上游降级排队时明确告知任务不会丢（v1.4）", async () => {
+    vi.mocked(api.fetchJobs).mockResolvedValue([
+      job({ upstream_degraded: true }),
+    ] as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const waiting = wrapper.find(".sb__waiting");
+    expect(waiting.exists()).toBe(true);
+    expect(waiting.text()).toContain("任务不会丢失");
+    expect(waiting.text()).toContain("无需重复上传");
+    wrapper.unmount();
+  });
+
+  it("本人前面还有任务时显示排队数（v1.4）", async () => {
+    vi.mocked(api.fetchJobs).mockResolvedValue([job({ queue_ahead: 2 })] as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    expect(wrapper.find(".sb__waiting").text()).toContain("2 个任务");
+    wrapper.unmount();
+  });
+
+  it("正常进行中不显示排队提示", async () => {
+    vi.mocked(api.fetchJobs).mockResolvedValue([
+      job({ queue_ahead: 0, upstream_degraded: false }),
+    ] as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    expect(wrapper.find(".sb__waiting").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("失败时说明原因并给重试按钮", async () => {
+    vi.mocked(api.fetchJobs).mockResolvedValue([
+      job({
+        status: "failed",
+        stage: "parsing",
+        error_code: "bad_file",
+        error_detail: "这份 PDF 无法解析：文件可能已损坏、被加密。请换一份文件。",
+      }),
+    ] as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const failed = wrapper.find(".sb__failed");
+    expect(failed.exists()).toBe(true);
+    expect(failed.text()).toContain("无法解析");
+    const retry = failed.findAll(".stub-button").find((b) => b.text().includes("重试解析"));
+    expect(retry).toBeDefined();
+    wrapper.unmount();
+  });
+
+  it("拥堵类失败额外提示耐心等待", async () => {
+    vi.mocked(api.fetchJobs).mockResolvedValue([
+      job({
+        status: "failed",
+        error_code: "congested",
+        error_detail: "解析服务当前排队较多，正在等待处理。请耐心等待。",
+      }),
+    ] as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    expect(wrapper.find(".sb__failed").text()).toContain("不是你的文件有问题");
+    wrapper.unmount();
+  });
+
+  it("点重试真的调用接口并说明不重复计费", async () => {
+    vi.mocked(api.fetchJobs).mockResolvedValue([
+      job({ status: "failed", error_code: "congested", error_detail: "排队中" }),
+    ] as never);
+    vi.mocked(api.retryJob).mockResolvedValue(job({ status: "pending", retry_count: 1 }) as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const retry = wrapper
+      .find(".sb__failed")
+      .findAll(".stub-button")
+      .find((b) => b.text().includes("重试解析"));
+    await retry!.trigger("click");
+    await flushPromises();
+    expect(api.retryJob).toHaveBeenCalledWith("j1");
+    expect(wrapper.text()).toContain("不会重复计费");
+    wrapper.unmount();
+  });
+
+  it("成功后可打开我的知识库（用后端回传的 slug）", async () => {
+    vi.mocked(api.fetchJobs).mockResolvedValue([
+      job({
+        status: "success",
+        stage: "done",
+        progress: 100,
+        space_id: "sp1",
+        space_slug: "my-abc123",
+        charged_pages: 120,
+        report: { files: 18, images_kept: 6, images_dropped: 9 },
+      }),
+    ] as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const done = wrapper.find(".sb__done");
+    expect(done.text()).toContain("18 篇笔记");
+    expect(done.text()).toContain("保留图片 6 张");
+    const open = done.findAll(".stub-button").find((b) => b.text().includes("打开我的知识库"));
+    await open!.trigger("click");
+    expect(push).toHaveBeenCalledWith({ name: "space", params: { slug: "my-abc123" } });
+    wrapper.unmount();
+  });
+
+  it("功能关闭时给出明确提示且不能提交", async () => {
+    vi.mocked(api.fetchQuota).mockResolvedValue({ ...QUOTA, enabled: false } as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    expect(wrapper.text()).toContain("当前未开放");
+    wrapper.unmount();
+  });
+});

@@ -625,6 +625,37 @@ async def bind_email(
     row.bound_by = actor_id
     row.bound_at = datetime.now(UTC)
 
+    # v1.4: this paid order may be a Credits top-up that the webhook could not
+    # auto-match (e.g. the buyer left no email at sponsor time). Now that an
+    # operator has bound the address, try to settle it by email + amount before
+    # falling back to minting a licence code. A match grants the balance and
+    # returns; no code is minted for a top-up.
+    from app.services.shop_service import match_afdian_topup
+
+    matched = await match_afdian_topup(
+        session,
+        email=address,
+        amount=row.total_amount,
+        platform_order_no=row.out_trade_no,
+        actor_id=actor_id,
+    )
+    if matched is not None:
+        await write_audit(
+            session,
+            action=AuditAction.AFDIAN_EMAIL_BOUND,
+            actor_user_id=actor_id,
+            target_type="payment_order",
+            target_id=matched.out_trade_no,
+            detail={"email": address, "kind": "credits_topup", "credits": matched.credits_amount},
+        )
+        return IntakeResult(
+            order_id=str(matched.id),
+            out_trade_no=matched.out_trade_no,
+            status=matched.status.value,
+            email=matched.buyer_email,
+            code=None,
+        )
+
     if code_length is None:
         configured = await config_service.get_config(session, "afdian_code_length")
         code_length = int(configured) if configured else 16
@@ -1194,6 +1225,39 @@ async def handle_webhook(
         # attacker who knows a real order number from rewriting the remark to
         # redirect the code to their own address.
         order = verified
+
+    # v1.4: a paid order may be a Credits top-up rather than a licence. Afdian
+    # does not echo our order number, so a top-up is matched by email + exact
+    # amount against the buyer's own pending orders. The fields here came from
+    # the platform re-query above (or a trusted webhook), so the match cannot be
+    # redirected by a forged remark. Only a paid order with a parsed email can
+    # match; an unambiguous match grants the balance and skips code minting.
+    if is_paid(order.get("status")):
+        from app.services.shop_service import match_afdian_topup
+
+        email_field = await config_service.get_config(session, "afdian_email_field")
+        topup_email = extract_buyer_email(
+            order, email_field=str(email_field) if email_field else None
+        )
+        matched = await match_afdian_topup(
+            session,
+            email=topup_email,
+            amount=_to_decimal(order.get("total_amount")),
+            platform_order_no=out_trade_no,
+            actor_id=actor_id,
+        )
+        if matched is not None:
+            return WebhookOutcome(
+                accepted=True,
+                reason="processed",
+                result=IntakeResult(
+                    order_id=str(matched.id),
+                    out_trade_no=matched.out_trade_no,
+                    status=matched.status.value,
+                    email=matched.buyer_email,
+                    code=None,
+                ),
+            )
 
     result = await intake_order(session, order, actor_id=actor_id)
     return WebhookOutcome(accepted=True, reason="processed", result=result)

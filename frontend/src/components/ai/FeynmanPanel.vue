@@ -19,7 +19,14 @@
 import { computed, ref } from "vue";
 import { NButton, NInput, NInputNumber, NSelect } from "naive-ui";
 
-import { LEVEL_LABELS, MAX_QUESTIONS, MIN_QUESTIONS, type FeynmanLevel } from "@/api/feynman";
+import {
+  LEVEL_LABELS,
+  MAX_QUESTIONS,
+  MIN_QUESTIONS,
+  PERSONA_LABELS,
+  type FeynmanLevel,
+  type FeynmanPersona,
+} from "@/api/feynman";
 import { useFeynmanStore } from "@/stores/feynman";
 import { useReaderStore } from "@/stores/reader";
 
@@ -61,6 +68,12 @@ const levelOptions = (Object.keys(LEVEL_LABELS) as FeynmanLevel[]).map((value) =
   label: LEVEL_LABELS[value],
 }));
 
+/** AI 性格下拉选项（两档，1.2 F63）。 */
+const personaOptions = (Object.keys(PERSONA_LABELS) as FeynmanPersona[]).map((value) => ({
+  value,
+  label: PERSONA_LABELS[value],
+}));
+
 /** 本轮是否正在跑（排队或出字）。思考期为 false —— A10 的可见证据。 */
 const busy = computed(() => store.status === "streaming");
 
@@ -82,6 +95,12 @@ const countModel = computed<number>({
 const levelModel = computed<FeynmanLevel>({
   get: () => store.level,
   set: (value) => store.setLevel(value),
+});
+
+/** 性格控件的绑定代理（1.2 F63）。 */
+const personaModel = computed<FeynmanPersona>({
+  get: () => store.persona,
+  set: (value) => store.setPersona(value),
 });
 
 /** 开轮：参数齐备才发第一条流。 */
@@ -155,6 +174,14 @@ function onKeydown(event: KeyboardEvent): void {
         />
       </label>
       <label class="feynman__field">
+        <span class="feynman__label">AI 性格</span>
+        <NSelect
+          class="feynman__persona"
+          v-model:value="personaModel"
+          :options="personaOptions"
+        />
+      </label>
+      <label class="feynman__field">
         <span class="feynman__label">题数</span>
         <NInputNumber
           class="feynman__count"
@@ -211,7 +238,18 @@ function onKeydown(event: KeyboardEvent): void {
           <p v-if="store.weaknesses.length === 0" class="feynman__empty">
             本轮没有发现薄弱点。
           </p>
-          <ol v-else class="feynman__weak-list">
+          <!-- 1.2（F73）：判正确且复测守住的概念，全对时这里是全部概念。 -->
+          <div v-if="store.passed.length > 0" class="feynman__passed">
+            <span class="feynman__passed-label">已掌握</span>
+            <span
+              v-for="(name, index) in store.passed"
+              :key="index"
+              class="feynman__passed-item"
+            >
+              {{ name }}
+            </span>
+          </div>
+          <ol v-if="store.weaknesses.length > 0" class="feynman__weak-list">
             <li
               v-for="(item, index) in store.weaknesses"
               :key="index"
@@ -262,10 +300,14 @@ function onKeydown(event: KeyboardEvent): void {
           @keydown="onKeydown"
         />
         <div class="feynman__actions">
+          <!-- 1.1（N09）：收尾只在最后一题讲述提交后可点。中途收尾时模型只看到
+               部分问答，清单会失真；按钮禁用并给出原因，而不是静默产出空清单。 -->
           <NButton
             class="feynman__closing-btn"
             size="small"
             secondary
+            :disabled="!store.isLastTurn"
+            :title="store.isLastTurn ? '' : '走完全部题目后才能生成收尾清单'"
             @click="onClosing"
           >
             生成收尾清单
@@ -481,6 +523,27 @@ function onKeydown(event: KeyboardEvent): void {
   margin: 0;
   color: var(--c-text-muted);
   font-size: var(--fs-sm);
+}
+
+.feynman__passed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.feynman__passed-label {
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.feynman__passed-item {
+  padding: 0 var(--sp-2);
+  border-radius: var(--sp-2);
+  background: var(--c-bg-elev);
+  font-size: var(--fs-xs);
+  color: var(--c-success, var(--c-text));
 }
 
 .feynman__closing-failed,

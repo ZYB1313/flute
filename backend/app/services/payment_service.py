@@ -289,6 +289,27 @@ async def _settle_paid(
         if the order was already paid, or ``ERROR`` if the order had no code to
         bind (a corrupt state, logged for an operator).
     """
+    # v1.4: a Credits top-up settles through its own path -- grant the balance to
+    # the account, not bind a licence code. The discriminator is credits_amount,
+    # NOT product_id: licence orders carry product_id="licence" by default, so a
+    # truthy product_id check would misroute every licence. The signature/amount/
+    # status checks above already ran, so the payment is genuine.
+    if order.credits_amount > 0:
+        from app.services.shop_service import settle_topup
+
+        return await settle_topup(
+            session,
+            order=order,
+            transaction_id=transaction_id,
+            open_order_id=open_order_id,
+            platform_status=platform_status,
+            direction=direction,
+            raw_payload=raw_payload,
+            signature_valid=signature_valid,
+            amount_matched=amount_matched,
+            ip=ip,
+        )
+
     if order.status == PaymentOrderStatus.PAID:
         # Idempotent: already settled by an earlier callback or poll. Record the
         # duplicate and issue nothing.

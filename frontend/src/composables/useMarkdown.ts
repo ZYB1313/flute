@@ -372,7 +372,7 @@ function rememberMath(key: string, html: string): string {
 const SANITIZE_OPTIONS = {
   USE_PROFILES: { html: true, mathMl: true, svg: true },
   ADD_TAGS: ["details", "summary", "semantics", "annotation", "mrow", "mi", "mo", "mn", "msup", "msub", "mfrac", "msqrt", "mtext", "mspace", "mtable", "mtr", "mtd", "mover", "munder"],
-  ADD_ATTR: ["open", "style", "class", "mathvariant", "encoding", "aria-hidden", "role", "aria-label", "data-callout-type", "data-callout-tone", "data-wikilink", "data-node-id", "data-tex", "data-display"],
+  ADD_ATTR: ["open", "style", "class", "mathvariant", "encoding", "aria-hidden", "role", "aria-label", "data-callout-type", "data-callout-tone", "data-wikilink", "data-node-id", "data-tex", "data-display", "loading", "data-embed"],
 };
 
 /**
@@ -458,6 +458,50 @@ function wikilinkPlugin(md: MarkdownItInstance): void {
   md.renderer.rules.wikilink = renderWikilink;
 }
 
+/**
+ * Teach markdown-it the `![[picture.png]]` embed syntax (1.2).
+ *
+ * Obsidian-style embeds reference a file in the same vault. The rule runs
+ * BEFORE wikilink so the leading `!` is consumed here instead of leaking into
+ * prose as a literal exclamation mark. The target may carry a display alias
+ * (`![[图.png|说明]]`) or a size suffix (`![[图.png|300]]`) — only the file part
+ * is kept; the rest is ignored for resolution.
+ *
+ * Emitted as an `<img>` with `data-embed` and NO usable src: only the renderer
+ * component knows the current book's asset list, and it fills the real URL in
+ * after sanitisation (same division of labour as wikilinks). A target that
+ * resolves to nothing is marked missing there rather than silently dropped.
+ *
+ * Args:
+ *   md: the markdown-it instance to extend.
+ */
+function embedPlugin(md: MarkdownItInstance): void {
+  md.inline.ruler.before("wikilink", "embed", (state, silent) => {
+    const src = state.src;
+    const start = state.pos;
+    if (src.charCodeAt(start) !== 0x21 /* ! */) return false;
+    if (src.charCodeAt(start + 1) !== 0x5b /* [ */) return false;
+    if (src.charCodeAt(start + 2) !== 0x5b) return false;
+    const end = src.indexOf("]]", start + 3);
+    if (end < 0) return false;
+    const raw = src.slice(start + 3, end).trim();
+    if (!raw) return false;
+    if (!silent) {
+      const token = state.push("embed", "", 0);
+      token.content = raw.split("|")[0].trim();
+      token.markup = "![[" + raw + "]]";
+    }
+    state.pos = end + 2;
+    return true;
+  });
+
+  const renderEmbed: RendererRule = (tokens, idx) => {
+    const target = md.utils.escapeHtml(tokens[idx].content);
+    return `<img class="md-embed" data-embed="${target}" alt="${target}" loading="lazy" />`;
+  };
+  md.renderer.rules.embed = renderEmbed;
+}
+
 const md: MarkdownItInstance = new MarkdownIt({
   // F7：语料里混有原始 HTML 表格（探测报告 §9 实测 7 个 `<table>` / 22 `<tr>` /
   // 131 `<td>`，全在 OCR 教材原文里）。`html: false` 会把它们当源码显示在页面上。
@@ -472,7 +516,10 @@ const md: MarkdownItInstance = new MarkdownIt({
   linkify: true,
   typographer: false,
 });
+// wikilink first: embedPlugin inserts its rule BEFORE "wikilink", so that rule
+// must already exist when the embed plugin registers.
 md.use(wikilinkPlugin);
+md.use(embedPlugin);
 // F7 任务列表：语料有 15 处 `- [ ]`（报告 §2.9）。enabled 让复选框可点 ——
 // 它是阅读清单而非判分题（F5 不触发），勾选状态不入库、刷新即复位。
 md.use(taskLists, { enabled: true, label: true });
@@ -496,6 +543,18 @@ const linkOpenRule: RendererRule = (tokens, idx, options, env, self) => {
   return defaultLinkOpen(tokens, idx, options, env, self);
 };
 md.renderer.rules.link_open = linkOpenRule;
+
+// 1.2: every picture loads lazily — a textbook chapter can carry hundreds of
+// images, and fetching them all at once would stall the first paint. The src
+// itself is untouched here: relative references are resolved against the book's
+// asset list by MarkdownRenderer after sanitisation.
+const fallbackImage: RendererRule = (tokens, idx, options, _env, self) =>
+  self.renderToken(tokens, idx, options);
+const defaultImage: RendererRule = md.renderer.rules.image ?? fallbackImage;
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  tokens[idx].attrSet("loading", "lazy");
+  return defaultImage(tokens, idx, options, env, self);
+};
 
 /**
  * Render markdown source to sanitised HTML, cached by content digest.

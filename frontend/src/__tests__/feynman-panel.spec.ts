@@ -21,10 +21,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/api/feynman", () => ({
   LEVEL_LABELS: { beginner: "入门", intermediate: "进阶", advanced: "精通" },
+  PERSONA_LABELS: { student: "好奇的学生", teacher: "循循善诱的教师" },
+  DEFAULT_PERSONA: "student",
   MIN_QUESTIONS: 3,
   MAX_QUESTIONS: 10,
   DEFAULT_QUESTIONS: 6,
-  SEVERITY_VALUES: ["错误", "未作答", "含糊", "部分正确"],
+  SEVERITY_VALUES: ["错误", "未作答", "讲后仍未通过", "含糊", "部分正确"],
   streamFeynmanTurn: vi.fn(),
   fetchDashboard: vi.fn(),
   fetchReviewDue: vi.fn(),
@@ -160,6 +162,38 @@ describe("FeynmanPanel：setup 态参数控件（D3）", () => {
     expect(mockedStream).toHaveBeenCalledTimes(1);
     expect(store.status).toBe("awaiting");
   });
+
+  it("AI 性格下拉渲染两档，默认好奇的学生（1.2 F63）", () => {
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    const wrapper = mount(FeynmanPanel);
+
+    const persona = wrapper.find(".feynman__persona");
+    expect(persona.exists()).toBe(true);
+    expect((persona.element as HTMLSelectElement).value).toBe("student");
+    const labels = persona.findAll("option").map((o) => o.text());
+    expect(labels).toEqual(["好奇的学生", "循循善诱的教师"]);
+  });
+
+  it("改性格控件真的写回 store，并随开轮请求发出", async () => {
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        { type: "delta", text: "第 1 题" },
+        { type: "done", turn_index: 0 },
+      ]),
+    );
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    const wrapper = mount(FeynmanPanel);
+
+    await wrapper.find(".feynman__persona").setValue("teacher");
+    await flushPromises();
+    expect(store.persona).toBe("teacher");
+
+    await wrapper.find(".feynman__start").trigger("click");
+    await flushPromises();
+    expect(mockedStream.mock.calls[0][0].persona).toBe("teacher");
+  });
 });
 
 describe("FeynmanPanel：A10 思考期不显示进行中动效", () => {
@@ -224,13 +258,15 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
   it("清单四字段全部上屏", async () => {
     mockedStream.mockImplementation(() =>
       fakeStream([
-        { type: "weaknesses", round_id: "r1", weaknesses: WEAKNESSES },
+        { type: "weaknesses", round_id: "r1", weaknesses: WEAKNESSES, passed: [] },
         { type: "done", turn_index: 6 },
       ]),
     );
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
+    // 1.1（N09）：收尾只在最后一题后允许，先把进度推到末题。
+    store.turnIndex = store.questionCount - 1;
     await store.requestClosing();
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
@@ -252,6 +288,7 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
+    store.turnIndex = store.questionCount - 1;
     await store.requestClosing();
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
@@ -272,6 +309,7 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
+    store.turnIndex = store.questionCount - 1;
     await store.requestClosing();
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
@@ -279,7 +317,7 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
 
     mockedStream.mockImplementation(() =>
       fakeStream([
-        { type: "weaknesses", round_id: "r1", weaknesses: WEAKNESSES },
+        { type: "weaknesses", round_id: "r1", weaknesses: WEAKNESSES, passed: [] },
         { type: "done", turn_index: 6 },
       ]),
     );
@@ -293,18 +331,81 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
   it("空清单是真实结果，显示「没有发现薄弱点」而非失败态", async () => {
     mockedStream.mockImplementation(() =>
       fakeStream([
-        { type: "weaknesses", round_id: "r1", weaknesses: [] },
+        { type: "weaknesses", round_id: "r1", weaknesses: [], passed: [] },
         { type: "done", turn_index: 6 },
       ]),
     );
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
+    store.turnIndex = store.questionCount - 1;
     await store.requestClosing();
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
 
     expect(wrapper.find(".feynman__empty").exists()).toBe(true);
     expect(wrapper.find(".feynman__closing-failed").exists()).toBe(false);
+  });
+
+  it("全对时展示已掌握概念（1.2 F73）", async () => {
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        {
+          type: "weaknesses",
+          round_id: "r1",
+          weaknesses: [],
+          passed: ["极限的唯一性", "ε-δ 定义"],
+        },
+        { type: "done", turn_index: 6 },
+      ]),
+    );
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    store.status = "awaiting";
+    store.turnIndex = store.questionCount - 1;
+    await store.requestClosing();
+    const wrapper = mount(FeynmanPanel);
+    await flushPromises();
+
+    expect(wrapper.find(".feynman__empty").exists()).toBe(true);
+    const passed = wrapper.findAll(".feynman__passed-item").map((n) => n.text());
+    expect(passed).toEqual(["极限的唯一性", "ε-δ 定义"]);
+  });
+});
+
+describe("FeynmanPanel：收尾门控（1.1 N09）", () => {
+  it("未到最后一题时收尾按钮禁用，且 store 拒绝提前收尾", async () => {
+    mockedStream.mockImplementation(() =>
+      fakeStream([{ type: "delta", text: "第 1 题" }, { type: "done", turn_index: 0 }]),
+    );
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    await store.start(); // turnIndex=0，共 6 题
+    const wrapper = mount(FeynmanPanel);
+    await flushPromises();
+
+    const closingBtn = wrapper.find(".feynman__closing-btn");
+    expect((closingBtn.element as HTMLButtonElement).disabled).toBe(true);
+
+    // 状态机层第二道闸：即使绕过按钮直接调 requestClosing 也不发流。
+    const before = mockedStream.mock.calls.length;
+    await store.requestClosing();
+    expect(mockedStream.mock.calls.length).toBe(before);
+    expect(store.status).toBe("awaiting");
+  });
+
+  it("最后一题讲述提交后收尾按钮可用", async () => {
+    mockedStream.mockImplementation(() =>
+      fakeStream([{ type: "delta", text: "第 6 题" }, { type: "done", turn_index: 5 }]),
+    );
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    store.status = "awaiting";
+    store.turnIndex = store.questionCount - 1;
+    const wrapper = mount(FeynmanPanel);
+    await flushPromises();
+
+    const closingBtn = wrapper.find(".feynman__closing-btn");
+    expect((closingBtn.element as HTMLButtonElement).disabled).toBe(false);
   });
 });

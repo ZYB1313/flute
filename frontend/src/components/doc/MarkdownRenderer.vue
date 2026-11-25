@@ -33,6 +33,12 @@ const props = defineProps<{
    * server reported nothing refused, and every link keeps its existing treatment.
    */
   crossSpaceLinks?: string[];
+  /**
+   * The document's vault-relative path (1.2). Relative image references are
+   * resolved against its directory; without it only vault-root-relative and
+   * filename-suffix matches are possible.
+   */
+  docPath?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -191,6 +197,152 @@ function annotateWikilinks(): void {
   });
 }
 
+// ---------------------------------------------------------------------------
+// 1.2: in-book pictures
+// ---------------------------------------------------------------------------
+
+/** Asset nodes of the current book, indexed for embed resolution. */
+const assets = computed(() => store.flatNodes.filter((n) => n.kind === "asset"));
+
+/**
+ * Normalise a vault path: collapse `.` / `..` segments, drop leading slashes.
+ *
+ * Args:
+ *   path: a slash-separated path, possibly relative with `..`.
+ *
+ * Returns:
+ *   string: the normalised path, or "" when it escapes the vault root.
+ */
+function normalisePath(path: string): string {
+  const out: string[] = [];
+  for (const seg of path.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (out.length === 0) return "";
+      out.pop();
+      continue;
+    }
+    out.push(seg);
+  }
+  return out.join("/");
+}
+
+/**
+ * Build the loadable URL for a resolved vault path.
+ *
+ * 1.2: an `<img>` cannot send an Authorization header, so the session-only asset
+ * endpoint would 401 and the picture would never load. The tree endpoint now
+ * hands every asset a reusable signed URL (`asset_url`); prefer it. The unsigned
+ * path is kept only as a fallback for an older server that did not sign — it will
+ * 401 in a browser, but tests and API clients with a header still resolve it.
+ */
+function assetUrl(path: string): string {
+  const asset = assets.value.find((a) => a.path === path);
+  if (asset?.asset_url) return asset.asset_url;
+  const slug = store.currentSpaceSlug;
+  if (!slug) return "";
+  return `/api/v1/spaces/${encodeURIComponent(slug)}/asset?path=${encodeURIComponent(path)}`;
+}
+
+/**
+ * Resolve a relative image reference against the document's directory.
+ *
+ * Args:
+ *   src: the raw src attribute (already URL-decoded by the DOM).
+ *
+ * Returns:
+ *   string | null: the vault path when it matches a visible asset, else null.
+ */
+function resolveRelativeImage(src: string): string | null {
+  const baseDir = (props.docPath ?? "").split("/").slice(0, -1).join("/");
+  const joined = normalisePath(baseDir ? `${baseDir}/${src}` : src);
+  if (!joined) return null;
+  const exact = assets.value.find((a) => a.path === joined);
+  if (exact) return exact.path;
+  // Obsidian-style shortest-path match: a bare filename may omit directories.
+  const bySuffix = assets.value.filter(
+    (a) => a.path === joined || a.path.endsWith(`/${joined}`),
+  );
+  if (bySuffix.length === 1) return bySuffix[0].path;
+  return null;
+}
+
+/**
+ * Resolve a `![[target]]` embed against the asset list.
+ *
+ * Mirrors the server's link resolution order: exact path, path suffix, then
+ * filename (with or without extension). Ambiguous matches resolve to nothing
+ * rather than guessing.
+ *
+ * Args:
+ *   target: the embed target as written.
+ *
+ * Returns:
+ *   string | null: the asset's vault path, or null.
+ */
+function resolveEmbed(target: string): string | null {
+  const clean = target.trim().replace(/^\/+/, "");
+  if (!clean) return null;
+  const list = assets.value;
+  const exact = list.find((a) => a.path === clean);
+  if (exact) return exact.path;
+  const suffix = list.filter((a) => a.path.endsWith(`/${clean}`));
+  if (suffix.length === 1) return suffix[0].path;
+  const leaf = clean.split("/").pop() ?? clean;
+  const byName = list.filter((a) => {
+    const name = a.path.split("/").pop() ?? "";
+    return name === leaf || name.replace(/\.[^.]+$/, "") === leaf.replace(/\.[^.]+$/, "");
+  });
+  if (byName.length === 1) return byName[0].path;
+  return null;
+}
+
+/**
+ * Fill in real picture URLs after every render.
+ *
+ * Two kinds, same division of labour as wikilinks: the sanitised HTML carries
+ * references, and only this component knows the book's visible asset list.
+ * External (http/https/data) images are left untouched — they render directly.
+ * A reference that resolves to nothing is marked missing so the reader sees a
+ * labelled gap instead of a broken-image icon with no explanation.
+ */
+function annotateImages(): void {
+  const root = container.value;
+  if (!root) return;
+
+  root.querySelectorAll<HTMLImageElement>("img[data-embed]").forEach((img) => {
+    const target = img.getAttribute("data-embed") ?? "";
+    const resolved = resolveEmbed(target);
+    if (resolved) {
+      img.src = assetUrl(resolved);
+      img.classList.remove("md-img--missing");
+      img.setAttribute("title", target);
+    } else {
+      img.classList.add("md-img--missing");
+      img.setAttribute("alt", `图片缺失：${target}`);
+      img.removeAttribute("src");
+    }
+  });
+
+  root.querySelectorAll<HTMLImageElement>("img:not([data-embed])").forEach((img) => {
+    const raw = img.getAttribute("src") ?? "";
+    if (!raw) return;
+    if (/^(https?:|data:|blob:)/i.test(raw)) return;
+    // Already rewritten by a previous pass: leave it alone.
+    if (raw.startsWith("/api/v1/spaces/")) return;
+    const decoded = decodeURIComponent(raw);
+    const resolved = resolveRelativeImage(decoded);
+    if (resolved) {
+      img.src = assetUrl(resolved);
+      img.classList.remove("md-img--missing");
+    } else {
+      img.classList.add("md-img--missing");
+      img.setAttribute("alt", `图片缺失：${decoded}`);
+      img.removeAttribute("src");
+    }
+  });
+}
+
 function onClick(event: MouseEvent): void {
   const anchor = (event.target as HTMLElement | null)?.closest?.(
     "a[data-wikilink]",
@@ -233,6 +385,7 @@ onMounted(() => {
   container.value?.addEventListener("click", onClick);
   container.value?.addEventListener("toggle", onToggle, true);
   annotateWikilinks();
+  annotateImages();
   observeMath();
   announceRendered();
 });
@@ -259,6 +412,7 @@ watch(
     await Promise.resolve();
     requestAnimationFrame(() => {
       annotateWikilinks();
+      annotateImages();
       // 换文档后 DOM 是新的，旧观察器盯的节点已被丢弃，必须重挂。
       observeMath();
       announceRendered();
@@ -320,5 +474,25 @@ watch(
   color: inherit;
   border-bottom: none;
   cursor: auto;
+}
+
+/* 1.2: in-book pictures. Real images keep the prose width cap (base.css);
+   a reference that resolves to nothing becomes a labelled dashed box instead
+   of a broken-image icon, so the reader knows WHICH picture is missing. */
+.md-render :deep(img.md-embed),
+.md-render :deep(.prose img) {
+  border-radius: var(--r-sm);
+}
+
+.md-render :deep(img.md-img--missing) {
+  display: inline-block;
+  min-width: 160px;
+  min-height: 48px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px dashed var(--c-border-strong);
+  border-radius: var(--r-sm);
+  background: var(--c-bg-sunken);
+  color: var(--c-text-faint);
+  font-size: var(--fs-xs);
 }
 </style>

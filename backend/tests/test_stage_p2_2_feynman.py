@@ -38,27 +38,29 @@ from app.models.user import User
 # ---------------------------------------------------------------------------
 
 
-def test_severity_set_is_exactly_the_four_master_prompt_values() -> None:
-    """``severity`` accepts exactly {错误, 未作答, 含糊, 部分正确} (D7).
+def test_severity_set_is_exactly_the_master_prompt_values() -> None:
+    """``severity`` accepts exactly the 1.2 skill's five values (D7, 冲突④).
 
-    Pinned as a set equality rather than four membership checks: a fifth value
+    Pinned as a set equality rather than membership checks: an extra value
     sneaking in would pass membership tests while breaking the contract the
-    frontend colour badges and the review queue both switch on.
+    frontend colour badges and the review queue both switch on. 1.2 widens the
+    domain with 「讲后仍未通过」 (explained but the re-test still failed).
     """
     from app.services.feynman_service import SEVERITY_VALUES
 
-    assert set(SEVERITY_VALUES) == {"错误", "未作答", "含糊", "部分正确"}
+    assert set(SEVERITY_VALUES) == {"错误", "未作答", "讲后仍未通过", "含糊", "部分正确"}
 
 
 def test_severity_order_matches_the_skill_ranking() -> None:
-    """Ranking is 错误 > 未作答 > 含糊 > 部分正确 (F56, kept verbatim).
+    """Ranking is 错误/未作答/讲后仍未通过 > 含糊 > 部分正确 (1.2 skill).
 
     The ordering is load-bearing twice over: the closing list is sorted by it,
-    and the review queue surfaces the most severe first.
+    and the review queue surfaces the most severe first. The three top values
+    share one tier in the skill, so they lead the tuple in that order.
     """
     from app.services.feynman_service import SEVERITY_ORDER
 
-    assert SEVERITY_ORDER == ("错误", "未作答", "含糊", "部分正确")
+    assert SEVERITY_ORDER == ("错误", "未作答", "讲后仍未通过", "含糊", "部分正确")
 
 
 def test_parse_accepts_a_well_formed_closing_list() -> None:

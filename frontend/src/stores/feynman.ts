@@ -30,11 +30,13 @@ import { computed, ref } from "vue";
 import { ApiError } from "@/api/client";
 import { isWeakNetwork } from "@/composables/useNetworkQuality";
 import {
+  DEFAULT_PERSONA,
   DEFAULT_QUESTIONS,
   MAX_QUESTIONS,
   MIN_QUESTIONS,
   streamFeynmanTurn,
   type FeynmanLevel,
+  type FeynmanPersona,
   type WeaknessItem,
 } from "@/api/feynman";
 
@@ -78,6 +80,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
   const chapter = ref<string>("");
   /** 熟练度：默认入门（假设③，原文要求必须明确，此处补默认以免开流阻塞）。 */
   const level = ref<FeynmanLevel>("beginner");
+  /** 1.2（F63）：AI 性格，setup 下拉选定，整轮不变；默认好奇的学生。 */
+  const persona = ref<FeynmanPersona>(DEFAULT_PERSONA);
   const questionCount = ref<number>(DEFAULT_QUESTIONS);
   /** 已完成的轮次下标（0 起；下一次请求用它）。 */
   const turnIndex = ref<number>(0);
@@ -89,6 +93,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
   const history = ref<FeynmanMessage[]>([]);
   /** 收尾清单（D7 四字段）。 */
   const weaknesses = ref<WeaknessItem[]>([]);
+  /** 1.2（F73）：本轮判正确且复测守住的概念名（全对时清单为空、此处列全部）。 */
+  const passed = ref<string[]>([]);
   /** 收尾解析失败时保留的原文（禁止静默丢弃）。 */
   const closingRawText = ref<string>("");
   const queuePosition = ref<number | null>(null);
@@ -162,6 +168,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     spaceSlug.value = slug;
     chapter.value = currentChapter;
     level.value = "beginner";
+    persona.value = DEFAULT_PERSONA;
     questionCount.value = DEFAULT_QUESTIONS;
     clearRound();
     status.value = "setup";
@@ -175,6 +182,16 @@ export const useFeynmanStore = defineStore("feynman", () => {
    */
   function setLevel(next: FeynmanLevel): void {
     level.value = next;
+  }
+
+  /**
+   * 设置 AI 性格（1.2 F63）。只在 setup 态可改；开轮后整轮保持。
+   *
+   * Args:
+   *   next: 两档之一。
+   */
+  function setPersona(next: FeynmanPersona): void {
+    persona.value = next;
   }
 
   /**
@@ -228,9 +245,16 @@ export const useFeynmanStore = defineStore("feynman", () => {
 
   /**
    * 请求收尾清单（D7）。仍是独立一轮请求，不占用思考期。
+   *
+   * 1.1（N09）：只在最后一题讲述提交后允许收尾。中途收尾时上下文只有部分
+   * 问答，模型会产出失真甚至空的清单；状态机层与按钮禁用各把一道闸。
+   * `closing_failed` 的重试不受此限（那时本轮已走完）。
    */
   async function requestClosing(): Promise<void> {
     if (status.value !== "awaiting" && status.value !== "closing_failed") {
+      return;
+    }
+    if (status.value === "awaiting" && !isLastTurn.value) {
       return;
     }
     await runTurn("", true);
@@ -300,6 +324,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
           history: sentHistory,
           closing,
           roundId: roundId.value,
+          persona: persona.value,
           signal: controller.signal,
         })) {
           if (controller.signal.aborted) {
@@ -319,6 +344,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
           }
           if (event.type === "weaknesses") {
             weaknesses.value = event.weaknesses;
+            passed.value = event.passed;
             gotClosing = true;
             continue;
           }
@@ -428,6 +454,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     assistantText.value = "";
     history.value = [];
     weaknesses.value = [];
+    passed.value = [];
     closingRawText.value = "";
     queuePosition.value = null;
     error.value = null;
@@ -447,6 +474,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     spaceSlug.value = null;
     chapter.value = "";
     level.value = "beginner";
+    persona.value = DEFAULT_PERSONA;
     questionCount.value = DEFAULT_QUESTIONS;
     status.value = "idle";
   }
@@ -456,12 +484,14 @@ export const useFeynmanStore = defineStore("feynman", () => {
     spaceSlug,
     chapter,
     level,
+    persona,
     questionCount,
     turnIndex,
     roundId,
     assistantText,
     history,
     weaknesses,
+    passed,
     closingRawText,
     queuePosition,
     error,
@@ -474,6 +504,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     isLastTurn,
     open,
     setLevel,
+    setPersona,
     setQuestionCount,
     setChapter,
     start,

@@ -61,6 +61,21 @@ _MAX_FILE_SIZE: Final[int] = 50 * 1024 * 1024
 #: Recognised content extensions.
 _CONTENT_EXTENSIONS: Final[frozenset[str]] = frozenset({".md", ".base"})
 
+#: Image extensions imported as ASSET nodes (1.2: notes show their pictures).
+#:
+#: SVG is deliberately absent: it is an active document format (scripts, foreign
+#: objects) and rendering it inline would reopen the XSS surface DOMPurify closes
+#: for prose. Raster formats only.
+_ASSET_MIME: Final[dict[str, str]] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+}
+
 #: Hard ceiling on entries in ONE archive.
 #:
 #: Checked before anything is extracted. It is a memory limit as much as a sanity
@@ -375,6 +390,12 @@ async def import_zip(
             # Return the PRIOR batch, not a new one. Creating a fresh row per
             # no-op upload would fill the batch history with identical entries
             # and make "when was this book last actually imported" unanswerable.
+            # Still refresh the cached counters: books imported before 1.1 carry
+            # a stale node_count of 0, and re-uploading the same archive is the
+            # operator's natural way to heal that without a manual recount.
+            from app.services.node_lifecycle import recount_space
+
+            await recount_space(session, space_id=space_id)
             return prior, ImportReport()
 
     if batch_id is not None:
@@ -485,12 +506,37 @@ async def import_from_directory(
     """
     report = ImportReport()
 
+    # 1.1: one folder in the archive == one level of the book's table of
+    # contents. Each content file's directory chain is materialised as FOLDER
+    # nodes (see _ensure_folder_chain) and the file is attached to its deepest
+    # folder. The cache is keyed by the normalised directory prefix and shared
+    # across files, so a folder is created once no matter how many documents
+    # live under it. Folders are structure, not entries: they never appear in
+    # the report's added/updated/skipped lists.
+    folder_cache: dict[str, Node] = {}
+
     for rel_path in entries:
         abs_path = os.path.join(root_dir, rel_path)
         ext = os.path.splitext(rel_path)[1].lower()
 
+        if ext in _ASSET_MIME:
+            # 1.2: pictures are content too — import them as ASSET nodes so the
+            # reader can render them in place. They get the same folder chain,
+            # sha256 idempotency and report treatment as documents.
+            await _import_asset(
+                session,
+                space_id=space_id,
+                rel_path=rel_path,
+                abs_path=abs_path,
+                mime=_ASSET_MIME[ext],
+                publish=publish,
+                folder_cache=folder_cache,
+                report=report,
+            )
+            continue
+
         if ext not in _CONTENT_EXTENSIONS:
-            # Non-content files (images, etc.) are skipped for now.
+            # Non-content, non-image files are skipped for now.
             report.skipped.append(rel_path)
             continue
 
@@ -513,9 +559,19 @@ async def import_from_directory(
         size_bytes = len(raw_bytes)
         del raw_bytes
 
-        # Normalise the path: strip leading directory components that are
-        # common to all entries (e.g. a top-level folder in the zip).
+        # Normalise separators. The directory prefix is KEPT verbatim: it is the
+        # key the per-file diff matches on, and rewriting it would re-import
+        # every file of an already-imported book under a second path.
         norm_path = rel_path.replace("\\", "/")
+
+        # 1.1: materialise the folder chain and resolve this file's parent.
+        parent = await _ensure_folder_chain(
+            session,
+            space_id=space_id,
+            norm_path=norm_path,
+            publish=publish,
+            cache=folder_cache,
+        )
 
         # Check if a node with this path already exists.
         existing = (
@@ -527,6 +583,11 @@ async def import_from_directory(
         kind = NodeKind.BASE if ext == ".base" else NodeKind.MD
 
         if existing is not None:
+            # Backfill the hierarchy for books imported before folders existed:
+            # an unchanged file still gets its parent pointer repaired, so
+            # re-uploading the same archive heals the flat tree.
+            if parent is not None and existing.parent_id != parent.id:
+                existing.parent_id = parent.id
             if existing.sha256 == sha256:
                 report.skipped.append(norm_path)
                 continue
@@ -564,6 +625,7 @@ async def import_from_directory(
             node = Node(
                 id=uuid.uuid4(),
                 space_id=space_id,
+                parent_id=parent.id if parent is not None else None,
                 path=norm_path,
                 title=title,
                 kind=kind,
@@ -582,12 +644,215 @@ async def import_from_directory(
             await persist_parse_result(session, node=node, raw_text=raw_text)
             report.added.append(norm_path)
 
+    # Refresh the cached counters (backlinks, tag usage, Space.node_count) so
+    # the console and the home badge agree with what was just imported. Deferred
+    # import: node_lifecycle pulls in models the zip-safety path does not need.
+    from app.services.node_lifecycle import recount_space
+
+    await recount_space(session, space_id=space_id)
     return report
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+async def _import_asset(
+    session: AsyncSession,
+    *,
+    space_id: uuid.UUID,
+    rel_path: str,
+    abs_path: str,
+    mime: str,
+    publish: bool,
+    folder_cache: dict[str, Node],
+    report: ImportReport,
+) -> None:
+    """Import one picture as an ASSET node + storage object (1.2).
+
+    Same contract as documents: the normalised path is the idempotency key, the
+    folder chain is materialised, and the outcome lands in the report. What is
+    different: no ``NodeContent`` row (assets have no parseable body), no parse
+    pipeline, and the bytes go to the storage volume under
+    ``{space_id}/{norm_path}`` — the key the reader endpoint resolves back.
+
+    The file is streamed from disk into storage rather than read whole: a 50MB
+    picture must not sit in the worker heap twice on a 288MB-capped container.
+
+    Args:
+        session: database session.
+        space_id: target space.
+        rel_path: the archive-relative path.
+        abs_path: extracted file on disk.
+        mime: content type from the extension table.
+        publish: publication state for NEW nodes.
+        folder_cache: shared prefix → folder cache.
+        report: the run's report, appended in place.
+    """
+    norm_path = rel_path.replace("\\", "/")
+    try:
+        size_bytes = os.path.getsize(abs_path)
+        digest = hashlib.sha256()
+        with open(abs_path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(chunk)
+        sha256 = digest.hexdigest()
+    except OSError as exc:
+        report.failed.append({"path": rel_path, "reason": f"读取失败：{exc}"})
+        return
+
+    parent = await _ensure_folder_chain(
+        session,
+        space_id=space_id,
+        norm_path=norm_path,
+        publish=publish,
+        cache=folder_cache,
+    )
+
+    existing = (
+        await session.execute(
+            select(Node).where(Node.space_id == space_id, Node.path == norm_path)
+        )
+    ).scalar_one_or_none()
+
+    storage_key = f"{space_id}/{norm_path}"
+
+    async def _store_bytes() -> None:
+        from app.services.storage import get_storage
+
+        storage = get_storage()
+        with open(abs_path, "rb") as f:
+            await storage.put(storage_key, f, content_type=mime)
+
+    if existing is not None:
+        if parent is not None and existing.parent_id != parent.id:
+            existing.parent_id = parent.id
+        if existing.sha256 == sha256 and existing.kind == NodeKind.ASSET:
+            # Unchanged bytes: still make sure the object is on the volume (a
+            # prior run may have landed the row but died before the write).
+            from app.services.storage import get_storage
+
+            if not await get_storage().exists(storage_key):
+                try:
+                    await _store_bytes()
+                except OSError as exc:
+                    report.failed.append({"path": norm_path, "reason": f"写入失败：{exc}"})
+                    return
+            report.skipped.append(norm_path)
+            return
+        existing.sha256 = sha256
+        existing.size = size_bytes
+        existing.mime = mime
+        existing.kind = NodeKind.ASSET
+        existing.title = _title_from_path(norm_path)
+        try:
+            await _store_bytes()
+        except OSError as exc:
+            report.failed.append({"path": norm_path, "reason": f"写入失败：{exc}"})
+            return
+        await session.flush()
+        report.updated.append(norm_path)
+        return
+
+    node = Node(
+        id=uuid.uuid4(),
+        space_id=space_id,
+        parent_id=parent.id if parent is not None else None,
+        path=norm_path,
+        title=_title_from_path(norm_path),
+        kind=NodeKind.ASSET,
+        mime=mime,
+        sha256=sha256,
+        size=size_bytes,
+        published_status=PublishStatus.PUBLISHED if publish else PublishStatus.DRAFT,
+        visible_scope=VisibleScope.ALL,
+    )
+    session.add(node)
+    try:
+        await _store_bytes()
+    except OSError as exc:
+        report.failed.append({"path": norm_path, "reason": f"写入失败：{exc}"})
+        return
+    await session.flush()
+    report.added.append(norm_path)
+
+
+async def _ensure_folder_chain(
+    session: AsyncSession,
+    *,
+    space_id: uuid.UUID,
+    norm_path: str,
+    publish: bool,
+    cache: dict[str, Node],
+) -> Node | None:
+    """Materialise the directory prefix of ``norm_path`` as FOLDER nodes (1.1).
+
+    One folder in the archive is one level of the book's table of contents:
+    ``02-极限与连续/数列极限.md`` yields a folder ``02-极限与连续`` and the
+    document is attached under it. Nested prefixes create one folder per segment,
+    each parented to the previous.
+
+    Folders are structure, not entries: they carry no content row, never enter
+    the import report, and are excluded from the home-page entry count.
+
+    Args:
+        session: database session.
+        space_id: target space.
+        norm_path: the file's normalised relative path.
+        publish: publication state for NEW folders, mirroring the files.
+        cache: prefix → folder node, shared across the whole import run.
+
+    Returns:
+        Node | None: the deepest folder (the file's parent), or None for a file
+        at the space root. When a prefix collides with an existing NON-folder
+        node at the same path, the chain stops there and the file stays at its
+        current level rather than failing the import over a naming coincidence.
+    """
+    prefix = norm_path.rsplit("/", 1)[0] if "/" in norm_path else ""
+    if not prefix:
+        return None
+
+    parent: Node | None = None
+    walked: list[str] = []
+    for segment in prefix.split("/"):
+        walked.append(segment)
+        key = "/".join(walked)
+        cached = cache.get(key)
+        if cached is not None:
+            parent = cached
+            continue
+        existing = (
+            await session.execute(
+                select(Node).where(Node.space_id == space_id, Node.path == key)
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            if existing.kind != NodeKind.FOLDER:
+                # A document already owns this exact path. Do not duplicate or
+                # overwrite it; deeper segments cannot be parented to a file, so
+                # the chain stops and the caller keeps the last real folder.
+                return parent
+            if existing.parent_id != (parent.id if parent is not None else None):
+                existing.parent_id = parent.id if parent is not None else None
+            cache[key] = existing
+            parent = existing
+            continue
+        folder = Node(
+            id=uuid.uuid4(),
+            space_id=space_id,
+            parent_id=parent.id if parent is not None else None,
+            path=key,
+            title=segment,
+            kind=NodeKind.FOLDER,
+            published_status=PublishStatus.PUBLISHED if publish else PublishStatus.DRAFT,
+            visible_scope=VisibleScope.ALL,
+        )
+        session.add(folder)
+        await session.flush()
+        cache[key] = folder
+        parent = folder
+    return parent
 
 
 async def _relocate_highlights(session: AsyncSession, *, node_id: uuid.UUID) -> None:

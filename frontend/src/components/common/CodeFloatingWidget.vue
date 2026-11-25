@@ -45,14 +45,21 @@ const visible = computed(
 );
 
 /** 查询态收起：登录/注册页默认收起成小按钮，避免遮挡表单；购买页默认展开。 */
-const lookupCollapsed = ref(false);
 const onAuthPage = computed(() => route.name === "login");
+// 初值按当前路由判定 + watch 带 immediate：直接落在登录页（首屏就是 /login，
+// 路由不再变化）时也要收起。原来 watch 无 immediate 且初值恒 false，首屏登录页
+// 的查询区一直展开，正是「激活码查询下拉菜单默认收起」要修的形状。
+const lookupCollapsed = ref(onAuthPage.value);
 const lookupVisible = computed(
   () => !loggedIn.value && !!site.config?.afdian_enabled && !(onAuthPage.value && lookupCollapsed.value),
 );
-watch(onAuthPage, (isAuth) => {
-  lookupCollapsed.value = isAuth;
-});
+watch(
+  onAuthPage,
+  (isAuth) => {
+    lookupCollapsed.value = isAuth;
+  },
+  { immediate: true },
+);
 
 function readStored(): WidgetState | null {
   try {

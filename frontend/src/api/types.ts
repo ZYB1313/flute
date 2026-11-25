@@ -170,6 +170,12 @@ export interface NodeOut {
   updated_at: string | null;
   /** Frontmatter / `.base` property bag (C3). */
   properties: Record<string, unknown>;
+  /**
+   * 1.2: for `kind === "asset"` only — a reusable signed URL the browser can put
+   * straight into an `<img src>` (no Authorization header). Absent for other kinds
+   * and on responses from an older server.
+   */
+  asset_url?: string | null;
 }
 
 /** A single document, with the markdown source (B2). */
@@ -260,13 +266,12 @@ export interface SearchOut {
   took_ms: number;
 }
 
-/** A graph vertex; `degree` sizes it (B6). */
+/** A graph vertex; `degree` sizes it (B6). Tags are never vertices (1.1). */
 export interface GraphNode {
   id: string;
   title: string;
   kind: NodeKind;
   degree: number;
-  tags: string[];
 }
 
 /** A graph edge. Dangling links are omitted server-side. */

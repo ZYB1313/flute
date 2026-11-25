@@ -270,11 +270,21 @@ services:
     # entrypoint prints -- that log line is the only proof the scheduler is
     # actually running.
     environment:
+      # Compose merges `environment` per service across -f files (the app service
+      # below sets only UVICORN_WORKERS and still gets POSTGRES_HOST), so listing
+      # only the overrides here is correct -- no YAML anchor needed, and anchors
+      # from another file are not even resolvable.
+      #
       # One child process. Prefork's parent plus N children is the dominant
       # memory cost of the whole task tier; N=1 halves it versus the default.
-      # Concurrency 1 means a long import blocks mail delivery -- acceptable for
-      # a single-operator knowledge base, and the reason the base stack keeps the
-      # queues separate so this can be raised later without a redesign.
+      #
+      # v1.4: `selfbuild` is deliberately EXCLUDED here. With concurrency 1, a
+      # 30-minute PDF build would occupy the only child and `mail` could not run
+      # -- nobody could log in while someone else's book parsed. The old comment
+      # called that "acceptable for a single-operator knowledge base"; it stopped
+      # being acceptable the moment readers could upload their own PDFs. The
+      # dedicated `worker-selfbuild` service below consumes that queue instead.
+      CELERY_QUEUES: "default,mail,import,index,maintenance"
       CELERY_CONCURRENCY: "1"
       # Recycle the child after this many tasks. Without it, any slow growth
       # inside a long-lived child accumulates for the container's whole life,
@@ -288,12 +298,55 @@ services:
       resources:
         limits:
           # Parent (~71MB floor) + one child (~71MB floor) + task working set.
-          # The import queue is the heavy one: zip extraction and parsing happen
-          # here, so this is the container most likely to reach its limit.
-          memory: 288M
+          # v1.4: 288M -> 256M. PDF builds moved to worker-selfbuild, so this
+          # container's heaviest job is now zip extraction only. The freed ceiling
+          # partly funds the new worker; see its comment for the budget maths.
+          memory: 256M
           pids: 64
         reservations:
           memory: 128M
+
+  # v1.4: dedicated worker for the self-built library pipeline.
+  #
+  # WHY A SECOND WORKER ON A 2GB BOX
+  # --------------------------------
+  # The main worker runs at concurrency 1. A PDF build waits on MinerU for tens of
+  # minutes, so sharing that pool meant `mail` could not run at all: nobody could
+  # log in while somebody else's book parsed. Splitting the queue is the only fix
+  # that does not depend on raising concurrency (which would raise memory).
+  #
+  # MEMORY BUDGET (limits are ceilings, not reservations -- see header)
+  # ------------------------------------------------------------------
+  # This adds a 256MB ceiling. To keep the total near the previous ~1.5GB, the
+  # main worker's ceiling drops 288M -> 256M: it no longer runs PDF builds, so its
+  # working set is smaller than before, not larger. Net change is +224MB of
+  # ceiling and roughly +71MB of idle RSS (one more prefork parent).
+  # Verify with `free -m` after applying; if `available` sits under ~150MB, add
+  # swap rather than raising limits.
+  # The service itself is DEFINED in docker-compose.yml (a YAML anchor cannot be
+  # referenced across -f files). Everything here is an override merged onto it.
+  worker-selfbuild:
+    environment:
+      # One build at a time. MinerU's daily priority budget is shared per ACCOUNT
+      # (the operator's three tokens are one account), so running two builds in
+      # parallel would burn the same quota faster without finishing sooner.
+      CELERY_CONCURRENCY: "1"
+      # Recycle often: a build holds PDF bytes and merged markdown in memory, far
+      # more transient data than a mail send.
+      CELERY_MAX_TASKS_PER_CHILD: "20"
+      TASK_DB_POOL_SIZE: "2"
+      TASK_DB_MAX_OVERFLOW: "1"
+    logging: *low-mem-logging
+    deploy:
+      resources:
+        limits:
+          # Parent + one child (~71MB floor each) + PDF bytes and merged markdown
+          # in memory. Recycled every 20 tasks because a build holds far more
+          # transient data than a mail send.
+          memory: 256M
+          pids: 64
+        reservations:
+          memory: 96M
 
   # Kept as its OWN service, not merged into worker -- see the worker comment.
   # A separate scheduler costs ~71MB but is correct regardless of whether the

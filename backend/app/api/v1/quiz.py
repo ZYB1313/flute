@@ -208,10 +208,12 @@ async def _resolve_material(
         passages.extend(hits)
 
     for concept in list(focus_concepts)[:_FOCUS_SEARCH_LIMIT]:
-        if not concept.strip():
+        # 重点概念带 🔴/🟡 优先级标记（T45），检索只用裸概念名，标记不进查询。
+        bare = concept.replace("🔴", "").replace("🟡", "").strip()
+        if not bare:
             continue
         hits = await retrieve_passages(
-            session, scope, space_id=space_id, query=concept.strip(), limit=1
+            session, scope, space_id=space_id, query=bare, limit=1
         )
         for hit in hits:
             # 去重：薄弱概念的佐证片段经常就是本章正文本身，重复条目只烧预算。
@@ -242,40 +244,88 @@ async def _focus_and_stems(
     Returns:
         tuple: ``(重点概念列表, 最近原题列表)``。
     """
-    from sqlalchemy import func
-
     from app.models.enums import EntryType
     from app.models.learning import LearningEntry
     from app.services.isolation import UserScopedRepository
 
     repo = UserScopedRepository(session, LearningEntry, user_id=user_id)
-    concept_rows = (
+    # 1.2（T45）：重点概念按 🔴>🟡 优先级注入。状态由「最新一次判定」决定，与看板
+    # 聚合同一口径：weakness（部分正确/含糊）=🟡，weakness（错误/未作答/讲后仍未
+    # 通过）=🔴，quiz 答对或 feynman_pass=🟢。已翻 🟢 的概念不再重考。
+    rows = (
         await session.execute(
             repo.scope_select(
-                select(LearningEntry.concept_name, func.count().label("hits"))
+                select(
+                    LearningEntry.concept_name,
+                    LearningEntry.entry_type,
+                    LearningEntry.severity,
+                    LearningEntry.payload,
+                    LearningEntry.created_at,
+                )
                 .where(LearningEntry.space_id == space_id)
-                .where(LearningEntry.entry_type == EntryType.WEAKNESS)
                 .where(LearningEntry.concept_name.is_not(None))
-                .group_by(LearningEntry.concept_name)
-                .order_by(func.count().desc(), LearningEntry.concept_name)
-                .limit(limit)
+                .where(
+                    LearningEntry.entry_type.in_(
+                        (EntryType.WEAKNESS, EntryType.QUIZ, EntryType.FEYNMAN_PASS)
+                    )
+                )
+                .order_by(LearningEntry.created_at.asc(), LearningEntry.id.asc())
             )
         )
     ).all()
-    concepts = [str(name) for name, _count in concept_rows if name]
+
+    # 每个概念维护「最新判定」与出现次数。按 created_at 升序遍历，后写覆盖先写，
+    # 遍历结束即最新状态（同刻并列由 id 升序定胜者，与 mastery_service 一致）。
+    latest: dict[str, dict[str, Any]] = {}
+    for name, entry_type, severity, payload, created_at in rows:
+        if not name:
+            continue
+        key = str(name)
+        bucket = latest.setdefault(key, {"hits": 0, "outcome": "wrong", "at": created_at})
+        bucket["hits"] += 1
+        if entry_type == EntryType.WEAKNESS:
+            outcome = "half" if severity in ("部分正确", "含糊") else "wrong"
+        elif entry_type == EntryType.FEYNMAN_PASS:
+            outcome = "correct"
+        else:  # QUIZ
+            outcome = (
+                "correct"
+                if isinstance(payload, dict) and payload.get("is_correct")
+                else "wrong"
+            )
+        bucket["outcome"] = outcome
+        bucket["at"] = created_at
+
+    # 🔴 优先、🟡 次之；同级按出现次数降序、名字定序（可复现）。🟢 剔除。
+    ranked = sorted(
+        (
+            (name, b)
+            for name, b in latest.items()
+            if b["outcome"] in ("wrong", "half")
+        ),
+        key=lambda kv: (
+            0 if kv[1]["outcome"] == "wrong" else 1,
+            -kv[1]["hits"],
+            kv[0],
+        ),
+    )
+    concepts = [
+        f"{name}{'🔴' if b['outcome'] == 'wrong' else '🟡'}"
+        for name, b in ranked[:limit]
+    ]
     if not concepts:
         return [], []
 
     stems: list[str] = []
     seen: set[str] = set()
-    for concept in concepts:
+    for name, _b in ranked[:limit]:
         rows = (
             await session.execute(
                 repo.scope_select(
                     select(LearningEntry.payload)
                     .where(LearningEntry.space_id == space_id)
                     .where(LearningEntry.entry_type == EntryType.QUIZ)
-                    .where(LearningEntry.concept_name == concept)
+                    .where(LearningEntry.concept_name == name)
                     .order_by(LearningEntry.created_at.desc())
                     .limit(1)
                 )

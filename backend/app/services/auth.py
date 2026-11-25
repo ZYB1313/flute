@@ -812,6 +812,7 @@ async def register_user(
     device_fingerprint: str = "",
     user_agent: str | None = None,
     settings: Settings | None = None,
+    invite_code: str = "",
 ) -> TokenPair:
     """Full registration: verify code, consume activation, create account.
 
@@ -855,6 +856,17 @@ async def register_user(
     )
     # Refresh so user.entitlement is populated for the projection.
     await session.refresh(user, ["entitlement"])
+
+    # Optional referral (v1.5). Never fatal: a bad code must not block signup.
+    if invite_code:
+        try:
+            from app.services import invite_service
+
+            await invite_service.apply_invite_at_registration(
+                session, user=user, invite_code=invite_code
+            )
+        except Exception:  # noqa: BLE001 - referral is best-effort
+            logger.warning("invite bind failed for %s", addr, exc_info=True)
 
     return await create_session_pair(
         session,

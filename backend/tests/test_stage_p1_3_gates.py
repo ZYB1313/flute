@@ -58,7 +58,6 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
-from app.api.v1.admin.ai_status import describe_status
 from app.core.config import Settings, get_settings
 from app.core.security import derive_fernet_key, encrypt_secret
 from app.models.ai_channel import ModelChannel
@@ -71,6 +70,7 @@ from app.services.ai_gateway.routing import (
     MODEL_FLASH_250414,
     NoChannelAvailable,
     RoutingMode,
+    describe_status,
 )
 from app.services.ai_gateway.stream import (
     TimeoutPolicy,

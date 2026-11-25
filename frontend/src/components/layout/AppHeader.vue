@@ -7,12 +7,14 @@
  * recent-history persistence, and a second input would duplicate all three while
  * fighting the Ctrl/Cmd+K binding for focus.
  */
-import { NAvatar, NDropdown, NTag } from "naive-ui";
+import { NAvatar, NTag } from "naive-ui";
 import type { DropdownOption } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
+import { fetchShopOverview } from "@/api/shop";
 import FeedbackDialog from "@/components/common/FeedbackDialog.vue";
+import InviteDialog from "@/components/invite/InviteDialog.vue";
 import { clearRenderCache } from "@/composables/useMarkdown";
 import { useAuthStore } from "@/stores/auth";
 
@@ -140,14 +142,61 @@ const userMenuOptions = computed<DropdownOption[]>(() => [
   { key: "starred", label: "收藏夹" },
   { key: "graph", label: "知识图谱" },
   { type: "divider", key: "d2" },
+  // 订阅（v1.4）：与自建库页并列的第二个入口。放这里是因为「余额/购买」属于
+  // 账号级事务，与标签/收藏这类内容入口分开一组。
+  { key: "subscription", label: "订阅与 Credits" },
+  { key: "invite", label: "邀请他人" },
   { key: "feedback", label: "问题反馈" },
   { key: "signout", label: "退出登录" },
 ]);
 
 /** 问题反馈弹窗开关。放在顶栏是因为菜单入口在这里。 */
 const feedbackOpen = ref(false);
+/** 邀请他人弹窗开关（v1.5）。 */
+const inviteOpen = ref(false);
+
+/**
+ * 自定义头像菜单开关。不用 naive NDropdown：它的弹出是瞬时的、长度变化突兀，
+ * 站主要求「丝滑」。自绘面板用 grid-rows 0fr↔1fr + 透明度/缩放过渡，展开与
+ * 收起都是连续动画。
+ */
+const userMenuOpen = ref(false);
+const userMenuRef = ref<HTMLElement | null>(null);
+
+function toggleUserMenu(): void {
+  userMenuOpen.value = !userMenuOpen.value;
+}
+
+function onDocPointer(e: Event): void {
+  if (!userMenuOpen.value) return;
+  const t = e.target as Node;
+  if (userMenuRef.value && !userMenuRef.value.contains(t)) userMenuOpen.value = false;
+}
+
+/** 头像旁醒目积分余额（v1.5）：点击直达余额/订阅页。失败静默隐藏徽标。 */
+const creditsBalance = ref<number | null>(null);
+async function loadBalance(): Promise<void> {
+  try {
+    const ov = await fetchShopOverview();
+    creditsBalance.value = ov.wallet.balance;
+  } catch {
+    creditsBalance.value = null;
+  }
+}
+watch(
+  () => auth.user?.id,
+  (id) => {
+    if (id) void loadBalance();
+    else creditsBalance.value = null;
+  },
+  { immediate: true },
+);
+function goBalance(): void {
+  void router.push({ name: "subscription" });
+}
 
 function onUserMenu(key: string): void {
+  userMenuOpen.value = false;
   if (key === "signout") {
     // Documents are licence-scoped, so a cached render from this principal must
     // not survive into the next one's session.
@@ -157,6 +206,10 @@ function onUserMenu(key: string): void {
   }
   if (key === "feedback") {
     feedbackOpen.value = true;
+    return;
+  }
+  if (key === "invite") {
+    inviteOpen.value = true;
     return;
   }
   if (key === "tags") {
@@ -169,6 +222,10 @@ function onUserMenu(key: string): void {
   }
   if (key === "graph") {
     void router.push({ name: "graph" });
+    return;
+  }
+  if (key === "subscription") {
+    void router.push({ name: "subscription" });
   }
 }
 
@@ -195,12 +252,20 @@ onMounted(() => {
     navObserver.observe(navRef.value);
   }
   window.addEventListener("resize", syncIndicator);
+  document.addEventListener("pointerdown", onDocPointer);
+  document.addEventListener("keydown", onMenuKey);
 });
+
+function onMenuKey(e: KeyboardEvent): void {
+  if (e.key === "Escape") userMenuOpen.value = false;
+}
 
 onBeforeUnmount(() => {
   navObserver?.disconnect();
   navObserver = null;
   window.removeEventListener("resize", syncIndicator);
+  document.removeEventListener("pointerdown", onDocPointer);
+  document.removeEventListener("keydown", onMenuKey);
 });
 
 // 路由变了要等 DOM 上的 data-active 更新完再量，否则量到的是上一个按钮。
@@ -286,24 +351,174 @@ watch(
       </span>
       -->
 
-      <n-dropdown
-        trigger="click"
-        :options="userMenuOptions"
-        @select="onUserMenu"
+      <!-- 醒目积分余额徽标：点击直达余额/订阅页（明细/订阅/须知）。 -->
+      <button
+        v-if="creditsBalance !== null"
+        class="app-header__credits"
+        type="button"
+        data-test="header-credits"
+        title="查看积分明细与订阅"
+        @click="goBalance"
       >
-        <button class="app-header__avatar-btn" type="button" :title="auth.user?.email">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.4" stroke="currentColor" stroke-width="1.4" />
+          <path d="M8 4.6v6.8M5.6 6.4h4.8M5.6 9.6h4.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+        </svg>
+        <span class="app-header__credits-num">{{ creditsBalance }}</span>
+        <span class="app-header__credits-label">Credits</span>
+      </button>
+
+      <div ref="userMenuRef" class="app-header__usermenu">
+        <button
+          class="app-header__avatar-btn"
+          type="button"
+          :title="auth.user?.email"
+          :aria-expanded="userMenuOpen"
+          @click="toggleUserMenu"
+        >
           <n-avatar :size="28" round>
             {{ (auth.user?.email ?? "?").slice(0, 1).toUpperCase() }}
           </n-avatar>
         </button>
-      </n-dropdown>
+        <!-- 自绘菜单：grid-rows 高度连续过渡 + 淡入缩放，展开/收起丝滑。 -->
+        <div class="app-header__menu" :class="{ 'app-header__menu--open': userMenuOpen }">
+          <div class="app-header__menu-inner">
+            <div class="app-header__menu-panel" role="menu">
+              <template v-for="opt in userMenuOptions" :key="opt.key">
+                <div v-if="opt.type === 'divider'" class="app-header__menu-divider" />
+                <div v-else-if="opt.disabled" class="app-header__menu-email">
+                  {{ opt.label }}
+                </div>
+                <button
+                  v-else
+                  type="button"
+                  role="menuitem"
+                  class="app-header__menu-item"
+                  @click="onUserMenu(String(opt.key))"
+                >
+                  {{ opt.label }}
+                </button>
+              </template>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <FeedbackDialog v-model="feedbackOpen" />
+    <InviteDialog v-model:open="inviteOpen" />
   </header>
 </template>
 
 <style scoped>
+/* 醒目积分余额徽标：强调色玻璃胶囊，数字加粗，一眼可见。 */
+.app-header__credits {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--c-accent) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-accent) 14%, transparent);
+  color: var(--c-accent);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  transition: background 200ms ease, transform 200ms ease;
+}
+
+.app-header__credits:hover {
+  background: color-mix(in srgb, var(--c-accent) 24%, transparent);
+  transform: translateY(-1px);
+}
+
+.app-header__credits-num {
+  font-weight: 800;
+  font-size: var(--fs-sm);
+  letter-spacing: 0.02em;
+}
+
+.app-header__credits-label {
+  opacity: 0.8;
+}
+
+.app-header__usermenu {
+  position: relative;
+}
+
+/* 菜单高度连续过渡：0fr↔1fr，配合内层裁切，长度变化不再突兀。 */
+.app-header__menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: 200px;
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
+  transform-origin: top right;
+  pointer-events: none;
+  transition:
+    grid-template-rows 320ms cubic-bezier(0.25, 1, 0.35, 1),
+    opacity 240ms cubic-bezier(0.25, 1, 0.35, 1),
+    transform 320ms cubic-bezier(0.25, 1, 0.35, 1);
+  z-index: calc(var(--z-header) + 1);
+}
+
+.app-header__menu--open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+.app-header__menu-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.app-header__menu-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border-radius: var(--r-lg);
+  background: var(--c-bg-elev);
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-2);
+}
+
+.app-header__menu-email {
+  padding: 6px 10px;
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-header__menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--c-border);
+}
+
+.app-header__menu-item {
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--c-text);
+  cursor: pointer;
+  transition: background 160ms ease;
+}
+
+.app-header__menu-item:hover {
+  background: color-mix(in srgb, var(--c-accent) 12%, transparent);
+}
+
 .app-header {
   display: flex;
   align-items: center;

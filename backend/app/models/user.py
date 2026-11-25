@@ -85,6 +85,19 @@ class User(UUIDPkMixin, TimestampMixin, Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     login_count: Mapped[int] = mapped_column(default=0, nullable=False, server_default=text("0"))
 
+    # ---------------- referral / invite (v1.5) ----------------
+    #: The code THIS user shares to invite others. Lazily minted on first read of
+    #: the invite panel; unique when set, NULL for accounts that never opened it.
+    invite_code: Mapped[str | None] = mapped_column(
+        String(16), unique=True, nullable=True, index=True
+    )
+    #: Whose invite_code this account registered with (optional at signup).
+    #: SET NULL on inviter deletion so removing an account never cascades away
+    #: the invitee's own record.
+    invited_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        Guid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
     # ---------------- two-step verification (TOTP, RFC 6238) ----------------
     # ENCRYPTED, never plaintext. That is the entire point of the control: if the
     # secret sat in a readable column, anyone holding a database dump -- exactly

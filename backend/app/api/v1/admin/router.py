@@ -25,21 +25,18 @@ from fastapi import APIRouter
 from app.api.v1.admin import (
     activation_codes,
     afdian,
-    ai_status,
     audit,
     channels,
     config,
-    dashboard,
-    health,
     imports,
     nodes,
     payments,
     security,
+    self_build,
     spaces,
     system_status,
     users,
     versions,
-    views,
 )
 
 __all__ = ["admin_router"]
@@ -58,9 +55,6 @@ admin_router.include_router(afdian.router)
 # Payment channel (hupijiao): order list and detail with its callback log, pool
 # stock, batch code generation, and a gateway recheck for dropped callbacks.
 admin_router.include_router(payments.router)
-
-# Console landing page: the aggregate counts an operator checks first (E9).
-admin_router.include_router(dashboard.router)
 
 # Reader accounts: status changes, licence extensions and forced sign-out
 # (E-admin). Deliberately separate from the afdian routes above: those mint
@@ -87,31 +81,23 @@ admin_router.include_router(imports.router)
 # Per-document version history, diffs and rollback (E5).
 admin_router.include_router(versions.router)
 
-# Shared saved views an operator can revoke (D4).
-admin_router.include_router(views.router)
-
 # Audit trail plus its CSV export (E10).
 admin_router.include_router(audit.router)
-
-# Dependency health as the console sees it (E6/E7).
-admin_router.include_router(health.router)
 
 # Activation codes the operator hands out directly (B2 / I17 groundwork):
 # revocation. Generation lives in payments.py because that is the sellable pool;
 # this module covers codes with no payment channel behind them.
 admin_router.include_router(activation_codes.router)
 
-# Read-only AI gateway status (I16 channel table + I18 monitoring + gate 1's
-# "failure count visible in the console"). No edits here: per I16/I20 routing,
-# fallback and quotas are hard-coded, so this surface only reports state.
-admin_router.include_router(ai_status.router)
-
 # I16: the THREE operator actions on channels — add, rotate Key, enable/disable —
-# plus the read-only per-day usage table. Kept apart from ai_status so the
-# read-only surface stays obviously read-only: nothing in this module can change
+# plus the read-only per-day usage table. Nothing in this module can change
 # routing, degradation or quotas, because those are not operator settings (A11).
 admin_router.include_router(channels.router)
 
 # I18: disk / memory watermarks with the actions they triggered, AI counters and
 # alert history. Numbers only — no charts and no threshold editors, by decree.
 admin_router.include_router(system_status.router)
+
+# 自建库控制台（v1.3）：MinerU 令牌与拥堵、解析任务监控、用户额度、用量估算。
+# 与 channels 同款泄漏纪律：令牌明文/密永不出现在任何响应里。
+admin_router.include_router(self_build.router)

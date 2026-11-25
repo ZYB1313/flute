@@ -23,12 +23,15 @@ from app.api.v1 import (
     feynman,
     filters,
     highlights,
+    invite,
     learning,
     payments,
     public,
     quiz,
     results,
+    self_build,
     share,
+    shop,
     views,
 )
 from app.api.v1.admin.router import admin_router
@@ -105,6 +108,18 @@ api_router.include_router(learning.router)
 # I 组画线与批注（I1-I6）：按书的走 H1 依赖（space_id 只从 slug 解析），
 # 按行的走 require_owned_resource（越权 403 而不是空列表）。导出是流式附件。
 api_router.include_router(highlights.router)
+
+# 自建库（v1.3）：读者上传 PDF → MinerU 解析 → 模型建库 → 自己的私有书。
+# 每个 handler 自己声明 CurrentUser；任务读写一律按 user_id 过滤（C3），
+# 别人的任务一律 404 而不是 403，避免泄漏存在性。
+api_router.include_router(self_build.router)
+
+# 订阅（v1.4）：Credits 余额、页数与 Credits 对照表、加量包目录。
+# 费率表由后端下发，与计费读同一份配置，避免展示与实际扣费口径漂移。
+api_router.include_router(shop.router)
+
+# 邀请推广（v1.5）：我的邀请码与战绩。handler 自声明 CurrentUser。
+api_router.include_router(invite.router)
 
 # Admin console (E-series). Every handler declares CurrentAdmin itself, so the
 # requirement is visible at each call site rather than inherited silently.

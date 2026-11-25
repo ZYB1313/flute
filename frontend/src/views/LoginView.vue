@@ -68,6 +68,28 @@ const mode = ref<Mode>("login");
 const email = ref("");
 const code = ref("");
 const activationCode = ref("");
+/** Optional referral code (v1.5). Blank is fine; unknown codes are ignored server-side. */
+const inviteCode = ref("");
+/** 「邀请说明」面板开关，默认收起，点按钮展开。 */
+const inviteInfoOpen = ref(false);
+function toggleInviteInfo(): void {
+  inviteInfoOpen.value = !inviteInfoOpen.value;
+}
+/** 邀请规则数字来自公开配置（与后端发放同源），缺省回退默认值。 */
+const inviteRules = computed(() => {
+  const c = site.config;
+  const per = c?.invite_invitee_credits ?? 2000;
+  const inviter = c?.invite_inviter_credits ?? 2000;
+  const cap = c?.invite_inviter_cap_credits ?? 20000;
+  return {
+    per,
+    inviter,
+    cap,
+    perPages: Math.round(per / 10),
+    inviterPages: Math.round(inviter / 10),
+    capPages: Math.round(cap / 10),
+  };
+});
 /** Populated only in dev mail mode, to save opening an inbox while developing. */
 const devCode = ref<string | null>(null);
 const sending = ref(false);
@@ -122,7 +144,9 @@ const hupijiaoEnabled = computed(() => Boolean(site.config?.hupijiao_enabled));
 // buyer self-service code lookup
 // ---------------------------------------------------------------------------
 
-const lookupOpen = ref(true);
+// 1.1: collapsed by default. The lookup is a secondary affordance — a buyer who
+// needs it clicks the toggle; everyone else sees the sign-in form first.
+const lookupOpen = ref(false);
 const lookupEmail = ref("");
 const lookingUp = ref(false);
 const lookupError = ref<string | null>(null);
@@ -145,6 +169,12 @@ onMounted(() => {
   });
   // 邮箱输入框默认必须为空（本地与线上一致）：不回填任何历史邮箱，
   // 避免共享设备暴露上一个使用者的邮箱、或误向旧地址发码。
+  // 邀请链接（?invite=CODE）：预填可选邀请码并切到注册，减少流失。
+  const inv = route.query.invite;
+  if (typeof inv === "string" && inv.trim()) {
+    inviteCode.value = inv.trim().toUpperCase();
+    switchMode("register");
+  }
 });
 
 /**
@@ -215,17 +245,8 @@ onBeforeUnmount(() => {
   if (toastTimer) clearTimeout(toastTimer);
 });
 
-/**
- * 切换方向：登录在左、注册在右，据此决定新面板从哪侧滑入。
- *
- * 存方向而不是只存 mode：Vue 的 <transition> 需要知道「往哪个方向走」才能
- * 选对进离场曲线，否则来回切换都是同一个方向，看着像闪变而不是滑动。
- */
-const slideDir = ref<"to-register" | "to-login">("to-register");
-
 function switchMode(next: Mode): void {
   if (next === mode.value) return;
-  slideDir.value = next === "register" ? "to-register" : "to-login";
   mode.value = next;
   code.value = "";
   devCode.value = null;
@@ -313,6 +334,7 @@ async function submit(): Promise<void> {
         email.value.trim(),
         code.value.trim(),
         activationCode.value.trim(),
+        inviteCode.value.trim(),
       );
       message.success("注册成功");
     } else {
@@ -332,13 +354,20 @@ async function submit(): Promise<void> {
          DPR 封顶 1.25、30fps、页签隐藏暂停；WebGL 不可用时组件内部回退 CSS 星空。 -->
     <LightfallBackground />
 
-    <form class="login__card" @submit.prevent="submit">
+    <div class="login__shell">
+      <aside class="login__hero">
       <div class="login__brand">
         <img class="login__logo" src="/flute.jpg" alt="Flute" />
         <h1 class="login__title">{{ siteName }}</h1>
         <p class="login__positioning">面向大学生的学习知识库</p>
         <p class="login__slogan">让知识被看见</p>
       </div>
+
+      <ul class="login__features">
+        <li>私有知识库 · PDF 一键建库</li>
+        <li>费曼讲解 · 测验 · 掌握度看板</li>
+        <li>关系图谱 · 高亮批注 · 全文搜索</li>
+      </ul>
 
       <!-- Notice board (E8): operator-authored, rendered as ESCAPED text. The
            backend sanitises link_url to http(s)-only, but the body is still
@@ -385,8 +414,9 @@ async function submit(): Promise<void> {
 
       <!-- Buyer self-service code lookup, placed at the TOP of the card on
            purpose: a buyer who just paid arrives here to read their code, and
-           burying it under the sign-in form would send them hunting. Open by
-           default for the same reason.
+           burying it under the sign-in form would send them hunting. COLLAPSED
+           by default (1.1): the toggle keeps it one click away without pushing
+           the sign-in form down for every other visitor.
            Gated on afdianEntryVisible: these are afdian-channel codes looked up
            by the email used on an afdian order, so the panel is hidden together
            with the rest of the afdian entry points. Hupijiao buyers need no
@@ -452,7 +482,9 @@ async function submit(): Promise<void> {
           </n-button>
         </div>
       </div>
+      </aside>
 
+      <form class="login__card" @submit.prevent="submit">
       <div class="login__tabs" role="tablist">
         <!-- 滑动指示条：一个实体在两个标签间平移，比各自闪变背景更有方向感。 -->
         <span
@@ -522,7 +554,10 @@ async function submit(): Promise<void> {
       <!-- 阿里云验证码的渲染容器。未开启时脚本不加载，这里始终是空元素。 -->
       <div id="login-captcha-element" />
 
-      <transition :name="`login-slide-${slideDir}`" mode="out-in">
+      <!-- 高度平滑容器：grid-rows 0fr↔1fr 过渡，切换时卡片高度连续变化不跳变。 -->
+      <div class="login__mode" :class="{ 'login__mode--open': isRegister }">
+        <div class="login__mode-inner">
+      <transition name="login-fade">
         <div v-if="isRegister" key="register" class="login__field-group">
           <label class="login__field">
             <span class="login__label">
@@ -543,9 +578,31 @@ async function submit(): Promise<void> {
               autocomplete="off"
             />
           </label>
+          <label class="login__field">
+            <span class="login__label">
+              邀请码（可选）
+              <button
+                type="button"
+                class="login__invite-info-btn"
+                data-test="invite-info"
+                :aria-expanded="inviteInfoOpen"
+                @click="toggleInviteInfo"
+              >
+                邀请说明
+              </button>
+            </span>
+            <n-input
+              v-model:value="inviteCode"
+              placeholder="好友的邀请码，填了双方得 Credits"
+              size="large"
+              autocomplete="off"
+              maxlength="16"
+            />
+          </label>
         </div>
-        <div v-else key="login" class="login__field-group login__field-group--empty" />
       </transition>
+        </div>
+      </div>
 
       <p v-if="devCode" class="login__dev">
         开发模式已直接返回验证码：<code>{{ devCode }}</code>
@@ -573,7 +630,34 @@ async function submit(): Promise<void> {
           FEEDBACK_EMAIL
         }}</a>
       </footer>
-    </form>
+      </form>
+    </div>
+
+    <!-- 邀请说明浮窗：Teleport 到 body，固定定位，不占登录页布局高度。 -->
+    <Teleport to="body">
+      <transition name="login-invite">
+        <div
+          v-if="inviteInfoOpen"
+          class="login__invite-overlay"
+          data-test="invite-overlay"
+          @click.self="toggleInviteInfo"
+        >
+          <div class="login__invite-modal" role="dialog" aria-label="邀请规则">
+            <h3 class="login__invite-rules-title">邀请规则</h3>
+            <ul class="login__invite-rules-list">
+              <li>注册时填写好友邀请码（可选），注册成功你得 {{ inviteRules.per }} Credits（约 {{ inviteRules.perPages }} 页）。</li>
+              <li>你完成首次成功解析后，邀请人再得 {{ inviteRules.inviter }} Credits（约 {{ inviteRules.inviterPages }} 页）。</li>
+              <li>邀请人累计上限 {{ inviteRules.cap }} Credits（约 {{ inviteRules.capPages }} 页），防刷量。</li>
+              <li>邀请码可反复使用；也可把带码链接发给好友，打开自动填入。</li>
+              <li>Credits 用于自建库解析；阅读 / 测验 / 费曼 / 图谱永久免费，不受影响。</li>
+            </ul>
+            <button type="button" class="login__invite-close" @click="toggleInviteInfo">
+              知道了
+            </button>
+          </div>
+        </div>
+      </transition>
+    </Teleport>
 
     <!-- 底部浮窗：发码结果提示。固定在页面下方，停留 6 秒够用户去翻邮箱。 -->
     <transition name="login-toast">
@@ -599,11 +683,10 @@ async function submit(): Promise<void> {
   position: relative;
   height: 100%;
   display: grid;
-  /* safe：内容超高时回退 start，避免居中裁切顶部、保证能滚到页脚。 */
-  place-items: safe center;
-  /* 底部预留常驻浮窗高度，页脚客服邮箱不被遮挡、滚动可达。 */
-  padding: var(--sp-5) var(--sp-5) 150px;
-  overflow-y: auto;
+  place-items: center;
+  padding: var(--sp-3);
+  /* 站主要求：严格单屏，禁止下拉滚动。内容靠压缩与媒体查询适配。 */
+  overflow: hidden;
   /* 深空底色。登录页固定深色，所以这里用确定的深色值而不是主题变量：
      星空的星点是亮的，浅色底上会整片消失。 */
   background: radial-gradient(120% 90% at 50% 0%, #131a2e 0%, #080b14 55%, #05070d 100%);
@@ -611,39 +694,145 @@ async function submit(): Promise<void> {
 
 /* 背景由 LightfallBackground.vue 自带样式（WebGL 光流 + CSS 星空回退）。 */
 
-/* 卡片浮在光流之上，用半透明玻璃质感而不是实心底，让背景透出来。 */
-.login__card {
+/* 双栏外壳：左品牌/购买/查询，右表单。整体限高保证单屏。 */
+.login__shell {
   position: relative;
   z-index: 1;
-  background: color-mix(in srgb, var(--c-bg-elev) 82%, transparent);
-  backdrop-filter: blur(14px) saturate(1.1);
-  border-color: rgba(255, 255, 255, 0.1);
+  width: min(980px, 100%);
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: var(--sp-6);
+  align-items: center;
 }
 
-.login__card {
-  width: min(420px, 100%);
+.login__hero {
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
-  padding: var(--sp-6) var(--sp-5);
-  background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow-2);
+  min-width: 0;
+}
+
+.login__features {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.login__features li {
+  position: relative;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px) saturate(1.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.login__features li::before {
+  content: "";
+  position: absolute;
+  left: var(--sp-3);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--c-accent);
+}
+
+.login__features li {
+  padding-left: calc(var(--sp-3) + 14px);
+}
+
+/* iOS 液态玻璃：高模糊+饱和、半透明底、镜面高光描边、顶部光泽与外投影。 */
+.login__card {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.06) 40%,
+    rgba(255, 255, 255, 0.03) 100%
+  );
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 26px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    0 24px 60px -24px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+
+/* 顶部镜面光泽：一条斜向高光，模拟玻璃反射。 */
+.login__card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    120deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0) 32%
+  );
+  border-radius: inherit;
+}
+
+/* 输入控件统一玻璃化：半透明、细高光边、圆角胶囊感。 */
+.login__card :deep(.n-input) {
+  --n-border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  --n-border-hover: 1px solid rgba(255, 255, 255, 0.32) !important;
+  --n-border-focus: 1px solid var(--c-accent) !important;
+  --n-color: rgba(255, 255, 255, 0.08) !important;
+  --n-color-focus: rgba(255, 255, 255, 0.12) !important;
+  --n-border-radius: 14px !important;
+  --n-text-color: var(--c-text) !important;
+  backdrop-filter: blur(8px);
+}
+
+.login__card :deep(.n-button.n-button--secondary-type) {
+  --n-color: rgba(255, 255, 255, 0.12) !important;
+  --n-color-hover: rgba(255, 255, 255, 0.2) !important;
+  --n-border: 1px solid rgba(255, 255, 255, 0.2) !important;
+  --n-text-color: var(--c-text) !important;
+  --n-border-radius: 14px !important;
+}
+
+/* tabs 容器玻璃化，滑动指示条为亮玻璃片。 */
+.login__tabs {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(10px);
+}
+
+.login__tab-glide {
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 4px 14px -6px rgba(0, 0, 0, 0.4);
 }
 
 .login__brand {
-  text-align: center;
-  margin-bottom: var(--sp-2);
+  text-align: left;
+  margin-bottom: 0;
 }
 
 .login__logo {
-  width: 64px;
-  height: 64px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   object-fit: cover;
   display: block;
-  margin: 0 auto;
+  margin: 0;
   box-shadow: var(--shadow-1);
 }
 
@@ -689,7 +878,7 @@ async function submit(): Promise<void> {
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-1);
-  transition: transform 420ms cubic-bezier(0.34, 1.06, 0.4, 1);
+  transition: transform 460ms cubic-bezier(0.3, 1.12, 0.35, 1);
   z-index: 0;
 }
 
@@ -716,37 +905,54 @@ async function submit(): Promise<void> {
   font-weight: 600;
 }
 
-/* 注册字段区的进出场：往注册走时新内容从右滑入，回登录时反向。 */
-.login-slide-to-register-enter-active,
-.login-slide-to-login-enter-active {
+/* 高度平滑容器：0fr↔1fr 让注册区展开/收起时卡片高度连续过渡，
+   配合内层 overflow 裁切，避免内容在高度动画中溢出闪现。 */
+.login__mode {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 460ms cubic-bezier(0.25, 1, 0.35, 1);
+}
+
+.login__mode--open {
+  grid-template-rows: 1fr;
+}
+
+.login__mode-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 液态交叉淡化：新旧内容叠放在同一格（grid-area 1/1），旧的同时淡出、
+   新的淡入并极轻微缩放，配合外层高度连续过渡，观感是「内容溶解切换」而非滑入。 */
+.login__mode-inner {
+  display: grid;
+}
+
+.login__mode-inner > * {
+  grid-area: 1 / 1;
+}
+
+.login-fade-enter-active {
   transition:
-    opacity 300ms ease,
-    transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 360ms cubic-bezier(0.25, 1, 0.35, 1),
+    transform 440ms cubic-bezier(0.25, 1, 0.35, 1);
 }
 
-.login-slide-to-register-leave-active,
-.login-slide-to-login-leave-active {
-  transition: opacity 180ms ease, transform 220ms ease;
+.login-fade-leave-active {
+  transition:
+    opacity 240ms cubic-bezier(0.4, 0, 0.6, 1),
+    transform 300ms cubic-bezier(0.4, 0, 0.6, 1);
+  pointer-events: none;
 }
 
-.login-slide-to-register-enter-from {
+.login-fade-enter-from {
   opacity: 0;
-  transform: translateX(26px);
+  transform: scale(0.985);
 }
 
-.login-slide-to-register-leave-to {
+.login-fade-leave-to {
   opacity: 0;
-  transform: translateX(-18px);
-}
-
-.login-slide-to-login-enter-from {
-  opacity: 0;
-  transform: translateX(-26px);
-}
-
-.login-slide-to-login-leave-to {
-  opacity: 0;
-  transform: translateX(18px);
+  transform: scale(1.012);
 }
 
 .login__field-group {
@@ -777,10 +983,126 @@ async function submit(): Promise<void> {
   opacity: 0.8;
 }
 
-.login__field {
+/* 「邀请说明」小按钮：玻璃胶囊，与液态玻璃卡片同语言。 */
+.login__invite-info-btn {
+  float: right;
+  margin-left: var(--sp-2);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(8px);
+  padding: 1px 10px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: var(--fs-xs);
+  color: var(--c-text);
+  cursor: pointer;
+  transition: background 200ms ease;
+}
+
+.login__invite-info-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* 邀请说明浮窗：固定遮罩+居中玻璃面板，Teleport 到 body，不影响登录页高度。 */
+.login__invite-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: grid;
+  place-items: center;
+  padding: var(--sp-4);
+  background: rgba(4, 6, 12, 0.55);
+  backdrop-filter: blur(6px);
+}
+
+.login__invite-modal {
+  width: min(420px, 100%);
+  max-height: 80vh;
+  overflow-y: auto;
+  padding: var(--sp-5);
+  border-radius: 22px;
+  background: linear-gradient(160deg, rgba(30, 36, 54, 0.92), rgba(14, 18, 30, 0.92));
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(28px) saturate(1.6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 24px 60px -24px rgba(0, 0, 0, 0.7);
+}
+
+.login__invite-rules-title {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-base);
+  font-weight: 650;
+  color: var(--c-accent);
+}
+
+.login__invite-rules-list {
+  margin: 0;
+  padding-left: 1.1em;
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  color: var(--c-text-muted);
+}
+
+.login__invite-close {
+  margin-top: var(--sp-4);
+  width: 100%;
+  padding: var(--sp-2) 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--c-text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.login__invite-close:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* 浮窗专用进出场：遮罩淡入 + 面板自下方缩放升起（iOS sheet 感），
+   离场快速下沉淡出。整屏遮罩不做水平位移（旧误用 toast 曲线会整屏横移）。 */
+.login-invite-enter-active {
+  transition: opacity 280ms cubic-bezier(0.25, 1, 0.35, 1);
+}
+
+.login-invite-enter-active .login__invite-modal {
+  transition:
+    transform 420ms cubic-bezier(0.3, 1.18, 0.4, 1),
+    opacity 260ms cubic-bezier(0.25, 1, 0.35, 1);
+}
+
+.login-invite-leave-active {
+  transition: opacity 180ms ease;
+}
+
+.login-invite-leave-active .login__invite-modal {
+  transition:
+    transform 200ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 160ms ease;
+}
+
+.login-invite-enter-from,
+.login-invite-leave-to {
+  opacity: 0;
+}
+
+.login-invite-enter-from .login__invite-modal {
+  opacity: 0;
+  transform: translateY(26px) scale(0.94);
+}
+
+.login-invite-leave-to .login__invite-modal {
+  opacity: 0;
+  transform: translateY(12px) scale(0.97);
+}
+
+.login__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
 }
 
 .login__label {
@@ -1056,20 +1378,106 @@ async function submit(): Promise<void> {
   transform: translate(-50%, 14px);
 }
 
+/* 窄屏（手机）回退单列：品牌在上、表单在下，允许滚动。 */
+@media (max-width: 860px) {
+  .login__shell {
+    grid-template-columns: 1fr;
+    gap: var(--sp-4);
+    width: min(440px, 100%);
+  }
+  .login__features {
+    display: none;
+  }
+  .login__brand {
+    text-align: center;
+  }
+  .login__logo {
+    margin: 0 auto;
+  }
+}
+
+/* 矮屏（横屏手机/小窗）压缩间距，尽量单屏。 */
+@media (max-height: 760px) {
+  .login__card {
+    gap: var(--sp-1);
+    padding: var(--sp-3);
+  }
+  .login__hero {
+    gap: var(--sp-2);
+  }
+  .login__logo {
+    width: 44px;
+    height: 44px;
+  }
+  .login__hint,
+  .login__footer,
+  .login__slogan {
+    display: none;
+  }
+  .login__card :deep(.n-input) {
+    --n-height: 34px !important;
+  }
+}
+
+/* 极矮视口：进一步牺牲品牌与特性，表单优先。 */
+@media (max-height: 620px) {
+  .login__features,
+  .login__positioning,
+  .login__notice {
+    display: none;
+  }
+  .login__logo {
+    width: 36px;
+    height: 36px;
+  }
+  .login__title {
+    font-size: var(--fs-lg);
+    margin: var(--sp-1) 0 0;
+  }
+}
+
+/* 窄屏单列时隐藏左栏次要块，把高度让给表单，避免超一屏。 */
+@media (max-width: 860px) {
+  .login__notice,
+  .login__lookup,
+  .login__positioning {
+    display: none;
+  }
+  .login__brand {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    text-align: left;
+  }
+  .login__logo {
+    width: 36px;
+    height: 36px;
+    margin: 0;
+  }
+  .login__title {
+    margin: 0;
+    font-size: var(--fs-lg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .login__tab-glide,
-  .login-slide-to-register-enter-active,
-  .login-slide-to-register-leave-active,
-  .login-slide-to-login-enter-active,
-  .login-slide-to-login-leave-active,
+  .login__mode,
+  .login-fade-enter-active,
+  .login-fade-leave-active,
+  .login-invite-enter-active,
+  .login-invite-leave-active,
+  .login-invite-enter-active .login__invite-modal,
+  .login-invite-leave-active .login__invite-modal,
   .login-toast-enter-active,
   .login-toast-leave-active {
     transition-duration: 1ms;
+    transition-delay: 0ms;
   }
-  .login-slide-to-register-enter-from,
-  .login-slide-to-register-leave-to,
-  .login-slide-to-login-enter-from,
-  .login-slide-to-login-leave-to {
+  .login-fade-enter-from,
+  .login-fade-leave-to,
+  .login-invite-enter-from .login__invite-modal,
+  .login-invite-leave-to .login__invite-modal {
     transform: none;
   }
 }

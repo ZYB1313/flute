@@ -22,7 +22,10 @@ export default defineConfig({
       "/api": {
         // 127.0.0.1, not localhost: on this Windows host localhost resolves to
         // IPv6 ::1 first, while compose maps the API on IPv4 only.
-        target: "http://127.0.0.1:8000",
+        // VITE_PROXY_TARGET overrides the target without editing this file —
+        // the full stack exposes the API only through nginx on port 80, so a
+        // dev server pointed at the full stack uses http://127.0.0.1:80.
+        target: process.env.VITE_PROXY_TARGET || "http://127.0.0.1:8000",
         changeOrigin: true,
       },
     },

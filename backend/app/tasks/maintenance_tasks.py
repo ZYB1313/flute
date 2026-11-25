@@ -54,6 +54,7 @@ __all__ = [
     "purge_access_logs",
     "purge_expired_verification_codes",
     "purge_payment_callbacks",
+    "reap_stale_parse_jobs",
     "refresh_expired_licenses",
     "restock_code_pool",
     "run_daily_maintenance",
@@ -668,3 +669,74 @@ def run_daily_maintenance() -> dict[str, Any]:
 
     logger.info("daily maintenance complete: %s", results)
     return results
+
+# ---------------------------------------------------------------------------
+# Self-build watchdog (v1.4)
+# ---------------------------------------------------------------------------
+
+
+async def _reap_stale_parse_jobs_async(
+    minutes: int,
+    session: AsyncSession | None = None,
+) -> dict[str, Any]:
+    """Free parse jobs whose worker died without writing a terminal state.
+
+    Why this exists even though the task has soft/hard time limits and a crash
+    handler: a hard time limit KILLS the child process, and a container restart or
+    an OOM kill does the same. In those cases no Python handler runs at all, so the
+    row stays ``running`` forever. The UI then polls a progress bar that will never
+    move, and the retry endpoint refuses because the job "is still running" — the
+    user is stuck with no way out.
+
+    ``updated_at`` is the heartbeat: TimestampMixin gives it ``onupdate=now()``, and
+    the pipeline commits on every stage change and every finished part, so a live
+    job refreshes it regularly. A job silent for longer than the ceiling is dead.
+
+    The job is marked FAILED (not cancelled) with a retryable explanation, so the
+    user keeps the retry button. Finished parts stay finished, so retrying costs
+    nothing for work already done.
+
+    Args:
+        minutes: silence threshold. Must exceed the task's hard time limit so a
+            legitimately long build is never reaped mid-flight.
+        session: optional session for tests.
+
+    Returns:
+        dict[str, Any]: how many jobs were freed.
+    """
+    from app.models.self_build import ParseJob
+
+    cutoff = datetime.now(UTC) - timedelta(minutes=minutes)
+    async with task_session(session) as db:
+        rows = (
+            await db.execute(
+                select(ParseJob).where(
+                    ParseJob.status.in_(("pending", "running")),
+                    ParseJob.updated_at < cutoff,
+                )
+            )
+        ).scalars().all()
+        for job in rows:
+            job.status = "failed"
+            job.error_code = "stalled"
+            job.error_detail = (
+                "任务长时间没有进展（可能是解析服务排队过久或后台重启），已停止等待。"
+                "可以重试，已完成的分片不会重复计费。"
+            )
+        if rows:
+            await db.commit()
+            logger.warning("reaped %d stalled self-build jobs", len(rows))
+        return {"reaped_count": len(rows)}
+
+
+@app.task(name="app.tasks.maintenance_tasks.reap_stale_parse_jobs")
+def reap_stale_parse_jobs(minutes: int = 60) -> dict[str, Any]:
+    """Free self-build jobs that stopped making progress.
+
+    Args:
+        minutes: silence threshold; default 60 exceeds the 50-minute hard limit.
+
+    Returns:
+        dict[str, Any]: how many jobs were freed.
+    """
+    return run_async(_reap_stale_parse_jobs_async(minutes))

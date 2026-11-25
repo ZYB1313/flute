@@ -34,8 +34,23 @@ export const MIN_QUESTIONS = 3;
 export const MAX_QUESTIONS = 10;
 export const DEFAULT_QUESTIONS = 6;
 
-/** D7 的四档严重度，顺序即严重程度排序（F56）。 */
-export const SEVERITY_VALUES = ["错误", "未作答", "含糊", "部分正确"] as const;
+/**
+ * 1.2（F63）：AI 性格两档，由调用前窗口的下拉注入，全程保持。
+ * `student` = 好奇的学生；`teacher` = 循循善诱的教师。
+ */
+export type FeynmanPersona = "student" | "teacher";
+
+/** 性格展示名（与后端 PERSONA_LABELS 一致）。 */
+export const PERSONA_LABELS: Record<FeynmanPersona, string> = {
+  student: "好奇的学生",
+  teacher: "循循善诱的教师",
+};
+
+/** 默认性格：好奇的学生（费曼学习法的本意是「教别人」，学生角色更贴合）。 */
+export const DEFAULT_PERSONA: FeynmanPersona = "student";
+
+/** D7 的五档严重度，顺序即严重程度排序（1.2 技能：错误/未作答/讲后仍未通过 > 含糊 > 部分正确）。 */
+export const SEVERITY_VALUES = ["错误", "未作答", "讲后仍未通过", "含糊", "部分正确"] as const;
 export type Severity = (typeof SEVERITY_VALUES)[number];
 
 /** 一条薄弱点（D7 契约四字段）。 */
@@ -51,6 +66,8 @@ export interface DashboardWeakness extends WeaknessItem {
   chapter: string | null;
   question_type: string | null;
   ref_node_title: string | null;
+  /** 1.1（N08）：产生这条薄弱点的模式。feynman / quiz_review_queue；旧记录可能无此键。 */
+  source?: string | null;
   created_at: string | null;
 }
 
@@ -58,7 +75,13 @@ export interface DashboardWeakness extends WeaknessItem {
 export type FeynmanStreamEvent =
   | { type: "delta"; text: string }
   | { type: "queued"; position: number | null }
-  | { type: "weaknesses"; round_id: string; weaknesses: WeaknessItem[] }
+  | {
+      type: "weaknesses";
+      round_id: string;
+      weaknesses: WeaknessItem[];
+      /** 1.2（F73）：本轮判正确且复测守住的概念名。 */
+      passed: string[];
+    }
   | { type: "closing_failed"; round_id: string; text: string }
   | { type: "error"; text: string }
   | { type: "done"; turn_index: number };
@@ -74,6 +97,8 @@ export interface FeynmanTurnParams {
   history: { role: string; content: string }[];
   closing: boolean;
   roundId: string;
+  /** 1.2（F63）：AI 性格，setup 下拉选定后整轮不变。 */
+  persona: FeynmanPersona;
   signal?: AbortSignal;
 }
 
@@ -99,6 +124,8 @@ export interface Dashboard {
     total_correct: number;
     accuracy_pct: number;
     weak_concept_count: number;
+    /** 1.2（T47）：半掌握概念数（🟡）。旧后端可能无此键，渲染处兜底 0。 */
+    half_concept_count?: number;
     mastered_concept_count: number;
     weakness_count: number;
     feynman_rounds: number;
@@ -180,6 +207,7 @@ export async function* streamFeynmanTurn(
           history: params.history,
           closing: params.closing,
           round_id: params.roundId,
+          persona: params.persona,
         }),
       },
     );
@@ -278,6 +306,9 @@ function parseFrame(frame: string): FeynmanStreamEvent | null {
         round_id: String(record.round_id ?? ""),
         weaknesses: Array.isArray(record.weaknesses)
           ? (record.weaknesses as WeaknessItem[])
+          : [],
+        passed: Array.isArray(record.passed)
+          ? (record.passed as unknown[]).filter((p): p is string => typeof p === "string")
           : [],
       };
     case "closing_failed":

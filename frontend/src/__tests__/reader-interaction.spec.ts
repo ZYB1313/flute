@@ -38,6 +38,17 @@ import type { GraphOut, NodeOut, SpaceOut, TagOut } from "@/api/types";
 
 vi.mock("naive-ui", () => ({
   NSpin: { name: "NSpin", template: '<div class="stub-spin" />' },
+  // 1.1: the graph page's book picker. The stub emits update:value on change so
+  // tests can drive a book switch without the real (slow) select.
+  NSelect: {
+    name: "NSelect",
+    props: ["value", "options"],
+    emits: ["update:value"],
+    template:
+      '<select class="stub-select" :value="value" @change="$emit(\'update:value\', $event.target.value)">' +
+      '<option v-for="opt in options ?? []" :key="opt.value" :value="opt.value">{{ opt.label }}</option>' +
+      "</select>",
+  },
   NButton: {
     name: "NButton",
     props: ["secondary", "size", "type"],
@@ -443,9 +454,9 @@ describe("收藏夹（Bug 8）", () => {
 /** Two nodes and one edge: `甲` cites `乙`, so the arrow must run 乙 → 甲. */
 const GRAPH: GraphOut = {
   nodes: [
-    { id: "a", title: "甲", kind: "md", degree: 1, tags: [] },
-    { id: "b", title: "乙", kind: "md", degree: 1, tags: [] },
-    { id: "c", title: "丙", kind: "md", degree: 1, tags: [] },
+    { id: "a", title: "甲", kind: "md", degree: 1 },
+    { id: "b", title: "乙", kind: "md", degree: 1 },
+    { id: "c", title: "丙", kind: "md", degree: 1 },
   ],
   edges: [
     { source: "a", target: "b" },
@@ -593,6 +604,89 @@ describe("图谱渲染与箭头（Bug 3）", () => {
       // so the drawn end must stop short of the centre by at least the radius.
       expect(Math.hypot(x2 - head.x, y2 - head.y)).toBeGreaterThan(1);
     });
+    wrapper.unmount();
+  });
+});
+
+describe("图谱书籍下拉与知识清单（1.2 单书限定）", () => {
+  it("默认选当前阅读的书取图，切书后按该书取图并可展开知识清单", async () => {
+    const wrapper = await mountGraph();
+    // 1.2：图谱恒为单书，初始即按当前阅读的书（math）取图，不再有无参全站调用。
+    expect(contentApi.getGraph).toHaveBeenCalledWith(300, "math");
+    expect(contentApi.getGraph).not.toHaveBeenCalledWith(300, undefined);
+
+    const bookNodes = [
+      node({ id: "n1", title: "数列极限", path: "02-极限/数列极限.md" }),
+      node({ id: "f1", title: "02-极限", kind: "folder", path: "02-极限" }),
+    ];
+    vi.mocked(contentApi.getSpaceTree).mockResolvedValue({
+      space: SPACES[1],
+      nodes: bookNodes,
+    } as never);
+    vi.mocked(contentApi.getGraph).mockResolvedValue({
+      nodes: [{ id: "n1", title: "数列极限", kind: "md", degree: 0 }],
+      edges: [],
+    } as unknown as GraphOut);
+
+    // Drive the picker to the physics library.
+    await wrapper.find("select.stub-select").setValue("physics");
+    await flushPromises();
+    await nextTick();
+
+    expect(contentApi.getGraph).toHaveBeenLastCalledWith(300, "physics");
+    expect(contentApi.getSpaceTree).toHaveBeenCalledWith("physics");
+
+    // The knowledge-list toggle appears and opens the panel; folders are excluded.
+    const toggle = wrapper.find(".graph-view__list-toggle");
+    expect(toggle.exists()).toBe(true);
+    expect(toggle.text()).toContain("1");
+    await toggle.trigger("click");
+    await nextTick();
+    const rows = wrapper.findAll(".graph-view__booklist-row");
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.text()).toContain("数列极限");
+
+    // Clicking a row navigates within the SELECTED book, not the open one.
+    await rows[0]!.trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.params).toEqual({ slug: "physics", nodeId: "n1" });
+    wrapper.unmount();
+  });
+
+  it("下拉只有书目、无「全部书籍」，空值切换被忽略（单书限定）", async () => {
+    const wrapper = await mountGraph();
+    const options = wrapper.findAll("select.stub-select option").map((o) => o.text());
+    expect(options).toEqual(["数学库", "物理库"]);
+    expect(options).not.toContain("全部书籍");
+
+    await wrapper.find("select.stub-select").setValue("physics");
+    await flushPromises();
+    expect(contentApi.getGraph).toHaveBeenLastCalledWith(300, "physics");
+
+    // 空值（旧「全部书籍」的 value）不再触发全站取图，选择保持在 physics。
+    const before = vi.mocked(contentApi.getGraph).mock.calls.length;
+    await wrapper.find("select.stub-select").setValue("");
+    await flushPromises();
+    await nextTick();
+    expect(vi.mocked(contentApi.getGraph).mock.calls.length).toBe(before);
+    expect(contentApi.getGraph).toHaveBeenLastCalledWith(300, "physics");
+    wrapper.unmount();
+  });
+
+  it("没有当前阅读书时默认选第一本可见书目", async () => {
+    vi.mocked(contentApi.getGraph).mockResolvedValue(GRAPH);
+    const { useReaderStore } = await import("@/stores/reader");
+    const store = useReaderStore();
+    store.spaces = SPACES;
+    store.currentSpaceSlug = null;
+
+    const GraphView = (await import("@/views/GraphView.vue")).default;
+    const wrapper: VueWrapper = mount(GraphView, {
+      global: { plugins: [pinia, router] },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    expect(contentApi.getGraph).toHaveBeenCalledWith(300, "math");
     wrapper.unmount();
   });
 });

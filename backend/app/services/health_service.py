@@ -1,4 +1,9 @@
-"""Health report service for the admin console (E7).
+"""Content-health queries (E7).
+
+The ``/admin/health/report`` HTTP endpoint that aggregated these was removed in
+v1.4 as a zero-call surface. The individual queries stay: the parse pipeline's
+link-defect logic is built around the same dangling-link semantics
+(:func:`get_broken_links`), and the queries remain useful diagnostics.
 
 Produces four categories of content health warnings:
 
@@ -13,8 +18,7 @@ Produces four categories of content health warnings:
   threshold (default 10 MB). Helps operators spot uploads that should have
   been externalised to object storage.
 
-Each function returns a list of dicts suitable for serialisation by the
-corresponding schema in :mod:`app.schemas.admin_dashboard`.
+Each function returns a list of dicts ready for JSON serialisation.
 """
 
 from __future__ import annotations
@@ -32,7 +36,6 @@ __all__ = [
     "get_broken_links",
     "get_duplicate_titles",
     "get_empty_documents",
-    "get_health_report",
     "get_large_attachments",
 ]
 
@@ -185,20 +188,3 @@ async def get_large_attachments(
         }
         for row in rows
     ]
-
-
-async def get_health_report(session: Any) -> dict[str, Any]:
-    """Produce the composite health report.
-
-    Args:
-        session: async database session.
-
-    Returns:
-        dict[str, Any]: all four health categories.
-    """
-    return {
-        "broken_links": await get_broken_links(session),
-        "duplicate_titles": await get_duplicate_titles(session),
-        "empty_documents": await get_empty_documents(session),
-        "large_attachments": await get_large_attachments(session),
-    }

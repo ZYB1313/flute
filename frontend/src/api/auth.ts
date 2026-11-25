@@ -58,8 +58,14 @@ export function register(
   email: string,
   code: string,
   activation_code: string,
+  invite_code = "",
 ): Promise<SessionOut> {
-  return apiPost<SessionOut>("/auth/register", { email, code, activation_code });
+  return apiPost<SessionOut>("/auth/register", {
+    email,
+    code,
+    activation_code,
+    invite_code,
+  });
 }
 
 /**
@@ -195,9 +201,13 @@ export function logout(refresh_token?: string): Promise<{ revoked: boolean }> {
 /**
  * Fetch the signed-in user's projection.
  *
+ * Carries `_bootProbe`: this is the request `boot()` uses to confirm a stored
+ * session after a reload, so a transient refresh failure (timeout / 5xx / 429)
+ * gets one retry instead of signing the reader out.
+ *
  * Returns:
  *   Promise<UserOut>: id, email, role and licence state.
  */
 export function me(): Promise<UserOut> {
-  return apiGet<UserOut>("/auth/me");
+  return apiGet<UserOut>("/auth/me", undefined, { _bootProbe: true });
 }

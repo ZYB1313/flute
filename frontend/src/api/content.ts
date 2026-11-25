@@ -167,12 +167,14 @@ export function listStarred(): Promise<NodeOut[]> {
  *
  * Args:
  *   limit: maximum vertex count, clamped server-side to 500.
+ *   space: optional library slug; when given, the graph is confined to that
+ *     book (1.1's book picker). Omitted means the whole visible vault.
  *
  * Returns:
  *   Promise<GraphOut>: degree-sized vertices and the edges between them.
  */
-export function getGraph(limit = 300): Promise<GraphOut> {
-  return apiGet<GraphOut>("/graph", { limit });
+export function getGraph(limit = 300, space?: string): Promise<GraphOut> {
+  return apiGet<GraphOut>("/graph", space ? { limit, space } : { limit });
 }
 
 /** Convenience re-export so views can type a tree row without a deep import. */

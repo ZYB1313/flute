@@ -58,13 +58,13 @@ export interface MasteryChapter {
   level: "weak" | "fair" | "good" | "mastered";
 }
 
-/** 概念级状态（T33 的 🟢/🔴）。 */
+/** 概念级状态（T33 的 🟢/🔴；1.2 T43 增 🟡 半掌握）。 */
 export interface MasteryConcept {
   concept_name: string;
   chapter: string | null;
   attempts: number;
   correct: number;
-  status: "mastered" | "weak";
+  status: "mastered" | "half" | "weak";
   last_activity_at: string | null;
 }
 
@@ -77,6 +77,8 @@ export interface MasterySummary {
     total_correct: number;
     accuracy: number | null;
     weak_concept_count: number;
+    /** 1.2（T47）：半掌握概念数（🟡）。 */
+    half_concept_count?: number;
     mastered_concept_count: number;
     weakest_chapter: string | null;
     strongest_chapter: string | null;

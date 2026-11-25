@@ -30,6 +30,8 @@ const menuOptions: MenuOption[] = [
   { label: "书籍", key: "admin-books" },
   { label: "标签管理", key: "admin-tags" },
   { label: "模型通道", key: "admin-channels" },
+  // 自建库紧跟模型通道：两者都是「上游额度与拥堵」，运营通常一起看。
+  { label: "自建库", key: "admin-self-build" },
   { label: "激活码批次", key: "admin-codes" },
   // 用户管理紧跟激活码：发码之后紧接着就是「谁兑换了、要不要处置」。
   { label: "用户管理", key: "admin-users" },

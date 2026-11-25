@@ -52,6 +52,11 @@ onMounted(() => {
 function open(slug: string): void {
   void router.push({ name: "space", params: { slug } });
 }
+
+/** 进入自建库页面（上传 PDF → 自动解析 → 我的专属知识库）。 */
+function openSelfBuild(): void {
+  void router.push({ name: "self-build" });
+}
 </script>
 
 <template>
@@ -66,19 +71,53 @@ function open(slug: string): void {
         <n-spin :size="22" />
       </div>
 
-      <EmptyState
-        v-else-if="!store.spaces.length"
-        variant="no-access"
-        title="暂无可访问的知识库"
-        description="你的激活码还没有关联任何知识库，或内容尚未发布。请联系站长确认授权范围。"
-      />
-
+      <!-- 没有授权书时也要能自建库：这正是自建库对新用户的价值，所以空态只作为
+           列表下方的提示，不再整页替换掉入口。 -->
       <ul v-else class="home__grid">
+        <!-- 自建库入口：始终排在列表最前，与其他书卡片同形状同尺寸。
+             刻意不用 GlassIcon（站主要求不加液态玻璃效果），改用朴素加号图标。 -->
+        <li class="home__cell" :style="{ '--enter-delay': '0ms' }">
+          <button
+            class="space-card space-card--create"
+            type="button"
+            aria-label="自建库：上传 PDF 生成我的知识库"
+            @click="openSelfBuild"
+          >
+            <span class="space-card__plus" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none">
+                <path
+                  d="M12 5v14M5 12h14"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </span>
+            <span class="space-card__body">
+              <span class="space-card__name">自建库</span>
+              <span class="space-card__desc">上传 PDF，自动解析成我的专属知识库</span>
+              <span class="space-card__meta">
+                <span class="space-card__count">仅自己可见</span>
+              </span>
+            </span>
+            <span class="space-card__arrow" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+                <path
+                  d="M3 8h9M8.5 4.5 12 8l-3.5 3.5"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+          </button>
+        </li>
         <li
           v-for="(space, index) in store.spaces"
           :key="space.id"
           class="home__cell"
-          :style="{ '--enter-delay': `${index * 55}ms` }"
+          :style="{ '--enter-delay': `${(index + 1) * 55}ms` }"
         >
           <button
             class="space-card"
@@ -118,6 +157,13 @@ function open(slug: string): void {
           </button>
         </li>
       </ul>
+
+      <EmptyState
+        v-if="!store.spacesLoading && !store.spaces.length"
+        variant="no-access"
+        title="暂无站长提供的知识库"
+        description="你的激活码还没有关联任何知识库。你可以用上面的「自建库」上传自己的 PDF，或联系站长确认授权范围。"
+      />
     </div>
   </div>
 </template>
@@ -243,6 +289,35 @@ function open(slug: string): void {
 }
 
 /* 图标由 GlassIcon.vue 自带样式（倾斜色卡 + 磨砂玻璃 + 边缘高光）。 */
+
+/* 自建库卡片：与普通书卡片**同形状同尺寸**（复用 .space-card 的全部几何），
+   只有配色与图标不同。站主要求不加液态玻璃效果，所以这里既不用 GlassIcon，
+   也不加 backdrop-filter；色晕改用中性灰，避免抢走书卡的专属色。 */
+.space-card--create {
+  --space-hue: var(--c-text-muted);
+  --space-soft: color-mix(in srgb, var(--c-text-muted) 8%, transparent);
+  border-style: dashed;
+}
+
+.space-card__plus {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  border: 1px solid var(--c-border-strong);
+  background: var(--c-bg-sunken);
+  color: var(--c-text-muted);
+  transition:
+    color 220ms ease,
+    border-color 220ms ease;
+}
+
+.space-card--create:hover .space-card__plus {
+  color: var(--c-text);
+  border-color: var(--c-text-muted);
+}
 
 .space-card__body {
   flex: 1;

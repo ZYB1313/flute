@@ -144,6 +144,39 @@ services:
     <<: *backend-common
     container_name: kbsite-worker
     command: ["worker"]
+    environment:
+      # `<<: *backend-env` is REQUIRED, not decorative: a YAML merge key replaces
+      # the whole `environment` mapping rather than deep-merging it, so declaring
+      # only CELERY_QUEUES here would drop POSTGRES_HOST/REDIS_HOST and the worker
+      # would fail to connect.
+      <<: *backend-env
+      # v1.4: the main worker does NOT consume `selfbuild`. A PDF build can run
+      # 30+ minutes; sharing a pool with `mail` means login codes stop being
+      # delivered while somebody's book parses. See worker-selfbuild below.
+      CELERY_QUEUES: "default,mail,import,index,maintenance"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A app.tasks.celery_app:app inspect ping -d celery@$$HOSTNAME || exit 1
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 40s
+
+  # Dedicated worker for the self-built library pipeline (v1.4).
+  #
+  # Its own process pool is the whole point: a long MinerU wait must never occupy
+  # the child that delivers login verification codes. Concurrency 1 also caps how
+  # much upstream quota one deployment can burn at once, which matters because
+  # MinerU's daily priority budget is shared per ACCOUNT, not per token.
+  worker-selfbuild:
+    <<: *backend-common
+    container_name: kbsite-worker-selfbuild
+    command: ["worker"]
+    environment:
+      <<: *backend-env
+      CELERY_QUEUES: "selfbuild"
+      CELERY_CONCURRENCY: "1"
     healthcheck:
       test:
         - CMD-SHELL

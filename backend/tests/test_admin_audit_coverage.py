@@ -38,7 +38,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient, Response
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,6 +50,7 @@ from app.models.node import Node
 from app.models.space import Space
 from app.models.user import User
 from app.models.view import View
+from app.services import view_service
 from app.services.auth import create_session_pair, get_user_by_email
 
 _PREFIX = "/api/v1"
@@ -647,7 +648,7 @@ async def test_revoking_a_share_is_audited_under_its_own_verb(
         session: the test session.
         client: the ASGI client.
     """
-    headers, admin = await _admin_headers(session)
+    _headers, admin = await _admin_headers(session)
     owner = await _target_user(session, email="sharer@example.com")
     view = View(
         name="Leaked View",
@@ -659,11 +660,11 @@ async def test_revoking_a_share_is_audited_under_its_own_verb(
     session.add(view)
     await session.flush()
 
-    response: Response = await client.post(
-        f"{_PREFIX}/admin/views/{view.id}/revoke",
-        headers=headers,
+    # The HTTP revoke endpoint was removed in v1.4 (zero frontend calls); the
+    # audit now lives in the service, so the invariant is asserted there.
+    await view_service.admin_revoke_view_share(
+        session, view.id, actor_user_id=admin.id, ip=_IP
     )
-    assert response.status_code == 200, response.text
 
     rows = await _audit_rows(session, AuditAction.VIEW_SHARE_REVOKED)
     assert rows, "revoking a share left no audit row"
@@ -696,14 +697,15 @@ async def test_the_revocation_audit_never_carries_the_full_token(
         session: the test session.
         client: the ASGI client.
     """
-    headers, _ = await _admin_headers(session)
+    _headers, admin = await _admin_headers(session)
     token = "tok_SECRETVALUE987654321"
     view = View(name="Token View", is_shared=True, public_token=token, visit_count=0)
     session.add(view)
     await session.flush()
 
-    response = await client.post(f"{_PREFIX}/admin/views/{view.id}/revoke", headers=headers)
-    assert response.status_code == 200, response.text
+    await view_service.admin_revoke_view_share(
+        session, view.id, actor_user_id=admin.id, ip=_IP
+    )
 
     rows = await _audit_rows(session, AuditAction.VIEW_SHARE_REVOKED)
     assert rows
@@ -770,13 +772,6 @@ async def test_the_audited_endpoints_still_return_their_normal_payloads(
     assert move_resp.status_code == 200, move_resp.text
     assert move_resp.json()["data"]["id"] == str(node.id)
     assert move_resp.json()["data"]["parent_id"] == str(parent.id)
-
-    view = View(name="Payload View", is_shared=True, public_token="tok_payload0001")
-    session.add(view)
-    await session.flush()
-    revoke_resp = await client.post(f"{_PREFIX}/admin/views/{view.id}/revoke", headers=headers)
-    assert revoke_resp.status_code == 200
-    assert revoke_resp.json()["code"] == 0
 
 
 @pytest.mark.asyncio

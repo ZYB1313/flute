@@ -15,8 +15,8 @@ Where the numbers come from
   "未采集" -- inventing a number here would be worse than admitting the gap.
 * AI counters: the gateway's own in-process admission state, which already
   tracks the breaker, the queue and the effective valve.
-* alerts: the same ring buffer ``/admin/ai/status`` reads, so the two pages
-  cannot disagree about whether an alert fired.
+* alerts: the gateway's own ring buffer, read straight from the singleton so
+  this page cannot disagree with the gateway about whether an alert fired.
 """
 
 from __future__ import annotations

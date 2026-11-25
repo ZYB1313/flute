@@ -1,0 +1,141 @@
+/**
+ * 订阅（v1.4）：Credits 余额、费率对照表、加量包目录。
+ *
+ * 费率表为什么由后端下发
+ * --------------------
+ * 站主要求把「页数与 Credits 的对照关系」写在订阅页里。若前端硬编码，展示就会与
+ * 实际扣费的费率漂移 —— 付费产品里这是最糟的一类 bug。所以对照表来自后端，
+ * 与计费读同一份配置：**看到的就是要扣的**。
+ */
+
+import { apiGet, apiPost } from "./client";
+
+/** 钱包视图（同时给出 Credits 与页数两种口径）。 */
+export interface WalletView {
+  balance: number;
+  granted_total: number;
+  spent_total: number;
+  month_spent: number;
+  month_cap: number;
+  month_remaining: number;
+  credits_per_page: number;
+  pages_remaining: number;
+  pages_month_remaining: number;
+}
+
+/** 一条费率说明。 */
+export interface RateRow {
+  feature: string;
+  label: string;
+  unit: string;
+  credits: number;
+  note: string;
+}
+
+/** 一个可购买套餐。 */
+export interface Product {
+  id: string;
+  label: string;
+  credits: number;
+  price: string;
+  highlight: boolean;
+  channels: string[];
+  /** 后端折算：约等于多少页。 */
+  pages: number;
+  /** 每 100 页单价，便于诚实比价。 */
+  price_per_100_pages: number;
+}
+
+/** 自有收款码渠道的展示信息。 */
+export interface ManualPayInfo {
+  qr_url: string;
+  payee_name: string;
+  notice: string;
+}
+
+/** 订阅总览。 */
+export interface ShopOverview {
+  wallet: WalletView;
+  rates: RateRow[];
+  products: Product[];
+  channels: { hupijiao: boolean; afdian: boolean; manual: boolean };
+  manual: ManualPayInfo;
+  notice: string;
+  /** 成本护栏是否已暂停新购。 */
+  sales_paused: boolean;
+  /** 爱发电作者主页（afdian 渠道下单后跳转）。 */
+  afdian_home_url: string;
+}
+
+/** 创建加量包订单的返回。 */
+export interface TopupOrderOut {
+  out_trade_no: string;
+  status: string;
+  amount: string;
+  credits: number;
+  channel: string;
+  /** 虎皮椒：扫码 / H5 付款地址。 */
+  qrcode_url?: string;
+  mobile_url?: string;
+  /** 爱发电：作者主页与必须填写的邮箱/金额。 */
+  afdian_home_url?: string;
+  match_email?: string;
+  match_amount?: string;
+  expires_at?: string | null;
+}
+
+/** 加量包订单状态。 */
+export interface TopupStatusOut {
+  out_trade_no: string;
+  status: string;
+  credits: number;
+  channel: string;
+}
+
+/** 一条流水。 */
+export interface CreditTx {
+  delta: number;
+  balance_after: number;
+  reason: string;
+  detail: Record<string, unknown>;
+  created_at: string | null;
+}
+
+/** 流水原因的中文名。 */
+export const TX_LABELS: Record<string, string> = {
+  signup_grant: "注册赠送",
+  purchase: "购买加量包",
+  parse_spend: "PDF 建库消耗",
+  admin_grant: "平台赠额",
+  migration_seed: "额度换算",
+  refund: "退款",
+};
+
+export function fetchShopOverview(): Promise<ShopOverview> {
+  return apiGet<ShopOverview>("/shop/overview");
+}
+
+export function fetchCreditTransactions(): Promise<CreditTx[]> {
+  return apiGet<CreditTx[]>("/shop/transactions");
+}
+
+/**
+ * 为当前账号创建加量包订单。
+ *
+ * 与激活码购买不同：加量包绑定已登录账号，由会话鉴权，无需邮箱验证码。
+ * 虎皮椒返回二维码供轮询；爱发电返回作者主页与必须填写的邮箱/金额。
+ */
+export function createTopupOrder(
+  productId: string,
+  channel: string,
+): Promise<TopupOrderOut> {
+  return apiPost<TopupOrderOut>("/shop/orders", {
+    product_id: productId,
+    channel,
+  });
+}
+
+/** 查询加量包订单状态（仅限本人订单）。 */
+export function getTopupStatus(outTradeNo: string): Promise<TopupStatusOut> {
+  return apiGet<TopupStatusOut>(`/shop/orders/${encodeURIComponent(outTradeNo)}`);
+}

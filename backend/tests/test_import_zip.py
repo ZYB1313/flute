@@ -22,11 +22,21 @@ from app.services.import_service import extract_zip_safe, import_zip
 # ---------------------------------------------------------------------------
 
 def _make_zip(files: dict[str, str]) -> io.BytesIO:
-    """Build an in-memory zip from a path→content mapping."""
+    """Build an in-memory zip from a path→content mapping.
+
+    The entry timestamp is PINNED: ``writestr(name, ...)`` with a plain string
+    stamps the current wall-clock time (2-second DOS resolution), so two zips
+    built from identical content seconds apart differ byte-for-byte. That made
+    the I11 whole-archive idempotency test flaky — it passed only when both
+    builds landed in the same 2-second window. A fixed date_time makes "the same
+    archive" genuinely byte-identical, which is what the digest check assumes.
+    """
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for name, content in files.items():
-            zf.writestr(name, content)
+            info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, content)
     buf.seek(0)
     return buf
 
@@ -158,15 +168,16 @@ async def test_import_rejects_traversal_in_zip(session: AsyncSession) -> None:
 
 @pytest.mark.asyncio
 async def test_import_non_content_files_skipped(session: AsyncSession) -> None:
-    """Non-.md/.base files should be skipped."""
+    """1.2: pictures are imported as assets; other non-content files skip."""
     space_id = await _create_space(session)
     buf = _make_zip({
         "readme.md": "# Readme",
         "image.png": b"\x89PNG".decode("latin-1"),
+        "notes.txt": "plain text",
     })
     _, report = await import_zip(session, space_id=space_id, zip_stream=buf, label="mixed.zip")
-    assert len(report.added) == 1  # only readme.md
-    assert len(report.skipped) == 1  # image.png
+    assert len(report.added) == 2  # readme.md + image.png (asset)
+    assert len(report.skipped) == 1  # notes.txt
 
 
 # ---------------------------------------------------------------------------

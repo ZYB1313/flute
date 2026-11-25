@@ -102,6 +102,9 @@ class RegisterIn(_Base):
     email: EmailStr = Field(max_length=320)
     code: str = Field(min_length=4, max_length=10, pattern=r"^\d+$")
     activation_code: str = Field(min_length=4, max_length=64)
+    #: Optional referral code (v1.5). Blank/unknown is ignored, never an error,
+    #: so a typo cannot block a paying signup.
+    invite_code: str = Field(default="", max_length=16)
 
 
 class LoginIn(_Base):

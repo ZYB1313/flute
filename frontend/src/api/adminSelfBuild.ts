@@ -1,0 +1,147 @@
+/**
+ * 自建库控制台（v1.3）的 API 层。
+ *
+ * 关于「余额」
+ * ----------
+ * MinerU 免费内测，**没有货币余额**。这里展示的是真正决定链路能不能跑的数字：
+ * 今日已提交页数 / 每日优先额度 / 失败率 / 冷却 / **到期时间**。Qwen 侧给出用量与
+ * **估算**费用（后端明确标注 cost_is_estimate），不假装是账单。
+ *
+ * 令牌纪律
+ * --------
+ * 响应里只有「已配置/未配置」，没有明文也没有密文。轮换靠提交新值。
+ */
+
+import { adminDelete, adminGet, adminPatch, adminPost } from "./adminClient";
+
+/** 一个 MinerU 令牌的可见状态。 */
+export interface MineruTokenRow {
+  id: string;
+  name: string;
+  configured: string;
+  account_group: string;
+  daily_priority_pages: number;
+  day_pages: number;
+  day_key: string | null;
+  headroom: number;
+  enabled: boolean;
+  expires_at: string | null;
+  expired: boolean;
+  expires_soon: boolean;
+  success_count: number;
+  fail_count: number;
+  fail_rate: number;
+  cooldown_until: string | null;
+  cooling: boolean;
+  last_error: string;
+  last_used_at: string | null;
+  configured_flag: boolean;
+}
+
+/** 一个账号组的共享额度（同账号多 token 共用一份额度）。 */
+export interface MineruGroupRow {
+  group: string;
+  budget: number;
+  used: number;
+  tokens: number;
+  headroom: number;
+  congested: boolean;
+}
+
+/** 解析任务监控行。 */
+export interface AdminJobRow {
+  id: string;
+  user_email: string;
+  title: string;
+  page_count: number;
+  part_count: number;
+  stage: string;
+  progress: number;
+  status: string;
+  error_code: string;
+  error_detail: string;
+  retry_count: number;
+  charged_pages: number;
+  tokens_used: number;
+  created_at: string | null;
+}
+
+/** 任务总览与成本估算。 */
+export interface AdminJobSummary {
+  jobs: AdminJobRow[];
+  counters: Record<string, number>;
+  total_pages: number;
+  total_tokens: number;
+  estimated_cost_cny: number;
+  cost_is_estimate: boolean;
+  price_note: string;
+}
+
+/** 用户额度行。 */
+export interface AdminQuotaRow {
+  user_id: string;
+  user_email: string;
+  lifetime_pages: number;
+  bonus_pages: number;
+  used_pages: number;
+  remaining_pages: number;
+  month_pages: number;
+  month_key: string;
+}
+
+/** 令牌与拥堵总览。 */
+export function listMineruTokens(): Promise<{
+  tokens: MineruTokenRow[];
+  groups: MineruGroupRow[];
+}> {
+  return adminGet("/admin/self-build/tokens");
+}
+
+/** 新增令牌（明文只在入参中出现）。 */
+export function createMineruToken(payload: {
+  name: string;
+  token: string;
+  account_group: string;
+  daily_priority_pages: number;
+  expires_at?: string | null;
+  enabled: boolean;
+}): Promise<MineruTokenRow> {
+  return adminPost("/admin/self-build/tokens", payload as unknown as Record<string, unknown>);
+}
+
+/** 修改令牌：轮换、改组、改额度、改到期、启停。 */
+export function updateMineruToken(
+  id: string,
+  payload: {
+    token?: string;
+    account_group?: string;
+    daily_priority_pages?: number;
+    expires_at?: string | null;
+    enabled?: boolean;
+  },
+): Promise<MineruTokenRow> {
+  return adminPatch(`/admin/self-build/tokens/${id}`, payload as unknown as Record<string, unknown>);
+}
+
+/** 删除令牌。 */
+export function deleteMineruToken(id: string): Promise<{ id: string }> {
+  return adminDelete(`/admin/self-build/tokens/${id}`);
+}
+
+/** 解析任务监控。 */
+export function listSelfBuildJobs(status = "all", limit = 50): Promise<AdminJobSummary> {
+  return adminGet("/admin/self-build/jobs", { status, limit });
+}
+
+/** 用户额度一览。 */
+export function listSelfBuildQuotas(limit = 50): Promise<AdminQuotaRow[]> {
+  return adminGet("/admin/self-build/quotas", { limit });
+}
+
+/** 给某用户加赠额（终身授予额不可改，保持可审计）。 */
+export function patchSelfBuildQuota(
+  userId: string,
+  bonusPages: number,
+): Promise<{ user_id: string; remaining_pages: number }> {
+  return adminPatch(`/admin/self-build/quotas/${userId}`, { bonus_pages: bonusPages });
+}

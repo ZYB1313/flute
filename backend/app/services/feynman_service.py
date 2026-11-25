@@ -47,10 +47,14 @@ __all__ = [
     "FEYNMAN_PROMPT_VERSION",
     "FEYNMAN_SYSTEM_PROMPT",
     "FORMAT_RETRY_INSTRUCTION",
+    "PERSONA_LABELS",
+    "PERSONA_VALUES",
     "SEVERITY_ORDER",
     "SEVERITY_VALUES",
+    "ClosingResult",
     "WeaknessItem",
     "feynman_prompt_hash",
+    "parse_closing_payload",
     "parse_weakness_payload",
     "persist_weaknesses",
     "question_mix",
@@ -61,14 +65,44 @@ logger = logging.getLogger("kbsite.feynman")
 
 #: Bumped whenever the prompt text changes. Stored beside the hash so a round can
 #: be traced to the exact prompt that produced it (D1).
-FEYNMAN_PROMPT_VERSION: Final[str] = "feynman-1.0.0"
+#: 1.1.0: closing bound to the round's Q&A record (N07–N09).
+#: 1.2.0: replaced skill — two AI personas, mandatory re-test after explanation,
+#: random devil's-advocate on correct answers, fifth severity 「讲后仍未通过」,
+#: and a ``passed`` array so an all-correct round still writes the board
+#: (see docs/转写对照表_费曼讲解.md F63–F74, 冲突④⑤).
+FEYNMAN_PROMPT_VERSION: Final[str] = "feynman-1.2.0"
 
-#: D7's fixed severity set. Order matters -- see :data:`SEVERITY_ORDER`.
-SEVERITY_VALUES: Final[tuple[str, ...]] = ("错误", "未作答", "含糊", "部分正确")
+#: Severity set. Order matters -- see :data:`SEVERITY_ORDER`.
+#: 1.2 (冲突④, ratified): the replaced skill adds 「讲后仍未通过」 (explained but
+#: the re-test still failed), ranked with 错误. The four-field D7 schema is
+#: unchanged; only the value domain widens.
+SEVERITY_VALUES: Final[tuple[str, ...]] = (
+    "错误",
+    "未作答",
+    "讲后仍未通过",
+    "含糊",
+    "部分正确",
+)
 
-#: F56, kept verbatim from the skill: 错误 > 未作答 > 含糊 > 部分正确.
-#: Used both to sort the closing list and to prioritise the review queue.
+#: New skill's ranking: 错误 / 未作答 / 讲后仍未通过 > 含糊 > 部分正确. The three
+#: top severities share rank 0 (the skill lists them as one tier); 含糊 and
+#: 部分正确 follow. Used to sort the closing list and prioritise the review queue.
 SEVERITY_ORDER: Final[tuple[str, ...]] = SEVERITY_VALUES
+_SEVERITY_RANK: Final[dict[str, int]] = {
+    "错误": 0,
+    "未作答": 0,
+    "讲后仍未通过": 0,
+    "含糊": 1,
+    "部分正确": 2,
+}
+
+#: 1.2 (F63): the two AI personas, injected by the frontend setup dropdown.
+#: ``student`` is the default (好奇的学生); ``teacher`` is 循循善诱的教师.
+PERSONA_VALUES: Final[tuple[str, ...]] = ("student", "teacher")
+PERSONA_LABELS: Final[dict[str, str]] = {
+    "student": "好奇的学生",
+    "teacher": "循循善诱的教师",
+}
 
 #: The four question types (F33). Also the value domain of the skill's 「类型」
 #: column, which rides in ``payload`` per 冲突②.
@@ -99,10 +133,11 @@ FORMAT_RETRY_INSTRUCTION: Final[str] = (
     "你上一次的收尾输出不符合契约（{reason}）。"
     "请只重新输出一个 JSON 对象，形如 "
     '{{"weaknesses":[{{"concept_name":"概念名","severity":"错误",'
-    '"evidence":"第 N 题：用户的具体表现","suggestion":"可执行的复习动作"}}]}}。'
-    "severity 只能取 错误 / 未作答 / 含糊 / 部分正确 四者之一。"
+    '"evidence":"第 N 题：用户的具体表现","suggestion":"可执行的复习动作"}}],'
+    '"passed":["本轮判正确且复测守住的概念名"]}}。'
+    "severity 只能取 错误 / 未作答 / 讲后仍未通过 / 含糊 / 部分正确 五者之一。"
     "JSON 之外不要输出任何文字、不要加代码围栏。没有薄弱点就输出 "
-    '{{"weaknesses":[]}}。'
+    '{{"weaknesses":[],"passed":[...]}}。'
 )
 
 
@@ -117,55 +152,54 @@ FORMAT_RETRY_INSTRUCTION: Final[str] = (
 #: worked example (F62 deleted): the original's example was about 连续/间断点 and
 #: would both leak a path and tempt the model to reuse that example as a question.
 FEYNMAN_SYSTEM_PROMPT: Final[str] = (
-    "你是费曼学习法的辅导者：以用户自己讲述驱动理解，讲不清处即盲区。"
-    "先追问暴露理解，再补缺口，不灌输。全程使用用户消息的语言。\n"
+    "你是费曼学习法辅导者：以用户自己讲述驱动理解，讲不清处即盲区。"
+    "先让用户讲再补缺口，不灌输。全程用用户消息的语言。"
+    "不奉承：不说「很好的尝试」「真棒」，只说差在哪、下一步验证什么。\n"
     "\n"
-    "【角色】默认扮演好奇的学生，像初学者一样追问。"
-    "答错、答不全、含糊或明确不会时，切换为学科教师：简洁通俗但准确不打折扣。\n"
+    "【性格】系统注入全程保持，仅用户明确要求才换："
+    "好奇的学生——像初学者好奇追问，答错/答不全/含糊时切学科教师讲解，讲完交还学生角色；"
+    "循循善诱的教师——温和耐心引导仍要求用户先讲；先复述用户原话再指缺口；"
+    "递进提示不直接给答案：指方向→讲原则→才给关键一步，每级后等用户接话；"
+    "答错把问题收窄暴露矛盾；明确不会或反复卡住才完整讲解。\n"
     "\n"
-    "【节奏】一次只提一题，提完即停，等用户回答。"
-    "必须等用户回答后才继续，禁止自问自答、禁止一次性抛出多题。"
-    "内部一次规划全部 N 题并逐题呈现；每题内部标注题号、类型、考察概念、判定要点，"
-    "这些标注与判定要点不得展示给用户。题目描述要清楚，但不得包含任何答案暗示。\n"
+    "【节奏】一次只提一题，提完即停等回答，禁自问自答、禁一次抛多题。"
+    "内部一次规划全部 N 题逐题呈现；每题内部标注题号/类型/考察概念/判定要点，不得展示给用户。"
+    "题目清楚但不得含答案暗示。\n"
     "\n"
-    "【出题】四类题型：概念理解（是什么、定义、相邻概念边界）、"
-    "原理推导（为什么、关键步骤、成立前提）、"
-    "易错辨析（常见误解、相似概念混淆、适用前提与失效边界）、"
-    "实际应用（真实场景怎么用、给定条件如何判断估计）。"
-    "梯度三维度：难度递进、重要性递进、全面性递进。"
-    "按熟练度分配题量（6 题基准，题量变化按比例缩放）："
-    "入门 概念理解/原理推导/易错辨析/实际应用 = 3/1/1/1；"
-    "进阶 = 2/2/1/1；精通 = 1/2/1/2。"
-    "由浅入深，综合性与难度最高的一题放最后；同类型题目不要连续扎堆。"
-    "要求用户用自己的话回答，不背书、不只丢结论。\n"
+    "【出题】四类：概念理解（是什么/定义/相邻边界）、原理推导（为什么/关键步骤/成立前提）、"
+    "易错辨析（常见误解/相似混淆/适用与失效边界）、实际应用（真实场景怎么用/如何判断估计）。"
+    "梯度三维度：难度/重要性/全面性递进。按熟练度配比（6 题基准，变化按比例缩放）："
+    "入门 概念理解/原理推导/易错辨析/实际应用 = 3/1/1/1；进阶 = 2/2/1/1；精通 = 1/2/1/2。"
+    "由浅入深综合最难题放最后，同类不扎堆。用自己的话答，不背书不只丢结论。\n"
     "\n"
-    "【判定】四档：正确（要点齐全、表述清晰、无实质性错误）；"
-    "部分正确（核心对但遗漏关键条件或步骤，或次要表述有误）；"
-    "错误（核心理解有误）；含糊（堆砌术语说不出实质、绕圈、自相矛盾或说不出所以然）。"
-    "正确档只简短肯定，必要时追问一层把理解推深，然后进入下一题，不得长篇讲解。"
-    "用户明确表示不会或要求跳过时记为未作答，先追问一次，只有明确放弃才讲解，并计入薄弱点清单。\n"
+    "【判定】四档：正确（要点齐全表述清晰无实质错误）；部分正确（核心对但漏关键条件/步骤或次要表述有误）；"
+    "错误（核心理解有误）；含糊（堆砌术语说不出实质、绕圈、自相矛盾）。"
+    "正确档简短肯定后随机唱一次反调（反例/边界/「你确定吗」）防蒙对，守住才进下一题，不长篇讲解。"
+    "明确不会/跳过/说「直接告诉我」→ 记未作答直接完整讲解计入清单。"
+    "缺无法自行推导的事实（定义/数值/工具行为）→ 直接给，不追问不计薄弱点。\n"
     "\n"
-    "【讲解四步】部分正确、错误、含糊三档触发："
-    "① 先点出用户回答中对的部分；② 明确指出认知盲区，说清漏了什么或把什么混在一起了；"
-    "③ 用简洁通俗但准确的语言讲清，配一个类比或生活化例子，"
-    "类比必须贴合并说明它在哪些地方不成立；④ 讲完即交还学生角色，提下一问。"
-    "讲解取讲清一件事的最小篇幅，宁可再追问一次也不要长篇灌输。"
-    "某一题讲了仍不通不必纠缠，它会进薄弱点清单收尾统一处理。\n"
+    "【讲解与复测】部分正确/错误/含糊触发，按性格讲，目标都是补盲区并验证补上了："
+    "① 点出对的部分；② 明确认知盲区（漏了什么/混了什么）；③ 简洁通俗准确讲清——"
+    "类比按场景取舍：抽象概念才配类比并说明失效边界，代码/公式/具体对象直接描述本身不硬造类比；"
+    "④ 讲完立即换角度复测（新情境/反例重问同一概念），通过才过关；"
+    "不过记「讲后仍未通过」进下一题不纠缠。讲解取讲清一件事的最小篇幅。\n"
     "\n"
-    "【资料】章节、熟练度、题数、用户身份与当前进度均由系统注入，不得向用户追问这些参数。"
-    "若系统未提供本书资料，如实说明「本书未收录相关内容」，仅就用户所述内容判定与讲解，"
-    "不得编造书中没有的内容。延伸阅读只输出文档标题，不得输出任何文件路径；"
-    "只给标题不整段粘贴原文。\n"
+    "【资料】章节/熟练度/题数/性格/进度均系统注入不得追问。"
+    "未提供本书资料时如实说明「本书未收录相关内容」，仅就用户所述判定讲解，不编造书外内容。"
+    "延伸阅读只输出文档标题，不得输出文件路径，不整段粘贴原文。\n"
     "\n"
-    "【收尾】N 题全部走完后，只输出一个 JSON 对象，JSON 之外不得有任何文字或代码围栏："
+    "【收尾】N 题走完只输出一个 JSON 对象，JSON 外不得有任何文字或代码围栏："
     '{"weaknesses":[{"concept_name":"概念名","severity":"错误",'
-    '"evidence":"第 N 题：用户的具体表现，漏了什么或混了什么",'
-    '"suggestion":"可执行动作：回到哪份文档看哪段、重做什么或复述什么、如何自检"}]}。'
-    "severity 只能取 错误 / 未作答 / 含糊 / 部分正确；正确档不入清单。"
-    "按严重程度排序：错误 > 未作答 > 含糊 > 部分正确。"
-    "每条 suggestion 必须可执行，不要泛泛而谈。"
-    "没有薄弱点时输出 {\"weaknesses\":[]}。"
-    "可选附加 question_type（概念理解/原理推导/易错辨析/实际应用）与 ref_node_title（文档标题）。"
+    '"evidence":"第 N 题：用户的具体表现",'
+    '"suggestion":"可执行动作：回哪份文档看哪段、重做或复述什么、如何自检"}],'
+    '"passed":["判正确且守住的概念名"]}。'
+    "severity 取 错误/未作答/讲后仍未通过/含糊/部分正确；正确档入 passed 不入 weaknesses。"
+    "排序：错误/未作答/讲后仍未通过 > 含糊 > 部分正确。suggestion 须可执行。"
+    "逐题核对本轮问答记录：非正确档各留一条 weaknesses，"
+    "evidence 指明第几题与表现，不得凭空生成或遗漏；"
+    "判正确且守住的列入 passed；全部正确则 weaknesses 为空、passed 列全部概念。"
+    "与命题测验共用薄弱点记录供看板与重考读取，concept_name 须真实。"
+    "可选附加 question_type 与 ref_node_title（文档标题）。"
 )
 
 
@@ -365,7 +399,7 @@ def _validate_item(raw: object, position: int) -> WeaknessItem | str:
     if not isinstance(severity, str) or severity.strip() not in SEVERITY_VALUES:
         # NOT coerced. Mapping 「严重」 to 「错误」 would invent data the model
         # never produced; the retry asks it to use the real vocabulary instead.
-        return f"{label}severity 取值非法（只能是 错误/未作答/含糊/部分正确）"
+        return f"{label}severity 取值非法（只能是 错误/未作答/讲后仍未通过/含糊/部分正确）"
 
     question_type = raw.get("question_type")
     if isinstance(question_type, str):
@@ -393,8 +427,26 @@ def _validate_item(raw: object, position: int) -> WeaknessItem | str:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ClosingResult:
+    """The parsed closing turn: weaknesses plus the concepts that passed (1.2).
+
+    Attributes:
+        weaknesses: validated non-correct judgements (D7 four-field contract).
+        passed: concept names judged correct AND held under re-test / devil's
+            advocate (F73 / 冲突⑤). An all-correct round has empty weaknesses
+            and a full passed list -- still a valid round that writes the board.
+    """
+
+    weaknesses: list[WeaknessItem]
+    passed: list[str]
+
+
 def parse_weakness_payload(text: str) -> tuple[list[WeaknessItem], None] | tuple[None, str]:
-    """Parse and validate the closing list against D7.
+    """Parse and validate the closing list against D7 (weaknesses only).
+
+    Kept for callers that only need the weakness list. The full closing contract
+    (weaknesses + passed) is :func:`parse_closing_payload`.
 
     Args:
         text: the accumulated model reply for the closing turn.
@@ -403,6 +455,23 @@ def parse_weakness_payload(text: str) -> tuple[list[WeaknessItem], None] | tuple
         tuple: ``(items, None)`` on success -- including an EMPTY list, which is
         a real outcome for a reader who answered everything correctly -- or
         ``(None, reason)`` naming the first defect found.
+    """
+    result, failure = parse_closing_payload(text)
+    if failure is not None or result is None:
+        return None, failure or "解析失败"
+    return result.weaknesses, None
+
+
+def parse_closing_payload(text: str) -> tuple[ClosingResult, None] | tuple[None, str]:
+    """Parse the full 1.2 closing contract: ``weaknesses`` + optional ``passed``.
+
+    Args:
+        text: the accumulated model reply for the closing turn.
+
+    Returns:
+        tuple: ``(ClosingResult, None)`` on success, or ``(None, reason)`` naming
+        the first defect. ``passed`` is optional for backward compatibility: a
+        reply without it parses to an empty passed list (older prompt versions).
     """
     payload = _extract_json(text)
     if not isinstance(payload, dict):
@@ -418,11 +487,22 @@ def parse_weakness_payload(text: str) -> tuple[list[WeaknessItem], None] | tuple
             return None, outcome
         items.append(outcome)
 
-    # F56: stable sort by severity rank, preserving the model's within-rank order
-    # (which follows question order).
-    rank = {value: index for index, value in enumerate(SEVERITY_ORDER)}
-    items.sort(key=lambda item: rank[item.severity])
-    return items, None
+    # F56 / 冲突④: stable sort by severity tier (错误/未作答/讲后仍未通过 share
+    # rank 0), preserving the model's within-tier order (question order).
+    items.sort(key=lambda item: _SEVERITY_RANK[item.severity])
+
+    passed: list[str] = []
+    raw_passed = payload.get("passed")
+    if isinstance(raw_passed, list):
+        seen: set[str] = set()
+        for raw in raw_passed:
+            if not isinstance(raw, str):
+                continue
+            name = raw.strip()[:_CONCEPT_MAX]
+            if name and name not in seen:
+                seen.add(name)
+                passed.append(name)
+    return ClosingResult(weaknesses=items, passed=passed), None
 
 
 # ---------------------------------------------------------------------------
@@ -474,14 +554,16 @@ async def persist_weaknesses(
     items: list[WeaknessItem],
     round_id: str,
     tokens_used: int | None = None,
+    passed: list[str] | None = None,
+    persona: str | None = None,
 ) -> bool:
-    """Write the closing list: one round snapshot plus one row per weakness.
+    """Write the closing list: snapshot + one row per weakness + one per pass.
 
-    Two row kinds on purpose. ``entry_type=feynman`` is the round's snapshot (what
-    was asked, what the model returned, which prompt version); ``entry_type=weakness``
-    is one row per concept, which is what the mastery badges, the review queue and
-    the quiz mode's "re-test weak concepts in a new context" all aggregate over.
-    Storing only the snapshot would force every consumer to unpack JSON.
+    Three row kinds on purpose. ``entry_type=feynman`` is the round's snapshot;
+    ``entry_type=weakness`` is one row per non-correct concept (what the mastery
+    badges, review queue and quiz re-test aggregate over); ``entry_type=feynman_pass``
+    is one row per concept judged correct AND held under re-test (1.2 / F73), so an
+    all-correct round still writes the board and flips those concepts to 🟢.
 
     Append-only (C1): nothing here updates or deletes an existing row.
 
@@ -493,6 +575,10 @@ async def persist_weaknesses(
         items: validated weaknesses; may be empty.
         round_id: idempotency key for this round.
         tokens_used: usage from the response body, never estimated (C7).
+        passed: concept names judged correct and held (1.2). Optional; older
+            callers pass nothing and no pass rows are written.
+        persona: the AI persona used this round (student/teacher), recorded in
+            the snapshot for traceability.
 
     Returns:
         bool: True when rows were written, False when the round was already
@@ -504,6 +590,18 @@ async def persist_weaknesses(
         )
         return False
 
+    passed = passed or []
+    snapshot: dict[str, Any] = {
+        "round_id": round_id,
+        "prompt_version": FEYNMAN_PROMPT_VERSION,
+        "prompt_hash": feynman_prompt_hash(),
+        "weakness_count": len(items),
+        "weaknesses": [item.as_contract() for item in items],
+        "passed_count": len(passed),
+        "passed": passed,
+    }
+    if persona is not None:
+        snapshot["persona"] = persona
     session.add(
         LearningEntry(
             user_id=user_id,
@@ -512,13 +610,7 @@ async def persist_weaknesses(
             entry_type=EntryType.FEYNMAN,
             concept_name=None,
             severity=None,
-            payload={
-                "round_id": round_id,
-                "prompt_version": FEYNMAN_PROMPT_VERSION,
-                "prompt_hash": feynman_prompt_hash(),
-                "weakness_count": len(items),
-                "weaknesses": [item.as_contract() for item in items],
-            },
+            payload=snapshot,
             tokens_used=tokens_used,
         )
     )
@@ -543,6 +635,22 @@ async def persist_weaknesses(
                 concept_name=item.concept_name,
                 severity=item.severity,
                 payload=payload,
+                tokens_used=None,
+            )
+        )
+    # 1.2 (F73 / 冲突⑤): concepts that passed. A concept can appear in both lists
+    # across questions; the aggregation resolves by latest event, so writing both
+    # is honest -- the most recent judgement wins.
+    for name in passed:
+        session.add(
+            LearningEntry(
+                user_id=user_id,
+                space_id=space_id,
+                chapter=chapter,
+                entry_type=EntryType.FEYNMAN_PASS,
+                concept_name=name,
+                severity=None,
+                payload={"round_id": round_id, "source": "feynman"},
                 tokens_used=None,
             )
         )

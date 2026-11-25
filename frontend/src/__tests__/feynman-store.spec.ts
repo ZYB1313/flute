@@ -18,10 +18,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/api/feynman", () => ({
   LEVEL_LABELS: { beginner: "入门", intermediate: "进阶", advanced: "精通" },
+  PERSONA_LABELS: { student: "好奇的学生", teacher: "循循善诱的教师" },
+  DEFAULT_PERSONA: "student",
   MIN_QUESTIONS: 3,
   MAX_QUESTIONS: 10,
   DEFAULT_QUESTIONS: 6,
-  SEVERITY_VALUES: ["错误", "未作答", "含糊", "部分正确"],
+  SEVERITY_VALUES: ["错误", "未作答", "讲后仍未通过", "含糊", "部分正确"],
   streamFeynmanTurn: vi.fn(),
   fetchDashboard: vi.fn(),
   fetchReviewDue: vi.fn(),
@@ -93,6 +95,19 @@ async function reachAwaiting(
   await store.start();
 }
 
+/**
+ * 走到「最后一题已讲完」的 awaiting 态（1.1 N09 收尾门控的前置条件）。
+ *
+ * Args:
+ *   store: 费曼状态机。
+ */
+async function reachLastAwaiting(
+  store: ReturnType<typeof useFeynmanStore>,
+): Promise<void> {
+  await reachAwaiting(store);
+  store.turnIndex = store.questionCount - 1;
+}
+
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
@@ -130,6 +145,33 @@ describe("feynman store：参数注入与开轮", () => {
 
     expect(mockedStream).not.toHaveBeenCalled();
     expect(store.status).toBe("setup");
+  });
+
+  it("性格默认好奇的学生，setPersona 后随每轮请求发出（1.2 F63）", async () => {
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    expect(store.persona).toBe("student");
+
+    store.setPersona("teacher");
+    await reachAwaiting(store);
+    // reachAwaiting 内部 open 会把性格复位为默认，这里重新设置再开一轮验证传递。
+    store.setPersona("teacher");
+    mockedStream.mockImplementation(() =>
+      fakeStream([{ type: "delta", text: "第 2 题" }, { type: "done", turn_index: 1 }]),
+    );
+    await store.submitAnswer("我的回答");
+    const second = mockedStream.mock.calls[1][0] as FeynmanTurnParams;
+    expect(second.persona).toBe("teacher");
+  });
+
+  it("reset 把性格复位为默认（换书/切模式不串性格）", async () => {
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    store.setPersona("teacher");
+    expect(store.persona).toBe("teacher");
+
+    store.reset();
+    expect(store.persona).toBe("student");
   });
 });
 
@@ -221,11 +263,11 @@ describe("feynman store：A10 按轮开关流（本阶段核心门禁）", () =>
 describe("feynman store：收尾清单与解析失败", () => {
   it("weaknesses 事件进入 closed 态并保存清单", async () => {
     const store = useFeynmanStore();
-    await reachAwaiting(store);
+    await reachLastAwaiting(store);
 
     mockedStream.mockImplementation(() =>
       fakeStream([
-        { type: "weaknesses", round_id: "r1", weaknesses: WEAKNESSES },
+        { type: "weaknesses", round_id: "r1", weaknesses: WEAKNESSES, passed: [] },
         { type: "done", turn_index: 6 },
       ]),
     );
@@ -239,7 +281,7 @@ describe("feynman store：收尾清单与解析失败", () => {
 
   it("closing_failed 不静默丢弃：进 closing_failed 态并保留原文供重试", async () => {
     const store = useFeynmanStore();
-    await reachAwaiting(store);
+    await reachLastAwaiting(store);
 
     mockedStream.mockImplementation(() =>
       fakeStream([
@@ -258,7 +300,7 @@ describe("feynman store：收尾清单与解析失败", () => {
 
   it("收尾失败后可重试（再开一条流，仍是按轮开关流）", async () => {
     const store = useFeynmanStore();
-    await reachAwaiting(store);
+    await reachLastAwaiting(store);
     mockedStream.mockImplementation(() =>
       fakeStream([
         { type: "closing_failed", round_id: "r1", text: "坏输出" },
@@ -270,7 +312,7 @@ describe("feynman store：收尾清单与解析失败", () => {
 
     mockedStream.mockImplementation(() =>
       fakeStream([
-        { type: "weaknesses", round_id: "r1", weaknesses: WEAKNESSES },
+        { type: "weaknesses", round_id: "r1", weaknesses: WEAKNESSES, passed: [] },
         { type: "done", turn_index: 6 },
       ]),
     );
@@ -280,15 +322,31 @@ describe("feynman store：收尾清单与解析失败", () => {
     expect(store.status).toBe("closed");
     expect(store.weaknesses).toHaveLength(2);
   });
+
+  it("收尾事件里的 passed 概念被保存（1.2 F73）", async () => {
+    const store = useFeynmanStore();
+    await reachLastAwaiting(store);
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        { type: "weaknesses", round_id: "r1", weaknesses: [], passed: ["极限的唯一性"] },
+        { type: "done", turn_index: 6 },
+      ]),
+    );
+    await store.requestClosing();
+
+    expect(store.status).toBe("closed");
+    expect(store.weaknesses).toHaveLength(0);
+    expect(store.passed).toEqual(["极限的唯一性"]);
+  });
 });
 
 describe("feynman store：D8 切换模式清空上下文", () => {
   it("reset 清空对话、清单、轮次与参数上下文", async () => {
     const store = useFeynmanStore();
-    await reachAwaiting(store);
+    await reachLastAwaiting(store);
     mockedStream.mockImplementation(() =>
       fakeStream([
-        { type: "weaknesses", round_id: "r1", weaknesses: WEAKNESSES },
+        { type: "weaknesses", round_id: "r1", weaknesses: WEAKNESSES, passed: [] },
         { type: "done", turn_index: 6 },
       ]),
     );

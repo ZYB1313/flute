@@ -1,0 +1,895 @@
+<script setup lang="ts">
+/**
+ * 自建库：上传 PDF → 平台自动解析 → 生成仅自己可见的知识库。
+ *
+ * 一键式是产品要求
+ * --------------
+ * 用户只做两件事：选文件、点开始。拆分、选令牌、解析、合并、生成笔记、建库全在
+ * 后台完成，页面只把进度和结果讲清楚。原始技能里那些「呈交用户确认」的闸门，
+ * 在这里变成**可见的报告**（图片收丢统计、质量校验发现），而不是打断流程的追问。
+ *
+ * 失败必须说清楚，并让用户决定是否重试
+ * ----------------------------------
+ * 后端把上游错误翻译成中文说明（拥堵/凭据/文件损坏各不同），页面原样展示，并给出
+ * 重试按钮。拥堵类错误额外提示「耐心等待」，因为那不是用户的错。重试不重复扣页数。
+ *
+ * 帮助是站内弹窗
+ * ------------
+ * 站主要求「问号图标的圆形帮助按钮」，所以指南写在页面内的 modal 里，不跳转外部
+ * 文档、也不下载文件。
+ */
+import { NButton, NModal, NProgress, NSpin } from "naive-ui";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
+
+import EmptyState from "@/components/common/EmptyState.vue";
+import {
+  STAGE_LABELS,
+  cancelJob,
+  fetchJob,
+  fetchJobs,
+  fetchQuota,
+  isTerminal,
+  retryJob,
+  uploadPdf,
+  type SelfBuildJob,
+  type SelfBuildQuota,
+} from "@/api/selfBuild";
+import { toApiError } from "@/api/client";
+import { useReaderStore } from "@/stores/reader";
+
+const router = useRouter();
+const reader = useReaderStore();
+
+const quota = ref<SelfBuildQuota | null>(null);
+const jobs = ref<SelfBuildJob[]>([]);
+const loading = ref(true);
+const uploading = ref(false);
+const uploadPercent = ref(0);
+const errorMsg = ref<string | null>(null);
+const noticeMsg = ref<string | null>(null);
+const helpOpen = ref(false);
+const fileInput = ref<HTMLInputElement | null>(null);
+const pickedFile = ref<File | null>(null);
+const bookTitle = ref("");
+
+/** 轮询间隔：与后台导入进度一致，2 秒足够顺滑又不压服务端。 */
+const POLL_MS = 2000;
+let timer: ReturnType<typeof setInterval> | null = null;
+
+/** 当前正在跑的任务（页面主体展示它）。 */
+const activeJob = computed(() =>
+  jobs.value.find((j) => j.status === "running" || j.status === "pending") ?? null,
+);
+
+/** 最近一个终态任务（成功或失败，用于结果区）。 */
+const latestFinished = computed(() => jobs.value.find((j) => isTerminal(j)) ?? null);
+
+const stageText = computed(() => {
+  const job = activeJob.value;
+  if (!job) return "";
+  return STAGE_LABELS[job.stage] ?? job.stage;
+});
+
+/**
+ * 进度停滞了多少分钟。
+ *
+ * 进度条长时间不动时，用户最想知道的是「还在跑吗」。这里不猜上游状态，只如实报告
+ * 「多久没有新进展」，并说明系统会在一小时后自动停止并允许重试 —— 比一根不动的
+ * 进度条诚实得多。任何进度变化都会重置计时。
+ */
+const lastProgressAt = ref<number>(Date.now());
+const lastProgressSeen = ref<string>("");
+const nowTick = ref<number>(Date.now());
+
+const stalledMinutes = computed(() => {
+  if (!activeJob.value) return 0;
+  return Math.floor((nowTick.value - lastProgressAt.value) / 60000);
+});
+
+/** 拥堵类错误：不是用户的错，文案要引导等待而不是责怪。 */
+const isWaitError = computed(() => {
+  const code = latestFinished.value?.error_code ?? "";
+  return ["congested", "rate_limited", "timeout", "quota_upstream"].includes(code);
+});
+
+const canSubmit = computed(
+  () =>
+    !!pickedFile.value &&
+    !uploading.value &&
+    !activeJob.value &&
+    (quota.value?.enabled ?? false),
+);
+
+/** Credits 余额（v1.4：账本口径）。旧后端无此字段时按页数×费率兜底。 */
+const creditsBalance = computed(
+  () => quota.value?.credits_balance ?? (quota.value?.remaining_pages ?? 0) * creditsPerPage.value,
+);
+
+/** 每页消耗多少 Credits，与后端计费同源。 */
+const creditsPerPage = computed(() => quota.value?.credits_per_page ?? 10);
+
+/** 去订阅页看 Credits 余额、费率对照与加量包。 */
+function goSubscription(): void {
+  void router.push({ name: "subscription" });
+}
+
+function pickFile(): void {
+  errorMsg.value = null;
+  fileInput.value?.click();
+}
+
+function onFileChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0] ?? null;
+  // 清空 input，否则连续选同一个文件不会触发 change。
+  input.value = "";
+  if (!file) return;
+  if (!file.name.toLowerCase().endsWith(".pdf")) {
+    errorMsg.value = "目前只支持 PDF 文件。";
+    return;
+  }
+  const maxMb = quota.value?.max_upload_mb ?? 60;
+  if (file.size > maxMb * 1024 * 1024) {
+    errorMsg.value = `文件超过 ${maxMb}MB 上限，请压缩后再上传。`;
+    return;
+  }
+  pickedFile.value = file;
+  if (!bookTitle.value) {
+    bookTitle.value = file.name.replace(/\.pdf$/i, "");
+  }
+}
+
+async function refresh(): Promise<void> {
+  try {
+    const [q, list] = await Promise.all([fetchQuota(), fetchJobs()]);
+    quota.value = q;
+    jobs.value = list;
+  } catch (err) {
+    errorMsg.value = toApiError(err).message;
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function startUpload(): Promise<void> {
+  if (!pickedFile.value || !canSubmit.value) return;
+  uploading.value = true;
+  uploadPercent.value = 0;
+  errorMsg.value = null;
+  noticeMsg.value = null;
+  try {
+    const job = await uploadPdf(pickedFile.value, bookTitle.value.trim(), (p) => {
+      uploadPercent.value = p;
+    });
+    jobs.value = [job, ...jobs.value];
+    pickedFile.value = null;
+    bookTitle.value = "";
+    noticeMsg.value = "已开始解析。这一步可能需要几分钟到几十分钟，页面可以离开，回来还能看到进度。";
+    startPolling();
+    void refresh();
+  } catch (err) {
+    errorMsg.value = toApiError(err).message;
+  } finally {
+    uploading.value = false;
+  }
+}
+
+async function onRetry(job: SelfBuildJob): Promise<void> {
+  errorMsg.value = null;
+  try {
+    const updated = await retryJob(job.id);
+    jobs.value = jobs.value.map((j) => (j.id === updated.id ? updated : j));
+    noticeMsg.value = "已重新开始解析，已完成的分片不会重复计费。";
+    startPolling();
+  } catch (err) {
+    errorMsg.value = toApiError(err).message;
+  }
+}
+
+async function onCancel(job: SelfBuildJob): Promise<void> {
+  try {
+    const updated = await cancelJob(job.id);
+    jobs.value = jobs.value.map((j) => (j.id === updated.id ? updated : j));
+    stopPolling();
+  } catch (err) {
+    errorMsg.value = toApiError(err).message;
+  }
+}
+
+function openBook(job: SelfBuildJob): void {
+  if (!job.space_slug) return;
+  // 刷新书目，否则首页与侧栏还看不到刚建好的书。
+  void reader.loadSpaces();
+  void router.push({ name: "space", params: { slug: job.space_slug } });
+}
+
+async function tick(): Promise<void> {
+  const running = jobs.value.filter((j) => !isTerminal(j));
+  if (!running.length) {
+    stopPolling();
+    return;
+  }
+  nowTick.value = Date.now();
+  for (const job of running) {
+    try {
+      const fresh = await fetchJob(job.id);
+      jobs.value = jobs.value.map((j) => (j.id === fresh.id ? fresh : j));
+      // 进度或阶段一变就重置停滞计时；否则如实累计，让用户看到「多久没动」。
+      const signature = `${fresh.id}:${fresh.stage}:${fresh.progress}`;
+      if (signature !== lastProgressSeen.value) {
+        lastProgressSeen.value = signature;
+        lastProgressAt.value = Date.now();
+      }
+      if (fresh.status === "success") {
+        void reader.loadSpaces();
+        void refresh();
+      }
+    } catch {
+      // 单次轮询失败不中断：网络抖动不该把进度页面打成错误页。
+    }
+  }
+}
+
+function startPolling(): void {
+  if (timer) return;
+  timer = setInterval(() => void tick(), POLL_MS);
+}
+
+function stopPolling(): void {
+  if (timer) {
+    clearInterval(timer);
+    timer = null;
+  }
+}
+
+onMounted(async () => {
+  await refresh();
+  if (jobs.value.some((j) => !isTerminal(j))) startPolling();
+});
+
+onBeforeUnmount(stopPolling);
+</script>
+
+<template>
+  <section class="sb">
+    <div class="sb__inner">
+      <header class="sb__head">
+        <div>
+          <h1 class="sb__title">自建库</h1>
+          <p class="sb__subtitle">上传 PDF，平台自动解析成你的专属知识库（仅自己可见）</p>
+        </div>
+        <div class="sb__head-actions">
+          <!-- 醒目积分余额：点击进余额/订阅页（明细/订阅/须知）。 -->
+          <button
+            class="sb__credits"
+            type="button"
+            data-test="sb-credits"
+            title="查看积分明细与订阅"
+            @click="goSubscription"
+          >
+            <span class="sb__credits-num">{{ creditsBalance }}</span>
+            <span class="sb__credits-label">Credits 余额</span>
+          </button>
+          <NButton size="small" secondary @click="goSubscription">订阅</NButton>
+        <!-- 站主要求：圆形问号帮助按钮，指南写在站内弹窗里。 -->
+        <button
+          class="sb__help"
+          type="button"
+          aria-label="查看自建库操作指南"
+          title="操作指南"
+          @click="helpOpen = true"
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+            <path
+              d="M9.2 9a2.8 2.8 0 1 1 4.3 2.4c-.9.6-1.5 1.1-1.5 2.1v.5"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            />
+            <circle cx="12" cy="17.4" r="1.05" fill="currentColor" />
+          </svg>
+        </button>
+        </div>
+      </header>
+
+      <!-- 合规声明：解析页必须醒目声明，平台只做解析、与内容无关。 -->
+      <div class="sb__notice" role="note">
+        <strong>内容规范声明</strong>
+        <p>
+          严禁上传任何违反法律法规的内容，包括但不限于涉政敏感、色情低俗、暴力恐怖、
+          赌博诈骗、侵权盗版及其他违法违规材料。平台仅提供文档格式解析与笔记整理服务，
+          不对上传内容的立场与真实性负责，亦不参与内容创作。上传即表示你确认拥有该文件的合法使用权，
+          并对内容承担全部责任。违规内容一经发现将被删除，账号可能被停用。
+        </p>
+      </div>
+
+      <NSpin v-if="loading" class="sb__spin" />
+
+      <template v-else>
+        <!-- 额度条 -->
+        <div v-if="quota" class="sb__quota">
+          <div class="sb__quota-item">
+            <span class="sb__quota-value">{{ creditsBalance }}</span>
+            <span class="sb__quota-label">Credits 余额</span>
+          </div>
+          <div class="sb__quota-item">
+            <span class="sb__quota-value">{{ quota.remaining_pages }}</span>
+            <span class="sb__quota-label">约可解析页数</span>
+          </div>
+          <div class="sb__quota-item">
+            <span class="sb__quota-value">{{ quota.month_remaining }}</span>
+            <span class="sb__quota-label">本月可解析</span>
+          </div>
+          <div class="sb__quota-item">
+            <span class="sb__quota-value">{{ quota.used_pages }}</span>
+            <span class="sb__quota-label">累计已用</span>
+          </div>
+          <p class="sb__quota-hint">
+            每解析成功 1 页消耗 {{ creditsPerPage }} Credits；失败与重试不扣。
+            单份超过 {{ quota.split_pages }} 页会自动拆分后合并。
+            <a class="sb__link" href="#" @click.prevent="goSubscription">查看对照表与加量包</a>
+          </p>
+        </div>
+
+        <p v-if="quota && !quota.enabled" class="sb__error" role="alert">
+          自建库功能当前未开放，请稍后再试或联系站长。
+        </p>
+
+        <!-- 上传区 -->
+        <div v-if="!activeJob" class="sb__upload">
+          <input
+            ref="fileInput"
+            class="sb__file"
+            type="file"
+            accept="application/pdf,.pdf"
+            @change="onFileChange"
+          />
+          <div class="sb__pick">
+            <NButton secondary @click="pickFile">选择 PDF 文件</NButton>
+            <span v-if="pickedFile" class="sb__picked">
+              {{ pickedFile.name }}（{{ (pickedFile.size / 1024 / 1024).toFixed(1) }}MB）
+            </span>
+            <span v-else class="sb__picked sb__picked--empty">
+              支持 PDF，最大 {{ quota?.max_upload_mb ?? 60 }}MB
+            </span>
+          </div>
+          <label v-if="pickedFile" class="sb__field">
+            <span class="sb__field-label">书名</span>
+            <input v-model="bookTitle" class="sb__input" type="text" maxlength="200" />
+          </label>
+          <NProgress
+            v-if="uploading"
+            type="line"
+            :percentage="uploadPercent"
+            :height="8"
+            indicator-placement="inside"
+          />
+          <NButton type="primary" :disabled="!canSubmit" :loading="uploading" @click="startUpload">
+            开始解析并建库
+          </NButton>
+        </div>
+
+        <!-- 进行中 -->
+        <div v-else class="sb__running">
+          <h2 class="sb__block-title">{{ activeJob.title }}</h2>
+          <p class="sb__stage">{{ stageText }}</p>
+          <NProgress type="line" :percentage="activeJob.progress" :height="10" />
+          <p class="sb__hint">
+            共 {{ activeJob.page_count }} 页
+            <template v-if="activeJob.part_count > 1">
+              ，已拆成 {{ activeJob.part_count }} 个分片
+            </template>
+            。解析大文件较慢，请耐心等待；可以离开本页，回来仍能看到进度。
+          </p>
+          <!-- 排队与降级要说清楚：进度条长时间不动时，用户需要知道「在等」而不是「坏了」。 -->
+          <p v-if="activeJob.upstream_degraded" class="sb__waiting" role="status">
+            解析服务今日额度已用满，正在排队处理。<strong>任务不会丢失</strong>，
+            会自动继续，无需重复上传。你也可以稍后再来看进度。
+          </p>
+          <p v-else-if="(activeJob.queue_ahead ?? 0) > 0" class="sb__waiting" role="status">
+            你前面还有 {{ activeJob.queue_ahead }} 个任务在处理，本页任务会依次开始。
+          </p>
+          <p v-if="stalledMinutes >= 5" class="sb__waiting" role="status">
+            已 {{ stalledMinutes }} 分钟没有新进展。大文件与上游排队都可能这样，任务仍在进行；
+            若超过一小时仍无进展，系统会自动停止并允许你重试（已完成部分不重复计费）。
+          </p>
+          <ul v-if="activeJob.parts.length > 1" class="sb__parts">
+            <li v-for="part in activeJob.parts" :key="part.index" class="sb__part">
+              <span>分片 {{ part.index + 1 }}（{{ part.pages }} 页）</span>
+              <span :class="['sb__part-state', part.done ? 'is-done' : '']">
+                {{ part.done ? "已完成" : part.error ? "待重试" : "处理中" }}
+              </span>
+            </li>
+          </ul>
+          <NButton size="small" quaternary @click="onCancel(activeJob)">取消任务</NButton>
+        </div>
+
+        <p v-if="noticeMsg" class="sb__notice-inline">{{ noticeMsg }}</p>
+        <p v-if="errorMsg" class="sb__error" role="alert">{{ errorMsg }}</p>
+
+        <!-- 失败：说明原因 + 用户决定是否重试 -->
+        <div
+          v-if="latestFinished && latestFinished.status === 'failed'"
+          class="sb__failed"
+          role="alert"
+        >
+          <h2 class="sb__block-title">未能完成解析</h2>
+          <p class="sb__failed-text">{{ latestFinished.error_detail }}</p>
+          <p v-if="isWaitError" class="sb__hint">
+            这通常是解析服务排队导致的，不是你的文件有问题。稍等一会儿再重试通常就能成功。
+          </p>
+          <NButton type="primary" size="small" @click="onRetry(latestFinished)">
+            重试解析
+          </NButton>
+          <span class="sb__hint">已完成的部分不会重复计费。</span>
+        </div>
+
+        <!-- 成功：结果与报告 -->
+        <div v-if="latestFinished && latestFinished.status === 'success'" class="sb__done">
+          <h2 class="sb__block-title">建库完成：{{ latestFinished.title }}</h2>
+          <p class="sb__hint">
+            生成 {{ latestFinished.report.files ?? 0 }} 篇笔记，
+            保留图片 {{ latestFinished.report.images_kept ?? 0 }} 张、
+            筛除装饰图 {{ latestFinished.report.images_dropped ?? 0 }} 张，
+            本次计入 {{ latestFinished.charged_pages }} 页。
+          </p>
+          <NButton type="primary" size="small" @click="openBook(latestFinished)">
+            打开我的知识库
+          </NButton>
+          <details v-if="latestFinished.report.findings?.length" class="sb__findings">
+            <summary>质量校验提示（{{ latestFinished.report.findings.length }} 条）</summary>
+            <ul>
+              <li v-for="(f, i) in latestFinished.report.findings" :key="i">
+                {{ f.detail }}<span v-if="f.path">（{{ f.path }}）</span>
+              </li>
+            </ul>
+          </details>
+        </div>
+
+        <!-- 历史任务 -->
+        <section v-if="jobs.length" class="sb__block">
+          <h2 class="sb__block-title">我的解析记录</h2>
+          <ul class="sb__jobs">
+            <li v-for="job in jobs" :key="job.id" class="sb__job">
+              <span class="sb__job-name">{{ job.title }}</span>
+              <span class="sb__job-meta">
+                {{ job.page_count }} 页 ·
+                {{ job.status === "success" ? "已完成"
+                  : job.status === "failed" ? "未完成"
+                  : job.status === "cancelled" ? "已取消" : "进行中" }}
+              </span>
+              <NButton
+                v-if="job.status === 'failed'"
+                size="tiny"
+                secondary
+                @click="onRetry(job)"
+              >
+                重试
+              </NButton>
+            </li>
+          </ul>
+        </section>
+
+        <EmptyState
+          v-if="!jobs.length"
+          description="还没有解析记录。选择一份 PDF 开始建立你的第一个知识库。"
+        />
+      </template>
+    </div>
+
+    <!-- 站内操作指南（简洁通俗） -->
+    <NModal
+      v-model:show="helpOpen"
+      preset="card"
+      title="自建库操作指南"
+      class="sb__help-modal"
+      :bordered="false"
+      size="huge"
+    >
+      <div class="sb__guide">
+        <h3>三步就能用</h3>
+        <ol>
+          <li><strong>选文件</strong>：点「选择 PDF 文件」，挑一份你要学的 PDF。</li>
+          <li><strong>起个名</strong>：书名默认用文件名，可以改成你喜欢的名字。</li>
+          <li><strong>点开始</strong>：剩下全自动 —— 平台会解析文字与图片，再整理成带练习题的学习笔记。</li>
+        </ol>
+
+        <h3>要等多久</h3>
+        <p>
+          几十页通常几分钟；上百页可能要十几分钟到半小时。超过
+          {{ quota?.split_pages ?? 200 }} 页会自动拆成几段分别解析，再合并成一本书。
+          等待期间可以离开本页，回来看进度就行。
+        </p>
+
+        <h3>额度怎么算</h3>
+        <p>
+          按<strong>解析成功的页数</strong>计入。解析失败、你自己重试，都<strong>不扣页数</strong>。
+          额度分两层：一个终身总额度，加一个每月上限（防止大家挤在同一时间把解析服务占满）。
+          额度用完后，已经建好的书<strong>照常阅读、测验、讲解</strong>，不受影响。
+        </p>
+
+        <h3>失败了怎么办</h3>
+        <ul>
+          <li>提示<strong>排队 / 请稍后</strong>：解析服务忙，等一会儿点「重试解析」即可，不是你的文件有问题。</li>
+          <li>提示<strong>文件无法解析</strong>：文件可能损坏或加了密码，换一份未加密的 PDF。</li>
+          <li>提示<strong>额度不足</strong>：本月可等下月，或先传页数少一些的文档。</li>
+          <li>提示<strong>联系管理员</strong>：平台侧配置问题，重试也没用，请找站长。</li>
+        </ul>
+
+        <h3>建好的书在哪</h3>
+        <p>
+          建好后会出现在<strong>首页知识库列表</strong>里，标注「私有」，<strong>只有你自己能看到</strong>。
+          它和站长的书一样支持搜索、图谱、命题测验与费曼讲解。
+        </p>
+
+        <h3>图片会被怎么处理</h3>
+        <p>
+          平台会先按尺寸、重复次数、图注等规则粗筛，再逐张判断是否有教学价值：
+          原理图、流程图、数据图表会保留并<strong>原位嵌入</strong>笔记；
+          页眉页脚、logo、二维码等装饰图会被筛掉。收丢结果都写在完成后的报告里，可以核对。
+        </p>
+
+        <h3>请注意</h3>
+        <p>
+          严禁上传违法违规内容。平台只做格式解析与笔记整理，不对内容负责。
+          请确认你有权使用这份文件。
+        </p>
+      </div>
+    </NModal>
+  </section>
+</template>
+
+<style scoped>
+/* 与「我的学习」同款双层结构：外层全高内滚，内层居中排版。 */
+.sb {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sb__inner {
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: var(--sp-7) var(--sp-5) var(--sp-7);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+}
+
+.sb__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-4);
+}
+
+.sb__title {
+  margin: 0;
+  font-size: var(--fs-2xl);
+}
+
+.sb__subtitle {
+  margin: var(--sp-1) 0 0;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+}
+
+/* 圆形问号帮助按钮。 */
+.sb__help {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--c-border-strong);
+  background: var(--c-bg-elev);
+  color: var(--c-text-muted);
+  cursor: pointer;
+  transition:
+    color 200ms ease,
+    border-color 200ms ease;
+}
+
+.sb__help:hover {
+  color: var(--c-text);
+  border-color: var(--c-text-muted);
+}
+
+.sb__notice {
+  padding: var(--sp-4);
+  border: 1px solid color-mix(in srgb, var(--c-warning) 40%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--c-warning) 10%, transparent);
+  font-size: var(--fs-sm);
+  line-height: 1.8;
+}
+
+.sb__notice strong {
+  display: block;
+  margin-bottom: var(--sp-1);
+  color: var(--c-warning);
+}
+
+.sb__notice p {
+  margin: 0;
+}
+
+.sb__quota {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-5);
+  padding: var(--sp-4);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+}
+
+.sb__quota-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.sb__quota-value {
+  font-size: var(--fs-xl);
+  font-weight: 680;
+}
+
+.sb__quota-label {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.sb__quota-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
+}
+
+.sb__upload,
+.sb__running,
+.sb__failed,
+.sb__done {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+}
+
+.sb__head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+}
+
+.sb__link {
+  color: var(--c-text-muted);
+  text-decoration: underline;
+}
+
+.sb__file {
+  display: none;
+}
+
+.sb__pick {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.sb__picked {
+  font-size: var(--fs-sm);
+  word-break: break-all;
+}
+
+.sb__picked--empty {
+  color: var(--c-text-faint);
+}
+
+.sb__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.sb__field-label {
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.sb__input {
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-sm);
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+}
+
+.sb__block-title {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+
+.sb__stage {
+  margin: 0;
+  font-weight: 600;
+}
+
+.sb__hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
+  line-height: 1.7;
+}
+
+.sb__credits {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 14px;
+  border: 1px solid color-mix(in srgb, var(--c-accent) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-accent) 14%, transparent);
+  color: var(--c-accent);
+  font: inherit;
+  cursor: pointer;
+  transition: background 200ms ease, transform 200ms ease;
+}
+
+.sb__credits:hover {
+  background: color-mix(in srgb, var(--c-accent) 24%, transparent);
+  transform: translateY(-1px);
+}
+
+.sb__credits-num {
+  font-size: var(--fs-lg);
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.sb__credits-label {
+  font-size: var(--fs-xs);
+  opacity: 0.85;
+}
+
+/* 等待类提示：中性色，不用告警红。排队不是错误，不该让用户以为出了故障。 */
+.sb__waiting {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-left: 3px solid var(--c-border-strong);
+  background: var(--c-bg-sunken);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+  line-height: 1.8;
+}
+
+.sb__parts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  font-size: var(--fs-xs);
+}
+
+.sb__part {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.sb__part-state {
+  color: var(--c-text-faint);
+}
+
+.sb__part-state.is-done {
+  color: var(--c-success, var(--c-text));
+}
+
+.sb__notice-inline {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.sb__error {
+  margin: 0;
+  padding: var(--sp-3);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--c-danger) 12%, transparent);
+  color: var(--c-danger);
+  font-size: var(--fs-sm);
+}
+
+.sb__failed-text {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.8;
+}
+
+.sb__findings {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.sb__findings ul {
+  margin: var(--sp-2) 0 0;
+  padding-left: var(--sp-4);
+}
+
+.sb__block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.sb__jobs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.sb__job {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+}
+
+.sb__job-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb__job-meta {
+  color: var(--c-text-faint);
+  font-size: var(--fs-xs);
+}
+
+.sb__guide {
+  font-size: var(--fs-sm);
+  line-height: 1.9;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.sb__guide h3 {
+  margin: var(--sp-4) 0 var(--sp-1);
+  font-size: var(--fs-md);
+}
+
+.sb__guide h3:first-child {
+  margin-top: 0;
+}
+
+.sb__guide ol,
+.sb__guide ul {
+  margin: 0;
+  padding-left: var(--sp-5);
+}
+
+.sb__guide p {
+  margin: 0 0 var(--sp-2);
+}
+</style>

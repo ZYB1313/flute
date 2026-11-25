@@ -93,6 +93,10 @@ class NodeOut(_Base):
     backlink_count: int = 0
     updated_at: str | None = None
     properties: dict[str, Any] = Field(default_factory=dict)
+    #: 1.2: for ``kind == "asset"`` only — a reusable, short-lived signed URL the
+    #: browser can put straight into an ``<img src>`` (no Authorization header).
+    #: None for every other kind and when the caller did not request signing.
+    asset_url: str | None = None
 
 
 class NodeDetail(NodeOut):
@@ -204,14 +208,17 @@ class GraphNode(_Base):
         kind: node kind, drives colour.
         degree: inbound-link count, drives size. Computed server-side so the
             browser never computes a whole-vault graph.
-        tags: tags, for the tag-filter legend.
+
+    1.1: the former ``tags`` field is gone. Tags are metadata on a document,
+    never vertices of the knowledge graph -- carrying them on every vertex
+    invited consumers to render them as nodes. The tag cloud (B5) remains the
+    one place tags are listed.
     """
 
     id: str
     title: str
     kind: str
     degree: int = 0
-    tags: list[str] = Field(default_factory=list)
 
 
 class GraphEdge(_Base):

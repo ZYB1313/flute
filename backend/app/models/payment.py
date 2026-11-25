@@ -52,7 +52,18 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Numeric, String, Text, func, text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPkMixin
@@ -147,6 +158,24 @@ class PaymentOrder(UUIDPkMixin, TimestampMixin, Base):
     buyer_email: Mapped[str] = mapped_column(String(320), nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     title: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+
+    # ---- v1.4: what this order actually sells -------------------------------
+    # Before this, every order sold the same thing at ``hupijiao_price``. A Credits
+    # package needs its own price and its own delivery, so the product is recorded
+    # on the row rather than inferred from the amount (two products could share a
+    # price, and inferring would then deliver the wrong one).
+    product_id: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="licence", server_default="licence"
+    )
+    #: Credits to grant on settlement. 0 for a licence order.
+    credits_amount: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    #: Buyer's account when already registered (Credits packages). NULL for a
+    #: licence purchase, where the buyer has no account yet.
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Guid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
 
     code_id: Mapped[uuid.UUID | None] = mapped_column(
         Guid,

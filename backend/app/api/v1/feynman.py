@@ -35,19 +35,21 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.deps import CurrentUser
 from app.api.isolation import RequestScope, ResolvedSpace
 from app.api.v1.ai import Gateway, get_gateway, resolve_space_from_slug  # noqa: F401
+from app.core.config import get_settings
 from app.core.deps import DbSession
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
 from app.services.feynman_service import (
     FEYNMAN_SYSTEM_PROMPT,
     FORMAT_RETRY_INSTRUCTION,
-    WeaknessItem,
-    parse_weakness_payload,
+    PERSONA_LABELS,
+    ClosingResult,
+    parse_closing_payload,
     persist_weaknesses,
     question_mix,
     record_parse_failure,
 )
-from app.services.rag_context import Passage, assemble_messages
+from app.services.rag_context import Passage, assemble_feynman_messages
 from app.services.rag_retrieval import build_learning_profile, retrieve_passages
 
 __all__ = ["router"]
@@ -101,6 +103,10 @@ class FeynmanTurnRequest(BaseModel):
     history: list[dict[str, str]] = Field(default_factory=list, max_length=_MAX_HISTORY)
     closing: bool = False
     round_id: str = Field(default="", max_length=64)
+    #: 1.2 (F63): AI persona, injected by the setup dropdown. ``student`` =
+    #: 好奇的学生 (default), ``teacher`` = 循循善诱的教师. Affects tone and
+    #: guidance only, never the judgement standards or the closing contract.
+    persona: Literal["student", "teacher"] = "student"
 
 
 def _frame(payload: dict[str, Any]) -> str:
@@ -130,9 +136,12 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
     Returns:
         str: the instruction text for this turn.
     """
+    persona_label = PERSONA_LABELS[body.persona]
     if body.closing:
         return (
-            f"本轮 {body.question_count} 题已全部走完。请只输出收尾 JSON 清单，"
+            f"本轮 {body.question_count} 题已全部走完。请逐题核对上下文中的本轮问答记录，"
+            "把非正确档（部分正确/错误/含糊/未作答/讲后仍未通过）整理成 weaknesses，"
+            "把判正确且复测/唱反调守住的概念列入 passed，只输出收尾 JSON 对象，"
             "不要输出任何其它文字。"
         )
     if body.turn_index == 1 and not body.user_text.strip():
@@ -140,14 +149,16 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
             f"章节：{body.chapter}。熟练度：{body.level}。总题数：{body.question_count}。"
             f"四类题量配比（概念理解/原理推导/易错辨析/实际应用）："
             f"{mix[0]}/{mix[1]}/{mix[2]}/{mix[3]}。"
-            "这些参数已由系统确定，不要再问我。请以好奇的学生身份提出第 1 题，"
+            f"AI 性格：{persona_label}。"
+            "这些参数已由系统确定，不要再问我。请以该性格提出第 1 题，"
             "提完即停等我回答。"
         )
     return (
         f"这是第 {body.turn_index} 题（共 {body.question_count} 题）。"
         f"我的回答是：{body.user_text.strip()}\n"
-        "请按四档判定；若需讲解就走讲解四步，讲完交还学生角色提下一问；"
-        "若我答对就简短肯定后提下一问。提完即停。"
+        f"请以「{persona_label}」性格按四档判定；非正确档按性格讲解并讲完换角度复测，"
+        "复测通过才提下一问，复测不过记「讲后仍未通过」进下一问；"
+        "若我答对就简短肯定并随机唱一次反调，守住再提下一问。提完即停。"
     )
 
 
@@ -209,12 +220,19 @@ async def feynman_turn(
 
     await gateway.ensure_available(RoutingMode.FEYNMAN)
 
-    messages = assemble_messages(
+    # 1.1: feynman gets its OWN budget and history-first trimming. The chat
+    # assembler's 400-token C5 budget is smaller than the feynman system prompt
+    # alone, so it trimmed away ALL history/passages/profile -- the closing turn
+    # then saw no answer evidence and probabilistically emitted an empty list
+    # ("本章无薄弱点"). The window covers the whole round (question_count turns).
+    messages = assemble_feynman_messages(
         query=_turn_instruction(body, mix),
         passages=passages,
         history=body.history,
         profile=profile,
         system_prompt=FEYNMAN_SYSTEM_PROMPT,
+        budget=get_settings().ai_feynman_context_budget_tokens,
+        history_turns=max(body.question_count, 6),
     )
 
     async def _body() -> AsyncIterator[str]:
@@ -238,7 +256,7 @@ async def feynman_turn(
             return
 
         # ---- closing turn: D7 contract, buffered because it must be parsed ----
-        items: list[WeaknessItem] | None = None
+        closing: ClosingResult | None = None
         attempt_messages = messages
         raw = ""
         reason = ""
@@ -280,9 +298,9 @@ async def feynman_turn(
 
             raw = "".join(chunks)
             if not failed:
-                parsed, failure = parse_weakness_payload(raw)
+                parsed, failure = parse_closing_payload(raw)
                 if failure is None and parsed is not None:
-                    items = parsed
+                    closing = parsed
                     break
                 reason = failure or "解析失败"
                 logger.warning(
@@ -300,22 +318,25 @@ async def feynman_turn(
                     {"role": "user", "content": FORMAT_RETRY_INSTRUCTION.format(reason=reason)},
                 ]
 
-        if items is not None:
+        if closing is not None:
             await persist_weaknesses(
                 session,
                 user_id=current.user.id,
                 space_id=space.space_id,
                 chapter=body.chapter,
-                items=items,
+                items=closing.weaknesses,
                 round_id=round_id,
                 tokens_used=tokens,
+                passed=closing.passed,
+                persona=body.persona,
             )
             await session.commit()
             yield _frame(
                 {
                     "type": "weaknesses",
                     "round_id": round_id,
-                    "weaknesses": [item.as_contract() for item in items],
+                    "weaknesses": [item.as_contract() for item in closing.weaknesses],
+                    "passed": closing.passed,
                 }
             )
             yield _frame({"type": "done", "turn_index": body.turn_index})

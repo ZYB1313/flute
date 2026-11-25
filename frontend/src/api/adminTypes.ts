@@ -64,6 +64,11 @@ export interface PublicSiteConfig {
   captcha_scene_id?: string;
   captcha_prefix?: string;
   captcha_region?: string;
+  /** Referral promo terms (v1.5), public so the login page can explain them. */
+  invite_enabled?: boolean;
+  invite_invitee_credits?: number;
+  invite_inviter_credits?: number;
+  invite_inviter_cap_credits?: number;
 }
 
 // ---------------------------------------------------------------------------

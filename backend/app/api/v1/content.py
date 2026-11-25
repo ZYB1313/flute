@@ -25,12 +25,16 @@ import logging
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import FileResponse
+from sqlalchemy import select
 
 from app.api.deps import CurrentUser
 from app.core.deps import DbSession
-from app.core.errors import ErrorCode, NotFound
+from app.core.errors import ErrorCode, NotFound, Unauthorized
 from app.core.ratelimit import check_rate
+from app.models.enums import NodeKind
+from app.models.node import Node
 from app.schemas.common import ok
 from app.schemas.content import StarIn
 from app.services.content import (
@@ -47,7 +51,8 @@ from app.services.content import (
     set_star,
     spaces_to_out,
 )
-from app.services.scope import scope_from_context
+from app.services.isolation import scoped_graph
+from app.services.scope import apply_node_scope, node_visible_to_user, scope_from_context
 
 __all__ = ["router"]
 
@@ -91,7 +96,7 @@ async def spaces(session: DbSession, current: CurrentUser) -> dict[str, Any]:
     """
     scope = scope_from_context(current)
     rows = await list_visible_spaces(session, scope)
-    return ok([s.model_dump() for s in spaces_to_out(rows)])
+    return ok([s.model_dump() for s in await spaces_to_out(session, scope, rows)])
 
 
 @router.get("/spaces/{slug}/tree", summary="知识库文档树")
@@ -122,12 +127,159 @@ async def space_tree(
     if space is None:
         raise NotFound("知识库不存在或无权访问", code=ErrorCode.SPACE_FORBIDDEN)
     nodes = await list_nodes(session, scope, space_id=space.id)
+    # 1.2: give every asset a reusable signed URL so the renderer can put it
+    # straight into an <img src> (no Authorization header). Bound to this user.
+    from app.services.asset_url import build_asset_url
+
+    uid = str(current.user_id)
+    for n in nodes:
+        if n.kind == NodeKind.ASSET.value:
+            n.asset_url = build_asset_url(
+                slug=slug,
+                path=n.path,
+                resource_key=f"{space.id}/{n.path}",
+                user_id=uid,
+            )
     return ok(
         {
-            "space": spaces_to_out([space])[0].model_dump(),
+            "space": (await spaces_to_out(session, scope, [space]))[0].model_dump(),
             "nodes": [n.model_dump() for n in nodes],
         }
     )
+
+
+@router.get("/spaces/{slug}/asset", summary="读取书内图片")
+async def space_asset(
+    slug: str,
+    session: DbSession,
+    path: Annotated[str, Query(min_length=1, max_length=1000)],
+    authorization: Annotated[str | None, Header()] = None,
+    key: Annotated[str | None, Query(max_length=1200)] = None,
+    e: Annotated[int | None, Query()] = None,
+    u: Annotated[str | None, Query(max_length=64)] = None,
+    s: Annotated[str | None, Query(max_length=128)] = None,
+) -> Response:
+    """Serve one in-book picture at its vault path (1.2).
+
+    Two ways to authorise, because an ``<img>`` cannot send a header:
+
+    * **Bearer header** — the ordinary session path (API clients, tests).
+    * **Reusable signed URL** — ``key/e/u/s`` query parameters issued by the tree
+      endpoint (see :mod:`app.services.asset_url`). The signature IS the
+      authorisation for the transport, but the endpoint STILL re-checks the
+      issuing user's live visibility scope on every request, so a revoked licence
+      or a hidden node stops serving immediately even within the URL's TTL. The
+      URL is bound to its issuing user, so it cannot be replayed by another
+      account against a book that account cannot see.
+
+    Either way the SAME scope filters apply (licence, publication, soft-delete,
+    space whitelist, users allow-list). The picture streams from disk and the
+    browser caches privately, so scrolling back over it costs nothing. Unlike the
+    attachment download mechanism there is NO single-use nonce: a picture is
+    re-fetched on scroll-back and re-render, which a consumed nonce would 403.
+
+    The path is the asset's vault-relative ``Node.path`` — exactly what the
+    importer stored and what the renderer resolves relative image references
+    against. Traversal is impossible by construction: the lookup is an equality
+    match on a stored row, never a filesystem join.
+
+    Args:
+        slug: the space identifier from the URL.
+        session: request-scoped database session.
+        path: the asset's vault-relative path.
+        authorization: optional ``Authorization: Bearer`` header.
+        key: signed storage key (``{space_id}/{path}``) for the URL path.
+        e: signature expiry timestamp.
+        u: id of the user the URL was issued to.
+        s: HMAC signature.
+
+    Returns:
+        Response: the picture bytes with its stored content type.
+
+    Raises:
+        Unauthorized: neither a valid Bearer token nor a valid signature.
+        NotFound: unknown slug, or no visible asset at that path. Both cases
+        return the same error so existence is not leaked (F2).
+        LicenseExpired: when the licence gate failed (A6).
+    """
+    from app.models.user import User
+    from app.services.asset_url import verify_asset_url
+    from app.services.auth import _ENTITLEMENT_LOAD
+    from app.services.scope import ContentScope
+
+    scope: ContentScope
+    if authorization:
+        # Ordinary session path: resolve the user-audience token exactly as every
+        # other content route does.
+        from app.api.deps import get_user_context
+
+        ctx = await get_user_context(session, authorization)
+        scope = scope_from_context(ctx)
+    elif key and e is not None and u and s:
+        ok_sig, _reason = verify_asset_url(resource_key=key, expires=e, user_id=u, signature=s)
+        if not ok_sig:
+            raise Unauthorized("图片链接无效或已过期", code=ErrorCode.UNAUTHENTICATED)
+        try:
+            uid = uuid.UUID(u)
+        except (ValueError, TypeError):
+            raise Unauthorized("图片链接无效", code=ErrorCode.UNAUTHENTICATED) from None
+        user = await session.get(User, uid, options=[_ENTITLEMENT_LOAD])
+        if user is None or user.status.value != "active":
+            raise Unauthorized("图片链接无效", code=ErrorCode.UNAUTHENTICATED)
+
+        # scope_from_context only reads ``ctx.user`` (role + entitlement), so a
+        # minimal stand-in carrying the loaded user is sufficient here; the full
+        # AuthContext (with a live LoginSession) is only needed for the Bearer path.
+        class _Ctx:
+            pass
+
+        ctx = _Ctx()
+        ctx.user = user  # type: ignore[attr-defined]
+        scope = scope_from_context(ctx)  # type: ignore[arg-type]
+    else:
+        raise Unauthorized("请先登录", code=ErrorCode.UNAUTHENTICATED)
+
+    visible = await list_visible_spaces(session, scope)
+    space = next((sp for sp in visible if sp.slug == slug), None)
+    if space is None:
+        raise NotFound("知识库不存在或无权访问", code=ErrorCode.SPACE_FORBIDDEN)
+
+    # The signed key, when present, must match this space + path: a URL signed for
+    # one book cannot be pointed at another by swapping the slug/path.
+    if key is not None and key != f"{space.id}/{path}":
+        raise NotFound("图片不存在或无权访问", code=ErrorCode.ASSET_NOT_FOUND)
+
+    stmt = (
+        select(Node)
+        .where(
+            Node.space_id == space.id,
+            Node.path == path,
+            Node.kind == NodeKind.ASSET,
+        )
+    )
+    stmt = apply_node_scope(stmt, scope)
+    node = (await session.execute(stmt)).scalar_one_or_none()
+    if node is None or not node_visible_to_user(node, scope):
+        raise NotFound("图片不存在或无权访问", code=ErrorCode.ASSET_NOT_FOUND)
+
+    from app.services.storage import get_storage
+
+    storage = get_storage()
+    storage_key = f"{space.id}/{node.path}"
+    mime = node.mime or "application/octet-stream"
+    headers = {"Cache-Control": "private, max-age=3600"}
+
+    local = await storage.local_path(storage_key)
+    if local is not None:
+        try:
+            return FileResponse(local, media_type=mime, headers=headers)
+        except RuntimeError:
+            raise NotFound("图片不存在", code=ErrorCode.ASSET_NOT_FOUND) from None
+    try:
+        data = await storage.get(storage_key)
+    except FileNotFoundError:
+        raise NotFound("图片不存在", code=ErrorCode.ASSET_NOT_FOUND) from None
+    return Response(content=data, media_type=mime, headers=headers)
 
 
 @router.get("/nodes/{node_id}", summary="读取文档正文")
@@ -393,23 +545,39 @@ async def graph(
     session: DbSession,
     current: CurrentUser,
     limit: Annotated[int, Query(ge=10, le=_MAX_GRAPH_NODES)] = 300,
+    space: Annotated[str | None, Query(max_length=120)] = None,
 ) -> dict[str, Any]:
-    """Link graph over visible nodes (B6).
+    """Link graph over visible nodes (B6), optionally confined to one book.
 
     An edge is emitted only when BOTH endpoints are visible, so the graph can
     neither balloon nor leak a hidden title through a dangling edge.
+
+    1.1: ``space`` narrows the graph to one library (the graph page's book
+    picker). It goes through :func:`scoped_graph`, whose narrowing binds BOTH
+    readers and administrators -- the same double gate the AI retrieval uses.
+    A slug the caller cannot see is indistinguishable from one that does not
+    exist: both are 404, so the parameter cannot probe private libraries.
 
     Args:
         session: request-scoped database session.
         current: the authenticated principal.
         limit: maximum vertex count, clamped server-side.
+        space: optional library slug to confine the graph to.
 
     Returns:
         dict[str, Any]: ``ok`` envelope with a :class:`GraphOut`.
 
     Raises:
         LicenseExpired: when the licence gate failed (A6).
+        NotFound: when ``space`` names no visible library.
     """
     scope = scope_from_context(current)
-    payload = await build_graph(session, scope, limit=limit)
+    if space:
+        spaces = await list_visible_spaces(session, scope)
+        match = next((s for s in spaces if s.slug == space), None)
+        if match is None:
+            raise NotFound("知识库不存在", code=ErrorCode.NOT_FOUND)
+        payload = await scoped_graph(session, scope, space_id=match.id, limit=limit)
+    else:
+        payload = await build_graph(session, scope, limit=limit)
     return ok(payload.model_dump())

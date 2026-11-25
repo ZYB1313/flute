@@ -45,12 +45,11 @@ from httpx import ASGITransport, AsyncClient
 from app.api.deps import get_user_context
 from app.api.isolation import ResolvedSpace, get_request_scope
 from app.api.v1 import ai as ai_api
-from app.api.v1.admin.ai_status import describe_status
 from app.core.deps import get_db
 from app.models.ai_channel import ModelChannel
 from app.services.ai_gateway.breaker import BreakerState, CircuitBreaker, FailureKind
 from app.services.ai_gateway.gateway import GatewayEvent, GatewayEventKind
-from app.services.ai_gateway.routing import RoutingMode
+from app.services.ai_gateway.routing import RoutingMode, describe_status
 from app.services.auth import AuthContext
 from app.services.rag_context import Passage
 
@@ -729,23 +728,6 @@ def test_status_marks_whether_a_channel_is_actually_usable() -> None:
     usable = {row["name"]: row["usable"] for row in payload["channels"]}
 
     assert usable == {"wire-ready": True, "wire-nokey": False, "wire-off": False}
-
-
-def test_the_status_route_lives_under_the_admin_prefix() -> None:
-    """状态路由挂在 ``/admin`` 前缀下，于是被 I8 的中间件级 role 守卫覆盖。
-
-    I8 要求「后台 API 与用户 API 分前缀（``/api/admin/*`` 与 ``/api/*``），由中间件
-    按前缀强制校验 role」。挂错前缀的后果是：这个端点会暴露通道健康数据给任何登录
-    读者，而 ``AdminRoleGuardMiddleware`` 只管 ``/api/v1/admin/*``，挡不到它。
-
-    这里只断言路径落在 admin 聚合路由下；「读者 token 一律 403」由既有的
-    ``test_stage_p1_2_role_guard.py`` 实时枚举全部后台路由来保证，新增路由自动被覆盖。
-    """
-    from app.api.v1.admin.router import admin_router
-
-    paths = {route.path for route in admin_router.routes}
-
-    assert "/admin/ai/status" in paths, f"状态端点没挂在 admin 前缀下，现有路由：{sorted(paths)}"
 
 
 def test_the_sse_route_is_not_under_the_admin_prefix() -> None:

@@ -64,6 +64,18 @@ vi.mock("@/api/siteApi", () => ({
   getMyCodes: vi.fn(),
 }));
 
+/** 爱发电入口可见的配置（激活码查询面板的显示前提）。 */
+const AFDIAN_VISIBLE_CONFIG = {
+  site_name: "Flute",
+  site_logo_url: "",
+  registration_enabled: true,
+  notice_board: { enabled: false, title: "", body: "", link_url: "", link_text: "" },
+  afdian_enabled: true,
+  afdian_home_url: "https://ifdian.net/a/example",
+  afdian_entry_visible: true,
+  hupijiao_enabled: false,
+};
+
 describe("登录页邮箱默认为空", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -88,6 +100,125 @@ describe("登录页邮箱默认为空", () => {
     const input = wrapper.find('input[placeholder="you@example.com"]');
     expect(input.exists()).toBe(true);
     expect((input.element as HTMLInputElement).value).toBe("");
+    wrapper.unmount();
+  });
+});
+
+describe("登录页激活码查询默认收起（1.1）", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+  });
+
+  async function mountLogin() {
+    const { getSiteConfig } = await import("@/api/siteApi");
+    vi.mocked(getSiteConfig).mockResolvedValue(AFDIAN_VISIBLE_CONFIG as never);
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/login", component: { template: "<div/>" } }],
+    });
+    await router.push("/login");
+    await router.isReady();
+    const LoginView = (await import("@/views/LoginView.vue")).default;
+    const wrapper = mount(LoginView, {
+      global: { plugins: [router] },
+      attachTo: document.body,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    return wrapper;
+  }
+
+  it("查询面板默认收起，只留一个展开入口", async () => {
+    const wrapper = await mountLogin();
+    const toggle = wrapper.find(".login__lookup-toggle");
+    expect(toggle.exists()).toBe(true);
+    expect(toggle.text()).toContain("查询激活码");
+    // 面板本体不渲染 —— 默认收起。
+    expect(wrapper.find(".login__lookup-panel").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("点入口展开面板，再点收起", async () => {
+    const wrapper = await mountLogin();
+    await wrapper.find(".login__lookup-toggle").trigger("click");
+    expect(wrapper.find(".login__lookup-panel").exists()).toBe(true);
+    await wrapper.find(".login__lookup-toggle").trigger("click");
+    expect(wrapper.find(".login__lookup-panel").exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe("注册区邀请说明（1.5）", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+  });
+
+  async function mountRegister() {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/login", component: { template: "<div/>" } }],
+    });
+    await router.push("/login");
+    await router.isReady();
+    const LoginView = (await import("@/views/LoginView.vue")).default;
+    const wrapper = mount(LoginView, {
+      global: { plugins: [router] },
+      attachTo: document.body,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    // 切到注册标签（第二个 .login__tab）。
+    await wrapper.findAll(".login__tab")[1].trigger("click");
+    return wrapper;
+  }
+
+  it("登录/注册切换有高度平滑容器，随模式开合", async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/login", component: { template: "<div/>" } }],
+    });
+    await router.push("/login");
+    await router.isReady();
+    const LoginView = (await import("@/views/LoginView.vue")).default;
+    const wrapper = mount(LoginView, {
+      global: { plugins: [router] },
+      attachTo: document.body,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    const mode = wrapper.find(".login__mode");
+    expect(mode.exists()).toBe(true);
+    expect(mode.classes()).not.toContain("login__mode--open");
+    await wrapper.findAll(".login__tab")[1].trigger("click");
+    expect(wrapper.find(".login__mode").classes()).toContain("login__mode--open");
+    await wrapper.findAll(".login__tab")[0].trigger("click");
+    expect(wrapper.find(".login__mode").classes()).not.toContain("login__mode--open");
+    wrapper.unmount();
+  });
+
+  it("邀请码旁有邀请说明按钮，浮窗默认不渲染", async () => {
+    const wrapper = await mountRegister();
+    const btn = wrapper.find('[data-test="invite-info"]');
+    expect(btn.exists()).toBe(true);
+    expect(btn.text()).toContain("邀请说明");
+    // 按钮在邀请码字段内（而非激活码字段）。
+    expect(btn.element.closest(".login__field")!.textContent).toContain("邀请码（可选）");
+    expect(document.querySelector('[data-test="invite-overlay"]')).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("点按钮弹出浮窗（Teleport 到 body），含规则与关闭", async () => {
+    const wrapper = await mountRegister();
+    await wrapper.find('[data-test="invite-info"]').trigger("click");
+    const overlay = document.querySelector('[data-test="invite-overlay"]');
+    expect(overlay).not.toBeNull();
+    expect(overlay!.textContent).toContain("邀请规则");
+    expect(overlay!.textContent).toContain("首次成功解析");
+    expect(overlay!.textContent).toContain("累计上限");
+    expect(overlay!.textContent).toContain("2000");
+    // 点「知道了」关闭。
+    (overlay!.querySelector(".login__invite-close") as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(document.querySelector('[data-test="invite-overlay"]')).toBeNull();
     wrapper.unmount();
   });
 });

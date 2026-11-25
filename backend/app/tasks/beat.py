@@ -36,16 +36,16 @@ beat_schedule = {
         "schedule": crontab(hour=3, minute=0),
         "options": {"queue": "maintenance"},
     },
-    "periodic-git-sync": {
-        "task": "app.tasks.import_tasks.run_git_sync",
-        "schedule": crontab(hour="*/6", minute=0),
-        "options": {"queue": "import"},
-        # Note: the actual git sync requires batch_id/space_id/git_url args.
-        # In production, this should be replaced by a dispatcher task that
-        # reads configured repos from SiteConfig and enqueues individual
-        # sync tasks. For now, this entry serves as a placeholder showing
-        # the intended cadence.
-    },
+    # v1.4: the `periodic-git-sync` entry was REMOVED, not disabled.
+    #
+    # It scheduled `run_git_sync` every 6 hours with no arguments, but that task
+    # requires batch_id/space_id/git_url — so every single run raised, i.e. the
+    # deployment produced a failed task four times a day forever. Its own comment
+    # admitted it was a placeholder, and nothing in the codebase dispatches git
+    # sync with real arguments. A placeholder that fails loudly on a timer is
+    # worse than no placeholder: it trains the operator to ignore red tasks.
+    # If git sync is ever wired up, add a dispatcher that reads configured repos
+    # and enqueues per-repo tasks, then schedule THAT.
     # C1: channel_usage is aggregated "by Celery every hour". Runs at the top of
     # every hour, on the `maintenance` queue the worker already consumes. It is a
     # SNAPSHOT flush (read the day's Redis totals, overwrite that day's row), so
@@ -88,6 +88,17 @@ beat_schedule = {
     # only when stock is actually low, one batch insert.
     "code-pool-restock": {
         "task": "app.tasks.maintenance_tasks.restock_code_pool",
+        "schedule": crontab(minute="*/10"),
+        "options": {"queue": "maintenance"},
+    },
+    # v1.4 self-build watchdog. A hard time limit KILLS the worker child, and an
+    # OOM kill or container restart does the same -- in those cases no Python
+    # handler runs, so the job row stays "running" forever: the UI polls a frozen
+    # progress bar and the retry endpoint refuses because the job "is running".
+    # Ten minutes keeps that exposure short; the 60-minute silence threshold is
+    # above the task's 50-minute hard limit so a live build is never reaped.
+    "reap-stale-parse-jobs": {
+        "task": "app.tasks.maintenance_tasks.reap_stale_parse_jobs",
         "schedule": crontab(minute="*/10"),
         "options": {"queue": "maintenance"},
     },

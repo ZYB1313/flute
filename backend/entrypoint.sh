@@ -112,12 +112,18 @@ case "${COMMAND}" in
             recycle_flag=(--max-tasks-per-child="${CELERY_MAX_TASKS_PER_CHILD:-200}")
         fi
 
-        log "starting celery worker (pool=${CELERY_POOL_TYPE:-prefork} concurrency=${CELERY_CONCURRENCY:-2} embed_beat=${CELERY_EMBED_BEAT:-false})"
+        # v1.4: `selfbuild` is in the DEFAULT queue list so a single-worker
+        # deployment still consumes it (a routed queue nobody listens on leaves
+        # every upload pending forever, silently). The low-memory profile splits
+        # it out into a dedicated worker by overriding CELERY_QUEUES on both
+        # services -- that is what keeps a 30-minute PDF build from occupying the
+        # only child process and starving login mail.
+        log "starting celery worker (pool=${CELERY_POOL_TYPE:-prefork} concurrency=${CELERY_CONCURRENCY:-2} queues=${CELERY_QUEUES:-default,mail,import,index,maintenance,selfbuild} embed_beat=${CELERY_EMBED_BEAT:-false})"
         exec celery -A app.tasks.celery_app:app worker \
             --loglevel="${CELERY_LOG_LEVEL:-INFO}" \
             --pool="${CELERY_POOL_TYPE:-prefork}" \
             --concurrency="${CELERY_CONCURRENCY:-2}" \
-            --queues="${CELERY_QUEUES:-default,mail,import,index,maintenance}" \
+            --queues="${CELERY_QUEUES:-default,mail,import,index,maintenance,selfbuild}" \
             "${recycle_flag[@]}" \
             "${beat_flag[@]}"
         ;;

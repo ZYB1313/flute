@@ -96,12 +96,15 @@ async def _starred_ids(session: AsyncSession, scope: ContentScope) -> set[uuid.U
     return {uuid.UUID(str(r)) for r in rows}
 
 
-def _node_out(node: Node, *, starred: bool) -> NodeOut:
+def _node_out(node: Node, *, starred: bool, asset_url: str | None = None) -> NodeOut:
     """Project a Node into the body-free listing shape.
 
     Args:
         node: the row, with ``frontmatter`` eager-loaded.
         starred: whether the requesting user pinned it.
+        asset_url: 1.2 — a reusable signed URL for an ``asset`` node, so the
+            browser can load the picture in an ``<img>`` without an Authorization
+            header. Only meaningful for assets; ignored for other kinds.
 
     Returns:
         NodeOut: the listing projection.
@@ -124,6 +127,7 @@ def _node_out(node: Node, *, starred: bool) -> NodeOut:
         backlink_count=node.backlink_count,
         updated_at=_iso(node.updated_at),
         properties=props,
+        asset_url=asset_url if node.kind == NodeKind.ASSET else None,
     )
 
 
@@ -146,14 +150,28 @@ async def list_visible_spaces(session: AsyncSession, scope: ContentScope) -> lis
         raise LicenseExpired()
     stmt = select(Space).where(Space.is_archived.is_(False)).order_by(Space.sort_order, Space.name)
     if not scope.is_admin and scope.space_ids is not None:
+        # v1.3: a self-built library belongs to its uploader, not to an activation
+        # code's book list. Applying the whitelist alone would hide the book the
+        # user just built (their code names the operator's books, not this one).
+        # So the whitelist is widened by "or I own it" — and only for private
+        # books, which are invisible to everyone else anyway.
+        owned = Space.owner_id == scope.user_id
         if not scope.space_ids:
-            return []
-        stmt = stmt.where(Space.id.in_(list(scope.space_ids)))
+            stmt = stmt.where(owned & (Space.visibility == SpaceVisibility.PRIVATE))
+        else:
+            stmt = stmt.where(
+                Space.id.in_(list(scope.space_ids))
+                | (owned & (Space.visibility == SpaceVisibility.PRIVATE))
+            )
     rows = (await session.execute(stmt)).scalars().all()
     if scope.is_admin:
         return list(rows)
-    # Non-admins never see ``private`` spaces through this listing.
-    return [s for s in rows if s.visibility != SpaceVisibility.PRIVATE]
+    # Non-admins see public/licensed books, plus private books they own (v1.3).
+    return [
+        s
+        for s in rows
+        if s.visibility != SpaceVisibility.PRIVATE or s.owner_id == scope.user_id
+    ]
 
 
 async def list_nodes(
@@ -362,15 +380,47 @@ async def set_star(
     return starred
 
 
-def spaces_to_out(spaces: list[Space]) -> list[SpaceOut]:
-    """Project Space rows to the wire shape.
+async def spaces_to_out(
+    session: AsyncSession, scope: ContentScope, spaces: list[Space]
+) -> list[SpaceOut]:
+    """Project Space rows to the wire shape, with a LIVE per-viewer entry count.
+
+    ``node_count`` used to be read from the denormalised ``Space.node_count``
+    column -- but nothing in the import pipeline ever wrote it (only the demo
+    seed did), so every freshly imported book showed "0 个条目" on the home page.
+    Rather than add a backfill job that can drift again, the count is computed
+    here from the same visibility scope every other read uses: one grouped query
+    for all listed spaces, folders excluded (they are structure, not entries),
+    soft-deleted and unpublished rows excluded by ``apply_node_scope``. A reader
+    therefore sees the number of entries THEY can read, and a draft-only book
+    honestly shows 0 instead of leaking its size.
 
     Args:
+        session: database session.
+        scope: the resolved scope (drives the F2 filter on the count).
         spaces: spaces already filtered by :func:`list_visible_spaces`.
 
     Returns:
         list[SpaceOut]: the sidebar projection.
     """
+    counts: dict[str, int] = {}
+    if spaces:
+        ids = [s.id for s in spaces]
+        # Same two-step shape as _visible_ids: SQL does the scope heavy lifting,
+        # the ``users`` allow-list gets the Python membership test. Reusing
+        # apply_node_scope + _id_visible is what keeps this count from drifting
+        # away from what the reader can actually open.
+        # 1.2: documents only — pictures (ASSET) are part of a note, not entries
+        # of their own; folders are structure. Same口径 as recount_space.
+        stmt = select(Node.space_id, Node.visible_scope, Node.visible_user_ids).where(
+            Node.space_id.in_(ids), Node.kind.in_((NodeKind.MD, NodeKind.BASE))
+        )
+        stmt = apply_node_scope(stmt, scope)
+        for space_id, vis_scope, allow in (await session.execute(stmt)).all():
+            if not _id_visible(vis_scope, allow, scope):
+                continue
+            key = str(uuid.UUID(str(space_id)))
+            counts[key] = counts.get(key, 0) + 1
     return [
         SpaceOut(
             id=str(s.id),
@@ -378,7 +428,7 @@ def spaces_to_out(spaces: list[Space]) -> list[SpaceOut]:
             name=s.name,
             description=s.description,
             visibility=s.visibility.value,
-            node_count=s.node_count,
+            node_count=counts.get(str(s.id), 0),
         )
         for s in spaces
     ]
@@ -809,9 +859,11 @@ async def build_graph(
     ids = await _visible_ids(session, scope)
     if not ids:
         return GraphOut()
+    # 1.2: vertices are documents (md/base). Folders are structure and pictures
+    # (ASSET) are parts of a note — neither is a knowledge vertex.
     node_stmt = (
         select(Node)
-        .where(Node.id.in_(ids), Node.kind != NodeKind.FOLDER)
+        .where(Node.id.in_(ids), Node.kind.in_((NodeKind.MD, NodeKind.BASE)))
         .order_by(Node.backlink_count.desc(), Node.path)
         .limit(limit)
         .options(*node_list_options())
@@ -829,11 +881,9 @@ async def build_graph(
             continue
         edges.append(GraphEdge(source=str(src), target=str(dst_id)))
 
-    tag_stmt = select(NodeTag.node_id, NodeTag.tag_name).where(NodeTag.node_id.in_(keep))
-    tags: dict[str, list[str]] = {}
-    for node_id, tag_name in (await session.execute(tag_stmt)).all():
-        tags.setdefault(str(uuid.UUID(str(node_id))), []).append(tag_name)
-
+    # 1.1: no tag backfill here. Tags are document metadata, not graph vertices;
+    # the previous per-vertex ``tags`` list was unused by the renderer and only
+    # invited tag-as-node confusion. The tag cloud (list_tags) owns tag listing.
     return GraphOut(
         nodes=[
             GraphNode(
@@ -841,7 +891,6 @@ async def build_graph(
                 title=n.title,
                 kind=n.kind.value,
                 degree=n.backlink_count,
-                tags=sorted(tags.get(str(n.id), [])),
             )
             for n in nodes
         ],

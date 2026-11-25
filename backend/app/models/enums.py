@@ -100,6 +100,10 @@ class EntryType(StrEnum):
     QUIZ = "quiz"
     FEYNMAN = "feynman"
     WIDGET_QUIZ = "widget_quiz"
+    #: 1.2（F73/冲突⑤）：费曼收尾判**正确**且复测/唱反调守住的概念。新 skill 要求
+    #: 「无论有无薄弱点都写看板」，全对轮次也是有效巩固。与 weakness 一样只追加，
+    #: 聚合时按「最新一次事件定状态」把对应概念翻 🟢 并计一次答对。
+    FEYNMAN_PASS = "feynman_pass"
 
 
 class HighlightStatus(StrEnum):
@@ -407,6 +411,11 @@ class PaymentChannel(StrEnum):
 
     HUPIJIAO = "hupijiao"
     AFDIAN = "afdian"
+    # v1.4: own QR code, usable after ICP filing. A personal收款码 has NO payment
+    # callback, so settlement is manual: the buyer quotes the order number and the
+    # operator confirms receipt in the console. Kept in this enum (rather than a
+    # separate table) so the existing order list, audit and idempotency apply.
+    MANUAL = "manual"
 
 
 class PaymentOrderStatus(StrEnum):
@@ -431,6 +440,11 @@ class PaymentOrderStatus(StrEnum):
     PENDING = "pending"
     PAID = "paid"
     CANCELLED = "cancelled"
+    #: v1.4: buyer claims to have paid via the operator's own QR code. There is no
+    #: gateway callback for a personal收款码, so the order waits here until the
+    #: operator confirms receipt in the console. Distinct from PENDING because the
+    #: daily stale-order cleanup must NOT cancel an order somebody says they paid.
+    PENDING_MANUAL = "pending_manual"
 
 
 class ActivationCodeStatus(StrEnum):

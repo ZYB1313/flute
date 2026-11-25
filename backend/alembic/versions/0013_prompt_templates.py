@@ -75,18 +75,25 @@ def upgrade() -> None:
     # Imported here, not at module scope: alembic loads every revision file to
     # build the graph, and a top-level app import would run for unrelated
     # revisions too.
+    #
+    # 1.1: the feynman seed reads a FROZEN copy of the 1.0.0 text, not the live
+    # constant. Importing the live constant made this historical revision seed
+    # whatever the CURRENT prompt is under the OLD version label -- so once the
+    # prompt was bumped to 1.1.0, a fresh database failed here-and-0020 on the
+    # (name, version) unique key. The frozen module reproduces the exact row an
+    # upgraded database already has (hash-verified against production).
     from app.models.prompt_template import prompt_fingerprint
-    from app.services.feynman_service import (
-        FEYNMAN_PROMPT_VERSION,
-        FEYNMAN_SYSTEM_PROMPT,
+    from app.services.feynman_prompt_v1_0_0 import (
+        FEYNMAN_PROMPT_V1_0_0,
+        FEYNMAN_VERSION_V1_0_0,
     )
 
-    # ``_SYSTEM_PROMPT_QUIZ`` is private to its module, and importing it here is
-    # deliberate: the alternative -- exporting it just for this seed, or pasting
-    # a second copy of the text -- would either widen the module's public surface
-    # for no runtime reason or create a copy that drifts. A migration is part of
-    # the same codebase, not an external consumer.
-    from app.services.quiz_service import _SYSTEM_PROMPT_QUIZ, QUIZ_PROMPT_VERSION
+    # 1.2: the quiz seed reads a FROZEN copy of the quiz-1 text, not the live
+    # constant -- same fix as feynman above. Importing the live constant made
+    # this historical revision seed whatever the CURRENT prompt is under the OLD
+    # version label, so once the prompt was bumped to quiz-2 a fresh database
+    # would collide here-and-0022 on the (name, version) unique key.
+    from app.services.quiz_prompt_v1 import QUIZ_PROMPT_V1, QUIZ_VERSION_V1
 
     table = sa.table(
         "prompt_templates",
@@ -101,19 +108,16 @@ def upgrade() -> None:
         [
             {
                 "name": "feynman",
-                "version": FEYNMAN_PROMPT_VERSION,
-                "content": FEYNMAN_SYSTEM_PROMPT,
-                "content_hash": prompt_fingerprint(FEYNMAN_SYSTEM_PROMPT),
+                "version": FEYNMAN_VERSION_V1_0_0,
+                "content": FEYNMAN_PROMPT_V1_0_0,
+                "content_hash": prompt_fingerprint(FEYNMAN_PROMPT_V1_0_0),
                 "source_ref": "feynman-skill/SKILL.md; docs/转写对照表_费曼讲解.md (F01-F62)",
             },
             {
                 "name": "quiz",
-                # QUIZ_PROMPT_VERSION is an int (1); the column is a string so
-                # both prompts share one version format. Prefixed with the name
-                # to match feynman's ``feynman-1.0.0`` shape.
-                "version": f"quiz-{QUIZ_PROMPT_VERSION}",
-                "content": _SYSTEM_PROMPT_QUIZ,
-                "content_hash": prompt_fingerprint(_SYSTEM_PROMPT_QUIZ),
+                "version": QUIZ_VERSION_V1,
+                "content": QUIZ_PROMPT_V1,
+                "content_hash": prompt_fingerprint(QUIZ_PROMPT_V1),
                 "source_ref": "tutor-universal-skills; docs/转写对照表_tutor测验.md (T01-T41)",
             },
         ],

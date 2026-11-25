@@ -126,7 +126,12 @@ async def _make_admin(session: AsyncSession, email: str) -> User:
     return admin
 
 
-async def _reader_login(client: AsyncClient, session: AsyncSession, email: str) -> Response:
+async def _reader_login(
+    client: AsyncClient,
+    session: AsyncSession,
+    email: str,
+    headers: dict[str, str] | None = None,
+) -> Response:
     """Sign a reader in over HTTP: request a code, then log in with it.
 
     The dev mail backend echoes the code in ``dev_code``, which is the only reason
@@ -138,6 +143,7 @@ async def _reader_login(client: AsyncClient, session: AsyncSession, email: str) 
         client: the ASGI client.
         session: the test session.
         email: address to sign in.
+        headers: extra request headers (e.g. X-Forwarded-Proto) for the login call.
 
     Returns:
         Response: the login response.
@@ -151,7 +157,9 @@ async def _reader_login(client: AsyncClient, session: AsyncSession, email: str) 
     code = sent.json()["data"]["dev_code"]
     assert code, "dev mail mode must echo the code"
 
-    return await client.post(f"{_PREFIX}/auth/login", json={"email": email, "code": code})
+    return await client.post(
+        f"{_PREFIX}/auth/login", json={"email": email, "code": code}, headers=headers
+    )
 
 
 async def _admin_login(client: AsyncClient, session: AsyncSession, email: str) -> Response:
@@ -326,44 +334,79 @@ async def test_cookie_max_age_matches_the_refresh_token_lifetime(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("app_env", "expect_secure"),
-    [("development", False), ("production", True)],
+    ("forwarded_proto", "expect_secure"),
+    [("http", False), ("https", True)],
 )
-async def test_the_secure_flag_follows_the_deployment_environment(
+async def test_the_secure_flag_follows_the_browser_scheme(
     client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    app_env: str,
+    forwarded_proto: str,
     expect_secure: bool,
 ) -> None:
-    """``Secure`` is derived from the environment, never hardcoded.
+    """``Secure`` follows the browser's real scheme, never APP_ENV alone.
 
     A Secure cookie is not sent over plain HTTP. This project serves HTTP until an
-    operator installs a certificate, so hardcoding ``Secure`` would break login on
-    every such deployment -- including local development -- with a failure
-    ("signed in, then immediately signed out again") that points nowhere near its
-    cause. Both directions are asserted, because getting either one wrong is a
-    real bug: insecure in production leaks the token over plaintext, secure in
-    development breaks the site.
+    operator installs a certificate, so the old "production => Secure" rule broke
+    login on every HTTPS-less production deployment: the browser dropped the
+    cookie and the next reload signed the reader out ("刷新就登出"). The flag must
+    therefore track X-Forwarded-Proto -- https behind a TLS proxy, http without
+    one -- in BOTH app environments. Both directions are asserted, because getting
+    either one wrong is a real bug: insecure on a TLS hop leaks the token over
+    plaintext, secure on an HTTP hop breaks the site.
 
     Args:
         client: the ASGI client.
         session: the test session.
         monkeypatch: flips the environment for this test only.
-        app_env: the environment to simulate.
+        forwarded_proto: the scheme nginx reports for the browser hop.
         expect_secure: whether the Secure attribute must be present.
     """
     cfg = get_settings()
-    monkeypatch.setattr(cfg, "app_env", app_env)
     monkeypatch.setattr(cfg, "session_cookie_secure", None)
-    assert cfg.cookie_secure is expect_secure
+    assert cfg.cookie_secure_for(forwarded_proto) is expect_secure
 
-    response = await _reader_login(client, session, f"secure-{app_env}@example.com")
+    for app_env in ("development", "production"):
+        monkeypatch.setattr(cfg, "app_env", app_env)
+        response = await _reader_login(
+            client,
+            session,
+            f"secure-{app_env}-{forwarded_proto}@example.com",
+            headers={"X-Forwarded-Proto": forwarded_proto},
+        )
+        header = _cookie_header(response, cfg.session_cookie_user)
+        assert header is not None
+        assert ("secure" in header.lower()) is expect_secure, (
+            f"proto={forwarded_proto} env={app_env}: Secure should be {expect_secure}: {header}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_explicit_cookie_secure_overrides_the_auto_rule(
+    client: AsyncClient,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit SESSION_COOKIE_SECURE wins over the scheme-based auto rule.
+
+    Args:
+        client: the ASGI client.
+        session: the test session.
+        monkeypatch: pins the explicit setting for this test only.
+    """
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "session_cookie_secure", True)
+    assert cfg.cookie_secure_for("http") is True
+
+    response = await _reader_login(
+        client,
+        session,
+        "forced-secure@example.com",
+        headers={"X-Forwarded-Proto": "http"},
+    )
     header = _cookie_header(response, cfg.session_cookie_user)
     assert header is not None
-    assert ("secure" in header.lower()) is expect_secure, (
-        f"under APP_ENV={app_env} the Secure flag should be {expect_secure}: {header}"
-    )
+    assert "secure" in header.lower(), f"explicit Secure was ignored: {header}"
 
 
 @pytest.mark.asyncio

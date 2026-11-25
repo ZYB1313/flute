@@ -17,7 +17,7 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
 import * as authApi from "@/api/auth";
-import { ErrCode, setSignOutHandler, toApiError } from "@/api/client";
+import { ErrCode, setSignOutHandler, toApiError, TransientRefreshError } from "@/api/client";
 import {
   clearTokens,
   getStoredUser,
@@ -202,11 +202,12 @@ export const useAuthStore = defineStore("auth", () => {
     email: string,
     code: string,
     activationCode: string,
+    inviteCode = "",
   ): Promise<void> {
     submitting.value = true;
     error.value = null;
     try {
-      applySession(await authApi.register(email, code, activationCode));
+      applySession(await authApi.register(email, code, activationCode, inviteCode));
       // 新用户注册成功 → 首次进入播放全屏欢迎动画。
       welcomePending.value = true;
     } catch (err) {
@@ -310,9 +311,21 @@ export const useAuthStore = defineStore("auth", () => {
     user.value = stored;
     try {
       adopt(await authApi.me());
-    } catch {
-      clearTokens();
-      user.value = null;
+    } catch (err) {
+      // Distinguish "the server refused this session" from "the request never
+      // got a verdict". The interceptor raises TransientRefreshError when the
+      // silent refresh hit a timeout / 5xx / 429; on those the 30-day session
+      // is presumed alive and the projection is kept, so a reload during a
+      // network blip no longer signs the reader out. Only a definite refusal
+      // (401/403 with a verdict from the refresh path) clears state.
+      const transient = err instanceof TransientRefreshError;
+      const apiErr = toApiError(err);
+      const refused =
+        !transient && (apiErr.httpStatus === 401 || apiErr.httpStatus === 403);
+      if (refused) {
+        clearTokens();
+        user.value = null;
+      }
     } finally {
       booting.value = false;
     }

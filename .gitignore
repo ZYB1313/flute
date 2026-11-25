@@ -43,6 +43,8 @@ pnpm-debug.log*
 /data/
 /storage/
 /backup/
+# v1.1 升级前的本地数据库备份（含业务数据），绝不入库。
+/backups-local/
 # Same trap for the backend's own runtime dir, if one is ever created.
 /backend/storage/
 # 注：.tmp-f-probe/ 与 vaultexample/ 均**入库**。仓库为私有，站主要求完整保存

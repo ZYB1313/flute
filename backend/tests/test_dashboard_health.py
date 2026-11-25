@@ -1,82 +1,30 @@
-"""Tests for dashboard and health report services.
+"""Tests for the content-health queries.
 
-Exercises the aggregation queries against a real PostgreSQL database to
-verify that counts, groupings and filters work correctly with the actual
-schema (partial indexes, jsonb, generated columns).
+Exercises the queries against a real PostgreSQL database to verify that
+groupings and filters work correctly with the actual schema (partial indexes,
+jsonb, generated columns).
+
+The dashboard summary and the composite ``get_health_report`` were removed in
+v1.4 along with their zero-call HTTP endpoints; the four individual health
+queries stay (the parse pipeline's link-defect logic shares their semantics).
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.link import Link
-from app.models.log import AccessLog
 from app.models.node import Node, NodeContent
 from app.models.space import Space
-from app.services.dashboard_service import get_dashboard_summary
 from app.services.health_service import (
     get_broken_links,
     get_duplicate_titles,
     get_empty_documents,
-    get_health_report,
     get_large_attachments,
 )
-
-
-@pytest.mark.asyncio
-async def test_dashboard_summary_returns_all_keys(session: AsyncSession) -> None:
-    """Dashboard summary contains all expected metric keys."""
-    result = await get_dashboard_summary(session)
-    assert "total_documents" in result
-    assert "total_users" in result
-    assert "active_codes" in result
-    assert "pv_last_7_days" in result
-    assert "anomalous_logins_today" in result
-
-
-@pytest.mark.asyncio
-async def test_dashboard_counts_documents_excluding_folders(session: AsyncSession) -> None:
-    """Folders are excluded from the document count."""
-    space = Space(id=uuid.uuid4(), name="dash_test", slug="dash-test")
-    session.add(space)
-    await session.flush()
-
-    # One folder, two documents.
-    session.add(Node(
-        id=uuid.uuid4(), space_id=space.id, path="folder",
-        title="Folder", kind="folder", published_status="published",
-    ))
-    session.add(Node(
-        id=uuid.uuid4(), space_id=space.id, path="doc1.md",
-        title="Doc 1", kind="md", published_status="published",
-    ))
-    session.add(Node(
-        id=uuid.uuid4(), space_id=space.id, path="doc2.md",
-        title="Doc 2", kind="md", published_status="draft",
-    ))
-    await session.commit()
-
-    result = await get_dashboard_summary(session)
-    assert result["total_documents"] >= 2
-
-
-@pytest.mark.asyncio
-async def test_dashboard_pv_groups_by_day(session: AsyncSession) -> None:
-    """PV data is grouped by day over the last 7 days."""
-    now = datetime.now(UTC)
-    for i in range(3):
-        session.add(AccessLog(
-            action="read_node",
-            ts=now - timedelta(days=i),
-        ))
-    await session.commit()
-
-    result = await get_dashboard_summary(session)
-    assert isinstance(result["pv_last_7_days"], list)
 
 
 @pytest.mark.asyncio
@@ -162,13 +110,3 @@ async def test_large_attachments_finds_oversized_assets(session: AsyncSession) -
     large = await get_large_attachments(session, threshold_bytes=10 * 1024 * 1024)
     assert len(large) >= 1
     assert large[0]["size"] > 10 * 1024 * 1024
-
-
-@pytest.mark.asyncio
-async def test_health_report_contains_all_categories(session: AsyncSession) -> None:
-    """Composite health report has all four categories."""
-    report = await get_health_report(session)
-    assert "broken_links" in report
-    assert "duplicate_titles" in report
-    assert "empty_documents" in report
-    assert "large_attachments" in report

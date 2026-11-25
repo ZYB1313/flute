@@ -101,6 +101,23 @@ const routes = [
         meta: { title: "我的学习" },
       },
       {
+        // 订阅（v1.4）：Credits 余额、页数与 Credits 对照表、加量包。
+        // 入口有两处：自建库页与用户头像下拉菜单。
+        path: "subscription",
+        name: "subscription",
+        component: () => import("@/views/SubscriptionView.vue"),
+        meta: { title: "订阅" },
+      },
+      {
+        // 自建库（v1.3）：上传 PDF → 平台解析 → 生成仅自己可见的知识库。
+        // 不加 meta.public，自动受登录 + 许可证守卫；任务与额度再由后端按
+        // user_id 过滤，别人的任务一律 404。
+        path: "self-build",
+        name: "self-build",
+        component: () => import("@/views/SelfBuildView.vue"),
+        meta: { title: "自建库" },
+      },
+      {
         // 画线栏（I4）。不加 meta.public，因此自动受登录 + 许可证守卫保护；
         // 数据本身再由后端按 user_id 过滤（I6），两道闸各自独立。
         path: "highlights",
@@ -186,6 +203,13 @@ const routes = [
         name: "admin-channels",
         component: () => import("@/views/admin/AdminChannelsView.vue"),
         meta: { admin: true, title: "模型通道" },
+      },
+      {
+        // 自建库控制台（v1.3）：MinerU 令牌与拥堵、解析任务、用户额度、用量估算。
+        path: "self-build",
+        name: "admin-self-build",
+        component: () => import("@/views/admin/AdminSelfBuildView.vue"),
+        meta: { admin: true, title: "自建库" },
       },
       {
         path: "codes",

@@ -103,10 +103,44 @@ app.conf.update(
         # task routed to a queue nobody listens on sits pending forever with no
         # error anywhere; reusing a live queue avoids inventing a dead one.
         "app.tasks.ai_gateway_tasks.*": {"queue": "maintenance"},
+        # v1.4: self-built library gets its OWN queue, NOT `import`.
+        #
+        # Why this changed: a PDF build can legitimately run 30+ minutes (MinerU
+        # queues upstream), and the low-memory profile runs the main worker at
+        # concurrency 1. Sharing a pool meant ONE upload occupied the only child
+        # process, so ``send_verification_code`` could not run at all -- nobody
+        # could log in while somebody else's book was parsing. The old comment
+        # here optimised for "a queue nobody listens on"; the fix for that is to
+        # ADD the listener (entrypoint default + a dedicated worker service),
+        # not to share a pool with login mail.
+        "app.tasks.self_build_tasks.*": {"queue": "selfbuild"},
     },
     # Default queue for anything unrouted.
     task_default_queue="default",
+    # ---- Time limits (v1.4) ----
+    # Without these a task can run forever: the MinerU poller waits on upstream,
+    # and httpx's timeouts are SOCKET-level (a server dribbling one byte every
+    # 50s never trips a read timeout). A hard ceiling turns "stuck forever" into
+    # a visible, retryable failure.
+    #
+    # soft comes first and raises SoftTimeLimitExceeded inside the task, so it can
+    # mark the job failed with a plain-language reason; hard is the backstop that
+    # kills a child which ignores the soft signal.
+    task_soft_time_limit=1500,  # 25 min
+    task_time_limit=1680,  # 28 min
 )
+
+#: Per-task overrides. The self-build pipeline needs far more wall-clock than a
+#: mail send, but it must still be bounded — and its own internal budgets
+#: (per-part poll ceiling) are tightened to fit inside this envelope.
+app.conf.task_annotations = {
+    "app.tasks.self_build_tasks.run_self_build": {
+        # 45 min soft / 50 min hard: enough for a 200-page part plus the build
+        # stage, while still guaranteeing the child is eventually recycled.
+        "soft_time_limit": 2700,
+        "time_limit": 3000,
+    },
+}
 
 #: Modules imported when a worker or the beat scheduler starts.
 #:
@@ -131,6 +165,7 @@ app.conf.imports = (
     "app.tasks.index_tasks",
     "app.tasks.maintenance_tasks",
     "app.tasks.ai_gateway_tasks",
+    "app.tasks.self_build_tasks",
     "app.tasks.beat",
 )
 

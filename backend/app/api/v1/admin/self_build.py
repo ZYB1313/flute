@@ -1,0 +1,677 @@
+"""Self-build console: MinerU tokens, job monitoring, quotas, cost (v1.3).
+
+What the operator asked to see, and what actually exists
+-------------------------------------------------------
+The request was "API 余额、拥堵程度". MinerU is **free while in beta** — there is no
+monetary balance to show. Inventing one would be a lie the operator plans around.
+So this console shows the numbers that really govern the pipeline:
+
+* per token: today's submitted pages against the account's daily priority budget,
+  success/failure counts, cooldown, last error, and **expiry** (MinerU tokens
+  expire; an expired one fails every upload, so it is warned about in advance);
+* per account group: shared headroom, because tokens of one account share one
+  budget (the operator confirmed all three belong to a single account);
+* Qwen side: token consumption and an **estimated** cost, labelled as an estimate
+  because DashScope exposes no balance query on this endpoint.
+
+Leak discipline
+---------------
+Same structural rule as the channels console: every row goes through an explicit
+allow-list projection, so a new column cannot leak by accident. Token plaintext
+and ciphertext never appear in any response; the operator sees "已配置/未配置"
+plus a masked tail, and rotates by submitting a new value.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
+
+from app.api.deps import CurrentAdmin
+from app.core.config import get_settings
+from app.core.deps import DbSession, request_ip
+from app.core.errors import BadRequest, ErrorCode, NotFound
+from app.core.security import derive_fernet_key, encrypt_secret
+from app.models.enums import AuditAction
+from app.models.self_build import MinerUToken, ParseJob, ParseQuota
+from app.models.user import User
+from app.schemas.common import ok
+from app.services.audit import write_audit
+from app.services.config_service import get_config
+from app.services.parse_quota_service import quota_view
+
+__all__ = ["router"]
+
+router = APIRouter(prefix="/self-build", tags=["admin-self-build"])
+
+#: Published DashScope pricing for qwen3.8-flash after the 2026-08-27 cut
+#: (CNY per million tokens). Used only for an ESTIMATE, never for billing.
+_PRICE_IN_PER_M = 0.8
+_PRICE_OUT_PER_M = 2.7
+
+
+def _mask(tail: str) -> str:
+    """Show only that a token is configured, never its material."""
+    return "已配置" if tail else "未配置"
+
+
+def _token_out(row: MinerUToken, *, plaintext_len: int) -> dict[str, Any]:
+    """Explicit allow-list projection of a token row."""
+    now = datetime.now(UTC)
+    expires_soon = False
+    expired = False
+    if row.expires_at is not None:
+        expired = row.expires_at <= now
+        expires_soon = not expired and (row.expires_at - now).days <= 7
+    total = row.success_count + row.fail_count
+    return {
+        "id": str(row.id),
+        "name": row.name,
+        "configured": _mask(row.token_encrypted),
+        "account_group": row.account_group,
+        "daily_priority_pages": row.daily_priority_pages,
+        "day_pages": row.day_pages,
+        "day_key": row.day_key.isoformat() if row.day_key else None,
+        "headroom": max(0, row.daily_priority_pages - row.day_pages),
+        "enabled": row.enabled,
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "expired": expired,
+        "expires_soon": expires_soon,
+        "success_count": row.success_count,
+        "fail_count": row.fail_count,
+        "fail_rate": round(row.fail_count / total * 100, 1) if total else 0.0,
+        "cooldown_until": row.cooldown_until.isoformat() if row.cooldown_until else None,
+        "cooling": bool(row.cooldown_until and row.cooldown_until > now),
+        "last_error": row.last_error,
+        "last_used_at": row.last_used_at.isoformat() if row.last_used_at else None,
+        # Length alone would hint at the material; expose only configured/not.
+        "configured_flag": plaintext_len > 0,
+    }
+
+
+@router.get("/tokens", summary="MinerU 令牌与拥堵")
+async def list_tokens(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """List tokens plus per-account-group congestion.
+
+    Args:
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with ``tokens`` and ``groups``.
+    """
+    rows = (
+        (await session.execute(select(MinerUToken).order_by(MinerUToken.name)))
+        .scalars()
+        .all()
+    )
+    groups: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        bucket = groups.setdefault(
+            row.account_group,
+            {
+                "group": row.account_group,
+                "budget": row.daily_priority_pages,
+                "used": 0,
+                "tokens": 0,
+            },
+        )
+        bucket["budget"] = max(bucket["budget"], row.daily_priority_pages)
+        bucket["used"] += row.day_pages
+        bucket["tokens"] += 1
+    for bucket in groups.values():
+        bucket["headroom"] = max(0, bucket["budget"] - bucket["used"])
+        bucket["congested"] = bucket["headroom"] <= 0
+    return ok(
+        {
+            "tokens": [_token_out(r, plaintext_len=len(r.token_encrypted)) for r in rows],
+            "groups": sorted(groups.values(), key=lambda g: g["group"]),
+        }
+    )
+
+
+class TokenIn(BaseModel):
+    """Create or update a MinerU token."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=120)
+    token: str = Field(default="", max_length=400)
+    account_group: str = Field(default="default", max_length=60)
+    daily_priority_pages: int = Field(default=2000, ge=1, le=100000)
+    expires_at: str | None = None
+    enabled: bool = True
+
+
+@router.post("/tokens", summary="新增 MinerU 令牌")
+async def create_token(
+    body: TokenIn, request: Request, session: DbSession, current: CurrentAdmin
+) -> dict[str, Any]:
+    """Add a token. The plaintext is encrypted immediately and never stored raw.
+
+    Args:
+        body: the token definition.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the created row.
+
+    Raises:
+        BadRequest: duplicate name, or no token material supplied.
+    """
+    if not body.token.strip():
+        raise BadRequest("请填写令牌内容", code=ErrorCode.BAD_REQUEST)
+    clash = await session.scalar(select(MinerUToken.id).where(MinerUToken.name == body.name))
+    if clash is not None:
+        raise BadRequest("已存在同名令牌", code=ErrorCode.BAD_REQUEST)
+    settings = get_settings()
+    row = MinerUToken(
+        name=body.name.strip(),
+        token_encrypted=encrypt_secret(
+            body.token.strip(), derive_fernet_key(settings.secret_key)
+        ),
+        account_group=body.account_group.strip() or "default",
+        daily_priority_pages=body.daily_priority_pages,
+        expires_at=_parse_dt(body.expires_at),
+        enabled=body.enabled,
+        last_error="",
+    )
+    session.add(row)
+    await session.flush()
+    await write_audit(
+        session,
+        action=AuditAction.CHANNEL_CREATE,
+        actor_user_id=current.user_id,
+        target_type="mineru_token",
+        target_id=row.name,
+        ip=request_ip(request),
+    )
+    await session.commit()
+    return ok(_token_out(row, plaintext_len=len(row.token_encrypted)))
+
+
+class TokenPatch(BaseModel):
+    """Rotate a token's material or change its scheduling parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str | None = Field(default=None, max_length=400)
+    account_group: str | None = Field(default=None, max_length=60)
+    daily_priority_pages: int | None = Field(default=None, ge=1, le=100000)
+    expires_at: str | None = None
+    enabled: bool | None = None
+
+
+@router.patch("/tokens/{token_id}", summary="修改令牌")
+async def update_token(
+    token_id: uuid.UUID,
+    body: TokenPatch,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Rotate the key, move the account group, or toggle the token.
+
+    Args:
+        token_id: the row to change.
+        body: fields to update; omitted fields stay as they are.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the updated row.
+    """
+    row = await session.get(MinerUToken, token_id)
+    if row is None:
+        raise NotFound("令牌不存在", code=ErrorCode.NOT_FOUND)
+    rotated = False
+    if body.token is not None and body.token.strip():
+        settings = get_settings()
+        row.token_encrypted = encrypt_secret(
+            body.token.strip(), derive_fernet_key(settings.secret_key)
+        )
+        # A fresh key clears the old failure history: the previous failures
+        # belonged to the old credential, not this one.
+        row.fail_count = 0
+        row.cooldown_until = None
+        row.last_error = ""
+        rotated = True
+    if body.account_group is not None:
+        row.account_group = body.account_group.strip() or "default"
+    if body.daily_priority_pages is not None:
+        row.daily_priority_pages = body.daily_priority_pages
+    if body.expires_at is not None:
+        row.expires_at = _parse_dt(body.expires_at)
+    if body.enabled is not None:
+        row.enabled = body.enabled
+    await write_audit(
+        session,
+        action=AuditAction.CHANNEL_KEY_ROTATE if rotated else AuditAction.CHANNEL_TOGGLE,
+        actor_user_id=current.user_id,
+        target_type="mineru_token",
+        target_id=row.name,
+        ip=request_ip(request),
+    )
+    await session.commit()
+    return ok(_token_out(row, plaintext_len=len(row.token_encrypted)))
+
+
+@router.delete("/tokens/{token_id}", summary="删除令牌")
+async def delete_token(
+    token_id: uuid.UUID, request: Request, session: DbSession, current: CurrentAdmin
+) -> dict[str, Any]:
+    """Remove a token row.
+
+    Args:
+        token_id: the row to delete.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the removed id.
+    """
+    row = await session.get(MinerUToken, token_id)
+    if row is None:
+        raise NotFound("令牌不存在", code=ErrorCode.NOT_FOUND)
+    name = row.name
+    await session.delete(row)
+    await write_audit(
+        session,
+        action=AuditAction.CHANNEL_TOGGLE,
+        actor_user_id=current.user_id,
+        target_type="mineru_token",
+        target_id=name,
+        ip=request_ip(request),
+        detail={"deleted": True},
+    )
+    await session.commit()
+    return ok({"id": str(token_id)})
+
+
+@router.get("/jobs", summary="解析任务监控")
+async def list_jobs(
+    session: DbSession,
+    current: CurrentAdmin,
+    status: Literal["all", "pending", "running", "success", "failed", "cancelled"] = "all",
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    """List parse jobs across all users, newest first.
+
+    Args:
+        session: request-scoped database session.
+        current: authenticated admin.
+        status: filter by status.
+        limit: page size.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with jobs and aggregate counters.
+    """
+    stmt = select(ParseJob).order_by(ParseJob.created_at.desc()).limit(limit)
+    if status != "all":
+        stmt = stmt.where(ParseJob.status == status)
+    rows = (await session.execute(stmt)).scalars().all()
+    emails = await _emails(session, [j.user_id for j in rows])
+    counters = dict(
+        (
+            await session.execute(
+                select(ParseJob.status, func.count()).group_by(ParseJob.status)
+            )
+        ).all()
+    )
+    totals = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(ParseJob.charged_pages), 0),
+                func.coalesce(func.sum(ParseJob.tokens_used), 0),
+            )
+        )
+    ).one()
+    pages, tokens = int(totals[0]), int(totals[1])
+    return ok(
+        {
+            "jobs": [
+                {
+                    "id": str(j.id),
+                    "user_email": emails.get(j.user_id, ""),
+                    "title": j.title,
+                    "page_count": j.page_count,
+                    "part_count": j.part_count,
+                    "stage": j.stage,
+                    "progress": j.progress,
+                    "status": j.status,
+                    "error_code": j.error_code,
+                    "error_detail": j.error_detail,
+                    "retry_count": j.retry_count,
+                    "charged_pages": j.charged_pages,
+                    "tokens_used": j.tokens_used,
+                    "created_at": j.created_at.isoformat() if j.created_at else None,
+                }
+                for j in rows
+            ],
+            "counters": counters,
+            "total_pages": pages,
+            "total_tokens": tokens,
+            # Labelled an estimate: DashScope exposes no balance query here, and
+            # the input/output split is not stored per job.
+            "estimated_cost_cny": round(tokens / 1_000_000 * _PRICE_OUT_PER_M, 2),
+            "cost_is_estimate": True,
+            "price_note": (
+                f"按 qwen3.8-flash 公开单价估算（输入 {_PRICE_IN_PER_M} 元/百万 tokens、"
+                f"输出 {_PRICE_OUT_PER_M} 元/百万 tokens）；实际账单以阿里云控制台为准。"
+            ),
+        }
+    )
+
+
+@router.get("/quotas", summary="用户额度一览")
+async def list_quotas(
+    session: DbSession, current: CurrentAdmin, limit: int = Query(default=50, ge=1, le=200)
+) -> dict[str, Any]:
+    """List per-user allowances.
+
+    Args:
+        session: request-scoped database session.
+        current: authenticated admin.
+        limit: page size.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the allowance rows.
+    """
+    rows = (
+        (
+            await session.execute(
+                select(ParseQuota).order_by(ParseQuota.used_pages.desc()).limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    emails = await _emails(session, [r.user_id for r in rows])
+    return ok(
+        [
+            {
+                "user_id": str(r.user_id),
+                "user_email": emails.get(r.user_id, ""),
+                "lifetime_pages": r.lifetime_pages,
+                "bonus_pages": r.bonus_pages,
+                "used_pages": r.used_pages,
+                "remaining_pages": max(0, r.lifetime_pages + r.bonus_pages - r.used_pages),
+                "month_pages": r.month_pages,
+                "month_key": r.month_key.isoformat(),
+            }
+            for r in rows
+        ]
+    )
+
+
+class QuotaPatch(BaseModel):
+    """Grant extra pages to one user (support recovery, promotions)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bonus_pages: int = Field(ge=0, le=100000)
+
+
+@router.patch("/quotas/{user_id}", summary="调整用户赠额")
+async def patch_quota(
+    user_id: uuid.UUID,
+    body: QuotaPatch,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Set a user's bonus pages.
+
+    ``lifetime_pages`` is deliberately not editable: it records what the user was
+    promised at signup. Extra allowance goes to ``bonus_pages`` so the original
+    grant stays auditable.
+
+    Args:
+        user_id: the account to adjust.
+        body: the new bonus amount.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the refreshed allowance.
+    """
+    user = await session.get(User, user_id)
+    if user is None:
+        raise NotFound("用户不存在", code=ErrorCode.NOT_FOUND)
+    from app.services.parse_quota_service import get_or_create_quota
+
+    row = await get_or_create_quota(session, user_id=user_id)
+    row.bonus_pages = body.bonus_pages
+    await write_audit(
+        session,
+        action=AuditAction.CONFIG_UPDATE,
+        actor_user_id=current.user_id,
+        target_type="parse_quota",
+        target_id=str(user_id),
+        ip=request_ip(request),
+        detail={"bonus_pages": body.bonus_pages},
+    )
+    await session.commit()
+    view = await quota_view(session, user_id=user_id)
+    return ok({"user_id": str(user_id), **view.as_dict()})
+
+
+def _parse_dt(value: str | None) -> datetime | None:
+    """Parse an ISO timestamp from the console, tolerating an empty string."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise BadRequest("时间格式无效", code=ErrorCode.BAD_REQUEST) from None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+async def _emails(session: DbSession, ids: list[Any]) -> dict[Any, str]:
+    """Resolve user emails in one query for the console tables."""
+    unique = [i for i in set(ids) if i]
+    if not unique:
+        return {}
+    rows = (
+        await session.execute(select(User.id, User.email).where(User.id.in_(unique)))
+    ).all()
+    return dict(rows)
+
+# ---------------------------------------------------------------------------
+# Credits administration and the cost guardrail (v1.4)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/credits", summary="用户 Credits 一览")
+async def list_credits(
+    session: DbSession, current: CurrentAdmin, limit: int = Query(default=50, ge=1, le=200)
+) -> dict[str, Any]:
+    """List wallets, richest usage first.
+
+    Args:
+        session: request-scoped database session.
+        current: authenticated admin.
+        limit: page size.
+
+    Returns:
+        dict[str, Any]: wallet rows plus the published exchange rate.
+    """
+    from app.models.credit import CreditAccount
+    from app.services.credit_service import credits_per_page
+
+    rows = (
+        (
+            await session.execute(
+                select(CreditAccount)
+                .order_by(CreditAccount.spent_total.desc())
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    emails = await _emails(session, [r.user_id for r in rows])
+    rate = await credits_per_page(session)
+    return ok(
+        {
+            "credits_per_page": rate,
+            "accounts": [
+                {
+                    "user_id": str(r.user_id),
+                    "user_email": emails.get(r.user_id, ""),
+                    "balance": r.balance,
+                    "granted_total": r.granted_total,
+                    "spent_total": r.spent_total,
+                    "month_spent": r.month_spent,
+                    "pages_remaining": r.balance // rate,
+                }
+                for r in rows
+            ],
+        }
+    )
+
+
+class CreditGrantIn(BaseModel):
+    """Grant Credits to one user (support recovery, promotions)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    credits: int = Field(ge=1, le=1_000_000)
+    note: str = Field(default="", max_length=200)
+
+
+@router.post("/credits/{user_id}/grant", summary="赠送 Credits")
+async def grant_credits(
+    user_id: uuid.UUID,
+    body: CreditGrantIn,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Add Credits to a user, recorded as an auditable ledger row.
+
+    Each grant needs a fresh idempotency key, so pressing the button twice grants
+    twice *deliberately* — unlike a payment callback, an operator action is not
+    a retry of the same event. The audit log records who granted what.
+
+    Args:
+        user_id: the account to credit.
+        body: amount and an optional note.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: the refreshed wallet view.
+    """
+    from app.services.credit_service import credit_view, grant
+
+    user = await session.get(User, user_id)
+    if user is None:
+        raise NotFound("用户不存在", code=ErrorCode.NOT_FOUND)
+    await grant(
+        session,
+        user_id=user_id,
+        amount=body.credits,
+        reason="admin_grant",
+        ref_key=f"admin:{uuid.uuid4()}",
+        detail={"credits": body.credits, "note": body.note, "by": str(current.user_id)},
+    )
+    await write_audit(
+        session,
+        action=AuditAction.CONFIG_UPDATE,
+        actor_user_id=current.user_id,
+        target_type="credit_account",
+        target_id=str(user_id),
+        ip=request_ip(request),
+        detail={"granted": body.credits, "note": body.note},
+    )
+    await session.commit()
+    view = await credit_view(session, user_id=user_id)
+    return ok({"user_id": str(user_id), **view.as_dict()})
+
+
+@router.get("/economics", summary="成本与毛利护栏")
+async def economics(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """Live per-page cost and the margin of every configured package.
+
+    Why this exists: MinerU is free today but may charge later, and model prices
+    move. A fixed price plus an unknown cost is how a fixed-price licence becomes
+    a loss. The operator sets the real unit costs here; this endpoint then shows
+    the margin per package and flags anything below the floor.
+
+    Returns:
+        dict[str, Any]: unit costs, per-page cost, per-package margins, and
+        whether the guardrail would pause new purchases.
+    """
+    from app.services.credit_service import credits_per_page
+    from app.services.shop_service import catalogue as _products
+
+    model_price = float(
+        await get_config(session, "selfbuild_cost_per_1k_tokens", default=0.00145) or 0.00145
+    )
+    mineru_price = float(
+        await get_config(session, "mineru_cost_per_page", default=0.0) or 0.0
+    )
+    budget = int(
+        await get_config(session, "selfbuild_token_budget_per_page", default=6000) or 6000
+    )
+    pause = bool(
+        await get_config(session, "selfbuild_pause_on_negative_margin", default=False)
+    )
+    rate = await credits_per_page(session)
+
+    # Worst case uses the per-page token BUDGET, not the observed average: the
+    # guarantee has to hold for the most expensive book, not the typical one.
+    model_cost_per_page = budget / 1000.0 * model_price
+    cost_per_page = model_cost_per_page + mineru_price
+
+    packages = []
+    worst_margin = 100.0
+    for product in await _products(session):
+        pages = max(1, product["credits"] // rate)
+        try:
+            price = float(product["price"])
+        except (TypeError, ValueError):
+            price = 0.0
+        cost = pages * cost_per_page
+        margin = round((price - cost) / price * 100, 1) if price else 0.0
+        worst_margin = min(worst_margin, margin)
+        packages.append(
+            {
+                "id": product["id"],
+                "label": product["label"],
+                "pages": pages,
+                "price": price,
+                "cost": round(cost, 2),
+                "margin_pct": margin,
+                "loss_making": margin < 0,
+                "below_floor": margin < 40.0,
+            }
+        )
+    return ok(
+        {
+            "model_price_per_1k_tokens": model_price,
+            "mineru_cost_per_page": mineru_price,
+            "token_budget_per_page": budget,
+            "cost_per_page": round(cost_per_page, 5),
+            "packages": packages,
+            "worst_margin_pct": worst_margin,
+            "pause_on_negative_margin": pause,
+            "would_pause_new_sales": pause and worst_margin < 0,
+            "note": (
+                "按每页 token 预算上限计算最坏成本，而非平均值；"
+                "MinerU 转付费后请把实际每页成本填入 mineru_cost_per_page。"
+            ),
+        }
+    )
