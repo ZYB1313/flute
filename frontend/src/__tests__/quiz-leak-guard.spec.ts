@@ -199,7 +199,10 @@ describe("门禁二对照面：提交后讲解/正确答案才渲染（E3 第三
     // 的断言机制真的能抓住「字段进了 DOM」。
     expect(html).toContain(EXPLAIN_CANARY);
     expect(html).toContain(CONCEPT_CANARY);
-    expect(wrapper.text()).toContain("正确答案：选项甲2"); // 答错题显示正确答案
+    // v1.7 需求4：答案行内联渲染块混排会引入空白，去空白后断言（检测力不变）。
+    expect((wrapper.element.textContent ?? "").replace(/\s+/g, "")).toContain(
+      "正确答案：选项甲2",
+    ); // 答错题显示正确答案
     // 每道错题一个可点的「加入复习队列」按钮；点它真的会调用 API 并置灰。
     const reviewButtons = wrapper
       .findAll("button.quiz-modal__review")

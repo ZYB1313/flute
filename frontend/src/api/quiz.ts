@@ -29,7 +29,10 @@ export const SESSION_TYPE_LABELS: Record<QuizSessionType, string> = {
   review: "复习回顾",
 };
 
-/** 一道题（wire 契约，E2 的六字段）。 */
+/** 测试模式（v1.7 需求6：综合测试多选章节）。 */
+export type QuizMode = "single" | "comprehensive";
+
+/** 一道题（wire 契约，E2 的六字段 + 综合模式章节）。 */
 export interface QuizQuestion {
   stem: string;
   options: string[];
@@ -37,6 +40,8 @@ export interface QuizQuestion {
   explain: string;
   concept_name: string;
   difficulty: "easy" | "medium" | "hard";
+  /** v1.7 需求6：综合测试时题目归属章节；单章模式缺省。 */
+  chapter?: string;
 }
 
 /** 一条作答（提交落库；`is_correct` 不在契约里——服务端重算）。 */
@@ -47,6 +52,8 @@ export interface QuizAnswerPayload {
   difficulty: "easy" | "medium" | "hard";
   selected_index: number | null;
   correct_index: number;
+  /** v1.7 需求6：综合测试按题章节落库。 */
+  chapter?: string;
 }
 
 /** 章节掌握度（T34 的五档阈值在服务端算好）。 */
@@ -108,6 +115,10 @@ export interface StreamQuizParams {
   sessionType: QuizSessionType;
   /** 当前阅读章节（标题或路径；服务端从库里取该章正文）。 */
   chapter: string;
+  /** v1.7 需求6：测试模式，默认 single。 */
+  mode?: QuizMode;
+  /** v1.7 需求6：综合测试多选章节（>=2）。 */
+  chapters?: string[];
   /** 取消信号：关闭浮窗即中断本次会话（E5）。 */
   signal?: AbortSignal;
 }
@@ -154,6 +165,8 @@ export async function* streamQuiz(
         body: JSON.stringify({
           session_type: params.sessionType,
           chapter: params.chapter,
+          mode: params.mode ?? "single",
+          chapters: params.chapters ?? [],
         }),
       },
     );

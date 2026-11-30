@@ -37,6 +37,7 @@ from typing import Final
 from app.services.rag_context import estimate_tokens
 
 __all__ = [
+    "COMPREHENSIVE_RULES",
     "QUIZ_PROMPT_VERSION",
     "SESSION_TYPES",
     "SESSION_TYPE_LABELS",
@@ -50,7 +51,7 @@ __all__ = [
 #: 压缩出题提示的版本（D1：版本可追溯）。改提示内容必须同步 +1 并更新对照表。
 #: 1.2 换版（T42–T47）：重点概念按 🔴>🟡 优先级注入、🟡 题干要求讲全。
 #: 1.6 换版（v1.6 需求2）：只针对选定章节正文的知识点命题，禁止书籍结构类水问题。
-QUIZ_PROMPT_VERSION: Final[int] = 3
+QUIZ_PROMPT_VERSION: Final[int] = 4
 
 #: 合法的会话类型（D3：前端控件注入的参数，模型不得向用户追问）。
 SESSION_TYPES: Final[tuple[str, ...]] = ("diagnostic", "specialized", "review")
@@ -79,6 +80,7 @@ _SYSTEM_PROMPT_QUIZ: Final[str] = (
     "换一个角度重新表述，不得照搬【最近原题】里的任何一道。"
     "重点概念按优先级排序：标🔴（未掌握）的优先换情境重考；标🟡（半掌握，核心对但讲不全）的次之，"
     "其题干与干扰项须围绕「把此前漏掉的条件、步骤或边界补完整」设计，逼用户讲全而非再猜一次。"
+    "给【量化权重】时按权重分配题量：高权重多考换情境，已过关降权少考，擅长偶尔巩固最多一题。"
     "5. 资料不足以支撑某道题时，改用资料内其他知识点，不得编造书外内容。"
     "6. 只针对【书内资料】所载章节正文的知识点命题：考定义、定理、公式、方法、"
     "性质、计算与概念辨析；严禁考书籍本身的结构或元信息（如资料范围、正文共几章、"
@@ -89,6 +91,14 @@ _SYSTEM_PROMPT_QUIZ: Final[str] = (
     '"difficulty":"easy|medium|hard"}]}；'
     "questions 恰好 4 项；correct_index 是 0 到 3 的整数。"
     "全程使用用户消息的语言。"
+)
+
+#: v1.7 需求6：综合测试附加规则（仅 comprehensive 模式追加到 system 提示）。
+#: 单章模式不追加，旧提示词逐字不变（零回归）。
+COMPREHENSIVE_RULES: Final[str] = (
+    "【综合测试模式】本轮跨多个章节命题：每题必须带 chapter 字段，取值限于【综合章节】列表；"
+    "4 题须覆盖至少 min(4, 章节数) 个不同章节；优先跨章联系概念（前置/后继/对比），"
+    "不得全部集中同一章。"
 )
 
 #: 一道已通过校验的题。
@@ -112,6 +122,8 @@ class QuizQuestion:
     explain: str
     concept_name: str
     difficulty: str
+    #: v1.7 需求6：综合测试时题目归属章节（∈ 请求 chapters）；单章模式为 None。
+    chapter: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,12 +237,17 @@ def _extract_json(text: str) -> object | None:
     return parsed
 
 
-def _validate_question(item: object, position: int) -> QuizQuestion | QuizParseFailure:
+def _validate_question(
+    item: object,
+    position: int,
+    chapters: Sequence[str] | None = None,
+) -> QuizQuestion | QuizParseFailure:
     """Validate one question dict against the E2 contract and E6 leak features.
 
     Args:
         item: ``questions`` 数组里的一项。
         position: 题号（1 起），用于人话报错。
+        chapters: 综合测试的章节白名单；非 None 时每题必须带合法 chapter。
 
     Returns:
         QuizQuestion | QuizParseFailure: 校验后的题，或失败原因。
@@ -288,6 +305,13 @@ def _validate_question(item: object, position: int) -> QuizQuestion | QuizParseF
         if len(option) >= _QUOTE_CHECK_MIN_LEN and option in stem:
             return QuizParseFailure(reason=f"{label}题干整句引用了选项（{_LEAK_HINT}）")
 
+    chapter: str | None = None
+    if chapters is not None:
+        raw_chapter = item.get("chapter")
+        if not isinstance(raw_chapter, str) or raw_chapter not in chapters:
+            return QuizParseFailure(reason=f"{label}缺少合法 chapter（综合测试须标注来源章）")
+        chapter = raw_chapter
+
     return QuizQuestion(
         stem=stem.strip(),
         options=(cleaned[0], cleaned[1], cleaned[2], cleaned[3]),
@@ -295,14 +319,19 @@ def _validate_question(item: object, position: int) -> QuizQuestion | QuizParseF
         explain=explain.strip(),
         concept_name=concept_name.strip(),
         difficulty=difficulty,
+        chapter=chapter,
     )
 
 
-def parse_quiz_payload(text: str) -> tuple[list[QuizQuestion], None] | tuple[None, str]:
+def parse_quiz_payload(
+    text: str,
+    chapters: Sequence[str] | None = None,
+) -> tuple[list[QuizQuestion], None] | tuple[None, str]:
     """Parse and validate a model reply into the E2 question contract (E6).
 
     Args:
         text: 上游输出的全部增量文本（已累积成完整一段）。
+        chapters: 综合测试章节白名单；非 None 时每题须带合法 chapter 且覆盖达标。
 
     Returns:
         tuple: ``(questions, None)`` 或 ``(None, 失败原因)``。四条结构校验
@@ -320,12 +349,17 @@ def parse_quiz_payload(text: str) -> tuple[list[QuizQuestion], None] | tuple[Non
         return None, f"题目数不是恰好 4（实际 {len(raw_questions)}）"
     questions: list[QuizQuestion] = []
     for position, item in enumerate(raw_questions, start=1):
-        outcome = _validate_question(item, position)
+        outcome = _validate_question(item, position, chapters)
         if isinstance(outcome, QuizParseFailure):
             return None, outcome.reason
         questions.append(outcome)
     if len({q.correct_index for q in questions}) == 1:
         return None, "correct_index 全部相同，未随机化"
+    if chapters is not None:
+        covered = {q.chapter for q in questions if q.chapter}
+        need = min(4, len(chapters))
+        if len(covered) < need:
+            return None, f"综合测试须覆盖至少 {need} 个章节（实际 {len(covered)}）"
     return questions, None
 
 
@@ -364,13 +398,19 @@ class _QuizStreamValidator:
     不产出题；跨题分布检查在 :meth:`finish` 收口。
     """
 
-    def __init__(self) -> None:
-        """Start with an empty buffer."""
+    def __init__(self, chapters: Sequence[str] | None = None) -> None:
+        """Start with an empty buffer.
+
+        Args:
+            chapters: 综合测试章节白名单；非 None 时收口检查章节覆盖数。
+        """
         self._buffer = ""
         self._array_start: int | None = None
         self._pos = 0
         self._emitted = 0
         self._correct: list[int] = []
+        self._chapters = chapters
+        self._covered: set[str] = set()
 
     def feed(self, text: str) -> list[QuizQuestion | QuizParseFailure]:
         """Append delta text and yield outcomes for newly completed questions.
@@ -397,6 +437,8 @@ class _QuizStreamValidator:
             self._emitted += 1
             if isinstance(outcome, QuizQuestion):
                 self._correct.append(outcome.correct_index)
+                if outcome.chapter:
+                    self._covered.add(outcome.chapter)
             outcomes.append(outcome)
         return outcomes
 
@@ -442,7 +484,7 @@ class _QuizStreamValidator:
             item: object = json.loads(raw)
         except ValueError:
             return QuizParseFailure(reason=f"第 {self._emitted + 1} 题不是合法 JSON"), end + 1
-        return _validate_question(item, self._emitted + 1), end + 1
+        return _validate_question(item, self._emitted + 1, self._chapters), end + 1
 
     def finish(self) -> str | None:
         """Final whole-payload checks once the upstream stream ended.
@@ -462,6 +504,10 @@ class _QuizStreamValidator:
             return f"题目数不是恰好 4（实际 {self._emitted}）"
         if len(self._correct) == 4 and len(set(self._correct)) == 1:
             return "correct_index 全部相同，未随机化"
+        if self._chapters is not None:
+            need = min(4, len(self._chapters))
+            if len(self._covered) < need:
+                return f"综合测试须覆盖至少 {need} 个章节（实际 {len(self._covered)}）"
         return None
 
 
@@ -472,8 +518,11 @@ def assemble_quiz_messages(
     focus_concepts: Sequence[str] = (),
     recent_stems: Sequence[str] = (),
     profile: str = "",
+    weight_block: str = "",
     budget: int,
     system_prompt: str = _SYSTEM_PROMPT_QUIZ,
+    comprehensive: bool = False,
+    chapters: Sequence[str] = (),
 ) -> list[dict[str, str]]:
     """Assemble the quiz generation request, trimmed to the quiz budget.
 
@@ -488,18 +537,29 @@ def assemble_quiz_messages(
         recent_stems: 这些概念最近的旧题干（注入后配合规则 4「不得照搬」，让
             「换新情境重考」在机制上可验证，而不是只靠模型自觉）。
         profile: 学习画像文本（T07：薄弱概念 + 最近错因，影响选题与干扰项设计）。
+        weight_block: 量化权重块（v1.7 需求5：全量记录驱动的题量分配，可空）。
         budget: 总 token 预算（A13：来自环境变量）。
         system_prompt: 压缩出题提示。
+        comprehensive: 综合测试模式（追加跨章规则，默认 False 保持旧行为）。
+        chapters: 综合测试章节列表（进【综合章节】块）。
 
     Returns:
         list[dict[str, str]]: ``[{"role": "system", ...}, {"role": "user", ...}]``。
     """
     heading = f"【会话类型】{SESSION_TYPE_LABELS.get(session_type, session_type)}"
+    if comprehensive:
+        system_prompt = system_prompt + COMPREHENSIVE_RULES
+        heading += "（综合测试）"
 
     # 先给「重点概念 + 最近原题 + 画像」留出固定上限（小体量高价值信息），剩下的
     # 全部给资料块。
-    ancillary_budget = 220
+    # v1.7 需求5：量化权重块加入后辅助上限 220→320，权重信息不被裁光。
+    ancillary_budget = 320
     ancillary_lines: list[str] = []
+    if comprehensive and chapters:
+        ancillary_lines.append("【综合章节】" + "、".join(chapters))
+    if weight_block:
+        ancillary_lines.append(weight_block)
     if focus_concepts:
         ancillary_lines.append("【重点概念】" + "、".join(focus_concepts[:6]))
     if recent_stems:

@@ -24,6 +24,8 @@
  */
 import { computed } from "vue";
 
+import AiMarkdown from "@/components/ai/AiMarkdown.vue";
+import ChapterMultiSelect from "@/components/ai/ChapterMultiSelect.vue";
 import { SESSION_TYPE_LABELS, type QuizSessionType } from "@/api/quiz";
 import { useAiStore } from "@/stores/ai";
 import { useQuizStore, type JudgedAnswer } from "@/stores/quiz";
@@ -81,6 +83,22 @@ function onStart(): void {
   void store.start();
 }
 
+/** v1.7 需求6：切换测试模式（综合测试保留已选章节）。 */
+function onMode(m: "single" | "comprehensive"): void {
+  store.setMode(m, m === "comprehensive" ? store.chapters : []);
+}
+
+/** 多选章节绑定代理。 */
+const chaptersModel = computed<string[]>({
+  get: () => store.chapters,
+  set: (value) => store.setMode("comprehensive", value),
+});
+
+/** 综合模式需 >=2 章才可开始。 */
+const compReady = computed(
+  () => store.mode !== "comprehensive" || store.chapters.length >= 2,
+);
+
 /**
  * 加入复习队列（E5：答错项一键加入）。
  *
@@ -129,10 +147,35 @@ function onAddReview(index: number): void {
       <p class="quiz-modal__hint quiz-modal__hint--sub">
         诊断测验摸底 · 专项训练针对薄弱概念（换新情境重考）· 复习回顾巩固全章
       </p>
+      <!-- v1.7 需求6：综合测试切换（视觉突出，与普通模式区分）。 -->
+      <div class="quiz-modal__mode" role="radiogroup" aria-label="测试模式">
+        <button
+          type="button"
+          class="quiz-modal__mode-btn"
+          :class="{ 'quiz-modal__mode-btn--active': store.mode === 'single' }"
+          data-test="quiz-mode-single"
+          @click="onMode('single')"
+        >
+          单章测试
+        </button>
+        <button
+          type="button"
+          class="quiz-modal__mode-btn quiz-modal__mode-btn--comp"
+          :class="{ 'quiz-modal__mode-btn--active': store.mode === 'comprehensive' }"
+          data-test="quiz-mode-comp"
+          @click="onMode('comprehensive')"
+        >
+          综合测试
+        </button>
+      </div>
+      <ChapterMultiSelect
+        v-if="store.mode === 'comprehensive'"
+        v-model="chaptersModel"
+      />
       <button
         type="button"
         class="quiz-modal__primary"
-        :disabled="store.sessionType === null"
+        :disabled="store.sessionType === null || !compReady"
         @click="onStart"
       >
         开始出题
@@ -166,7 +209,8 @@ function onAddReview(index: number): void {
           }"
         />
       </div>
-      <p class="quiz-modal__stem">{{ currentStem }}</p>
+      <!-- v1.7 需求4：题干走 markdown/数学渲染；仍只渲染 stem 字段（E3 不变）。 -->
+      <div class="quiz-modal__stem"><AiMarkdown inline :text="currentStem" /></div>
       <div class="quiz-modal__options">
         <button
           v-for="(option, optionIndex) in currentOptions"
@@ -178,7 +222,7 @@ function onAddReview(index: number): void {
           }"
           @click="store.select(optionIndex)"
         >
-          {{ option }}
+          <AiMarkdown inline :text="option" />
         </button>
       </div>
       <div class="quiz-modal__nav">
@@ -238,15 +282,26 @@ function onAddReview(index: number): void {
           <span class="quiz-modal__difficulty">
             {{ DIFFICULTY_LABELS[judged.question.difficulty] ?? judged.question.difficulty }}
           </span>
+          <span v-if="judged.question.chapter" class="quiz-modal__chapter-tag">
+            {{ judged.question.chapter }}
+          </span>
         </p>
-        <p class="quiz-modal__stem quiz-modal__stem--result">{{ judged.question.stem }}</p>
-        <p class="quiz-modal__answers">
-          你的答案：{{ judged.selected === null ? "未作答" : judged.question.options[judged.selected] }}
+        <div class="quiz-modal__stem quiz-modal__stem--result">
+          <AiMarkdown inline :text="judged.question.stem" />
+        </div>
+        <div class="quiz-modal__answers">
+          你的答案：
+          <AiMarkdown
+            inline
+            :text="judged.selected === null ? '未作答' : judged.question.options[judged.selected]"
+          />
           <template v-if="!judged.correct">
-            ｜正确答案：{{ judged.question.options[judged.question.correct_index] }}
+            ｜正确答案：
+            <AiMarkdown inline :text="judged.question.options[judged.question.correct_index]" />
           </template>
-        </p>
-        <p class="quiz-modal__explain">{{ judged.question.explain }}</p>
+        </div>
+        <!-- v1.7 需求4：讲解走 markdown/数学渲染；仅 submitted 后渲染（E3 不变）。 -->
+        <div class="quiz-modal__explain"><AiMarkdown :text="judged.question.explain" /></div>
         <button
           v-if="!judged.correct"
           type="button"
@@ -547,9 +602,47 @@ function onAddReview(index: number): void {
   margin-left: auto;
 }
 
+/* v1.7 需求6：模式切换与综合章节色签。 */
+.quiz-modal__mode {
+  display: flex;
+  gap: 8px;
+}
+.quiz-modal__mode-btn {
+  flex: 1;
+  min-height: 40px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  cursor: pointer;
+  font-size: 14px;
+}
+.quiz-modal__mode-btn--comp {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+  font-weight: 600;
+}
+.quiz-modal__mode-btn--active {
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+  color: #fff;
+}
+.quiz-modal__chapter-tag {
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 12px;
+}
+
 .quiz-modal__answers {
   color: var(--c-text);
   font-size: var(--fs-sm);
+  /* v1.7 需求4：内联渲染块与文字混排。 */
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25em;
 }
 
 .quiz-modal__explain {

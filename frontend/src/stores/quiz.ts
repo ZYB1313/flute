@@ -36,6 +36,7 @@ import {
   streamQuiz,
   submitQuizAttempt,
   type MasterySummary,
+  type QuizMode,
   type QuizQuestion,
   type QuizSessionType,
 } from "@/api/quiz";
@@ -65,6 +66,8 @@ interface CachedQuizSession {
   slug: string;
   chapter: string;
   type: QuizSessionType;
+  mode: QuizMode;
+  chapters: string[];
   status: QuizStatus;
   questions: QuizQuestion[];
   answers: (number | null)[];
@@ -83,8 +86,16 @@ const RESTORABLE_STATUSES: QuizStatus[] = ["active", "submitted", "degraded", "e
 
 const sessionCache = new Map<string, CachedQuizSession>();
 
-function cacheKey(slug: string, chapter: string, type: QuizSessionType): string {
-  return `${slug}::${chapter}::${type}`;
+function cacheKey(
+  slug: string,
+  chapter: string,
+  type: QuizSessionType,
+  mode: QuizMode = "single",
+  chapters: string[] = [],
+): string {
+  // v1.7 需求6：综合模式键含排序章节——乱序多选命中同一会话。
+  const comp = mode === "comprehensive" ? `::comp::${[...chapters].sort().join("|")}` : "";
+  return `${slug}::${chapter}::${type}${comp}`;
 }
 
 export const useQuizStore = defineStore("quiz", () => {
@@ -94,6 +105,10 @@ export const useQuizStore = defineStore("quiz", () => {
   /** 当前阅读章节（T31：服务端固化章节归属，前端只负责传上下文）。 */
   const chapter = ref<string | null>(null);
   const sessionType = ref<QuizSessionType | null>(null);
+  /** v1.7 需求6：测试模式（single 默认；comprehensive 多选章节）。 */
+  const mode = ref<QuizMode>("single");
+  /** v1.7 需求6：综合测试多选章节（仅限正文）。 */
+  const chapters = ref<string[]>([]);
   /** 题目（含 correct_index/explain——只存内存，绝不进提交前的 DOM）。 */
   const questions = ref<QuizQuestion[]>([]);
   /** 每题的选择（null=未答）。 */
@@ -141,10 +156,12 @@ export const useQuizStore = defineStore("quiz", () => {
     if (!slug || !chap || !type || !RESTORABLE_STATUSES.includes(status.value)) {
       return;
     }
-    sessionCache.set(cacheKey(slug, chap, type), {
+    sessionCache.set(cacheKey(slug, chap, type, mode.value, chapters.value), {
       slug,
       chapter: chap,
       type,
+      mode: mode.value,
+      chapters: chapters.value,
       status: status.value,
       questions: questions.value,
       answers: answers.value,
@@ -160,14 +177,22 @@ export const useQuizStore = defineStore("quiz", () => {
   }
 
   /** 从缓存恢复某模式的历史会话；返回是否恢复成功。 */
-  function restoreFromCache(slug: string, chap: string, type: QuizSessionType): boolean {
-    const cached = sessionCache.get(cacheKey(slug, chap, type));
+  function restoreFromCache(
+    slug: string,
+    chap: string,
+    type: QuizSessionType,
+    m: QuizMode = "single",
+    chs: string[] = [],
+  ): boolean {
+    const cached = sessionCache.get(cacheKey(slug, chap, type, m, chs));
     if (!cached) {
       return false;
     }
     spaceSlug.value = cached.slug;
     chapter.value = cached.chapter;
     sessionType.value = cached.type;
+    mode.value = cached.mode;
+    chapters.value = cached.chapters;
     questions.value = cached.questions;
     answers.value = cached.answers;
     currentIndex.value = cached.currentIndex;
@@ -192,23 +217,37 @@ export const useQuizStore = defineStore("quiz", () => {
    *   currentChapter: 当前阅读章节。
    *   preferredType: 可选，指定要恢复/进入的模式（前置条点选时传）。
    */
-  function open(slug: string, currentChapter: string, preferredType?: QuizSessionType): void {
-    if (preferredType && restoreFromCache(slug, currentChapter, preferredType)) {
+  function open(
+    slug: string,
+    currentChapter: string,
+    preferredType?: QuizSessionType,
+    m: QuizMode = "single",
+    chs: string[] = [],
+  ): void {
+    if (preferredType && restoreFromCache(slug, currentChapter, preferredType, m, chs)) {
       return;
     }
     spaceSlug.value = slug;
     chapter.value = currentChapter;
+    mode.value = m;
+    chapters.value = chs;
     sessionType.value = preferredType ?? null;
     status.value = "choosing";
     if (!preferredType) {
       // 无指定模式时，恢复该章节最近一次会话的模式与进度。
       for (const cached of sessionCache.values()) {
         if (cached.slug === slug && cached.chapter === currentChapter) {
-          restoreFromCache(slug, currentChapter, cached.type);
+          restoreFromCache(slug, currentChapter, cached.type, cached.mode, cached.chapters);
           return;
         }
       }
     }
+  }
+
+  /** v1.7 需求6：前置条切换测试模式（综合测试需多选章节）。 */
+  function setMode(m: QuizMode, chs: string[] = []): void {
+    mode.value = m;
+    chapters.value = chs;
   }
 
   /** v1.6：用户主动「重新命题」——清掉该章节全部缓存并回到前置条。 */
@@ -224,7 +263,11 @@ export const useQuizStore = defineStore("quiz", () => {
     }
     activeController?.abort();
     activeController = null;
+    const keepMode = mode.value;
+    const keepChapters = chapters.value;
     clearSession();
+    mode.value = keepMode;
+    chapters.value = keepChapters;
     generatedCount.value = 0;
     status.value = "choosing";
   }
@@ -251,6 +294,10 @@ export const useQuizStore = defineStore("quiz", () => {
     const currentChapter = chapter.value;
     const type = sessionType.value;
     if (!slug || !currentChapter || !type || status.value !== "choosing") {
+      return;
+    }
+    if (mode.value === "comprehensive" && chapters.value.length < 2) {
+      error.value = "综合测试至少选择 2 个章节";
       return;
     }
 
@@ -280,6 +327,8 @@ export const useQuizStore = defineStore("quiz", () => {
           slug,
           sessionType: type,
           chapter: currentChapter,
+          mode: mode.value,
+          chapters: chapters.value,
           signal: controller.signal,
         })) {
           if (controller.signal.aborted) {
@@ -479,6 +528,7 @@ export const useQuizStore = defineStore("quiz", () => {
           difficulty: item.question.difficulty,
           selected_index: item.selected,
           correct_index: item.question.correct_index,
+          chapter: item.question.chapter,
         })),
       });
       mastery.value = response.mastery;
@@ -545,6 +595,8 @@ export const useQuizStore = defineStore("quiz", () => {
     queuePosition.value = null;
     generatedCount.value = 0;
     sessionType.value = null;
+    mode.value = "single";
+    chapters.value = [];
     // 换轮才换标识。留在 clearSession 而不是 submit 里，是为了让「同一轮重试」
     // 与「开新一轮」走两条不同的路径——前者不经过这里，标识得以保留。
     submissionId.value = null;
@@ -578,6 +630,9 @@ export const useQuizStore = defineStore("quiz", () => {
     spaceSlug,
     chapter,
     sessionType,
+    mode,
+    chapters,
+    setMode,
     questions,
     answers,
     currentIndex,

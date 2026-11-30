@@ -82,6 +82,10 @@ export const useFeynmanStore = defineStore("feynman", () => {
   const level = ref<FeynmanLevel>("beginner");
   /** 1.2（F63）：AI 性格，setup 下拉选定，整轮不变；默认好奇的学生。 */
   const persona = ref<FeynmanPersona>(DEFAULT_PERSONA);
+  /** v1.7 需求6：测试模式（single 默认；comprehensive 多选章节）。 */
+  const mode = ref<"single" | "comprehensive">("single");
+  /** v1.7 需求6：综合测试多选章节（仅限正文）。 */
+  const chapters = ref<string[]>([]);
   const questionCount = ref<number>(DEFAULT_QUESTIONS);
   /** 已完成的轮次下标（0 起；下一次请求用它）。 */
   const turnIndex = ref<number>(0);
@@ -217,9 +221,22 @@ export const useFeynmanStore = defineStore("feynman", () => {
     chapter.value = next;
   }
 
+  /** v1.7 需求6：切换测试模式（综合测试需多选章节）。 */
+  function setMode(m: "single" | "comprehensive", chs: string[] = []): void {
+    mode.value = m;
+    chapters.value = chs;
+    if (m === "comprehensive" && chs.length > 0) {
+      chapter.value = chs[0];
+    }
+  }
+
   /** 开轮：出第一题。参数不全则不发请求。 */
   async function start(): Promise<void> {
     if (status.value !== "setup" || !spaceSlug.value || chapter.value.trim() === "") {
+      return;
+    }
+    if (mode.value === "comprehensive" && chapters.value.length < 2) {
+      error.value = "综合测试至少选择 2 个章节";
       return;
     }
     roundId.value = newRoundId();
@@ -325,6 +342,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
           closing,
           roundId: roundId.value,
           persona: persona.value,
+          mode: mode.value,
+          chapters: chapters.value,
           signal: controller.signal,
         })) {
           if (controller.signal.aborted) {
@@ -475,6 +494,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
     chapter.value = "";
     level.value = "beginner";
     persona.value = DEFAULT_PERSONA;
+    mode.value = "single";
+    chapters.value = [];
     questionCount.value = DEFAULT_QUESTIONS;
     status.value = "idle";
   }
@@ -485,6 +506,9 @@ export const useFeynmanStore = defineStore("feynman", () => {
     chapter,
     level,
     persona,
+    mode,
+    chapters,
+    setMode,
     questionCount,
     turnIndex,
     roundId,

@@ -121,6 +121,22 @@ const DOC_NODES = [
     updated_at: "2026-11-01T00:00:00Z",
     properties: {},
   },
+  // v1.7 需求6：第二正文章节，供综合测试多选/全选。
+  {
+    id: "66666666-6666-6666-6666-666666666666",
+    space_id: SPACES[0].id,
+    parent_id: null,
+    path: "第一章/导数.md",
+    title: "导数",
+    kind: "md",
+    published_status: "published",
+    visible_scope: "all",
+    sort_order: 1,
+    is_starred: false,
+    backlink_count: 0,
+    updated_at: "2026-11-01T00:00:00Z",
+    properties: {},
+  },
 ];
 
 const DOC_DETAIL = {
@@ -289,8 +305,47 @@ function resolve(
     });
   }
   if (m === "POST" && path === "/highlights/resolve") return ok({ changed: 0 });
+  // v1.7 需求3：批注药丸保存（PATCH 仅 annotation）。
+  if (m === "PATCH" && /^\/highlights\/[^/]+$/.test(path)) {
+    return ok({
+      id: path.split("/").pop(),
+      node_id: DOC_ID,
+      space_id: SPACES[0].id,
+      book_slug: "demo",
+      book_name: SPACES[0].name,
+      chapter_path: "第一章/极限",
+      anchor_text: "",
+      context_before: "",
+      context_after: "",
+      highlighted_text: "",
+      annotation: body?.annotation ?? null,
+      color: "yellow",
+      status: "active",
+      created_at: new Date().toISOString(),
+    });
+  }
   if (m === "GET" && path === "/learning/spaces/demo/mastery") {
     return ok({ overall: 0, chapters: [], review_queue: [] });
+  }
+  // v1.7 需求6：命题提交落库回显（综合测试 e2e）。
+  if (m === "POST" && path === "/learning/spaces/demo/quiz/submit") {
+    return ok({
+      entry_ids: ["e1", "e2", "e3", "e4"],
+      mastery: {
+        chapters: [],
+        concepts: [],
+        stats: {
+          total_attempts: 4,
+          total_correct: 2,
+          accuracy: 50,
+          weak_concept_count: 2,
+          mastered_concept_count: 2,
+          weakest_chapter: null,
+          strongest_chapter: null,
+        },
+        review_queue: [],
+      },
+    });
   }
 
   return null;

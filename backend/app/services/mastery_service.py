@@ -147,9 +147,11 @@ async def record_quiz_submission(
         correct_index = int(answer["correct_index"])
         # 服务端重算：E4 的本地判分只管展示；落库的对错以这里的比较为准。
         is_correct = selected is not None and int(selected) == correct_index
+        # v1.7 需求6：综合测试按题级章节落库（题帧带回），会话级章节兜底。
+        answer_chapter = answer.get("chapter")
         entry_id = await repo.insert(
             space_id=space_id,
-            chapter=chapter,
+            chapter=str(answer_chapter) if answer_chapter else chapter,
             entry_type=EntryType.QUIZ,
             concept_name=str(answer["concept_name"]),
             severity=None,

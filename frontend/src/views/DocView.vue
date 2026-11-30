@@ -20,6 +20,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRouter } from "vue-router";
 
 import AiDock from "@/components/ai/AiDock.vue";
+import AnnotationPopover from "@/components/doc/AnnotationPopover.vue";
 import BottomSheet from "@/components/common/BottomSheet.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import HighlightToolbar from "@/components/doc/HighlightToolbar.vue";
@@ -81,9 +82,50 @@ function onRendered(root: HTMLElement): void {
   paintHighlights();
 }
 
+/**
+ * v1.7 需求2：懒公式水合换入真公式后重画高亮。
+ *
+ * 占位无文本，首注入时跨公式锚点按占位口径回找；水合后 DOM 变了，
+ * 不重画公式就永远不被 mark 覆盖。rAF 去抖：一次滚动可能连发多帧水合。
+ */
+let repaintRaf = 0;
+function onMathHydrated(): void {
+  if (repaintRaf) return;
+  repaintRaf = requestAnimationFrame(() => {
+    repaintRaf = 0;
+    paintHighlights();
+  });
+}
+
 /** 点红点：滚动定位并闪烁 2 秒（I1）。 */
 function onFocusHighlight(id: string): void {
   if (proseRoot.value) flashHighlight(proseRoot.value, id);
+}
+
+/** v1.7 需求3：批注药丸目标（null 表示关闭）。 */
+const annotationTarget = ref<{
+  id: string;
+  rect: { top: number; left: number; bottom: number; right: number; width: number; height: number };
+} | null>(null);
+
+function onAnnotate(payload: { id: string; rect: DOMRect }): void {
+  const r = payload.rect;
+  annotationTarget.value = {
+    id: payload.id,
+    rect: { top: r.top, left: r.left, bottom: r.bottom, right: r.right, width: r.width, height: r.height },
+  };
+}
+
+function onAnnotationSaved(): void {
+  paintHighlights(); // 红点依赖 annotation，保存后刷新
+  void highlights.loadCounts(props.slug);
+}
+
+// 批注药丸打开时点正文以外处关闭（浮层与工具条自身除外）。
+function onDocumentMouseDownForPopover(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest?.("[data-test='annotation-popover'], [data-test='hl-toolbar']")) return;
+  annotationTarget.value = null;
 }
 
 /** 新建画线后刷新条数徽标。 */
@@ -380,12 +422,16 @@ onMounted(async () => {
   // the page itself is locked (see base.css).
   scrollerRef.value?.addEventListener("scroll", onScroll, { passive: true });
   observeStar();
+  document.addEventListener("mousedown", onDocumentMouseDownForPopover);
 });
 
 onBeforeUnmount(() => {
   scrollerRef.value?.removeEventListener("scroll", onScroll);
   starObserver?.disconnect();
   starObserver = null;
+  if (repaintRaf) cancelAnimationFrame(repaintRaf);
+  repaintRaf = 0;
+  document.removeEventListener("mousedown", onDocumentMouseDownForPopover);
 });
 
 watch(
@@ -500,6 +546,7 @@ watch(
               :cross-space-links="doc.cross_space_links"
               :doc-path="doc.path"
               @rendered="onRendered"
+              @math-hydrated="onMathHydrated"
             />
 
             <!-- 划词工具条（I1）与触屏长按收藏（I5）。它只监听选区、
@@ -511,6 +558,17 @@ watch(
               @created="onHighlightCreated"
               @failed="onHighlightFailed"
               @focus="onFocusHighlight"
+              @annotate="onAnnotate"
+            />
+
+            <!-- v1.7 需求3：平板/电脑点击高亮弹批注药丸（手机窄屏不弹）。 -->
+            <AnnotationPopover
+              v-if="annotationTarget"
+              :highlight-id="annotationTarget.id"
+              :anchor-rect="annotationTarget.rect"
+              :root="proseRoot"
+              @close="annotationTarget = null"
+              @saved="onAnnotationSaved"
             />
 
             <nav class="doc-view__prevnext">

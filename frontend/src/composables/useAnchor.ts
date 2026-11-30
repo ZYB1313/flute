@@ -116,9 +116,13 @@ export function anchorPlainText(html: string): string {
   box.querySelectorAll(MATHML_SELECTOR).forEach((node) => node.remove());
   // 块级元素之间补一个空格，否则「上一段末字」与「下一段首字」会粘成一个词，
   // 让跨段选中的锚点在回找时凭空多出一个不存在的连续片段。
-  box.querySelectorAll("p, div, li, tr, h1, h2, h3, h4, h5, h6, blockquote").forEach((node) => {
-    node.append(" ");
-  });
+  // v1.7 需求2：块级列表与 useHighlightLayer.BLOCK_TAGS 对齐（补 table/pre/
+  // details/summary），否则表格单元格两侧文本粘连，含公式单元格易失配。
+  box
+    .querySelectorAll("p, div, li, tr, h1, h2, h3, h4, h5, h6, blockquote, details, summary, pre, table")
+    .forEach((node) => {
+      node.append(" ");
+    });
   const text = box.textContent ?? "";
 
   // 取完即清空容器。

@@ -27,6 +27,8 @@ import {
   type FeynmanLevel,
   type FeynmanPersona,
 } from "@/api/feynman";
+import AiMarkdown from "@/components/ai/AiMarkdown.vue";
+import ChapterMultiSelect from "@/components/ai/ChapterMultiSelect.vue";
 import { useFeynmanStore } from "@/stores/feynman";
 import { useReaderStore } from "@/stores/reader";
 
@@ -58,6 +60,22 @@ const chapterModel = computed<string>({
   get: () => store.chapter,
   set: (value) => store.setChapter(value ?? ""),
 });
+
+/** v1.7 需求6：切换测试模式。 */
+function onMode(m: "single" | "comprehensive"): void {
+  store.setMode(m, m === "comprehensive" ? store.chapters : []);
+}
+
+/** 多选章节绑定代理。 */
+const chaptersModel = computed<string[]>({
+  get: () => store.chapters,
+  set: (value) => store.setMode("comprehensive", value),
+});
+
+/** 综合模式需 >=2 章才可开始。 */
+const compReady = computed(
+  () => store.mode !== "comprehensive" || store.chapters.length >= 2,
+);
 
 /** 用户本轮的讲述草稿（组件本地态：它不是会话上下文，切模式无需保留）。 */
 const draft = ref<string>("");
@@ -190,10 +208,35 @@ function onKeydown(event: KeyboardEvent): void {
           :max="MAX_QUESTIONS"
         />
       </label>
+      <!-- v1.7 需求6：综合测试切换（视觉突出，与普通费曼区分）。 -->
+      <div class="feynman__mode" role="radiogroup" aria-label="测试模式">
+        <button
+          type="button"
+          class="feynman__mode-btn"
+          :class="{ 'feynman__mode-btn--active': store.mode === 'single' }"
+          data-test="feynman-mode-single"
+          @click="onMode('single')"
+        >
+          单章讲解
+        </button>
+        <button
+          type="button"
+          class="feynman__mode-btn feynman__mode-btn--comp"
+          :class="{ 'feynman__mode-btn--active': store.mode === 'comprehensive' }"
+          data-test="feynman-mode-comp"
+          @click="onMode('comprehensive')"
+        >
+          综合测试
+        </button>
+      </div>
+      <ChapterMultiSelect
+        v-if="store.mode === 'comprehensive'"
+        v-model="chaptersModel"
+      />
       <NButton
         class="feynman__start"
         type="primary"
-        :disabled="store.chapter.trim() === ''"
+        :disabled="store.chapter.trim() === '' || !compReady"
         @click="onStart"
       >
         开始
@@ -213,7 +256,8 @@ function onKeydown(event: KeyboardEvent): void {
       <div class="feynman__log" role="log" aria-live="polite">
         <!-- 助手本轮的提问或讲解。 -->
         <div v-if="store.assistantText" class="feynman__turn">
-          {{ store.assistantText }}
+          <!-- v1.7 需求4：提问/讲解走 markdown/数学渲染（**加粗**、$公式$）。 -->
+          <AiMarkdown :text="store.assistantText" />
           <span
             v-if="busy"
             class="feynman__cursor"
@@ -335,6 +379,32 @@ function onKeydown(event: KeyboardEvent): void {
   min-height: 0;
   background: var(--c-bg);
   border-left: 1px solid var(--c-border);
+}
+
+/* v1.7 需求6：模式切换（综合测试强调色，与普通模式区分）。 */
+.feynman__mode {
+  display: flex;
+  gap: 8px;
+}
+.feynman__mode-btn {
+  flex: 1;
+  min-height: 36px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  cursor: pointer;
+  font-size: 13px;
+}
+.feynman__mode-btn--comp {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+  font-weight: 600;
+}
+.feynman__mode-btn--active {
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+  color: #fff;
 }
 
 .feynman__setup {

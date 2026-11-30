@@ -99,6 +99,10 @@ export interface FeynmanTurnParams {
   roundId: string;
   /** 1.2（F63）：AI 性格，setup 下拉选定后整轮不变。 */
   persona: FeynmanPersona;
+  /** v1.7 需求6：测试模式，默认 single。 */
+  mode?: "single" | "comprehensive";
+  /** v1.7 需求6：综合测试多选章节（>=2）。 */
+  chapters?: string[];
   signal?: AbortSignal;
 }
 
@@ -208,6 +212,8 @@ export async function* streamFeynmanTurn(
           closing: params.closing,
           round_id: params.roundId,
           persona: params.persona,
+          mode: params.mode ?? "single",
+          chapters: params.chapters ?? [],
         }),
       },
     );

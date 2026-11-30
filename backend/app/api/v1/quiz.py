@@ -42,7 +42,7 @@ from typing import Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,6 +58,7 @@ from app.models.enums import NodeKind, PublishStatus
 from app.models.node import Node, NodeContent
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
+from app.services.mastery_weights import build_concept_weights, format_weight_block
 from app.services.quiz_service import (
     QuizParseFailure,
     QuizQuestion,
@@ -129,7 +130,25 @@ class QuizStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     session_type: Literal["diagnostic", "specialized", "review"]
-    chapter: str = Field(min_length=1, max_length=300)
+    chapter: str = Field(default="", max_length=300)
+    #: v1.7 需求6：综合测试模式（多选章节，仅限正文）。默认 single 保持旧契约。
+    mode: Literal["single", "comprehensive"] = "single"
+    chapters: list[str] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def _check_mode(self) -> QuizStartRequest:
+        """Single needs chapter; comprehensive needs >=2 distinct chapters."""
+        if self.mode == "single":
+            if not self.chapter.strip():
+                raise ValueError("single 模式必须提供 chapter")
+        else:
+            uniq = list(dict.fromkeys(c.strip() for c in self.chapters if c.strip()))
+            if len(uniq) < 2:
+                raise ValueError("comprehensive 模式至少选择 2 个不同章节")
+            self.chapters = uniq
+            if not self.chapter.strip():
+                self.chapter = uniq[0]
+        return self
 
 
 def _frame(payload: dict[str, Any]) -> str:
@@ -231,6 +250,63 @@ async def _resolve_material(
             if not any(p.title == hit.title and p.text == hit.text for p in passages):
                 passages.append(hit)
     return passages
+
+
+#: v1.7 需求6：综合测试每章资料保底 token；低于它视为该章资料不足。
+_CHAPTER_FLOOR: Final[int] = 120
+
+
+async def _resolve_comprehensive(
+    session: AsyncSession,
+    scope: RequestScope,
+    *,
+    space_id: Any,
+    chapters: Sequence[str],
+) -> list[Passage] | None:
+    """Resolve material per chapter for comprehensive mode (v1.7 需求6).
+
+    逐章直查正文（复用单章解析），每章截到均分预算；任一章不足保底即返回
+    None（调用方走拒答模板，不凭空出题）。
+
+    Args:
+        session: database session。
+        scope: 调用者读作用域。
+        space_id: 只取这本书（H1）。
+        chapters: 多选章节（>=2，schema 已校验）。
+
+    Returns:
+        list[Passage] | None: 逐章资料；资料不足时 None。
+    """
+    per_room = max(_CHAPTER_FLOOR, get_settings().ai_quiz_context_budget_tokens // len(chapters))
+    out: list[Passage] = []
+    for chapter in chapters:
+        passages = await _resolve_material(session, scope, space_id=space_id, chapter=chapter)
+        if not passages:
+            return None
+        text = "\n".join(p.text for p in passages).strip()
+        # 保底语义：该章必须有正文（空即拒答）；token 下限由均分截断保证。
+        if not text:
+            return None
+        out.append(Passage(title=passages[0].title, text=_clip_text(text, per_room), score=1e9))
+    return out
+
+
+def _clip_text(text: str, max_tokens: int) -> str:
+    """Trim to token budget (bisection, same algorithm as quiz_service._clip)."""
+    from app.services.rag_context import estimate_tokens
+
+    if max_tokens <= 0 or not text:
+        return ""
+    if estimate_tokens(text) <= max_tokens:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if estimate_tokens(text[:mid] + "…") <= max_tokens:
+            low = mid
+        else:
+            high = mid - 1
+    return text[:low] + "…"
 
 
 async def _focus_and_stems(
@@ -382,19 +458,34 @@ async def start_quiz(
     profile = await build_learning_profile(
         session, user_id=current.user.id, space_id=space.space_id
     )
-    focus_concepts, recent_stems = (
-        await _focus_and_stems(session, user_id=current.user.id, space_id=space.space_id)
-        if body.session_type == "specialized"
-        else ([], [])
+    # v1.7 需求5：全部会话类型都受全量学习记录量化权重影响（弱点加权、
+    # 过关降权、擅长偶尔巩固）。专项训练保留 🔴> 旧重点概念口径，
+    # 诊断/复习按权重配额取重点概念。
+    weights = await build_concept_weights(
+        session, user_id=current.user.id, space_id=space.space_id
     )
+    weight_block = format_weight_block(weights)
+    if body.session_type == "specialized":
+        focus_concepts, recent_stems = await _focus_and_stems(
+            session, user_id=current.user.id, space_id=space.space_id
+        )
+    else:
+        # 诊断/复习：权重经【量化权重】块影响题量分配（提示词规则4），
+        # 【重点概念】/【最近原题】保持专项训练专属（旧门禁语义不变）。
+        focus_concepts, recent_stems = [], []
 
-    material = await _resolve_material(
-        session,
-        scope,
-        space_id=space.space_id,
-        chapter=body.chapter,
-        focus_concepts=focus_concepts,
-    )
+    if body.mode == "comprehensive":
+        material = await _resolve_comprehensive(
+            session, scope, space_id=space.space_id, chapters=body.chapters
+        )
+    else:
+        material = await _resolve_material(
+            session,
+            scope,
+            space_id=space.space_id,
+            chapter=body.chapter,
+            focus_concepts=focus_concepts,
+        )
 
     headers = {
         "X-Accel-Buffering": "no",
@@ -430,7 +521,10 @@ async def start_quiz(
         focus_concepts=focus_concepts,
         recent_stems=recent_stems,
         profile=profile,
+        weight_block=weight_block,
         budget=get_settings().ai_quiz_context_budget_tokens,
+        comprehensive=body.mode == "comprehensive",
+        chapters=body.chapters,
     )
 
     def _question_payload(q: QuizQuestion) -> dict[str, Any]:
@@ -454,7 +548,9 @@ async def start_quiz(
         questions: list[QuizQuestion] | None = None
         attempt_messages = messages
         for attempt in range(_MAX_GENERATION_ATTEMPTS):
-            validator = _QuizStreamValidator()
+            validator = _QuizStreamValidator(
+                chapters=body.chapters if body.mode == "comprehensive" else None
+            )
             emitted: list[QuizQuestion] = []
             failure_reason = ""
             stream_failed = False
@@ -471,11 +567,14 @@ async def start_quiz(
                                 stream_failed = True
                                 break
                             emitted.append(outcome)
+                            payload = _question_payload(outcome)
+                            if outcome.chapter:
+                                payload["chapter"] = outcome.chapter
                             yield _frame(
                                 {
                                     "type": "question",
                                     "index": len(emitted),
-                                    "question": _question_payload(outcome),
+                                    "question": payload,
                                 }
                             )
                         if stream_failed:

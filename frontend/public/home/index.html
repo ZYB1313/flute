@@ -51,6 +51,13 @@ body{overflow-x:hidden;margin:0;font-family:'Poppins',system-ui,-apple-system,'P
 .count{flex:none;font-size:clamp(140px,19.8vw,360px);font-weight:400;line-height:1;letter-spacing:-0.02em;color:transparent;-webkit-text-stroke:1.5px rgba(255,255,255,.9);transform:translateY(6%);user-select:none}
 .loader{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:12px;letter-spacing:.2em;text-transform:uppercase;opacity:.6;transition:opacity .6s}
 .loader.done{opacity:0}
+/* 首屏底部下滑箭头：三端可见，点击滚到下一节；滚过首屏隐藏 */
+.scroll-cue{position:absolute;left:50%;bottom:calc(10px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);width:44px;height:44px;display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.35);border-radius:50%;background:rgba(0,0,0,.25);color:#fff;cursor:pointer;transition:opacity .4s,background .25s;animation:cue-bob 1.8s ease-in-out infinite}
+.scroll-cue:hover{background:rgba(255,255,255,.18)}
+.scroll-cue svg{display:block;animation:cue-dip 1.8s ease-in-out infinite}
+.scroll-cue.is-hidden{opacity:0;pointer-events:none}
+@keyframes cue-bob{0%,100%{transform:translateX(-50%) translateY(0)}50%{transform:translateX(-50%) translateY(5px)}}
+@keyframes cue-dip{0%,100%{transform:translateY(-2px);opacity:.65}50%{transform:translateY(3px);opacity:1}}
 
 main{position:relative;z-index:1;background:#000}
 .sec{max-width:1120px;margin:0 auto;padding:clamp(72px,12vh,140px) var(--pad-x)}
@@ -93,6 +100,7 @@ main{position:relative;z-index:1;background:#000}
   .cta-row{left:var(--pad-x);right:-3vw;top:auto;bottom:24px;transform:none}
   .count{font-size:clamp(120px,22vw,200px)}
   #features .grid{grid-template-columns:repeat(2,1fr)}
+  .scroll-cue{width:40px;height:40px;bottom:calc(6px + env(safe-area-inset-bottom,0px))}
 }
 @media (max-width:760px){.foot-inner{grid-template-columns:1fr}}
 @media (max-width:640px){
@@ -101,9 +109,11 @@ main{position:relative;z-index:1;background:#000}
   .cta-row{right:-8vw}
   .count{font-size:120px}
   #features .grid{grid-template-columns:1fr}
+  .scroll-cue{width:36px;height:36px}
+  .scroll-cue svg{width:18px;height:18px}
 }
 @media (max-width:560px){.nav-links li:nth-child(1),.nav-links li:nth-child(2){display:none}}
-@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.scroll-cue,.scroll-cue svg{animation:none}}
 </style>
 </head>
 <body>
@@ -132,6 +142,9 @@ main{position:relative;z-index:1;background:#000}
       <span class="count" aria-hidden="true">AI</span>
     </div>
     <div class="loader" id="loader">Loading</div>
+    <a class="scroll-cue" id="scroll-cue" href="#why" data-test="scroll-cue" aria-label="下滑到下一节">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+    </a>
   </div>
 </section>
 
@@ -198,6 +211,7 @@ main{position:relative;z-index:1;background:#000}
   var scene = document.getElementById('scene');
   var ui = document.getElementById('hero-ui');
   var hero = document.getElementById('hero');
+  var cue = document.getElementById('scroll-cue');
   function onScroll() {
     var y = window.scrollY || 0;
     nav.classList.toggle('scrolled', y > 10);
@@ -206,6 +220,7 @@ main{position:relative;z-index:1;background:#000}
     scene.style.opacity = String(o);
     ui.style.opacity = String(o);
     window.__heroVisible = y < heroH;
+    cue.classList.toggle('is-hidden', y > heroH * 0.5);
   }
   window.addEventListener('scroll', onScroll, { passive: true });
   onScroll();

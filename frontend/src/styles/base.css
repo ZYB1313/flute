@@ -577,10 +577,17 @@ samp {
    区间内空白文本节点同样被包裹（渲染层），整条画线连续覆盖。
    半透明底色让深色主题下仍可读，六色由 data-color 驱动（需求6）。 */
 :where(.prose) mark.hl-mark {
-  padding: 0.08em 0;
+  padding: 0;
   margin: 0;
   color: inherit;
-  background: var(--hl-color, var(--c-mark));
+  /* v1.7 需求2：统一高度色带（background-image 而非 background-color）。
+     KaTeX 的 strut/vlist 把公式撑得比行内文本高，逐节点背景会高低错落留缝；
+     固定 1.45em 居中色带让文本 mark 与整包公式的 mark 视觉连续。 */
+  background-color: transparent;
+  background-image: linear-gradient(var(--hl-color, var(--c-mark)), var(--hl-color, var(--c-mark)));
+  background-size: 100% 1.45em;
+  background-position: 0 center;
+  background-repeat: no-repeat;
   border-radius: 0;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
@@ -614,6 +621,7 @@ samp {
 :where(.prose) mark.hl-mark[data-status="mismatch"] {
   color: var(--c-text-faint);
   background: var(--c-bg-sunken);
+  background-image: none;
   border-bottom: 1px dashed var(--c-border-strong);
 }
 

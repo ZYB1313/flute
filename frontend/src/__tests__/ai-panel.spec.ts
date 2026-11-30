@@ -16,7 +16,7 @@
 
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // mock 掉 SSE 层：组件测试不该真的发 fetch。store 用真实实现（它的状态机是被测对象
 // 的一部分——组件必须正确反映 store 状态）。
@@ -90,12 +90,24 @@ function hangUntilAbort(signal?: AbortSignal): Promise<void> {
 }
 
 beforeEach(() => {
+  // v1.7 需求4：AI 文本渲染有 ~100ms trailing 节流，假定时器让断言可推进节流窗。
+  vi.useFakeTimers();
   setActivePinia(createPinia());
   localStorage.clear();
   mockedStreamChat.mockReset();
   // 发送前提：已进入某本书（C4 按书检索，slug 是后端必填路径参数）。
   useAiStore().setSpace("book-a");
 });
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/** 推进 AI 渲染节流窗并冲刷 DOM 更新。 */
+async function flushAiRender(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(150);
+  await flushPromises();
+}
 
 describe("AiPanel 消息渲染", () => {
   it("把 store 的对话历史渲染成气泡", async () => {
@@ -108,8 +120,11 @@ describe("AiPanel 消息渲染", () => {
 
     await store.send();
     await flushPromises();
+    await flushAiRender();
 
-    const text = wrapper.text();
+    // v1.7 需求4：assistant 走 v-html 渲染，wrapper.text() 不含 v-html 内容，
+    // 改读 DOM textContent。
+    const text = wrapper.element.textContent ?? "";
     expect(text).toContain("问题");
     expect(text).toContain("回答内容");
   });
@@ -282,10 +297,11 @@ describe("AiPanel 错误与重试（门禁 6 / A9）", () => {
 
     await wrapper.find(".ai-panel__retry").trigger("click");
     await flushPromises();
+    await flushAiRender();
 
     expect(mockedStreamChat).toHaveBeenCalledTimes(3);
     expect(store.status).toBe("idle");
-    expect(wrapper.text()).toContain("终于答出来了");
+    expect(wrapper.element.textContent ?? "").toContain("终于答出来了");
   });
 });
 

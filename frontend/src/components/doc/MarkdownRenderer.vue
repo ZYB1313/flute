@@ -50,6 +50,13 @@ const emit = defineEmits<{
    * 表现为「刷新后画线不显示」——正是门禁一要抓的现象。
    */
   (e: "rendered", root: HTMLElement): void;
+  /**
+   * 懒公式水合换入真公式后触发（v1.7 需求2）。
+   *
+   * 占位无文本，高亮层首注入时跨公式锚点只能按占位口径回找；水合把占位
+   * replaceWith 成真公式后必须通知高亮层重画，否则公式永远不被 mark 覆盖。
+   */
+  (e: "math-hydrated", root: HTMLElement): void;
 }>();
 
 const store = useReaderStore();
@@ -93,7 +100,7 @@ function observeMath(): void {
   if (pending.length === 0) return;
 
   if (typeof IntersectionObserver !== "function") {
-    hydrateMath(root, pending);
+    if (hydrateMath(root, pending) > 0) emit("math-hydrated", root);
     return;
   }
 
@@ -101,9 +108,10 @@ function observeMath(): void {
     (entries, observer) => {
       const due = entries.filter((e) => e.isIntersecting).map((e) => e.target);
       if (due.length === 0) return;
-      hydrateMath(root, due);
+      const done = hydrateMath(root, due);
       // 渲染完就取消观察，避免已完成的节点继续触发回调。
       due.forEach((node) => observer.unobserve(node));
+      if (done > 0) emit("math-hydrated", root);
     },
     { root: null, rootMargin: "150% 0px" },
   );
@@ -373,7 +381,7 @@ function onToggle(event: Event): void {
   const root = container.value;
   if (!root) return;
   const pending = Array.from(details.querySelectorAll(".math-pending"));
-  if (pending.length > 0) hydrateMath(root, pending);
+  if (pending.length > 0 && hydrateMath(root, pending) > 0) emit("math-hydrated", root);
 }
 
 /** 把当前正文容器交给外部（高亮层用它注入 mark 与红点）。 */

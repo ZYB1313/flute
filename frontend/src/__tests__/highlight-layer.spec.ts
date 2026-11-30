@@ -18,6 +18,7 @@ import {
   isInsideCallout,
   selectionAnchor,
 } from "@/composables/useHighlightLayer";
+import { hydrateMath } from "@/composables/useMarkdown";
 import type { HighlightItem } from "@/api/types";
 
 function item(over: Partial<HighlightItem> = {}): HighlightItem {
@@ -167,7 +168,63 @@ describe("高亮注入", () => {
     // KaTeX 的 MathML 那份必须还在，注入不能把它删掉。
     expect(root.querySelector(".katex-mathml")).not.toBeNull();
   });
+
+  it("v1.7 需求2：跨公式选区整包公式为单个 mark，公式不被逐节点割裂", () => {
+    root.innerHTML =
+      '<p>柱面：<span class="katex"><span class="katex-html"><span class="base">F(x,y)</span></span></span>＝0→母线平行。</p>';
+    const anchor = selectionAnchorFor("F(x,y)＝0→母线平行");
+    const hits = applyHighlights(root, [item(anchor)]);
+    expect(hits.get("h1")).toBe("active");
+
+    const formulaMarks = [...root.querySelectorAll("mark.hl-mark")].filter((m) =>
+      [...m.children].some((c) => c.classList.contains("katex")),
+    );
+    expect(formulaMarks).toHaveLength(1);
+    // 公式内部不允许再嵌套 mark（割裂根因）。
+    expect(formulaMarks[0].querySelectorAll("mark").length).toBe(0);
+    // 所有 mark 拼起来等于完整选中文本，证明连续覆盖。
+    expect([...root.querySelectorAll("mark.hl-mark")].map((m) => m.textContent).join("")).toBe(
+      "F(x,y)＝0→母线平行",
+    );
+  });
+
+  it("v1.7 需求2：懒公式占位与真公式同口径，水合后重画仍命中且整包", () => {
+    const placeholder =
+      '<span class="math-pending" data-tex="x^2" data-display="0" style="--math-w:3ch"></span>';
+    root.innerHTML = `<p>设 ${placeholder} 为正。</p>`;
+    const before = selectionAnchorFor("设 x2 为正");
+    expect(before.anchor_text).toContain("x2");
+
+    // 真实水合：占位换入 KaTeX 渲染结果（与生产同一条 hydrateMath 路径）。
+    hydrateMath(root);
+    const hits = applyHighlights(root, [item(before)]);
+    expect(hits.get("h1")).toBe("active");
+    const formulaMark = [...root.querySelectorAll("mark.hl-mark")].find((m) =>
+      [...m.children].some(
+        (c) => c.classList.contains("katex") || c.classList.contains("katex-html"),
+      ),
+    );
+    expect(formulaMark).toBeTruthy();
+  });
+
+  it("v1.7 需求2：表格单元格内公式高亮连续（块级口径对齐）", () => {
+    root.innerHTML =
+      '<table><tr><td>柱面</td><td>方程缺哪个变量：<span class="katex"><span class="katex-html">F(x,y)</span></span>＝0</td></tr></table>';
+    const anchor = selectionAnchorFor("方程缺哪个变量：F(x,y)＝0");
+    const hits = applyHighlights(root, [item(anchor)]);
+    expect(hits.get("h1")).toBe("active");
+    expect(
+      [...root.querySelectorAll("mark.hl-mark")].some((m) =>
+        [...m.children].some((c) => c.classList.contains("katex")),
+      ),
+    ).toBe(true);
+  });
 });
+
+/** 用锚点文本构造一条画线（上下文留空，单候选精确命中）。 */
+function selectionAnchorFor(text: string): Partial<HighlightItem> {
+  return { anchor_text: text, highlighted_text: text, context_before: "", context_after: "" };
+}
 
 describe("I1 红点与条数徽标", () => {
   it("带批注的高亮所在行首插入红点，并标出条数", () => {

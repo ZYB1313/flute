@@ -30,7 +30,7 @@ from typing import Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.api.deps import CurrentUser
 from app.api.isolation import RequestScope, ResolvedSpace
@@ -49,6 +49,7 @@ from app.services.feynman_service import (
     question_mix,
     record_parse_failure,
 )
+from app.services.mastery_weights import build_concept_weights, format_weight_block
 from app.services.rag_context import Passage, assemble_feynman_messages
 from app.services.rag_retrieval import build_learning_profile, retrieve_passages
 
@@ -107,6 +108,19 @@ class FeynmanTurnRequest(BaseModel):
     #: 好奇的学生 (default), ``teacher`` = 循循善诱的教师. Affects tone and
     #: guidance only, never the judgement standards or the closing contract.
     persona: Literal["student", "teacher"] = "student"
+    #: v1.7 需求6：综合测试模式（多选章节，跨章联系概念）。默认 single 保持旧契约。
+    mode: Literal["single", "comprehensive"] = "single"
+    chapters: list[str] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def _check_mode(self) -> FeynmanTurnRequest:
+        """Comprehensive needs >=2 distinct chapters; single keeps chapter."""
+        if self.mode == "comprehensive":
+            uniq = list(dict.fromkeys(c.strip() for c in self.chapters if c.strip()))
+            if len(uniq) < 2:
+                raise ValueError("comprehensive 模式至少选择 2 个不同章节")
+            self.chapters = uniq
+        return self
 
 
 def _frame(payload: dict[str, Any]) -> str:
@@ -145,8 +159,16 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
             "不要输出任何其它文字。"
         )
     if body.turn_index == 1 and not body.user_text.strip():
+        comprehensive_note = (
+            "【综合测试】跨章节："
+            + "、".join(body.chapters)
+            + "。至少 2 题须跨章联系概念（前置/后继/对比），逐题内部标注来源章。"
+            if body.mode == "comprehensive"
+            else ""
+        )
         return (
-            f"章节：{body.chapter}。熟练度：{body.level}。总题数：{body.question_count}。"
+            comprehensive_note
+            + f"章节：{body.chapter}。熟练度：{body.level}。总题数：{body.question_count}。"
             f"四类题量配比（概念理解/原理推导/易错辨析/实际应用）："
             f"{mix[0]}/{mix[1]}/{mix[2]}/{mix[3]}。"
             f"AI 性格：{persona_label}。"
@@ -195,12 +217,35 @@ async def feynman_turn(
     profile = await build_learning_profile(
         session, user_id=current.user.id, space_id=space.space_id
     )
-    passages: Sequence[Passage] = await retrieve_passages(
-        session,
-        scope,
-        space_id=space.space_id,
-        query=body.user_text.strip() or body.chapter,
+    # v1.7 需求5：全量学习记录量化权重注入费曼（弱点加权提问、过关降权、
+    # 擅长降权），画像保底 80 token 防被历史整块裁掉。
+    weights = await build_concept_weights(
+        session, user_id=current.user.id, space_id=space.space_id
     )
+    weight_block = format_weight_block(weights)
+    if weight_block:
+        profile = f"{profile}\n{weight_block}" if profile else weight_block
+    if body.mode == "comprehensive":
+        # v1.7 需求6：逐章检索合并（去重），跨章资料供联系概念题。
+        merged: list[Passage] = []
+        seen: set[str] = set()
+        for chapter in body.chapters:
+            hits = await retrieve_passages(
+                session, scope, space_id=space.space_id, query=chapter, limit=3
+            )
+            for hit in hits:
+                key = f"{hit.title}:{hit.text[:80]}"
+                if key not in seen:
+                    seen.add(key)
+                    merged.append(hit)
+        passages: Sequence[Passage] = merged
+    else:
+        passages = await retrieve_passages(
+            session,
+            scope,
+            space_id=space.space_id,
+            query=body.user_text.strip() or body.chapter,
+        )
 
     headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
 
@@ -233,6 +278,7 @@ async def feynman_turn(
         system_prompt=FEYNMAN_SYSTEM_PROMPT,
         budget=get_settings().ai_feynman_context_budget_tokens,
         history_turns=max(body.question_count, 6),
+        profile_floor=80,
     )
 
     async def _body() -> AsyncIterator[str]:

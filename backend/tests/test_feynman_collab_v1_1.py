@@ -135,7 +135,9 @@ def test_chat_assembler_shape_is_unchanged() -> None:
 
 def test_feynman_prompt_carries_the_new_closing_constraints() -> None:
     """The 1.2 prompt binds the list to the round record and adds passed."""
-    assert FEYNMAN_PROMPT_VERSION == "feynman-1.2.0"
+    assert FEYNMAN_PROMPT_VERSION == "feynman-1.3.0"
+    # v1.7 需求5：量化权重规则进入提示词。
+    assert "【量化权重】" in FEYNMAN_SYSTEM_PROMPT
     assert "逐题核对本轮问答记录" in FEYNMAN_SYSTEM_PROMPT
     assert "全部正确则 weaknesses 为空" in FEYNMAN_SYSTEM_PROMPT
     assert "共用薄弱点记录" in FEYNMAN_SYSTEM_PROMPT

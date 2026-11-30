@@ -75,6 +75,8 @@ class QuizAnswer(BaseModel):
     difficulty: Literal["easy", "medium", "hard"]
     selected_index: int | None = Field(default=None, ge=0, le=3)
     correct_index: int = Field(ge=0, le=3)
+    #: v1.7 需求6：综合测试时题目归属章节（随 question 帧带回）；单章模式可空。
+    chapter: str | None = Field(default=None, max_length=300)
 
 
 class QuizSubmissionRequest(BaseModel):

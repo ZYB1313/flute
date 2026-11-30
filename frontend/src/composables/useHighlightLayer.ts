@@ -31,6 +31,7 @@ import {
   resolveAnchor,
 } from "@/composables/useAnchor";
 import type { AnchorParts } from "@/composables/useAnchor";
+import { hydrateMath } from "@/composables/useMarkdown";
 import type { HighlightItem } from "@/api/types";
 
 /**
@@ -75,6 +76,53 @@ interface Segment {
   node: Text | null;
   raw: string;
   rawStart: number;
+  /**
+   * 公式原子段（v1.7 需求2）：整棵 KaTeX / 懒渲染占位元素。
+   *
+   * 非 null 时该段不按文本节点切分，wrapRange 把整个元素包进**单个** mark——
+   * KaTeX 可视输出是几十个嵌套 span（strut 空 span 无文本节点），逐节点包
+   * 会让背景块高低错落留缝，正是「高亮割裂」的根因。
+   */
+  atomic?: HTMLElement;
+}
+
+/** 公式原子段占位文本缓存（tex+display → 可视文本），游离水合只做一次。 */
+const pendingTextCache = new Map<string, string>();
+
+/**
+ * 取公式元素的可视文本（丢 MathML/annotation，与 useAnchor 同口径）。
+ *
+ * 懒渲染占位本身无文本：在游离容器里水合一次再取，保证「刚打开」与
+ * 「滚过之后」算出同一个锚点（与 anchorPlainText 的占位补渲染同决策）。
+ *
+ * @param el KaTeX 根或 .math-pending 占位。
+ * @returns 可视纯文本（未归一化）。
+ */
+function atomicText(el: HTMLElement): string {
+  if (el.classList.contains("math-pending")) {
+    const tex = el.getAttribute("data-tex") ?? "";
+    const display = el.getAttribute("data-display") === "1";
+    const key = `${display ? "D" : "I"}${tex}`;
+    const cached = pendingTextCache.get(key);
+    if (cached !== undefined) return cached;
+    const holder = document.createElement("div");
+    holder.append(el.cloneNode(true));
+    hydrateMath(holder);
+    const text = visibleTextOf(holder);
+    holder.replaceChildren();
+    pendingTextCache.set(key, text);
+    return text;
+  }
+  return visibleTextOf(el);
+}
+
+/** 丢 MathML/annotation 后取可视文本（不改动传入元素，先克隆）。 */
+function visibleTextOf(el: HTMLElement): string {
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll(SKIP_SELECTOR).forEach((n) => n.remove());
+  const text = clone.textContent ?? "";
+  clone.replaceChildren();
+  return text;
 }
 
 /** 归一化结果与逐字符回溯表。 */
@@ -176,6 +224,14 @@ function walkText(root: HTMLElement): { segments: Segment[]; raw: string } {
     if (node.nodeType !== 1) return;
     const el = node as HTMLElement;
     if (el.matches?.(SKIP_SELECTOR)) return;
+    // v1.7 需求2：公式整棵作为原子段，不下钻——逐字符收集 KaTeX 可视 span
+    // 会让 wrapRange 逐节点包 mark，背景高低错落形成割裂。
+    if (el.matches?.(".katex, .katex-html, .math-pending")) {
+      const value = atomicText(el);
+      if (value) segments.push({ node: null, raw: value, rawStart: raw.length, atomic: el });
+      raw += value;
+      return;
+    }
     for (const child of Array.from(el.childNodes)) visit(child);
     if (BLOCK_TAGS.has(el.tagName)) push(null, " ");
   };
@@ -204,11 +260,35 @@ function wrapRange(
   const marks: HTMLElement[] = [];
   const touched = segments
     .filter(
-      (seg) => seg.node && seg.rawStart < rawEnd && seg.rawStart + seg.raw.length > rawStart,
+      (seg) =>
+        (seg.node || seg.atomic) &&
+        seg.rawStart < rawEnd &&
+        seg.rawStart + seg.raw.length > rawStart,
     )
     .reverse();
 
+  const newMark = (): HTMLElement => {
+    const mark = document.createElement("mark");
+    mark.className = "hl-mark";
+    mark.setAttribute("data-highlight-id", item.id);
+    mark.setAttribute("data-status", item.status);
+    mark.setAttribute("data-color", item.color ?? "yellow");
+    if (item.pending) mark.setAttribute("data-pending", "true");
+    return mark;
+  };
+
   for (const seg of touched) {
+    // v1.7 需求2：公式原子段整包单个 mark（部分选中也整包，锚点语义不变），
+    // 公式两侧文本 mark 与它靠统一色带 CSS 视觉连续。
+    if (seg.atomic) {
+      const el = seg.atomic;
+      if (!el.parentNode) continue;
+      const mark = newMark();
+      el.parentNode.insertBefore(mark, el);
+      mark.append(el);
+      marks.push(mark);
+      continue;
+    }
     const node = seg.node as Text;
     const from = Math.max(0, rawStart - seg.rawStart);
     const to = Math.min(seg.raw.length, rawEnd - seg.rawStart);
@@ -221,12 +301,7 @@ function wrapRange(
     const middle = from > 0 ? node.splitText(from) : node;
     if (to - from < middle.data.length) middle.splitText(to - from);
 
-    const mark = document.createElement("mark");
-    mark.className = "hl-mark";
-    mark.setAttribute("data-highlight-id", item.id);
-    mark.setAttribute("data-status", item.status);
-    mark.setAttribute("data-color", item.color ?? "yellow");
-    if (item.pending) mark.setAttribute("data-pending", "true");
+    const mark = newMark();
     middle.parentNode?.insertBefore(mark, middle);
     mark.append(middle);
     marks.push(mark);
@@ -377,14 +452,24 @@ export function selectionAnchor(root: HTMLElement): AnchorParts | null {
 function offsetOf(segments: Segment[], container: Node, offset: number): number | null {
   if (container.nodeType === 3) {
     const seg = segments.find((s) => s.node === container);
-    return seg ? seg.rawStart + Math.min(offset, seg.raw.length) : null;
+    if (seg) return seg.rawStart + Math.min(offset, seg.raw.length);
+    // v1.7 需求2：选区端点落在公式内部文本节点时，吸附到原子段边界
+    // （部分选中公式按整公式计，与 wrapRange 整包语义一致）。
+    const owner = segments.find((s) => s.atomic?.contains(container));
+    return owner ? owner.rawStart : null;
   }
   // 元素容器：offset 是子节点序号，换算成该子节点在拼接文本里的起点。
   const el = container as HTMLElement;
+  const self = segments.find((s) => s.atomic === el);
+  if (self) return self.rawStart;
   const child = el.childNodes[offset];
   if (child) {
-    const seg = segments.find((s) => s.node === child || s.node?.parentElement === child);
+    const seg = segments.find(
+      (s) => s.node === child || s.node?.parentElement === child || s.atomic === child,
+    );
     if (seg) return seg.rawStart;
+    const inner = segments.find((s) => s.atomic?.contains(child));
+    if (inner) return inner.rawStart;
   }
   const last = segments.filter((s) => s.node && el.contains(s.node)).pop();
   return last ? last.rawStart + last.raw.length : null;

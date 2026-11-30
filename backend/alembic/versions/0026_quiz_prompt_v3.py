@@ -36,7 +36,7 @@ _QUIZ_VERSION: str = "quiz-3"
 def upgrade() -> None:
     """Insert the quiz-3 row, preserving prior versions."""
     from app.models.prompt_template import prompt_fingerprint
-    from app.services.quiz_service import _SYSTEM_PROMPT_QUIZ
+    from app.services.quiz_prompt_v3 import QUIZ_SYSTEM_PROMPT_V3
 
     table = sa.table(
         "prompt_templates",
@@ -52,8 +52,8 @@ def upgrade() -> None:
             {
                 "name": "quiz",
                 "version": _QUIZ_VERSION,
-                "content": _SYSTEM_PROMPT_QUIZ,
-                "content_hash": prompt_fingerprint(_SYSTEM_PROMPT_QUIZ),
+                "content": QUIZ_SYSTEM_PROMPT_V3,
+                "content_hash": prompt_fingerprint(QUIZ_SYSTEM_PROMPT_V3),
                 "source_ref": (
                     "tutor-universal-skills/SKILL.md; docs/转写对照表_tutor测验.md "
                     "(T01-T47; v1.6 规则6 正文限定)"

@@ -185,6 +185,170 @@ for (const { name, viewport } of TABLETS) {
       expect(radius).toBe("0px"); // 去圆角缝隙
     });
 
+    test("v1.7 需求2：含公式段落高亮连续覆盖，公式整包单个 mark", async ({ page }) => {
+      await login(page);
+      await page.goto(`/s/demo/n/${DOC_ID}`);
+      await expect(page.locator(".prose")).toBeVisible({ timeout: 30_000 });
+
+      // 选中含两个公式的段落（真实 KaTeX 渲染后的 DOM）。
+      await page.evaluate(() => {
+        const p = [...document.querySelectorAll(".prose p")].find((el) =>
+          (el.textContent ?? "").startsWith("设"),
+        ) as HTMLElement;
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      const toolbar = page.locator("[data-test='hl-toolbar']");
+      await expect(toolbar).toBeVisible({ timeout: 5_000 });
+      await toolbar.locator("[data-test='hl-highlight']").click();
+      await expect(page.locator("mark.hl-mark").first()).toBeVisible();
+
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const p = [...document.querySelectorAll(".prose p")].find((el) =>
+                (el.textContent ?? "").startsWith("设"),
+              ) as HTMLElement;
+              const marks = [...p.querySelectorAll("mark.hl-mark")];
+              const kates = [...p.querySelectorAll(".katex")];
+              return (
+                marks.map((m) => m.textContent).join("") === p.textContent &&
+                kates.length === 2 &&
+                kates.every(
+                  (k) =>
+                    k.parentElement?.matches("mark.hl-mark") &&
+                    k.querySelectorAll("mark").length === 0,
+                )
+              );
+            }),
+          { timeout: 5_000 },
+        )
+        .toBe(true);
+
+      // 色带统一高度：文本 mark 与公式 mark 的背景带尺寸一致（割裂修复的几何证据）。
+      const sizes = await page.evaluate(() => {
+        const p = [...document.querySelectorAll(".prose p")].find((el) =>
+          (el.textContent ?? "").startsWith("设"),
+        ) as HTMLElement;
+        return [...p.querySelectorAll("mark.hl-mark")].map(
+          (m) => getComputedStyle(m).backgroundSize,
+        );
+      });
+      expect(new Set(sizes).size).toBe(1);
+    });
+
+    test("v1.7 需求3：点击高亮弹批注药丸，新建→修改→红点，浮层不越界", async ({ page }) => {
+      await login(page);
+      await page.goto(`/s/demo/n/${DOC_ID}`);
+      await expect(page.locator(".prose")).toBeVisible({ timeout: 30_000 });
+
+      // 先建一条无批注高亮。
+      await page.evaluate(() => {
+        const p = document.querySelector(".prose p") as HTMLElement;
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      const toolbar = page.locator("[data-test='hl-toolbar']");
+      await expect(toolbar).toBeVisible({ timeout: 5_000 });
+      await toolbar.locator("[data-test='hl-highlight']").click();
+      const mark = page.locator("mark.hl-mark").first();
+      await expect(mark).toBeVisible();
+
+      // 点击高亮本体 → 药丸浮出（无批注 → 加批注）。
+      await mark.click({ force: true });
+      const popover = page.locator("[data-test='annotation-popover']");
+      await expect(popover).toBeVisible({ timeout: 5_000 });
+      await expect(popover).toContainText("加批注");
+      // 与选区工具条互斥。
+      await expect(toolbar).toBeHidden();
+
+      // 浮层不跑出屏幕。
+      const box = await popover.boundingBox();
+      const vp = page.viewportSize()!;
+      expect(box).not.toBeNull();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.y).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(vp.width);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(vp.height);
+
+      // 新建批注保存 → 关闭 + 红点出现。
+      await popover.locator("[data-test='annotation-input']").fill("第一版批注");
+      await popover.locator("[data-test='annotation-save']").click();
+      await expect(popover).toBeHidden();
+      await expect(page.locator(".hl-dot")).toHaveCount(1);
+
+      // 再点 → 修改批注（回填现有内容）。
+      await mark.click({ force: true });
+      await expect(popover).toBeVisible();
+      await expect(popover).toContainText("修改批注");
+      await expect(popover.locator("[data-test='annotation-input']")).toHaveValue("第一版批注");
+      await popover.locator("[data-test='annotation-input']").fill("第二版批注");
+      await popover.locator("[data-test='annotation-save']").click();
+      await expect(popover).toBeHidden();
+      const preview = await page.locator(".hl-dot").getAttribute("data-preview");
+      expect(preview).toContain("第二版批注");
+    });
+
+    test("v1.7 需求6：综合测试多选/全选正文/逐题色签", async ({ page }) => {
+      await login(page);
+      // 专用 quiz SSE：4 题带 chapter（后注册优先于通配 mock）。
+      await page.route("**/api/v1/ai/spaces/demo/quiz", async (route) => {
+        const questions = [1, 2, 3, 4].map((i) => ({
+          stem: `第 ${i} 题跨章要素？`,
+          options: [`甲${i}`, `乙${i}`, `丙${i}`, `丁${i}`],
+          correct_index: i % 4,
+          explain: "跨章联系。",
+          concept_name: `概念${i}`,
+          difficulty: "medium",
+          chapter: i % 2 === 1 ? "极限" : "导数",
+        }));
+        const frames = questions
+          .map((q, i) => `data: ${JSON.stringify({ type: "question", index: i + 1, question: q })}\n\n`)
+          .join("");
+        await route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          body: frames + `data: ${JSON.stringify({ type: "questions", questions })}\n\n` + `data: {"type":"done"}\n\n`,
+        });
+      });
+      await page.goto(`/s/demo/n/${DOC_ID}`);
+      await expect(page.locator(".prose")).toBeVisible({ timeout: 30_000 });
+
+      await page.locator("[data-test='dock-quiz']").click();
+      const modal = page.locator(".quiz-modal");
+      await expect(modal).toBeVisible();
+      await modal.locator("[data-test='quiz-mode-comp']").click();
+      const multi = modal.locator("[data-test='chapter-multi']");
+      await expect(multi).toBeVisible();
+      // 一键全选正文：两个正文章节（极限/导数），元信息页不在其中。
+      await multi.locator("[data-test='chapter-select-all']").click();
+      await expect(multi.locator("input[type='checkbox']:checked")).toHaveCount(2);
+
+      await modal.locator(".quiz-modal__choice").first().click();
+      await modal.locator(".quiz-modal__primary").click();
+      await expect(modal.locator(".quiz-modal__option").first()).toBeVisible({ timeout: 10_000 });
+
+      // 作答 4 题 → 提交 → 结果按章色签。
+      for (let i = 0; i < 4; i += 1) {
+        await modal.locator(".quiz-modal__option").first().click();
+        const nextBtn = modal.locator(".quiz-modal__navbtn", { hasText: "下一题" });
+        if (await nextBtn.count()) await nextBtn.click();
+      }
+      await modal.locator(".quiz-modal__primary", { hasText: "提交批改" }).click();
+      await expect(modal.locator(".quiz-modal__chapter-tag").first()).toBeVisible();
+      const tags = await modal.locator(".quiz-modal__chapter-tag").allTextContents();
+      expect(new Set(tags)).toEqual(new Set(["极限", "导数"]));
+    });
+
     test("需求4：我的画线页平板可下滑", async ({ page }) => {
       // 30 条画线撑出滚动高度。路由须在通配拦截之后注册才抢得到（实测优先级）。
       await installApiMocks(page);

@@ -26,8 +26,12 @@ import {
   selectionAnchor,
 } from "@/composables/useHighlightLayer";
 import type { AnchorParts } from "@/composables/useAnchor";
+import { useViewport } from "@/composables/useViewport";
 import type { HighlightColor } from "@/api/types";
 import { useHighlightStore } from "@/stores/highlight";
+
+/** v1.7 需求3：手机窄屏不弹批注药丸（保持现状），平板/电脑启用。 */
+const { isNarrow } = useViewport();
 
 /** v1.6 需求6：圆形调色盘的六种荧光笔色（与后端枚举一致）。 */
 const HL_COLORS: { value: HighlightColor; css: string; label: string }[] = [
@@ -55,6 +59,8 @@ const emit = defineEmits<{
   (e: "created"): void;
   /** 点红点：请父组件滚动定位并闪烁（它持有滚动容器）。 */
   (e: "focus", id: string): void;
+  /** v1.7 需求3：平板/电脑点击高亮本体，请父组件弹批注药丸。 */
+  (e: "annotate", payload: { id: string; rect: DOMRect }): void;
 }>();
 
 const store = useHighlightStore();
@@ -331,11 +337,23 @@ function onDocumentMouseDown(event: MouseEvent): void {
 
 /** 红点点击：交给父组件滚动定位（它持有正文容器与滚动区）。 */
 function onClickCapture(event: MouseEvent): void {
-  const dot = (event.target as HTMLElement | null)?.closest?.(".hl-dot") as HTMLElement | null;
-  if (!dot) return;
+  const target = event.target as HTMLElement | null;
+  const dot = target?.closest?.(".hl-dot") as HTMLElement | null;
+  if (dot) {
+    event.preventDefault();
+    const ids = (dot.getAttribute("data-highlight-ids") ?? "").split(",").filter(Boolean);
+    if (ids.length > 0) emit("focus", ids[0]);
+    return;
+  }
+  // v1.7 需求3：点击高亮本体弹批注药丸（平板/电脑；手机窄屏保持现状）。
+  const mark = target?.closest?.("mark.hl-mark") as HTMLElement | null;
+  if (!mark || isNarrow.value) return;
+  const id = mark.getAttribute("data-highlight-id");
+  if (!id || id.startsWith("tmp-")) return; // 乐观项未落库，无可 PATCH 的行
   event.preventDefault();
-  const ids = (dot.getAttribute("data-highlight-ids") ?? "").split(",").filter(Boolean);
-  if (ids.length > 0) emit("focus", ids[0]);
+  visible.value = false; // 与选区工具条互斥
+  annotating.value = false;
+  emit("annotate", { id, rect: mark.getBoundingClientRect() });
 }
 
 watch(

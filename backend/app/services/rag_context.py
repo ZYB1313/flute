@@ -177,6 +177,7 @@ def assemble_feynman_messages(
     system_prompt: str,
     budget: int,
     history_turns: int = 12,
+    profile_floor: int = 0,
 ) -> list[dict[str, str]]:
     """Assemble ONE feynman turn with its own budget and history-first trimming.
 
@@ -203,6 +204,7 @@ def assemble_feynman_messages(
         system_prompt: 压缩版费曼提示（D1），**永远保留**，不裁。
         budget: 总 token 预算（来自配置，非 C5 的 400）。
         history_turns: 最多保留的轮数（一轮 = user + assistant 两条）。
+        profile_floor: 画像保底 token（v1.7 需求5：防量化权重被历史整块裁掉）。
 
     Returns:
         list[dict[str, str]]: ``[system, *历史窗口, user(query)]``。
@@ -216,6 +218,7 @@ def assemble_feynman_messages(
         budget=budget,
         history_turns=history_turns,
         history_first=True,
+        profile_floor=profile_floor,
     )
 
 
@@ -229,6 +232,7 @@ def _assemble(
     budget: int,
     history_turns: int,
     history_first: bool,
+    profile_floor: int = 0,
 ) -> list[dict[str, str]]:
     """Shared assembly core; the two public wrappers pin their own budgets.
 
@@ -241,6 +245,7 @@ def _assemble(
         budget: 总预算。
         history_turns: 历史窗口轮数上限。
         history_first: True 时历史先占预算（费曼），False 时检索段先占（对话）。
+        profile_floor: 画像保底 token（仅历史优先分支生效；默认 0 保持旧行为）。
 
     Returns:
         list[dict[str, str]]: 组装好的消息列表。
@@ -259,18 +264,20 @@ def _assemble(
         # 费曼：本轮问答记录是判定与收尾清单的直接依据，先占预算；资料拿剩余。
         # 注意 remaining 已扣除 system 与 query，这里**不得**再减 used（system），
         # 否则系统提示被扣两次，历史会被错误地整块裁光 —— 正是本次要修的根因形状。
-        history_room = max(0, remaining)
+        # v1.7 需求5：profile_floor > 0 时为画像（含量化权重）预留保底预算，
+        # 历史先占但不得把画像整块挤掉（综合测试模式传 80）。默认 0 保持旧行为。
+        reserve = min(profile_floor, max(0, remaining - _SEP_COST)) if profile else 0
+        history_room = max(0, remaining - reserve)
         while window and sum(estimate_tokens(m["content"]) for m in window) > history_room:
             window = _drop_oldest_turn(window)
         history_cost = sum(estimate_tokens(m["content"]) for m in window)
-        passage_budget = remaining - history_cost - _SEP_COST
+        passage_budget = remaining - history_cost - _SEP_COST - reserve
         passage_block = _render_passages(passages, passage_budget)
         passage_cost = estimate_tokens(passage_block) + _SEP_COST if passage_block else 0
         if passage_block:
             parts.append(passage_block)
-        profile_block = _render_profile(
-            profile, remaining - history_cost - passage_cost - _SEP_COST
-        )
+        profile_room = max(reserve, remaining - history_cost - passage_cost - _SEP_COST)
+        profile_block = _render_profile(profile, profile_room)
     else:
         # 对话：按 C5 的列举顺序分配，检索段是回答问题的直接依据，优先级最高。
         # 反过来（历史先占）会让一场长对话把书内资料整块挤掉，模型只能凭聊天记录

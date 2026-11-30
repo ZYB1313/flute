@@ -10,6 +10,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { __resetViewportForTests } from "@/composables/useViewport";
+
 const api = vi.hoisted(() => ({
   create: vi.fn(),
   list: vi.fn(),
@@ -264,3 +266,78 @@ describe("I5 触屏长按整段收藏", () => {
     wrapper.unmount();
   });
 });
+
+describe("v1.7 需求3：点击高亮弹批注药丸", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    document.body.replaceChildren();
+    setNarrow(false);
+  });
+
+  async function makeMarkHost() {
+    const host = document.createElement("div");
+    host.className = "prose";
+    host.innerHTML =
+      '<p>前文。<mark class="hl-mark" data-highlight-id="h1" data-status="active" data-color="yellow">被划中的句子</mark>。后文。</p>';
+    document.body.append(host);
+    const Toolbar = (await import("@/components/doc/HighlightToolbar.vue")).default;
+    const wrapper = mount(Toolbar, {
+      props: { root: host, slug: "calc", nodeId: "n1" },
+      global: { plugins: [createPinia()] },
+      attachTo: document.body,
+    });
+    return { host, wrapper };
+  }
+
+  it("宽屏点击高亮本体 emit annotate，带 id 与矩形", async () => {
+    const { host, wrapper } = await makeMarkHost();
+    const mark = host.querySelector("mark") as HTMLElement;
+    mark.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Promise.resolve();
+
+    const events = wrapper.emitted("annotate") as unknown as Array<[{ id: string; rect: DOMRect }]>;
+    expect(events).toHaveLength(1);
+    expect(events[0][0].id).toBe("h1");
+    expect(events[0][0].rect).toBeTruthy();
+    wrapper.unmount();
+  });
+
+  it("手机窄屏（≤640）点击高亮不弹药丸（保持现状）", async () => {
+    setNarrow(true);
+    const { host, wrapper } = await makeMarkHost();
+    const mark = host.querySelector("mark") as HTMLElement;
+    mark.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Promise.resolve();
+
+    expect(wrapper.emitted("annotate")).toBeUndefined();
+    wrapper.unmount();
+    setNarrow(false);
+  });
+
+  it("乐观项（tmp- 前缀）点击不弹药丸（未落库无可 PATCH）", async () => {
+    const { host, wrapper } = await makeMarkHost();
+    const mark = host.querySelector("mark") as HTMLElement;
+    mark.setAttribute("data-highlight-id", "tmp-1");
+    mark.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Promise.resolve();
+
+    expect(wrapper.emitted("annotate")).toBeUndefined();
+    wrapper.unmount();
+  });
+});
+
+/** 覆盖视口单例的窄屏判定（matchMedia 桩），模拟手机/宽屏。 */
+function setNarrow(narrow: boolean): void {
+  __resetViewportForTests();
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("640") ? narrow : false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    onchange: null,
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+}
