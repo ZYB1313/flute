@@ -92,6 +92,26 @@ function goRoute(name: string): void {
   void router.push({ name });
 }
 
+/**
+ * v1.6 需求5：返回上一级（首页标签左侧的左箭头圆角矩形，三端常驻）。
+ *
+ * 层级语义：文档 → 该书目录 → 首页；标签详情 → 标签页；其余页面 → 首页。
+ * 首页时按钮置灰（已在顶层）。转场方向记 back，与页面退场曲线一致。
+ */
+function goBack(): void {
+  if (route.name === "home") return;
+  ui.setNavDirection("back");
+  if (route.name === "doc" && typeof route.params.slug === "string") {
+    void router.push({ name: "space", params: { slug: route.params.slug } });
+    return;
+  }
+  if (route.name === "tag-detail") {
+    void router.push({ name: "tags" });
+    return;
+  }
+  void router.push({ name: "home" });
+}
+
 const APP_TITLE = import.meta.env.VITE_APP_TITLE || "Flute";
 
 /**
@@ -292,6 +312,27 @@ watch(
          知识库切换交给首页卡片与侧边栏，不再挤占顶栏。 -->
     <span class="app-header__slogan">{{ SLOGAN }}</span>
 
+    <!-- v1.6 需求5：首页左侧的返回上一级按钮（三端常驻）。 -->
+    <button
+      class="app-header__back"
+      type="button"
+      data-test="header-back"
+      :disabled="route.name === 'home'"
+      :title="route.name === 'home' ? '已在首页' : '返回上一级'"
+      aria-label="返回上一级"
+      @click="goBack"
+    >
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+        <path
+          d="M10 3 5 8l5 5"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+    </button>
+
     <nav ref="navRef" class="app-header__nav" aria-label="浏览方式">
       <span
         class="app-header__nav-glide"
@@ -323,6 +364,14 @@ watch(
     </button>
 
     <div class="app-header__actions">
+      <!-- 官网宣传页入口：根路径已由 nginx 接管为静态首页，这里用整页跳转
+           （不是 router.push），让读者回到「了解更多」的营销首页。 -->
+      <a
+        class="app-header__more"
+        href="/"
+        data-test="header-more"
+        title="了解 Flute 的功能与理念"
+      >了解更多</a>
       <button
         class="app-header__icon-btn"
         type="button"
@@ -598,6 +647,32 @@ watch(
   );
 }
 
+/* v1.6 需求5：左箭头圆角矩形返回按钮，三端常驻。 */
+.app-header__back {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-right: var(--sp-1);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  cursor: pointer;
+}
+
+.app-header__back:hover:not(:disabled) {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+}
+
+.app-header__back:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .app-header__nav {
   position: relative;
   display: flex;
@@ -719,6 +794,33 @@ watch(
   align-items: center;
   gap: var(--sp-2);
   flex: none;
+}
+
+/* 官网入口：描边胶囊，与实心反色的主题/字号开关区分层级。 */
+.app-header__more {
+  height: 26px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+  transition:
+    color 200ms ease,
+    border-color 200ms ease,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-header__more:hover {
+  color: var(--c-accent);
+  border-color: var(--c-accent);
+  transform: translateY(-1px);
 }
 
 .app-header__icon-btn {

@@ -295,6 +295,8 @@ services:
       #                                    declares its own.
       # If this mount is missing nginx aborts with
       # "open() ... failed (2: No such file or directory)".
+      # NOTE: docker-compose.low-memory.yml REDECLARES the nginx volume list
+      # (YAML replaces lists); any mount added here must be mirrored there.
       - ./nginx/snippets:/etc/nginx/snippets:ro
       # REQUIRED. app.conf.template ends with `include /etc/nginx/servers/*.conf;`
       # so that dropping a file in enables HTTPS without editing the template.

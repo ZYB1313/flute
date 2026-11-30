@@ -213,6 +213,9 @@ function wrapRange(
     const from = Math.max(0, rawStart - seg.rawStart);
     const to = Math.min(seg.raw.length, rawEnd - seg.rawStart);
     if (to <= from) continue;
+    // v1.6 需求15：区间内的纯空白段（字符间空格/换行）也要包进 mark，
+    // 否则相邻 mark 之间露出未着色的缝隙，不像真实荧光笔的连续画线。
+    // 块级合成空格（node=null）不在 segments 的 node 里，天然跳过。
 
     // splitText 两次把目标片段单独摘出来，不动前后文字。
     const middle = from > 0 ? node.splitText(from) : node;
@@ -222,6 +225,7 @@ function wrapRange(
     mark.className = "hl-mark";
     mark.setAttribute("data-highlight-id", item.id);
     mark.setAttribute("data-status", item.status);
+    mark.setAttribute("data-color", item.color ?? "yellow");
     if (item.pending) mark.setAttribute("data-pending", "true");
     middle.parentNode?.insertBefore(mark, middle);
     mark.append(middle);

@@ -573,13 +573,41 @@ samp {
  * 浅黄色在深色主题下会糊成一片。
  * ------------------------------------------------------------------------- */
 
+/* v1.6 需求15：真实荧光笔风格——无内边距/圆角造成的段间缝隙，
+   区间内空白文本节点同样被包裹（渲染层），整条画线连续覆盖。
+   半透明底色让深色主题下仍可读，六色由 data-color 驱动（需求6）。 */
 :where(.prose) mark.hl-mark {
-  padding: 0.05em 0.1em;
+  padding: 0.08em 0;
+  margin: 0;
   color: inherit;
-  background: var(--c-mark);
-  border-radius: 2px;
-  /* 不用 box-decoration-break 之外的几何属性：高亮不参与锚点计算。 */
+  background: var(--hl-color, var(--c-mark));
+  border-radius: 0;
   box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+:where(.prose) mark.hl-mark[data-color="yellow"] {
+  --hl-color: rgb(255 224 102 / 55%);
+}
+
+:where(.prose) mark.hl-mark[data-color="green"] {
+  --hl-color: rgb(140 233 154 / 55%);
+}
+
+:where(.prose) mark.hl-mark[data-color="blue"] {
+  --hl-color: rgb(116 192 252 / 55%);
+}
+
+:where(.prose) mark.hl-mark[data-color="pink"] {
+  --hl-color: rgb(250 162 200 / 55%);
+}
+
+:where(.prose) mark.hl-mark[data-color="orange"] {
+  --hl-color: rgb(255 169 77 / 55%);
+}
+
+:where(.prose) mark.hl-mark[data-color="purple"] {
+  --hl-color: rgb(177 151 252 / 55%);
 }
 
 /* I2 失配态：标灰 + 明确文案。数据保留，只是诚实地告诉用户原文变了。 */
@@ -718,10 +746,17 @@ samp {
   -webkit-touch-callout: none;
 }
 
-/* 触屏下正文默认不可选：长按由我们接管为「收藏整段」。
-   桌面（fine pointer）不受影响，仍可正常划词高亮。 */
+/* v1.6 需求3：触屏正文恢复可选——单指长按走原生划词（选词+拖柄），
+   选区稳定后浮出调色盘/批注工具条；双指缩放交给浏览器原生 pinch
+   （阅读滚动容器显式 touch-action: pan-x pan-y pinch-zoom）。
+   折叠框内仍禁选：那里的手势属于展开/折叠（I3 不变）。 */
 @media (pointer: coarse) {
   :where(.prose)[data-touch-favourite="on"] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  :where(.prose)[data-touch-favourite="on"] .callout {
     -webkit-user-select: none;
     user-select: none;
   }

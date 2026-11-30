@@ -43,12 +43,14 @@ __all__ = [
     "QuizParseFailure",
     "QuizQuestion",
     "assemble_quiz_messages",
+    "is_meta_page",
     "parse_quiz_payload",
 ]
 
 #: 压缩出题提示的版本（D1：版本可追溯）。改提示内容必须同步 +1 并更新对照表。
 #: 1.2 换版（T42–T47）：重点概念按 🔴>🟡 优先级注入、🟡 题干要求讲全。
-QUIZ_PROMPT_VERSION: Final[int] = 2
+#: 1.6 换版（v1.6 需求2）：只针对选定章节正文的知识点命题，禁止书籍结构类水问题。
+QUIZ_PROMPT_VERSION: Final[int] = 3
 
 #: 合法的会话类型（D3：前端控件注入的参数，模型不得向用户追问）。
 SESSION_TYPES: Final[tuple[str, ...]] = ("diagnostic", "specialized", "review")
@@ -78,6 +80,9 @@ _SYSTEM_PROMPT_QUIZ: Final[str] = (
     "重点概念按优先级排序：标🔴（未掌握）的优先换情境重考；标🟡（半掌握，核心对但讲不全）的次之，"
     "其题干与干扰项须围绕「把此前漏掉的条件、步骤或边界补完整」设计，逼用户讲全而非再猜一次。"
     "5. 资料不足以支撑某道题时，改用资料内其他知识点，不得编造书外内容。"
+    "6. 只针对【书内资料】所载章节正文的知识点命题：考定义、定理、公式、方法、"
+    "性质、计算与概念辨析；严禁考书籍本身的结构或元信息（如资料范围、正文共几章、"
+    "目录编排、习题答案位置、本书结构），也不得考与正文知识无关的前言或说明文字。"
     "【输出契约】只输出一个 JSON 对象，不输出任何其他文字："
     '{"questions":[{"stem":"题干","options":["选项1","选项2","选项3","选项4"],'
     '"correct_index":0,"explain":"正确项为何对、其余选项错在哪","concept_name":"考察的概念名",'
@@ -167,6 +172,19 @@ _QUOTE_CHECK_MIN_LEN: Final[int] = 8
 
 #: 题面泄题特征的聚合描述（给重生成的纠正提示用）。
 _LEAK_HINT: Final[str] = "题面含有泄题特征（推荐类标记、答案标签或题干引用选项）"
+
+#: 水问题特征（v1.6 需求2）：考书籍结构/元信息而非正文知识点。题干命中即拒，
+#: 与提示词规则 6 双保险。只匹配「问书本身」的形态，不匹配正文知识问法。
+_WATER_STEM_RE: Final[re.Pattern[str]] = re.compile(
+    r"(这本|本书|该书|本资料|该资料|这份资料|资料).{0,12}(结构|范围|组成|编排|目录)"
+    r"|正文.{0,8}(共有|一共|总共|多少|几)\s*章"
+    r"|(共有|一共|总共|多少|几)\s*章\s*正文"
+    r"|书末.{0,12}(答案|提示|习题)"
+    r"|(部分习题|习题).{0,8}(参考答案|答案或提示)"
+)
+
+#: 水问题失败原因（人话，喂重生成纠正提示）。
+_WATER_REASON: Final[str] = "题干考的是书籍结构或元信息（水问题），必须改考章节正文知识点"
 
 
 def normalize_difficulty(value: object) -> str | None:
@@ -264,6 +282,8 @@ def _validate_question(item: object, position: int) -> QuizQuestion | QuizParseF
             return QuizParseFailure(reason=f"{label}选项以答案/提示标签开头（{_LEAK_HINT}）")
     if _FIELD_NAME_RE.search(stem):
         return QuizParseFailure(reason=f"{label}题干出现契约字段名")
+    if _WATER_STEM_RE.search(stem):
+        return QuizParseFailure(reason=f"{label}{_WATER_REASON}")
     for option in cleaned:
         if len(option) >= _QUOTE_CHECK_MIN_LEN and option in stem:
             return QuizParseFailure(reason=f"{label}题干整句引用了选项（{_LEAK_HINT}）")
@@ -307,6 +327,142 @@ def parse_quiz_payload(text: str) -> tuple[list[QuizQuestion], None] | tuple[Non
     if len({q.correct_index for q in questions}) == 1:
         return None, "correct_index 全部相同，未随机化"
     return questions, None
+
+
+#: 非正文元信息页的标题模式（v1.6 需求2/13 同一口径）：学习地图、看板、错因、
+#: 组卷/自测卷、内容地图、快速参考、篇幅核验等。命题资料必须排除它们。
+_META_TITLE_RE: Final[re.Pattern[str]] = re.compile(
+    r"学习地图|学习路径图|看板|dashboard|错因|易错陷阱|组卷|自测卷|测试卷"
+    r"|内容地图|快速参考|篇幅地图|来源核验",
+    re.IGNORECASE,
+)
+
+
+def is_meta_page(title: str, path: str) -> bool:
+    """Whether a node is a non-body study-guide / test page (v1.6).
+
+    两条判据：路径落在 ``00-Dashboard`` 类文件夹下，或标题命中元信息模式。
+    命题检索兜底与目录分组共用这一口径。
+
+    Args:
+        title: 节点标题。
+        path: 节点路径（可空串）。
+
+    Returns:
+        bool: True 表示非正文页，命题不得取其内容。
+    """
+    if "00-Dashboard" in path:
+        return True
+    return bool(_META_TITLE_RE.search(title))
+
+
+class _QuizStreamValidator:
+    """Incremental per-question validator over the growing ``questions`` array.
+
+    上游 DELTA 累积过程中，每当数组里多出一个**完整**题目对象就立即校验并产出，
+    让端点能逐题发帧（v1.6 需求1 的「正在命制第 xx 题」进度）。坏题只产出失败、
+    不产出题；跨题分布检查在 :meth:`finish` 收口。
+    """
+
+    def __init__(self) -> None:
+        """Start with an empty buffer."""
+        self._buffer = ""
+        self._array_start: int | None = None
+        self._pos = 0
+        self._emitted = 0
+        self._correct: list[int] = []
+
+    def feed(self, text: str) -> list[QuizQuestion | QuizParseFailure]:
+        """Append delta text and yield outcomes for newly completed questions.
+
+        Args:
+            text: 上游新增量文本。
+
+        Returns:
+            list: 新完成题目的校验结果（按题号顺序）。
+        """
+        self._buffer += text
+        if self._array_start is None:
+            match = re.search(r'"questions"\s*:\s*\[', self._buffer)
+            if match is None:
+                return []
+            self._array_start = match.end()
+            self._pos = self._array_start
+        outcomes: list[QuizQuestion | QuizParseFailure] = []
+        while True:
+            outcome, next_pos = self._next_item()
+            if outcome is None:
+                break
+            self._pos = next_pos
+            self._emitted += 1
+            if isinstance(outcome, QuizQuestion):
+                self._correct.append(outcome.correct_index)
+            outcomes.append(outcome)
+        return outcomes
+
+    def _next_item(self) -> tuple[QuizQuestion | QuizParseFailure | None, int]:
+        """Try to read one complete question object at the cursor.
+
+        Returns:
+            tuple: ``(校验结果或 None, 新游标)``；对象未收完整时返回 ``(None, 原游标)``。
+        """
+        buf = self._buffer
+        i = self._pos
+        while i < len(buf) and buf[i] in " \t\r\n,":
+            i += 1
+        if i >= len(buf) or buf[i] != "{":
+            return None, self._pos
+        depth = 0
+        in_string = False
+        escaped = False
+        end = -1
+        for j in range(i, len(buf)):
+            char = buf[j]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    end = j
+                    break
+        if end < 0:
+            return None, self._pos
+        raw = buf[i : end + 1]
+        try:
+            item: object = json.loads(raw)
+        except ValueError:
+            return QuizParseFailure(reason=f"第 {self._emitted + 1} 题不是合法 JSON"), end + 1
+        return _validate_question(item, self._emitted + 1), end + 1
+
+    def finish(self) -> str | None:
+        """Final whole-payload checks once the upstream stream ended.
+
+        Returns:
+            str | None: 失败原因；全部通过时 ``None``。
+        """
+        payload = _extract_json(self._buffer)
+        if not isinstance(payload, dict):
+            return "输出不是合法 JSON"
+        raw_questions = payload.get("questions")
+        if not isinstance(raw_questions, list):
+            return "缺少 questions 数组"
+        if len(raw_questions) != 4:
+            return f"题目数不是恰好 4（实际 {len(raw_questions)}）"
+        if self._emitted != 4:
+            return f"题目数不是恰好 4（实际 {self._emitted}）"
+        if len(self._correct) == 4 and len(set(self._correct)) == 1:
+            return "correct_index 全部相同，未随机化"
+        return None
 
 
 def assemble_quiz_messages(

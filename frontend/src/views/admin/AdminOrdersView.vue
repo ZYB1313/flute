@@ -288,7 +288,8 @@ onMounted(load);
 <template>
   <div class="orders">
     <n-alert type="warning" :bordered="false" class="orders__notice">
-      爱发电为当前赞助渠道：买家赞助后回调自动发码并绑定邮箱，本页可查订单与发码状态，也可手动同步/补绑。登录页入口的显隐由「站点配置 → 爱发电赞助（当前渠道）→ 显示爱发电入口」控制。
+      爱发电渠道暂不启用（v1.6 审查）：当前购买走站内「去支付」。本页保留历史订单查询与补绑能力；
+      如需重新启用，到「站点配置 → 爱发电赞助」打开开关，回调发码与入口显隐随之恢复。
     </n-alert>
     <div class="orders__toolbar">
       <n-space align="center" :size="12" wrap>

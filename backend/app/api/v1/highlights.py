@@ -75,6 +75,8 @@ class HighlightCreateIn(BaseModel):
     context_after: str = Field(default="", max_length=2_000)
     highlighted_text: str = Field(min_length=1, max_length=20_000)
     annotation: str | None = Field(default=None, max_length=10_000)
+    #: v1.6 需求6：荧光笔颜色，默认黄色（与历史观感一致）。
+    color: Literal["yellow", "green", "blue", "pink", "orange", "purple"] = "yellow"
 
 
 class HighlightPatchIn(BaseModel):
@@ -142,6 +144,7 @@ async def create(
         context_after=body.context_after,
         highlighted_text=body.highlighted_text,
         annotation=body.annotation,
+        color=body.color,
     )
     # 序列化必须在 commit **之前**：请求作用域会话提交后实例会过期，
     # 再读属性会触发一次同步懒加载，在 async 上下文里直接 MissingGreenlet。

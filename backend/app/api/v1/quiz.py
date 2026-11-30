@@ -3,6 +3,8 @@ r"""E 组命题模式的出题端点：SSE 透传（A1）+ 结构化 JSON 契约
 事件流形状（与 ``ai.py`` 同一套 ``data: {...}\n\n`` 帧，前端 ``api/quiz.ts`` 按它解析）
 --------------------------------------------------------------------
 * ``queued`` —— 通道排队位次（A5），原样透传；
+* ``question`` —— v1.6：单题校验通过即发（``index`` 1 起），供前端显示命制进度；
+* ``reset`` —— v1.6：重生成前通知前端清空已收半轮题目；
 * ``questions`` —— 校验通过的完整题目数组（含 ``correct_index`` / ``explain``：
   本地判分与提交后讲解都靠它们。E3 第二层管的是「不进 DOM」，不是「不过网络」；
   总纲明说这是防误看不防审查元素，不要为此自造加密方案）；
@@ -10,12 +12,13 @@ r"""E 组命题模式的出题端点：SSE 透传（A1）+ 结构化 JSON 契约
   用户」），之后继续以 ``delta`` 帧流出**普通对话**回答；
 * ``delta`` / ``error`` / ``done`` —— 降级对话的正文、流内失败与收尾。
 
-为什么出题必须「累积成完整 JSON 再校验再发」而不是边收边发
---------------------------------------------------------
-E6 的四类校验（恰好 4 题 / 4 选项 / 越界 / 泄题特征）都要看到**完整**题目才判得了，
-半截 JSON 什么也断言不了。所以上游的 DELTA 先累积（A1 的「SSE 流式透传」在传输层
-仍然成立：这是流式读入 + 流式写出，不是把响应攒成一次性 JSON 体），校验通过后
-以一个 ``questions`` 帧发出。对用户的表现是浮窗 loading → 出题（假设清单⑪已确认）。
+为什么逐题校验逐题发、整轮收口再发全量
+------------------------------------
+E6 的单题校验（4 选项 / 越界 / 泄题特征 / 水问题）看到**一个完整题目对象**就判得了，
+所以 v1.6 起用增量校验器：数组里每多一个完整对象立即校验并发 ``question`` 帧，
+前端显示「正在命制第 xx 题」；恰好 4 题与跨题分布这两条整轮校验在流收口时做，
+通过后补发 ``questions`` 全量帧（旧契约保持）。半截 JSON 仍然什么也断言不了——
+增量校验器只消费配平的对象，未收完整的尾巴留在缓冲区等下一帧 DELTA。
 
 为什么空资料短路在先、``ensure_available`` 在后
 --------------------------------------------
@@ -56,9 +59,11 @@ from app.models.node import Node, NodeContent
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
 from app.services.quiz_service import (
+    QuizParseFailure,
     QuizQuestion,
+    _QuizStreamValidator,
     assemble_quiz_messages,
-    parse_quiz_payload,
+    is_meta_page,
 )
 from app.services.rag_context import (
     REFUSAL_TEMPLATE,
@@ -198,14 +203,18 @@ async def _resolve_material(
     row = (await session.execute(node_stmt)).first()
     if row is not None:
         node, body = row
-        text = _strip_frontmatter(str(body)).strip()
-        if text:
-            passages.append(Passage(title=str(node.title), text=text, score=1e9))
+        # v1.6 需求2：学习地图/看板/错因/组卷等非正文页不得作为命题素材。
+        if not is_meta_page(str(node.title), str(node.path or "")):
+            text = _strip_frontmatter(str(body)).strip()
+            if text:
+                passages.append(Passage(title=str(node.title), text=text, score=1e9))
 
     if not passages:
         # 直查不中（前端传的是标题片段、或章节名与路径不一致）→ 检索兜底。
-        hits = await retrieve_passages(session, scope, space_id=space_id, query=chapter, limit=4)
-        passages.extend(hits)
+        # 多取几条再过滤元信息页，保证正文片段不被目录/前言挤占。
+        hits = await retrieve_passages(session, scope, space_id=space_id, query=chapter, limit=8)
+        passages.extend(hit for hit in hits if not is_meta_page(hit.title, ""))
+        passages = passages[:4]
 
     for concept in list(focus_concepts)[:_FOCUS_SEARCH_LIMIT]:
         # 重点概念带 🔴/🟡 优先级标记（T45），检索只用裸概念名，标记不进查询。
@@ -216,6 +225,8 @@ async def _resolve_material(
             session, scope, space_id=space_id, query=bare, limit=1
         )
         for hit in hits:
+            if is_meta_page(hit.title, ""):
+                continue
             # 去重：薄弱概念的佐证片段经常就是本章正文本身，重复条目只烧预算。
             if not any(p.title == hit.title and p.text == hit.text for p in passages):
                 passages.append(hit)
@@ -422,12 +433,29 @@ async def start_quiz(
         budget=get_settings().ai_quiz_context_budget_tokens,
     )
 
+    def _question_payload(q: QuizQuestion) -> dict[str, Any]:
+        """Serialize one validated question (wire 契约六字段)."""
+        return {
+            "stem": q.stem,
+            "options": list(q.options),
+            "correct_index": q.correct_index,
+            "explain": q.explain,
+            "concept_name": q.concept_name,
+            "difficulty": q.difficulty,
+        }
+
     async def _body() -> AsyncIterator[str]:
-        """Generate → validate → (regenerate once) → emit, else degrade to chat."""
+        """Generate → validate per question → (regenerate once) → emit, else degrade.
+
+        v1.6 需求1：每校验通过一题立即发 ``question`` 帧（index 1 起），前端据此
+        显示「正在命制第 xx 题」；整轮收口后再发 ``questions`` 全量帧保持旧契约。
+        重生成时先发 ``reset`` 帧让前端清空已收到的半轮题目。
+        """
         questions: list[QuizQuestion] | None = None
         attempt_messages = messages
         for attempt in range(_MAX_GENERATION_ATTEMPTS):
-            buffer: list[str] = []
+            validator = _QuizStreamValidator()
+            emitted: list[QuizQuestion] = []
             failure_reason = ""
             stream_failed = False
             try:
@@ -437,7 +465,21 @@ async def start_quiz(
                     if event.kind is GatewayEventKind.QUEUED:
                         yield _frame({"type": "queued", "position": event.position})
                     elif event.kind is GatewayEventKind.DELTA:
-                        buffer.append(event.text)
+                        for outcome in validator.feed(event.text):
+                            if isinstance(outcome, QuizParseFailure):
+                                failure_reason = outcome.reason
+                                stream_failed = True
+                                break
+                            emitted.append(outcome)
+                            yield _frame(
+                                {
+                                    "type": "question",
+                                    "index": len(emitted),
+                                    "question": _question_payload(outcome),
+                                }
+                            )
+                        if stream_failed:
+                            break
                     elif event.kind is GatewayEventKind.ERROR:
                         stream_failed = True
                         failure_reason = "上游中断"
@@ -455,21 +497,24 @@ async def start_quiz(
                 failure_reason = "上游中断"
 
             if not stream_failed:
-                parsed, failure = parse_quiz_payload("".join(buffer))
-                if failure is not None:
-                    failure_reason = failure
-                    logger.warning(
-                        "命题输出校验失败 user=%s request=%s attempt=%s reason=%s",
-                        current.user.id,
-                        request_id,
-                        attempt,
-                        failure_reason,
-                    )
-                else:
-                    questions = parsed
-                    break
+                final_failure = validator.finish()
+                if final_failure is not None:
+                    failure_reason = final_failure
+                    stream_failed = True
 
+            if not stream_failed and len(emitted) == 4:
+                questions = emitted
+                break
+
+            logger.warning(
+                "命题输出校验失败 user=%s request=%s attempt=%s reason=%s",
+                current.user.id,
+                request_id,
+                attempt,
+                failure_reason,
+            )
             if attempt + 1 < _MAX_GENERATION_ATTEMPTS:
+                yield _frame({"type": "reset"})
                 attempt_messages = [
                     *messages,
                     {"role": "user", "content": _REGEN_INSTRUCTION.format(reason=failure_reason)},
@@ -479,17 +524,7 @@ async def start_quiz(
             yield _frame(
                 {
                     "type": "questions",
-                    "questions": [
-                        {
-                            "stem": q.stem,
-                            "options": list(q.options),
-                            "correct_index": q.correct_index,
-                            "explain": q.explain,
-                            "concept_name": q.concept_name,
-                            "difficulty": q.difficulty,
-                        }
-                        for q in questions
-                    ],
+                    "questions": [_question_payload(q) for q in questions],
                 }
             )
             yield _frame({"type": "done"})

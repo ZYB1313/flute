@@ -53,6 +53,23 @@ export function getSpace(spaceId: string): Promise<SpaceDetail> {
   return adminGet<SpaceDetail>(`/admin/spaces/${spaceId}`);
 }
 
+/** v1.6 需求9：删除整本知识库（级联，不可恢复；UI 需二次确认）。 */
+export function deleteSpace(spaceId: string): Promise<{ deleted: boolean; slug: string; name: string }> {
+  return adminDelete<{ deleted: boolean; slug: string; name: string }>(`/admin/spaces/${spaceId}`);
+}
+
+/** v1.6 需求11：把任意用户余额调整到指定值（可加可减，写审计）。 */
+export function adjustUserCredits(
+  userId: string,
+  balance: number,
+  note = "",
+): Promise<{ user_id: string; balance: number }> {
+  return adminPost<{ user_id: string; balance: number }>(
+    `/admin/self-build/credits/${userId}/adjust`,
+    { balance, note },
+  );
+}
+
 /** 管理端文件树（**含已软删节点**，前端灰显）。 */
 export function getSpaceTree(spaceId: string): Promise<{ items: SpaceTreeNode[] }> {
   return adminGet<{ items: SpaceTreeNode[] }>(`/admin/spaces/${spaceId}/tree`);

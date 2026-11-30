@@ -248,6 +248,19 @@ describe("I5 触屏长按整段收藏", () => {
   });
 
   async function makeLongPressHost() {
-    return mountToolbar("<p>整段文字。第二句。</p>");
+    // v1.6：正文长按改为原生划词+工具条；整段收藏保留在答案类 callout（I3 例外）。
+    return mountToolbar(
+      '<div class="callout" data-callout-type="answer"><details open><summary>答案</summary>' +
+        '<div class="callout__body"><p>整段文字。第二句。</p></div></details></div>',
+    );
   }
+
+  it("v1.6：正文长按不再直接收藏（交给原生划词+工具条）", async () => {
+    const { host, wrapper } = await mountToolbar("<p>整段文字。第二句。</p>");
+    const p = host.querySelector("p") as HTMLElement;
+    p.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(900);
+    expect(api.create).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
 });

@@ -318,7 +318,7 @@ export function toApiError(err: unknown): ApiError {
     const trace =
       body?.trace_id || (typeof header === "string" ? header : null) || null;
     return new ApiError(
-      body?.msg || err.message || "网络请求失败",
+      body?.msg || friendlyHttpMessage(res?.status, err.code),
       code,
       trace,
       res?.status ?? null,
@@ -326,6 +326,38 @@ export function toApiError(err: unknown): ApiError {
   }
   const message = err instanceof Error ? err.message : String(err);
   return new ApiError(message, -1, null, null);
+}
+
+/**
+ * v1.6 需求10：后端没带人话文案（nginx HTML 错误页、网关超时等）时，
+ * 按状态码/网络错误类型给出可读原因，绝不把 axios 英文或纯错误码甩给用户。
+ *
+ * Args:
+ *   status: HTTP 状态码（无响应时 undefined）。
+ *   errCode: axios 错误码（ECONNABORTED / ERR_NETWORK 等）。
+ *
+ * Returns:
+ *   string: 人话原因。
+ */
+export function friendlyHttpMessage(status?: number, errCode?: string): string {
+  if (status === undefined) {
+    if (errCode === "ECONNABORTED") return "请求超时：网络或服务响应过慢，请稍后重试";
+    return "网络连接失败：请检查网络后重试";
+  }
+  const map: Record<number, string> = {
+    400: "请求参数有误：请检查输入后重试",
+    401: "登录状态已失效：请重新登录",
+    403: "没有访问权限：当前账号无权执行该操作",
+    404: "请求的内容不存在或已被删除",
+    409: "与现有数据冲突：请刷新后重试",
+    413: "上传内容过大：请压缩或拆分文件后重试",
+    429: "操作过于频繁：请稍后再试",
+    500: "服务器内部错误：请稍后重试，若持续出现请联系管理员",
+    502: "服务暂时不可用（网关错误）：请稍后重试",
+    503: "服务暂时不可用：可能正在维护，请稍后重试",
+    504: "服务响应超时：请稍后重试",
+  };
+  return map[status] ?? `请求失败（HTTP ${status}）：请稍后重试`;
 }
 
 /**

@@ -20,8 +20,10 @@
  * selected/correct/stem）POST 给后端落 learning_entries（entry_type=quiz），
  * 响应带回刷新后的看板（C8）。
  *
- * 关闭浮窗（E5）= close()：真 abort 在途请求（不烧通道槽，A5/A10），清空本次
- * 会话的全部状态；**不动** ai store 的输入与草稿（K1 的输入不丢由 ai store 自己管）。
+ * 关闭浮窗（E5 + v1.6 需求1）= close()：真 abort 在途请求（不烧通道槽，A5/A10）；
+ * 终态会话按「书+章节+模式」写入内存缓存后隐藏，重开同章节同模式直接恢复、
+ * 不重新命题；「重新命题」按钮（restart）清缓存回前置条。**不动** ai store 的
+ * 输入与草稿（K1 的输入不丢由 ai store 自己管）。
  */
 
 import { defineStore } from "pinia";
@@ -58,6 +60,33 @@ export interface JudgedAnswer {
 /** 每轮固定 4 题（E1/E2）。 */
 export const QUIZ_QUESTION_COUNT = 4;
 
+/** v1.6 需求1：关闭浮窗不丢会话——按「书+章节+模式」缓存，重开同模式不重新命题。 */
+interface CachedQuizSession {
+  slug: string;
+  chapter: string;
+  type: QuizSessionType;
+  status: QuizStatus;
+  questions: QuizQuestion[];
+  answers: (number | null)[];
+  currentIndex: number;
+  results: JudgedAnswer[] | null;
+  submissionId: string | null;
+  reviewAdded: number[];
+  notice: string | null;
+  degradedReply: string;
+  error: string | null;
+  mastery: MasterySummary | null;
+}
+
+/** 可恢复的终态（generating/choosing 不缓存：在途请求关闭即真中断）。 */
+const RESTORABLE_STATUSES: QuizStatus[] = ["active", "submitted", "degraded", "error"];
+
+const sessionCache = new Map<string, CachedQuizSession>();
+
+function cacheKey(slug: string, chapter: string, type: QuizSessionType): string {
+  return `${slug}::${chapter}::${type}`;
+}
+
 export const useQuizStore = defineStore("quiz", () => {
   const status = ref<QuizStatus>("idle");
   /** 当前书的 slug（由打开浮窗的调用方注入，与 ai store 的 setSpace 同源）。 */
@@ -84,6 +113,8 @@ export const useQuizStore = defineStore("quiz", () => {
   const reviewAdded = ref<number[]>([]);
   /** 排队位次（A5：null = 算不出，只显示「正在排队」）。 */
   const queuePosition = ref<number | null>(null);
+  /** v1.6 需求1：已校验通过的题数（0=还没产出），驱动「正在命制第 xx 题」。 */
+  const generatedCount = ref(0);
   const error = ref<string | null>(null);
   /** 降级通知（E6 的人话提示）。 */
   const notice = ref<string | null>(null);
@@ -102,17 +133,99 @@ export const useQuizStore = defineStore("quiz", () => {
     () => `第 ${Math.min(currentIndex.value + 1, QUIZ_QUESTION_COUNT)}/${QUIZ_QUESTION_COUNT} 题`,
   );
 
+  /** 把当前会话写入缓存（关闭浮窗时调用；仅终态可恢复）。 */
+  function saveToCache(): void {
+    const slug = spaceSlug.value;
+    const chap = chapter.value;
+    const type = sessionType.value;
+    if (!slug || !chap || !type || !RESTORABLE_STATUSES.includes(status.value)) {
+      return;
+    }
+    sessionCache.set(cacheKey(slug, chap, type), {
+      slug,
+      chapter: chap,
+      type,
+      status: status.value,
+      questions: questions.value,
+      answers: answers.value,
+      currentIndex: currentIndex.value,
+      results: results.value,
+      submissionId: submissionId.value,
+      reviewAdded: reviewAdded.value,
+      notice: notice.value,
+      degradedReply: degradedReply.value,
+      error: error.value,
+      mastery: mastery.value,
+    });
+  }
+
+  /** 从缓存恢复某模式的历史会话；返回是否恢复成功。 */
+  function restoreFromCache(slug: string, chap: string, type: QuizSessionType): boolean {
+    const cached = sessionCache.get(cacheKey(slug, chap, type));
+    if (!cached) {
+      return false;
+    }
+    spaceSlug.value = cached.slug;
+    chapter.value = cached.chapter;
+    sessionType.value = cached.type;
+    questions.value = cached.questions;
+    answers.value = cached.answers;
+    currentIndex.value = cached.currentIndex;
+    results.value = cached.results;
+    submissionId.value = cached.submissionId;
+    reviewAdded.value = cached.reviewAdded;
+    notice.value = cached.notice;
+    degradedReply.value = cached.degradedReply;
+    error.value = cached.error;
+    mastery.value = cached.mastery;
+    generatedCount.value = cached.questions.length;
+    status.value = cached.status;
+    return true;
+  }
+
   /**
-   * 打开浮窗：进入会话类型选择（D3 的前置条）。
+   * 打开浮窗：进入会话类型选择（D3 的前置条）；若该章节已有缓存会话则直接恢复，
+   * 不重新命题（v1.6 需求1）。
    *
    * Args:
    *   slug: 当前书的 slug。
    *   currentChapter: 当前阅读章节。
+   *   preferredType: 可选，指定要恢复/进入的模式（前置条点选时传）。
    */
-  function open(slug: string, currentChapter: string): void {
+  function open(slug: string, currentChapter: string, preferredType?: QuizSessionType): void {
+    if (preferredType && restoreFromCache(slug, currentChapter, preferredType)) {
+      return;
+    }
     spaceSlug.value = slug;
     chapter.value = currentChapter;
-    sessionType.value = null;
+    sessionType.value = preferredType ?? null;
+    status.value = "choosing";
+    if (!preferredType) {
+      // 无指定模式时，恢复该章节最近一次会话的模式与进度。
+      for (const cached of sessionCache.values()) {
+        if (cached.slug === slug && cached.chapter === currentChapter) {
+          restoreFromCache(slug, currentChapter, cached.type);
+          return;
+        }
+      }
+    }
+  }
+
+  /** v1.6：用户主动「重新命题」——清掉该章节全部缓存并回到前置条。 */
+  function restart(): void {
+    const slug = spaceSlug.value;
+    const chap = chapter.value;
+    if (slug && chap) {
+      for (const key of [...sessionCache.keys()]) {
+        if (key.startsWith(`${slug}::${chap}::`)) {
+          sessionCache.delete(key);
+        }
+      }
+    }
+    activeController?.abort();
+    activeController = null;
+    clearSession();
+    generatedCount.value = 0;
     status.value = "choosing";
   }
 
@@ -144,6 +257,7 @@ export const useQuizStore = defineStore("quiz", () => {
     status.value = "generating";
     error.value = null;
     queuePosition.value = null;
+    generatedCount.value = 0;
 
     let attempt = 0;
     let terminalError: string | null = null;
@@ -170,6 +284,15 @@ export const useQuizStore = defineStore("quiz", () => {
         })) {
           if (controller.signal.aborted) {
             break;
+          }
+          if (event.type === "question") {
+            // v1.6 需求1：每校验通过一题进度 +1（「正在命制第 xx 题」）。
+            generatedCount.value = Math.min(event.index, QUIZ_QUESTION_COUNT);
+            continue;
+          }
+          if (event.type === "reset") {
+            generatedCount.value = 0;
+            continue;
           }
           if (event.type === "questions") {
             acceptQuestions(event.questions);
@@ -397,12 +520,14 @@ export const useQuizStore = defineStore("quiz", () => {
   }
 
   /**
-   * 关闭浮窗（E5）：真中止在途请求 + 清空本次会话状态。不动 ai store 的输入。
+   * 关闭浮窗（E5 + v1.6 需求1）：真中止在途请求；**终态会话写入缓存**后隐藏，
+   * 重开同章节同模式直接恢复、不重新命题。不动 ai store 的输入。
    * 降级态关闭时，调用方（组件）先把通知转给对话面板，再调这里。
    */
   function close(): void {
     activeController?.abort();
     activeController = null;
+    saveToCache();
     clearSession();
     status.value = "idle";
   }
@@ -418,6 +543,7 @@ export const useQuizStore = defineStore("quiz", () => {
     notice.value = null;
     degradedReply.value = "";
     queuePosition.value = null;
+    generatedCount.value = 0;
     sessionType.value = null;
     // 换轮才换标识。留在 clearSession 而不是 submit 里，是为了让「同一轮重试」
     // 与「开新一轮」走两条不同的路径——前者不经过这里，标识得以保留。
@@ -431,6 +557,15 @@ export const useQuizStore = defineStore("quiz", () => {
   function reset(): void {
     activeController?.abort();
     activeController = null;
+    const slug = spaceSlug.value;
+    const chap = chapter.value;
+    if (slug && chap) {
+      for (const key of [...sessionCache.keys()]) {
+        if (key.startsWith(`${slug}::${chap}::`)) {
+          sessionCache.delete(key);
+        }
+      }
+    }
     clearSession();
     spaceSlug.value = null;
     chapter.value = null;
@@ -450,6 +585,7 @@ export const useQuizStore = defineStore("quiz", () => {
     mastery,
     reviewAdded,
     queuePosition,
+    generatedCount,
     error,
     notice,
     degradedReply,
@@ -457,6 +593,7 @@ export const useQuizStore = defineStore("quiz", () => {
     progressLabel,
     open,
     choose,
+    restart,
     start,
     select,
     next,

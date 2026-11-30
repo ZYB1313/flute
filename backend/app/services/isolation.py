@@ -98,6 +98,7 @@ async def scoped_search(
     page: int = 1,
     size: int = 20,
     match_any: bool = False,
+    tsquery_expr: str | None = None,
 ) -> SearchOut:
     """Full-text search confined to one space (H1 / C4 / H5 case 1).
 
@@ -110,6 +111,7 @@ async def scoped_search(
         size: page size.
         match_any: OR the bigrams (RAG only). Space confinement is unaffected --
             loosening the *text* match must never loosen the *scope*.
+        tsquery_expr: 透传给 search_nodes 的词内 OR 表达式（v1.6 二次检索）。
 
     Returns:
         SearchOut: hits, all of which belong to ``space_id``.
@@ -125,6 +127,7 @@ async def scoped_search(
         page=page,
         size=size,
         match_any=match_any,
+        tsquery_expr=tsquery_expr,
     )
 
 

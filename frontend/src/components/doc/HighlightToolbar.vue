@@ -8,11 +8,12 @@
  * 把画线塞进去会让每次渲染都耦合上用户态 store，F 组那套语料快照门禁
  * （不登录、纯渲染）就跑不动了。所以这里只做「监听选区 → 交给 store」。
  *
- * 桌面与触屏两条路径完全分开（K5 / I5）
+ * 桌面与触屏两条路径（K5 / I5 / v1.6 需求3、6）
  * -----------------------------------
- * 桌面：mouseup / selectionchange → 浮工具条 → 高亮或加批注。
- * 触屏：长按 600ms → 直接收藏整段，**不浮工具条、不做划词**。
- * 混用会让触屏上「想滚动却选中了文字」，这正是 I5 要避免的。
+ * 桌面：mouseup → 浮工具条（圆形调色盘 + 高亮 + 加批注，弹出动效）。
+ * 触屏：正文恢复原生可选——单指长按选词、拖柄扩选，selectionchange 稳定后
+ * 浮同一工具条；答案类 callout 仍长按 600ms 整段收藏（I3 例外保留）。
+ * 双指缩放交给浏览器原生 pinch（阅读滚动容器 touch-action 显式放行）。
  *
  * 工具条位置用 fixed + 选区包围盒，只在**显示时**读一次几何量。
  * 它不参与锚点：锚点始终是纯文本（I2 禁止坐标），工具条挪到哪里都不影响回找。
@@ -25,7 +26,18 @@ import {
   selectionAnchor,
 } from "@/composables/useHighlightLayer";
 import type { AnchorParts } from "@/composables/useAnchor";
+import type { HighlightColor } from "@/api/types";
 import { useHighlightStore } from "@/stores/highlight";
+
+/** v1.6 需求6：圆形调色盘的六种荧光笔色（与后端枚举一致）。 */
+const HL_COLORS: { value: HighlightColor; css: string; label: string }[] = [
+  { value: "yellow", css: "#ffe066", label: "黄" },
+  { value: "green", css: "#8ce99a", label: "绿" },
+  { value: "blue", css: "#74c0fc", label: "蓝" },
+  { value: "pink", css: "#faa2c8", label: "粉" },
+  { value: "orange", css: "#ffa94d", label: "橙" },
+  { value: "purple", css: "#b197fc", label: "紫" },
+];
 
 const props = defineProps<{
   /** 正文容器；null 表示文档尚未渲染完。 */
@@ -54,6 +66,8 @@ const annotating = ref(false);
 const annotationText = ref("");
 /** 当前选区算出的锚点。 */
 const pending = ref<AnchorParts | null>(null);
+/** v1.6 需求6：当前荧光笔颜色（调色盘点选）。 */
+const color = ref<HighlightColor>("yellow");
 /** 工具条的屏幕位置（fixed 定位，仅显示时用）。 */
 const pos = ref({ top: 0, left: 0 });
 /** 长按收藏的提示气泡。 */
@@ -84,17 +98,24 @@ function onMouseUp(): void {
   window.setTimeout(evaluateSelection, 0);
 }
 
+/** 最近一次有效选区锚点：触屏点工具条按钮后浏览器会清选区，动作需兜底。 */
+let lastAnchor: AnchorParts | null = null;
+
 /** 读当前选区，决定工具条是否浮出。 */
 function evaluateSelection(): void {
   const root = props.root;
   if (!root) return;
   const anchor = selectionAnchor(root);
   if (!anchor || !anchor.anchorText) {
-    visible.value = false;
-    annotating.value = false;
+    // 工具条在显时选区被清（触屏点按钮的 touchend 所致）：保留 pending 与
+    // 可见性，等用户点高亮/批注消费；否则防抖重评会把锚点覆盖成 null。
+    if (visible.value) return;
+    lastAnchor = null;
     pending.value = null;
+    annotating.value = false;
     return;
   }
+  lastAnchor = anchor;
   pending.value = anchor;
   annotating.value = false;
   annotationText.value = "";
@@ -114,11 +135,13 @@ function evaluateSelection(): void {
 
 /** 建条的统一出口：乐观更新在 store 里，这里只负责收尾与提示。 */
 async function submit(annotation: string | null): Promise<void> {
-  const anchor = pending.value;
+  // 触屏上点按钮的 touchend 会先清选区（pending 被置空），用最近锚点兜底。
+  const anchor = pending.value ?? lastAnchor;
   if (!anchor) return;
   visible.value = false;
   annotating.value = false;
   pending.value = null;
+  lastAnchor = null;
   window.getSelection()?.removeAllRanges();
 
   const saved = await store.create(props.slug, {
@@ -128,6 +151,7 @@ async function submit(annotation: string | null): Promise<void> {
     contextAfter: anchor.contextAfter,
     highlightedText: anchor.highlightedText,
     annotation,
+    color: color.value,
   });
   if (!saved) {
     emit("failed", store.error ?? "保存画线失败，请重试");
@@ -154,10 +178,12 @@ function onCancelAnnotation(): void {
 }
 
 /**
- * 触屏长按：整段收藏（I5）。
+ * 触屏长按（v1.6 需求3 改造）。
  *
- * 答案类 callout 走 `collectParagraphText`（I3 的例外），其余 callout 一律
- * 不响应 —— 那里的手势属于展开/折叠。
+ * 答案类 callout 仍走整段收藏（I3 例外，I5 保留）；普通正文的长按交给
+ * 浏览器原生划词（CSS 已恢复 user-select:text），选区稳定后由
+ * selectionchange 浮出调色盘/批注工具条——即「单指长按画线、批注」。
+ * 其余 callout 一律不响应 —— 那里的手势属于展开/折叠。
  */
 function onTouchStart(event: Event): void {
   const touch = event as TouchEvent;
@@ -180,6 +206,11 @@ function onTouchStart(event: Event): void {
   const point = touch.touches?.[0];
   pressOrigin = point ? { x: point.clientX, y: point.clientY } : null;
 
+  if (!inCallout) {
+    // 正文：不接管手势，原生长按选词；这里只记录按压供位移取消判定。
+    return;
+  }
+
   longPressTimer = window.setTimeout(() => {
     // 触发即进入「已消费」窗口：紧随而来的 contextmenu 要被吃掉，
     // 否则系统选择菜单会盖住收藏提示，用户以为没成功（门禁一）。
@@ -195,6 +226,30 @@ function onTouchStart(event: Event): void {
     }, MENU_SUPPRESS_MS);
     void favouriteParagraph(block, inCallout);
   }, LONG_PRESS_MS);
+}
+
+/**
+ * 触屏选区稳定后浮工具条（v1.6 需求3）。
+ *
+ * 原生长按选词/拖柄扩选都会触发 selectionchange；防抖 250ms 等选区稳定，
+ * 避免拖动过程中工具条乱跳。选区为空时收起。
+ */
+let touchSelectionTimer: number | null = null;
+function onDocumentSelectionChange(): void {
+  if (!window.matchMedia("(pointer: coarse)").matches) return;
+  if (touchSelectionTimer !== null) window.clearTimeout(touchSelectionTimer);
+  touchSelectionTimer = window.setTimeout(() => {
+    touchSelectionTimer = null;
+    evaluateSelection();
+  }, 250);
+}
+
+/** 触屏抬起手指：取消未触发的长按，并尽快评估一次选区。 */
+function onTouchEnd(): void {
+  cancelLongPress();
+  if (window.matchMedia("(pointer: coarse)").matches) {
+    window.setTimeout(evaluateSelection, 60);
+  }
 }
 
 /**
@@ -288,7 +343,7 @@ watch(
   (next, previous) => {
     previous?.removeEventListener("mouseup", onMouseUp);
     previous?.removeEventListener("touchstart", onTouchStart);
-    previous?.removeEventListener("touchend", cancelLongPress);
+    previous?.removeEventListener("touchend", onTouchEnd);
     previous?.removeEventListener("touchmove", onTouchMove);
     previous?.removeEventListener("touchcancel", cancelLongPress);
     previous?.removeEventListener("click", onClickCapture, true);
@@ -296,7 +351,7 @@ watch(
     previous?.removeAttribute("data-touch-favourite");
     next?.addEventListener("mouseup", onMouseUp);
     next?.addEventListener("touchstart", onTouchStart, { passive: true });
-    next?.addEventListener("touchend", cancelLongPress);
+    next?.addEventListener("touchend", onTouchEnd);
     // touchmove 换成带位移阈值的判定：原来直接 cancelLongPress 会让任何
     // 一像素抖动都取消长按，真机上手指不可能绝对静止。passive 保证滚动跟手。
     next?.addEventListener("touchmove", onTouchMove, { passive: true });
@@ -313,10 +368,13 @@ watch(
 
 onMounted(() => {
   document.addEventListener("mousedown", onDocumentMouseDown);
+  document.addEventListener("selectionchange", onDocumentSelectionChange);
 });
 
 onBeforeUnmount(() => {
   document.removeEventListener("mousedown", onDocumentMouseDown);
+  document.removeEventListener("selectionchange", onDocumentSelectionChange);
+  if (touchSelectionTimer !== null) window.clearTimeout(touchSelectionTimer);
   cancelLongPress();
   if (hintTimer !== null) window.clearTimeout(hintTimer);
   if (menuTimer !== null) window.clearTimeout(menuTimer);
@@ -325,7 +383,7 @@ onBeforeUnmount(() => {
   const root = props.root;
   root?.removeEventListener("mouseup", onMouseUp);
   root?.removeEventListener("touchstart", onTouchStart);
-  root?.removeEventListener("touchend", cancelLongPress);
+  root?.removeEventListener("touchend", onTouchEnd);
   root?.removeEventListener("touchmove", onTouchMove);
   root?.removeEventListener("touchcancel", cancelLongPress);
   root?.removeEventListener("click", onClickCapture, true);
@@ -337,6 +395,7 @@ defineExpose({ evaluateSelection });
 </script>
 
 <template>
+  <transition name="hl-pop">
   <div
     v-if="visible"
     data-test="hl-toolbar"
@@ -345,8 +404,24 @@ defineExpose({ evaluateSelection });
     @mousedown.stop
   >
     <template v-if="!annotating">
+      <!-- v1.6 需求6：圆形调色盘，点选即换荧光笔色。 -->
+      <div class="hl-toolbar__palette" role="radiogroup" aria-label="荧光笔颜色">
+        <button
+          v-for="c in HL_COLORS"
+          :key="c.value"
+          type="button"
+          class="hl-toolbar__color"
+          :class="{ 'hl-toolbar__color--on': color === c.value }"
+          :style="{ background: c.css }"
+          :aria-label="`${c.label}色荧光笔`"
+          :aria-checked="color === c.value"
+          role="radio"
+          :data-test="`hl-color-${c.value}`"
+          @click="color = c.value"
+        />
+      </div>
       <button type="button" data-test="hl-highlight" class="hl-toolbar__btn" @click="onHighlight">
-        <span class="hl-toolbar__swatch" aria-hidden="true" />高亮
+        <span class="hl-toolbar__swatch" :style="{ background: HL_COLORS.find((c) => c.value === color)?.css }" aria-hidden="true" />高亮
       </button>
       <button type="button" data-test="hl-annotate" class="hl-toolbar__btn" @click="onAnnotate">
         加批注
@@ -373,6 +448,7 @@ defineExpose({ evaluateSelection });
       </div>
     </div>
   </div>
+  </transition>
 
   <transition name="hl-hint">
     <div v-if="favouriteHint" class="hl-hint" role="status">{{ favouriteHint }}</div>
@@ -384,12 +460,62 @@ defineExpose({ evaluateSelection });
   position: fixed;
   z-index: var(--z-overlay);
   display: flex;
+  align-items: center;
   gap: var(--sp-1);
   padding: var(--sp-1);
   background: var(--c-bg-elev);
   border: 1px solid var(--c-border-strong);
   border-radius: var(--r-md);
   box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+}
+
+/* v1.6 需求6：选定文字后动效弹出（缩放+淡入）。 */
+.hl-pop-enter-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.hl-pop-leave-active {
+  transition:
+    opacity 0.12s ease,
+    transform 0.12s ease;
+}
+
+.hl-pop-enter-from,
+.hl-pop-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.85);
+}
+
+/* 圆形调色盘（需求6）。 */
+.hl-toolbar__palette {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--sp-1);
+}
+
+.hl-toolbar__color {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 15%);
+}
+
+.hl-toolbar__color--on {
+  border-color: var(--c-text);
+  transform: scale(1.12);
+}
+
+@media (pointer: coarse) {
+  .hl-toolbar__color {
+    width: 28px;
+    height: 28px;
+  }
 }
 
 .hl-toolbar__btn {

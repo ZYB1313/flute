@@ -60,6 +60,43 @@ describe("高亮注入", () => {
     expect(hits.get("h1")).toBe("active");
   });
 
+  it("v1.6 需求15：跨加粗边界与字符间空白连续覆盖，无未着色缝隙", () => {
+    root.innerHTML = "<p>前言。导数 <strong>刻画</strong> 变化率。后记。</p>";
+    const hits = applyHighlights(root, [
+      item({ anchor_text: "导数 刻画 变化率", highlighted_text: "导数 刻画 变化率" }),
+    ]);
+    expect(hits.get("h1")).toBe("active");
+
+    const marks = [...root.querySelectorAll("mark[data-highlight-id]")];
+    expect(marks.length).toBeGreaterThan(1); // 跨节点多段 mark
+    // 所有 mark 拼起来必须等于完整选中文本（含中间空白），证明空白也被覆盖。
+    expect(marks.map((m) => m.textContent).join("")).toBe("导数 刻画 变化率");
+    // 选区内部不允许残留未包裹的文本节点（缝隙的根因）。
+    const p = root.querySelector("p") as HTMLElement;
+    const uncovered = [...p.childNodes].filter(
+      (n) => n.nodeType === 3 && (n.textContent ?? "").trim().length > 0 &&
+        !n.parentElement?.closest("mark"),
+    );
+    // 「前言。」与「。后记。」在选区外，允许未包裹；选区内（导数/刻画/变化率）必须全在 mark 里。
+    for (const node of uncovered) {
+      expect(["前言。", "。后记。"]).toContain(node.textContent);
+    }
+  });
+
+  it("v1.6 需求6：颜色落到 data-color，缺省 yellow", () => {
+    root.innerHTML = "<p>导数刻画变化率。</p>";
+    applyHighlights(root, [item({ color: "green" })]);
+    expect(
+      (root.querySelector("mark[data-highlight-id]") as HTMLElement).getAttribute("data-color"),
+    ).toBe("green");
+
+    clearHighlights(root);
+    applyHighlights(root, [item()]);
+    expect(
+      (root.querySelector("mark[data-highlight-id]") as HTMLElement).getAttribute("data-color"),
+    ).toBe("yellow");
+  });
+
   it("找不到原文时标 mismatch 且不注入任何标记（不假装在原位）", () => {
     root.innerHTML = "<p>完全不相干的正文。</p>";
     const hits = applyHighlights(root, [item()]);

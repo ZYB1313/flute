@@ -39,6 +39,9 @@ const { isCompact } = useViewport();
 /** 小屏目录抽屉是否打开（K5：窄屏正文独占全宽，目录收进抽屉）。 */
 const tocOpen = ref(false);
 
+/** v1.6 需求14：平板（901–1180px）右侧索引拉出面板是否打开。 */
+const tocPanelOpen = ref(false);
+
 const highlights = useHighlightStore();
 
 /** 正文容器，由 MarkdownRenderer 渲染完成后交过来。 */
@@ -637,6 +640,64 @@ watch(
         </li>
       </ul>
     </BottomSheet>
+
+    <!-- v1.6 需求14：平板横屏（901–1180px）右栏索引被隐藏且无抽屉的缝隙区间，
+         右侧拉出按钮 + 背景虚化 + 圆角索引栏，拉出/收回与模糊渐显渐隐动画。 -->
+    <button
+      v-if="!isCompact && toc.length"
+      class="doc-view__toc-pull"
+      type="button"
+      data-test="toc-pull"
+      aria-label="拉出本篇目录"
+      @click="tocPanelOpen = true"
+    >
+      ‹
+    </button>
+
+    <transition name="toc-fade">
+      <div
+        v-if="tocPanelOpen"
+        class="doc-view__toc-overlay"
+        data-test="toc-overlay"
+        @click="tocPanelOpen = false"
+      />
+    </transition>
+    <transition name="toc-slide">
+      <aside
+        v-if="tocPanelOpen"
+        class="doc-view__toc-panel"
+        data-test="toc-panel"
+        aria-label="本篇目录"
+      >
+        <div class="doc-view__toc-panel-head">
+          <span>目录</span>
+          <button
+            class="doc-view__toc-panel-close"
+            type="button"
+            aria-label="收回目录"
+            @click="tocPanelOpen = false"
+          >
+            ✕
+          </button>
+        </div>
+        <ul class="doc-view__toc-list">
+          <li v-for="item in toc" :key="`panel-${item.id}`">
+            <button
+              class="doc-view__toc-item"
+              :class="[
+                `doc-view__toc-item--l${item.level}`,
+                { 'doc-view__toc-item--active': item.id === activeHeading },
+              ]"
+              type="button"
+              data-test="toc-panel-item"
+              @click="onTocJump(item.id); tocPanelOpen = false"
+            >
+              {{ item.text }}
+            </button>
+          </li>
+        </ul>
+      </aside>
+    </transition>
   </div>
 </template>
 
@@ -697,6 +758,9 @@ watch(
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* v1.6 需求3：显式放行原生双指缩放（pan 保留单指滚动）。
+     不写 touch-action 时个别平板浏览器对 overflow 区域默认禁 pinch。 */
+  touch-action: pan-x pan-y pinch-zoom;
 }
 
 /* Scrolls with the content rather than being pinned above it. */
@@ -1165,5 +1229,112 @@ watch(
   .doc-view__prevnext {
     grid-template-columns: 1fr;
   }
+}
+
+/* v1.6 需求14：平板横屏缝隙区间（901–1180）的右侧拉出索引。
+   桌面右栏常驻、小屏有底部抽屉，都不需要这个按钮。 */
+.doc-view__toc-pull {
+  display: none;
+}
+
+@media (min-width: 901px) and (max-width: 1180px) {
+  .doc-view__toc-pull {
+    position: fixed;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: calc(var(--z-drawer) - 1);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 64px;
+    font-size: 18px;
+    color: var(--c-text);
+    cursor: pointer;
+    background: var(--c-bg-elev);
+    border: 1px solid var(--c-border);
+    border-right: none;
+    border-radius: 12px 0 0 12px;
+    box-shadow: var(--shadow-2);
+  }
+}
+
+/* 背景虚化遮罩：渐显渐隐。 */
+.doc-view__toc-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-drawer);
+  background: rgb(0 0 0 / 28%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.toc-fade-enter-active,
+.toc-fade-leave-active {
+  transition: opacity 0.25s ease;
+}
+
+.toc-fade-enter-from,
+.toc-fade-leave-to {
+  opacity: 0;
+}
+
+/* 圆角索引栏：右侧拉出/收回动画。 */
+.doc-view__toc-panel {
+  position: fixed;
+  top: var(--sp-4);
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  z-index: calc(var(--z-drawer) + 1);
+  display: flex;
+  flex-direction: column;
+  width: min(320px, 84vw);
+  background: var(--c-bg-elev);
+  border: 1px solid var(--c-border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+
+.doc-view__toc-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sp-3) var(--sp-4);
+  font-weight: 600;
+  color: var(--c-text);
+  border-bottom: 1px solid var(--c-border);
+}
+
+.doc-view__toc-panel-close {
+  min-width: 32px;
+  min-height: 32px;
+  border: none;
+  background: transparent;
+  color: var(--c-text-muted);
+  cursor: pointer;
+}
+
+.doc-view__toc-panel .doc-view__toc-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.toc-slide-enter-active,
+.toc-slide-leave-active {
+  transition:
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.28s ease;
+}
+
+.toc-slide-enter-from,
+.toc-slide-leave-to {
+  transform: translateX(calc(100% + var(--sp-4)));
+  opacity: 0;
 }
 </style>

@@ -160,6 +160,11 @@ class Highlight(UUIDPkMixin, Base):
     )
     highlighted_text: Mapped[str] = mapped_column(Text, nullable=False)
     annotation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: v1.6 需求6：荧光笔颜色（yellow/green/blue/pink/orange/purple）。
+    #: 旧行默认 yellow，与历史渲染观感一致。
+    color: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="yellow", server_default=text("'yellow'")
+    )
     status: Mapped[HighlightStatus] = mapped_column(
         str_enum(HighlightStatus, length=16),
         nullable=False,

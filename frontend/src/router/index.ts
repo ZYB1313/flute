@@ -38,7 +38,9 @@ const routes = [
     meta: { title: "订阅已到期" },
   },
   {
-    path: "/",
+    // 官网首页（nginx 根路径接管的静态宣传页）让出了 "/"：应用首页迁到 /app。
+    // 子路由保持相对路径，/tags、/s/... 等既有 URL 不变。
+    path: "/app",
     component: () => import("@/views/ReaderLayout.vue"),
     children: [
       {
@@ -48,21 +50,22 @@ const routes = [
         meta: { title: "知识库" },
       },
       {
-        path: "s/:slug",
+        // 绝对路径：父路由迁 /app 后仍保留 /s/... 既有深链（相对路径会拼成 /app/s/...）。
+        path: "/s/:slug",
         name: "space",
         component: () => import("@/views/SpaceView.vue"),
         meta: { title: "知识库" },
         props: true,
       },
       {
-        path: "s/:slug/n/:nodeId",
+        path: "/s/:slug/n/:nodeId",
         name: "doc",
         component: () => import("@/views/DocView.vue"),
         meta: { title: "阅读" },
         props: true,
       },
       {
-        path: "tags",
+        path: "/tags",
         name: "tags",
         component: () => import("@/views/TagsView.vue"),
         meta: { title: "标签" },
@@ -73,7 +76,7 @@ const routes = [
         // hierarchical (`数学/分析`) and a `:tag` param matches only ONE segment, so a
         // slash would split the tag across segments and match nothing. A query value
         // carries a slash verbatim. No `props: true`: the view reads `route.query.tag`.
-        path: "tags/detail",
+        path: "/tags/detail",
         name: "tag-detail",
         component: () => import("@/views/TagDetailView.vue"),
         meta: { title: "标签笔记" },
@@ -81,13 +84,13 @@ const routes = [
       {
         // The cross-library collection. Distinct from the sidebar's starred
         // section, which only covers the currently open library.
-        path: "starred",
+        path: "/starred",
         name: "starred",
         component: () => import("@/views/StarredView.vue"),
         meta: { title: "收藏夹" },
       },
       {
-        path: "graph",
+        path: "/graph",
         name: "graph",
         component: () => import("@/views/GraphView.vue"),
         meta: { title: "知识图谱" },
@@ -95,7 +98,7 @@ const routes = [
       {
         // 「我的学习」（C8）。看板每次进入实时聚合，不读任何生成好的文件；
         // 导出与一键清空也在这个页面，用户不必去后台找自己的数据。
-        path: "learning",
+        path: "/learning",
         name: "learning",
         component: () => import("@/views/LearningView.vue"),
         meta: { title: "我的学习" },
@@ -103,7 +106,7 @@ const routes = [
       {
         // 订阅（v1.4）：Credits 余额、页数与 Credits 对照表、加量包。
         // 入口有两处：自建库页与用户头像下拉菜单。
-        path: "subscription",
+        path: "/subscription",
         name: "subscription",
         component: () => import("@/views/SubscriptionView.vue"),
         meta: { title: "订阅" },
@@ -112,7 +115,7 @@ const routes = [
         // 自建库（v1.3）：上传 PDF → 平台解析 → 生成仅自己可见的知识库。
         // 不加 meta.public，自动受登录 + 许可证守卫；任务与额度再由后端按
         // user_id 过滤，别人的任务一律 404。
-        path: "self-build",
+        path: "/self-build",
         name: "self-build",
         component: () => import("@/views/SelfBuildView.vue"),
         meta: { title: "自建库" },
@@ -120,7 +123,7 @@ const routes = [
       {
         // 画线栏（I4）。不加 meta.public，因此自动受登录 + 许可证守卫保护；
         // 数据本身再由后端按 user_id 过滤（I6），两道闸各自独立。
-        path: "highlights",
+        path: "/highlights",
         name: "highlights",
         component: () => import("@/views/HighlightsView.vue"),
         meta: { title: "我的画线" },
@@ -240,6 +243,12 @@ const routes = [
     ],
   },
   {
+    // 旧书签/历史链接的 "/" 兼容：生产环境根路径由 nginx 直接服务宣传页，
+    // 这条重定向只在 SPA 内部（dev server、旧缓存壳）生效。
+    path: "/",
+    redirect: { name: "home" },
+  },
+  {
     path: "/:pathMatch(.*)*",
     name: "not-found",
     component: () => import("@/views/NotFoundView.vue"),
@@ -329,7 +338,7 @@ router.beforeEach(async (to: RouteLocationNormalized) => {
       // later reload does not attempt to log in again.
       const query = { ...to.query };
       delete query.autologin;
-      return { path: to.path === "/login" ? "/" : to.path, query };
+      return { path: to.path === "/login" ? "/app" : to.path, query };
     }
   }
 

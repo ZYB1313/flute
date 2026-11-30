@@ -58,11 +58,13 @@ async function onSettled(): Promise<void> {
   }
 }
 
-/** 是否至少有一个渠道开着——否则只展示说明，不画购买按钮。 */
-const anyChannel = computed(() => {
-  const c = data.value?.channels;
-  return !!c && (c.hupijiao || c.afdian || c.manual);
-});
+/** v1.6 需求16：爱发电暂不启用，购买入口只认在线支付（虎皮椒）。 */
+const anyChannel = computed(() => !!data.value?.channels?.hupijiao);
+
+/** 产品卡渠道展示过滤掉暂不启用的爱发电。 */
+function visibleChannels(list: string[]): string[] {
+  return list.filter((c) => c !== "afdian");
+}
 
 const channelNames: Record<string, string> = {
   hupijiao: "在线支付",
@@ -230,7 +232,7 @@ onMounted(() => {
                 每 100 页 ¥{{ p.price_per_100_pages }}
               </span>
               <span class="sub__product-channels">
-                {{ p.channels.map((c) => channelNames[c] ?? c).join(" · ") }}
+                {{ visibleChannels(p.channels).map((c) => channelNames[c] ?? c).join(" · ") }}
               </span>
               <NButton
                 size="small"

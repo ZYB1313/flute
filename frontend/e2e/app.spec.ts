@@ -39,25 +39,27 @@ test.describe("reader sign-in (the reload bug)", () => {
     // The bug: after a successful login the app stayed on /login until a reload.
     // A correct fix navigates on its own. `waitForURL` would hang and fail the
     // test if the guard bounced us back — which is the regression we care about.
-    await page.waitForURL("**/", { timeout: 10_000 });
-    await expect(page).toHaveURL(/\/$/);
+    // 30s：慢机上 dev server 冷启动按需编译 reader 依赖链可能超过 10s，
+    // 门禁语义不变（守卫回弹仍会立刻失败）。
+    await page.waitForURL("**/app", { timeout: 30_000 });
+    await expect(page).toHaveURL(/\/app$/);
 
     // And the authenticated reader UI actually rendered, not just the URL.
-    await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible({ timeout: 30_000 });
     await expect(
       page.locator(".home__grid .space-card__name", { hasText: "演示知识库" }),
-    ).toBeVisible();
+    ).toBeVisible({ timeout: 30_000 });
   });
 
   test("stays signed in across a reload once authenticated", async ({ page }) => {
     await signInAsReader(page);
-    await page.waitForURL("**/");
+    await page.waitForURL("**/app", { timeout: 30_000 });
 
     // A reload rebuilds the store from the stored token; boot() confirms it via
     // /auth/me. The user must remain in the reader, not bounce to /login.
     await page.reload();
-    await expect(page).toHaveURL(/\/$/);
-    await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible();
+    await expect(page).toHaveURL(/\/app$/);
+    await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible({ timeout: 30_000 });
   });
 
   test("honours the redirect query after sign-in", async ({ page }) => {
@@ -68,7 +70,7 @@ test.describe("reader sign-in (the reload bug)", () => {
     await expect(page.getByPlaceholder("6 位数字")).toHaveValue("123456");
     await page.getByRole("button", { name: "登录" }).click();
 
-    await page.waitForURL("**/tags", { timeout: 10_000 });
+    await page.waitForURL("**/tags", { timeout: 30_000 });
     await expect(page).toHaveURL(/\/tags$/);
   });
 
@@ -98,18 +100,18 @@ test.describe("login page — notice board & buyer code lookup", () => {
 
     await expect(page.getByText("购买说明")).toBeVisible();
     await expect(page.getByText("在爱发电下单后可凭邮箱查询激活码。")).toBeVisible();
-    const buy = page.getByRole("link", { name: /前往爱发电购买激活码/ });
+    const buy = page.getByRole("link", { name: /前往爱发电赞助激活码/ });
     await expect(buy).toBeVisible();
     await expect(buy).toHaveAttribute("href", "https://afdian.com/a/example");
   });
 
   test("a buyer retrieves their code by email", async ({ page }) => {
     await page.goto("/login");
-    // The lookup panel is OPEN by default: a buyer who just paid should not have
-    // to hunt for it. Assert that, rather than clicking to expand.
-    await expect(page.getByPlaceholder("购买时使用的邮箱")).toBeVisible();
+    // 1.1 起查找面板默认收起，先展开再填邮箱。
+    await page.getByRole("button", { name: /点此查询激活码/ }).click();
+    await expect(page.getByPlaceholder("赞助时填写的邮箱")).toBeVisible();
 
-    await page.getByPlaceholder("购买时使用的邮箱").fill("buyer@example.com");
+    await page.getByPlaceholder("赞助时填写的邮箱").fill("buyer@example.com");
     // `exact`: the collapse toggle also contains "查询" ("点此查询激活码"), and a
     // substring match would hit both.
     await page.getByRole("button", { name: "查询", exact: true }).click();
@@ -119,9 +121,10 @@ test.describe("login page — notice board & buyer code lookup", () => {
 
   test("an unknown email yields the same non-committal empty state", async ({ page }) => {
     await page.goto("/login");
-    await expect(page.getByPlaceholder("购买时使用的邮箱")).toBeVisible();
+    await page.getByRole("button", { name: /点此查询激活码/ }).click();
+    await expect(page.getByPlaceholder("赞助时填写的邮箱")).toBeVisible();
 
-    await page.getByPlaceholder("购买时使用的邮箱").fill("nobody@example.com");
+    await page.getByPlaceholder("赞助时填写的邮箱").fill("nobody@example.com");
     // `exact`: the collapse toggle also contains "查询" ("点此查询激活码"), and a
     // substring match would hit both.
     await page.getByRole("button", { name: "查询", exact: true }).click();
@@ -133,14 +136,16 @@ test.describe("login page — notice board & buyer code lookup", () => {
 
   test("the retry button re-queries without a page reload", async ({ page }) => {
     await page.goto("/login");
-    await page.getByPlaceholder("购买时使用的邮箱").fill("nobody@example.com");
+    // 1.1 起查找面板默认收起，先展开。
+    await page.getByRole("button", { name: /点此查询激活码/ }).click();
+    await page.getByPlaceholder("赞助时填写的邮箱").fill("nobody@example.com");
     await page.getByRole("button", { name: "查询", exact: true }).click();
     await expect(page.getByText(/未找到该邮箱对应的激活码/)).toBeVisible();
 
     // "刷新重试" must re-run the lookup in place. A full page reload would also
     // clear the entered email, which is exactly what the buyer does not want.
     await page.getByRole("button", { name: "刷新重试" }).click();
-    await expect(page.getByPlaceholder("购买时使用的邮箱")).toHaveValue("nobody@example.com");
+    await expect(page.getByPlaceholder("赞助时填写的邮箱")).toHaveValue("nobody@example.com");
   });
 });
 
@@ -164,7 +169,7 @@ test.describe("admin console", () => {
   test("a reader token does NOT grant console access", async ({ page }) => {
     // Sign in as the reader first.
     await signInAsReader(page);
-    await page.waitForURL("**/");
+    await page.waitForURL("**/app", { timeout: 30_000 });
 
     // Now try to reach the console. The admin guard boots its OWN store, finds no
     // admin token, and bounces to the admin login — never to the reader login.
@@ -189,7 +194,7 @@ test.describe("admin console", () => {
     // 标题自 P1-2 起带「（暂不启用）」后缀（渠道已由虎皮椒替代，配置保留可查）。
     // 用前缀匹配而不是 exact：后缀是运营说明，可能再调整，
     // 而这条用例要证明的是「schema 驱动的表单真的渲染出了配置分组」。
-    await expect(page.getByText(/^爱发电售卖/).first()).toBeVisible();
+    await expect(page.getByText(/^爱发电赞助/).first()).toBeVisible();
   });
 
   test("a wrong admin password shows an error and stays on the login", async ({ page }) => {
@@ -222,7 +227,7 @@ test.describe("admin console", () => {
   test("signing out of the console does not disturb a reader session", async ({ page }) => {
     // Establish BOTH sessions: reader first, then operator.
     await signInAsReader(page);
-    await page.waitForURL("**/");
+    await page.waitForURL("**/app", { timeout: 30_000 });
 
     await page.goto("/admin/login");
     await page.getByPlaceholder("admin@example.com").fill("admin@example.com");
@@ -236,8 +241,8 @@ test.describe("admin console", () => {
     // The reader session must survive: navigating back to the reader app should
     // still be authenticated, NOT bounced to the reader login. This is the
     // cross-session independence the split token storage exists to guarantee.
-    await page.goto("/");
-    await expect(page).toHaveURL(/\/$/);
+    await page.goto("/app");
+    await expect(page).toHaveURL(/\/app$/);
     await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible();
   });
 });

@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.enums import EntryType
 from app.models.learning import LearningEntry
+from app.schemas.content import SearchHit
 from app.services.isolation import UserScopedRepository, scoped_search
 from app.services.rag_context import Passage, strip_markup
 from app.services.scope import ContentScope
@@ -70,6 +71,10 @@ _QUESTION_NOISE: tuple[str, ...] = (
     "如何理解", "如何", "怎样", "为什么", "能否", "可以", "能不能", "是不是",
     "有没有", "你好", "您好", "谢谢", "多谢", "拜托", "解释", "介绍一下",
     "介绍", "讲讲", "说说", "谈谈", "吗", "呢", "吧", "啊", "呀", "嘛",
+    # v1.6 需求12：概念性问句的常见尾缀（「极限的定义」「导数的几何意义」）。
+    # 它们与术语粘连成跨词 bigram，稀释 ts_rank 导致真命中被阈值误杀。
+    "的定义", "定义是", "的概念", "概念是", "的含义", "意思是", "怎么证明",
+    "如何证明", "证明", "的区别", "有何", "有哪些", "包括", "指的是",
 )
 
 #: 全角/半角标点。``kb_bigram_tokenize`` 会把标点也切成 gram（实测「微分中值定理？」
@@ -98,6 +103,159 @@ def normalize_question(query: str) -> str:
     # 剥完只剩一两个字符时不要拿去检索：单字 bigram 命中率极高但毫无区分度，
     # 会把整本书都当成证据。宁可拒答，也不给模型一堆无关段落。
     return text if len(text) >= 2 else ""
+
+#: 与 0002 迁移 ``kb_is_cjk`` 同一 Unicode 区间。Python 侧按**单字**判 CJK，
+#: 把连续 CJK 切成单字+bigram、Latin 切成整词——SQL 分词器对「空白+非 CJK」
+#: 会整段连成一个 lexeme，问句空格越多分母越稀释，这正是概念问句被误杀的根因。
+_CJK_RANGES: tuple[tuple[int, int], ...] = (
+    (0x2E80, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xA000, 0xA4CF),
+    (0xA840, 0xA87F),
+    (0xA900, 0xA95F),
+    (0xAA00, 0xAA5F),
+    (0xAC00, 0xD7AF),
+    (0xF900, 0xFAFF),
+    (0xFF00, 0xFFEF),
+)
+
+
+def _is_cjk(ch: str) -> bool:
+    """Mirror ``kb_is_cjk`` (0002) per character."""
+    code = ord(ch)
+    return any(lo <= code <= hi for lo, hi in _CJK_RANGES)
+
+
+def _split_runs(cleaned: str) -> list[str]:
+    """Split into CJK runs / Latin words on script boundaries (no cross grams).
+
+    「epsilon含义」→ [「epsilon」, 「含义」]；与 SQL 分词器的 CJK/Latin 分段
+    同口径，但**不**把空白连进 Latin 段。
+
+    Args:
+        cleaned: normalized query.
+
+    Returns:
+        list[str]: runs of length >= 1 (caller filters >= 2).
+    """
+    runs: list[str] = []
+    cur: list[str] = []
+    cur_cjk: bool | None = None
+    for ch in cleaned:
+        if ch.isspace():
+            if cur:
+                runs.append("".join(cur))
+                cur = []
+            cur_cjk = None
+            continue
+        is_cjk = _is_cjk(ch)
+        if cur_cjk is not None and is_cjk != cur_cjk:
+            runs.append("".join(cur))
+            cur = []
+        cur.append(ch)
+        cur_cjk = is_cjk
+    if cur:
+        runs.append("".join(cur))
+    return runs
+
+
+def _query_operands(cleaned: str) -> list[str]:
+    """OR-expr operands: CJK singles+bigrams, Latin whole words, no cross grams.
+
+    Args:
+        cleaned: normalized query.
+
+    Returns:
+        list[str]: deduped lexemes, all present in the stored vector's vocabulary.
+    """
+    operands: list[str] = []
+    latin: list[str] = []
+    prev: str | None = None
+    for ch in cleaned:
+        if ch.isspace():
+            if latin:
+                operands.append("".join(latin))
+                latin = []
+            prev = None
+            continue
+        if _is_cjk(ch):
+            if latin:
+                operands.append("".join(latin))
+                latin = []
+            operands.append(ch)
+            if prev is not None and _is_cjk(prev):
+                operands.append(prev + ch)
+            prev = ch
+        else:
+            latin.append(ch)
+            prev = ch
+    if latin:
+        operands.append("".join(latin))
+    return list(dict.fromkeys(o for o in operands if o))
+
+
+async def _token_or_search(
+    session: AsyncSession,
+    scope: ContentScope,
+    cleaned: str,
+    *,
+    space_id: uuid.UUID,
+    limit: int,
+) -> list[SearchHit]:
+    """Second-chance search with a within-token OR expression (v1.6 需求12).
+
+    作用域、snippet、排序全部复用 :func:`scoped_search`（H1/C4 不放宽），
+    只把 tsquery 换成词内 OR 表达式：分母不含跨词/跨空格 lexeme，真命中
+    分数回到正常分布；阈值不放宽，无关问句依旧被挡。
+
+    Args:
+        session: database session.
+        scope: caller scope.
+        cleaned: normalized query.
+        space_id: the only book searched.
+        limit: max hits.
+
+    Returns:
+        list[SearchHit]: relevance-ordered hits (possibly empty).
+    """
+    # 逐词 OR：每个词单独检索（分母只含该词 gram，分数高），再按 id 并集取
+    # 最高分。整句一次 OR 的分母含全部词 gram，长问句会把真命中稀释到阈值下。
+    merged: dict[str, SearchHit] = {}
+    for token in [t for t in _split_runs(cleaned) if len(t) >= 2][:4]:
+        operands = _query_operands(token)
+        if not operands:
+            continue
+        result = await scoped_search(
+            session,
+            scope,
+            token,
+            space_id=space_id,
+            size=limit,
+            tsquery_expr=" | ".join(operands),
+        )
+        for hit in result.items:
+            prev = merged.get(hit.id)
+            if prev is None or hit.score > prev.score:
+                merged[hit.id] = hit
+    return sorted(merged.values(), key=lambda h: h.score, reverse=True)[:limit]
+
+
+def _filter_hits(items: Sequence[SearchHit]) -> list[SearchHit]:
+    """Apply the relevance floor + single-best fallback (C4 语义不放宽).
+
+    Args:
+        items: 检索命中（已按相关度排序或待排序）。
+
+    Returns:
+        list[SearchHit]: 过阈值的命中；全低分时仅放行头名（达兜底门槛时）。
+    """
+    hits = [hit for hit in items if hit.score >= MIN_PASSAGE_SCORE]
+    if not hits and items:
+        best = max(hit.score for hit in items)
+        if best >= FALLBACK_PASSAGE_SCORE:
+            hits = [max(items, key=lambda h: h.score)]
+    return hits
+
 
 #: 计入「最近错因」的记录类型。
 #:
@@ -142,14 +300,15 @@ async def retrieve_passages(
     result = await scoped_search(
         session, scope, cleaned, space_id=space_id, size=limit, match_any=True
     )
-    hits = [hit for hit in result.items if hit.score >= MIN_PASSAGE_SCORE]
-    if not hits and result.items:
-        # OR 会把「只碰巧共享一个虚词 bigram」的文档也捞进来。相关度下限把它们挡掉，
-        # 挡完为空仍然拒答 —— 这一步只可能**减少**证据，绝不会让模型拿到无依据的
-        # prompt，所以 C4 的语义没有被放宽。
-        best = max(hit.score for hit in result.items)
-        if best >= FALLBACK_PASSAGE_SCORE:
-            hits = [max(result.items, key=lambda h: h.score)]
+    hits = _filter_hits(result.items)
+    if not hits:
+        # v1.6 需求12：整句 bigram OR 的分母含跨词 gram（「epsilon 是」类粘连），
+        # 真命中被稀释到阈值下。把每个词**内部**的 bigram OR 起来拼成一条表达式
+        # 再检索：分母只含词内 gram，分数回到正常分布。阈值不放宽，无关问句依旧
+        # 被挡。只在主检索为空时触发，不改变既有命中路径。
+        hits = _filter_hits(
+            await _token_or_search(session, scope, cleaned, space_id=space_id, limit=limit)
+        )
     return [
         Passage(
             title=hit.title,

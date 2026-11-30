@@ -310,6 +310,71 @@ describe("quiz store：关闭浮窗即中断（E5）", () => {
   });
 });
 
+describe("quiz store：v1.6 关闭重开恢复与命制进度", () => {
+  it("active 态 close 后重开同章节同模式：恢复题目与作答，不重新请求", async () => {
+    const store = useQuizStore();
+    await reachActive(store);
+    store.select(2);
+    store.next();
+    store.select(1);
+    store.close();
+    expect(store.status).toBe("idle");
+    expect(mockedStreamQuiz).toHaveBeenCalledTimes(1);
+
+    store.open("book-a", "极限与连续");
+    expect(store.status).toBe("active");
+    expect(store.questions).toHaveLength(4);
+    expect(store.answers).toEqual([2, 1, null, null]);
+    expect(store.currentIndex).toBe(1);
+    expect(store.sessionType).toBe("diagnostic");
+    expect(mockedStreamQuiz).toHaveBeenCalledTimes(1); // 没有第二次出题请求
+  });
+
+  it("前置条点选已有缓存的模式直接恢复；restart 清缓存回到前置条", async () => {
+    const store = useQuizStore();
+    await reachActive(store);
+    store.close();
+
+    // 换章节打开 → 前置条；点选有缓存的模式应恢复而不是重新出题。
+    store.open("book-a", "另一个章节");
+    expect(store.status).toBe("choosing");
+    store.open("book-a", "另一个章节", "diagnostic");
+    expect(store.status).toBe("choosing"); // 该章节无缓存
+    store.open("book-a", "极限与连续", "diagnostic");
+    expect(store.status).toBe("active");
+
+    store.restart();
+    expect(store.status).toBe("choosing");
+    expect(store.questions).toHaveLength(0);
+    store.open("book-a", "极限与连续", "diagnostic");
+    expect(store.status).toBe("choosing"); // 缓存已清，不再恢复
+  });
+
+  it("question 帧驱动命制进度，reset 帧清零", async () => {
+    const store = useQuizStore();
+    mockedStreamQuiz.mockImplementation(() =>
+      fakeStream([
+        { type: "question", index: 1, question: FOUR[0] },
+        { type: "question", index: 2, question: FOUR[1] },
+        { type: "reset" },
+        { type: "question", index: 1, question: FOUR[0] },
+        { type: "question", index: 2, question: FOUR[1] },
+        { type: "question", index: 3, question: FOUR[2] },
+        { type: "question", index: 4, question: FOUR[3] },
+        { type: "questions", questions: FOUR },
+        { type: "done" },
+      ]),
+    );
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    await running;
+    expect(store.status).toBe("active");
+    expect(store.generatedCount).toBe(4);
+  });
+});
+
 describe("quiz store：复习队列（E5）", () => {
   it("答错题一键加入复习队列：POST 一次并刷新看板；重复点击不再 POST", async () => {
     const store = useQuizStore();

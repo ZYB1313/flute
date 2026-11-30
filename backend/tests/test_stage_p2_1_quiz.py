@@ -456,7 +456,7 @@ def test_gate_3_difficulty_aliases_are_normalized() -> None:
 async def test_gate_3_valid_json_streams_questions_frame(
     db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
-    """合法输出 → 一个 questions 帧（恰 4 题 × 6 字段）+ done；走 QUIZ 路由。"""
+    """合法输出 → 逐题 question 帧（index 1-4）+ questions 全量帧 + done；走 QUIZ 路由。"""
     client, gateway, space_a, _space_b, _user = await _setup(
         db, session_factory, scripts=[_delta_events(_quiz_json())]
     )
@@ -467,14 +467,16 @@ async def test_gate_3_valid_json_streams_questions_frame(
     assert response.status_code == 200
     events = _sse_events(response.text)
     kinds = [event["type"] for event in events]
-    assert kinds == ["questions", "done"]
-    questions = events[0]["questions"]
+    assert kinds == ["question", "question", "question", "question", "questions", "done"]
+    assert [event["index"] for event in events[:4]] == [1, 2, 3, 4]
+    questions = events[4]["questions"]
     assert len(questions) == 4
-    for question in questions:
+    for position, question in enumerate(questions):
         assert set(question) == {
             "stem", "options", "correct_index", "explain", "concept_name", "difficulty",
         }
         assert len(question["options"]) == 4
+        assert events[position]["question"] == question
     assert gateway.calls[0][0] is RoutingMode.QUIZ
 
 
@@ -500,7 +502,10 @@ async def test_gate_3_leaking_output_regenerates_once_then_succeeds(
         json={"session_type": "diagnostic", "chapter": "极限与连续"},
     )
     events = _sse_events(response.text)
-    assert [event["type"] for event in events] == ["questions", "done"]
+    # 首发第一题带泄题特征 → 立即失败 → reset 清空 → 重生成逐题发帧。
+    assert [event["type"] for event in events] == [
+        "reset", "question", "question", "question", "question", "questions", "done",
+    ]
     quiz_calls = [call for call in gateway.calls if call[0] is RoutingMode.QUIZ]
     assert len(quiz_calls) == 2  # E6：重新生成一次，不是无限重试
     corrective = quiz_calls[1][1][-1]["content"]
@@ -541,8 +546,11 @@ async def test_gate_3_two_failures_degrade_to_chat_with_notice(
     events = _sse_events(response.text)
     kinds = [event["type"] for event in events]
     assert "questions" not in kinds
-    assert kinds[0] == "degraded"
-    assert "普通对话" in events[0]["text"]
+    assert "question" not in kinds
+    assert kinds[0] == "reset"  # 首发第一题即坏 → 重生成前清空
+    assert "degraded" in kinds
+    degraded_event = next(event for event in events if event["type"] == "degraded")
+    assert "普通对话" in degraded_event["text"]
     assert "这一章的核心是极限的定义。" in [event.get("text", "") for event in events]
     assert kinds[-1] == "done"
     # 两次 QUIZ + 一次 CHAT：降级走的是普通对话路由（A11），不是又试一次出题。
@@ -955,3 +963,85 @@ async def test_gate_5_mastery_is_scoped_per_user_and_space(
 
     other_space = (await client.get(_MASTERY.format(slug="book-b"))).json()["data"]
     assert other_space["stats"]["total_attempts"] == 0
+
+
+# ---------------------------------------------------------------------------
+# v1.6 需求2：只针对正文命题（水问题拒收 + 元信息页排除）
+# ---------------------------------------------------------------------------
+
+
+def test_water_question_about_book_structure_is_rejected() -> None:
+    """题干问「本书结构/正文几章」→ 校验失败（水问题），正常知识题不受影响。"""
+    from app.services.quiz_service import is_meta_page
+
+    data = json.loads(_quiz_json())
+    data["questions"][0]["stem"] = (
+        "《微积分（上册）》（吉林大学）这本资料的结构是：若干章正文，加上书末"
+        "「部分习题参考答案或提示」。其中正文共有多少章？"
+    )
+    questions, reason = parse_quiz_payload(json.dumps(data, ensure_ascii=False))
+    assert questions is None
+    assert "水问题" in reason
+
+    # 正对照：同一批题的正常题干必须通过，证明检测不是恒拒。
+    questions, reason = parse_quiz_payload(_quiz_json())
+    assert reason is None and questions is not None
+
+    # 元信息页判定：标题模式与 00-Dashboard 路径两条判据，正文页不误伤。
+    assert is_meta_page("微积分上学习地图", "微积分上/00-Dashboard/微积分上学习地图.md")
+    assert is_meta_page("学习 Dashboard", "")
+    assert is_meta_page("易错陷阱（Exam Traps）", "")
+    assert is_meta_page("04-限时自测卷", "")
+    assert is_meta_page("快速参考", "微积分上/00-Dashboard/快速参考.md")
+    assert not is_meta_page("极限与连续", "数学/极限.md")
+    assert not is_meta_page("定积分概念与性质", "concepts/06-定积分.md")
+
+
+@pytest.mark.asyncio
+async def test_quiz_material_excludes_meta_pages(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """直查命中学习地图页 → 不取其内容；检索兜底也过滤元信息页（v1.6 需求2）。"""
+    space_a = await _make_space(db, slug="book-a", name="书 A")
+    await _make_node(
+        db,
+        space=space_a,
+        path="00-Dashboard/学习地图.md",
+        title="学习地图",
+        body="本书结构水问素材：正文共有 7 章，书末附部分习题参考答案。\n",
+    )
+    await _make_node(
+        db,
+        space=space_a,
+        path="数学/极限.md",
+        title="极限与连续",
+        body=f"# 极限\n\n数列极限的 {_A_MARKER} 定义：对任意 {_A_MARKER} 都存在 N。\n",
+    )
+    user = await _make_user(db, email=f"p21-meta-{uuid.uuid4().hex[:8]}@example.com")
+    await _grant_licence(db, user)
+    gateway = _ScriptedGateway(scripts=[_delta_events(_quiz_json())])
+    application = _app(gateway, session_factory, _auth_context(user))
+    await db.commit()
+    client = _client(application)
+
+    # 直查命中元信息页：不得把地图内容当素材，走拒答短路。
+    response = await client.post(
+        _QUIZ.format(slug="book-a"),
+        json={"session_type": "diagnostic", "chapter": "学习地图"},
+    )
+    events = _sse_events(response.text)
+    assert [event["type"] for event in events] == ["delta", "done"]
+    assert events[0]["text"] == REFUSAL_TEMPLATE
+    assert gateway.calls == []
+
+    # 检索兜底：查询词同时命中地图与正文时，只取正文。
+    response = await client.post(
+        _QUIZ.format(slug="book-a"),
+        json={"session_type": "diagnostic", "chapter": "极限 定义 正文"},
+    )
+    assert response.status_code == 200
+    mode, messages = gateway.calls[0]
+    assert mode is RoutingMode.QUIZ
+    joined = "\n".join(message["content"] for message in messages)
+    assert _A_MARKER in joined
+    assert "水问素材" not in joined

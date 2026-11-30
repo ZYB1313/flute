@@ -420,6 +420,23 @@ function formatTime(iso: string | null): string {
   color: var(--c-danger);
 }
 
+/* v1.6 需求4：NSpin 的容器/内容层默认没有 flex 高度传递，高度链在这里
+   断裂 → body 按内容长高、被外层 overflow:hidden 裁掉，平板上无法下滑。
+   把两层都贯通成 flex 列（与 LearningView 看板同款修法）。 */
+.hl-view :deep(.n-spin-container) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.hl-view :deep(.n-spin-content) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 /* 页面本身不滚（base.css 把 body 锁住了），滚动区在这里。 */
 .hl-view__body {
   flex: 1;

@@ -22,7 +22,7 @@ import { computed, ref } from "vue";
 
 import * as highlightApi from "@/api/highlights";
 import { toApiError } from "@/api/client";
-import type { AnnotationCounts, HighlightItem } from "@/api/types";
+import type { AnnotationCounts, HighlightColor, HighlightItem } from "@/api/types";
 
 /** 建画线时视图层给出的草稿（camelCase，与选区计算结果一致）。 */
 export interface HighlightDraft {
@@ -32,6 +32,8 @@ export interface HighlightDraft {
   contextAfter: string;
   highlightedText: string;
   annotation?: string | null;
+  /** v1.6 需求6：荧光笔颜色，缺省 yellow。 */
+  color?: HighlightColor;
 }
 
 /** 画线栏第二级：一个章节下的条目。 */
@@ -147,6 +149,7 @@ export const useHighlightStore = defineStore("highlight", () => {
       context_after: draft.contextAfter,
       highlighted_text: draft.highlightedText,
       annotation: draft.annotation ?? null,
+      color: draft.color ?? "yellow",
       status: "active",
       created_at: new Date().toISOString(),
       pending: true,
@@ -162,6 +165,7 @@ export const useHighlightStore = defineStore("highlight", () => {
         context_after: draft.contextAfter,
         highlighted_text: draft.highlightedText,
         annotation: draft.annotation ?? null,
+        color: draft.color ?? "yellow",
       });
       // 显式写 pending:false，而不是依赖服务端「不带这个字段」。
       // 服务端契约里没有 pending，缺字段读出来是 undefined；渲染层若用

@@ -26,7 +26,7 @@
  * 三者的处置不同，所以必须在类型上可区分，不能都变成「抛异常」。
  */
 
-import { ApiError, BASE_URL, toApiError } from "./client";
+import { ApiError, BASE_URL, friendlyHttpMessage, toApiError } from "./client";
 import { getAccessToken } from "./token";
 
 /** 路由模式，与后端 `RoutingMode` 的 wire 值一致（A11）。 */
@@ -257,7 +257,7 @@ function bearerHeader(): Record<string, string> {
  */
 async function errorFromResponse(response: Response): Promise<ApiError> {
   let code = response.status * 100;
-  let msg = "请求失败，请稍后重试";
+  let msg = friendlyHttpMessage(response.status);
   let traceId: string | null = null;
   try {
     const body = (await response.json()) as {

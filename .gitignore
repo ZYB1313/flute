@@ -57,6 +57,8 @@ pnpm-debug.log*
 # ---------- logs ----------
 logs/
 *.log
+# 官网准备脚本的 base64 中间物（产物已内联进 index.html）。
+frontend/public/home/flute-logo.b64
 
 # ---------- 核验截图 ----------
 # 收尾核验时截的界面图，属过程产物：本地保留，不入库。

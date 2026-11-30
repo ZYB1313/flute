@@ -84,9 +84,12 @@ describe("长按收藏防误触", { timeout: 30_000 }, () => {
     return { host, wrapper };
   }
 
-  it("长按后系统右键菜单被阻止（门禁一的直接原因）", async () => {
-    const { host, wrapper } = await mountToolbar();
-    const p = host.querySelector("p") as HTMLElement;
+  it("答案框长按收藏后系统右键菜单被阻止（门禁一的直接原因）", async () => {
+    const { host, wrapper } = await mountToolbar(
+      '<div class="callout" data-callout-type="answer"><details open><summary>答案</summary>' +
+        '<div class="callout__body"><p>整段文字。</p></div></details></div>',
+    );
+    const p = host.querySelector(".callout__body p") as HTMLElement;
 
     // 本例用真实计时器：长按回调里会 await 建条请求，假计时器推进与
     // 真实 microtask 交错时 advanceTimersByTimeAsync 会挂住（实测超时），
@@ -130,8 +133,11 @@ describe("长按收藏防误触", { timeout: 30_000 }, () => {
   }, 20_000);
 
   it("小幅抖动不取消（手指不可能绝对静止）", async () => {
-    const { host, wrapper } = await mountToolbar();
-    const p = host.querySelector("p") as HTMLElement;
+    const { host, wrapper } = await mountToolbar(
+      '<div class="callout" data-callout-type="answer"><details open><summary>答案</summary>' +
+        '<div class="callout__body"><p>整段文字。</p></div></details></div>',
+    );
+    const p = host.querySelector(".callout__body p") as HTMLElement;
 
     p.dispatchEvent(touchEvent("touchstart", [{ clientX: 10, clientY: 10 }]));
     await vi.advanceTimersByTimeAsync(200);

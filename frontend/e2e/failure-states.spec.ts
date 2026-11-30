@@ -37,9 +37,9 @@ async function openDoc(page: Page, streams?: () => Promise<void>): Promise<void>
   await page.getByRole("button", { name: "获取验证码" }).click();
   await expect(page.getByPlaceholder("6 位数字")).toHaveValue("123456");
   await page.getByRole("button", { name: "登录" }).click();
-  await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible({ timeout: 30_000 });
   await page.goto(`/s/demo/n/${DOC_ID}`);
-  await expect(page.locator(".prose")).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator(".prose")).toBeVisible({ timeout: 30_000 });
 }
 
 /** 截图到交付目录。 */
@@ -246,32 +246,19 @@ test("09 违规越权：403 人话提示", async ({ page }) => {
       });
     });
   });
-  // 长按收藏触发一次被拒的写入。
-  const para = page.locator(".prose p").first();
-  await para.scrollIntoViewIfNeeded();
+  // v1.6：正文长按改原生划词；用选区+高亮触发一次被拒的写入。
   await page.evaluate(() => {
-    document.querySelector(".prose p")?.scrollIntoView({ block: "center" });
+    const p = document.querySelector(".prose p") as HTMLElement;
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
   });
-  await page.waitForTimeout(300);
-  const box = await para.boundingBox();
-  await page.evaluate(
-    async ({ px, py }) => {
-      const t = document.elementFromPoint(px, py) as HTMLElement;
-      const mk = (type: string) => {
-        const touch = new Touch({ identifier: 1, target: t, clientX: px, clientY: py });
-        return new TouchEvent(type, {
-          bubbles: true,
-          cancelable: true,
-          touches: type === "touchend" ? [] : [touch],
-          changedTouches: [touch],
-        });
-      };
-      t.dispatchEvent(mk("touchstart"));
-      await new Promise((r) => setTimeout(r, 750));
-      t.dispatchEvent(mk("touchend"));
-    },
-    { px: box!.x + box!.width / 2, py: box!.y + 15 },
-  );
+  const toolbar = page.locator("[data-test='hl-toolbar']");
+  await expect(toolbar).toBeVisible({ timeout: 5_000 });
+  await toolbar.locator("[data-test='hl-highlight']").click();
   await expect(page.locator(".n-message")).toContainText("权限", { timeout: 15_000 });
   await shot(page, "09-越权-没有访问权限");
 });

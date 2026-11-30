@@ -601,6 +601,68 @@ async def grant_credits(
     return ok({"user_id": str(user_id), **view.as_dict()})
 
 
+class CreditAdjustIn(BaseModel):
+    """Set a user's balance to any value (v1.6 需求11)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    balance: int = Field(ge=0, le=100_000_000)
+    note: str = Field(default="", max_length=200)
+
+
+@router.post("/credits/{user_id}/adjust", summary="自定义用户 Credits（v1.6 需求11）")
+async def adjust_credits(
+    user_id: uuid.UUID,
+    body: CreditAdjustIn,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Adjust a wallet to an arbitrary balance, up or down, with audit.
+
+    与赠送端点的区别：赠送只加、调整可加可减；两者都写审计，但调整走
+    ``credit_adjust`` 动词，人工改余额能单独过滤。
+
+    Args:
+        user_id: the account to adjust.
+        body: target balance and an optional note.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: the refreshed wallet view.
+    """
+    from app.services.credit_service import adjust, credit_view, get_or_create_account
+
+    user = await session.get(User, user_id)
+    if user is None:
+        raise NotFound("用户不存在", code=ErrorCode.NOT_FOUND)
+    account = await get_or_create_account(session, user_id=user_id)
+    delta = body.balance - account.balance
+    await adjust(
+        session,
+        user_id=user_id,
+        delta=delta,
+        reason="admin_adjust",
+        ref_key=f"admin-adjust:{uuid.uuid4()}",
+        detail={"delta": delta, "target": body.balance, "note": body.note,
+                "by": str(current.user_id)},
+    )
+    await write_audit(
+        session,
+        action=AuditAction.CREDIT_ADJUST,
+        actor_user_id=current.user_id,
+        target_type="credit_account",
+        target_id=str(user_id),
+        ip=request_ip(request),
+        detail={"delta": delta, "target": body.balance, "note": body.note},
+    )
+    await session.commit()
+    view = await credit_view(session, user_id=user_id)
+    return ok({"user_id": str(user_id), **view.as_dict()})
+
+
 @router.get("/economics", summary="成本与毛利护栏")
 async def economics(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
     """Live per-page cost and the margin of every configured package.

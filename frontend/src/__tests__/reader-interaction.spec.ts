@@ -181,6 +181,7 @@ function makeRouter(): Router {
       { path: "/tags/detail", name: "tag-detail", component: blank },
       { path: "/starred", name: "starred", component: blank },
       { path: "/graph", name: "graph", component: blank },
+      { path: "/s/:slug", name: "space", component: blank },
       { path: "/s/:slug/n/:nodeId", name: "doc", component: blank },
     ],
   });
@@ -386,6 +387,44 @@ describe("收藏夹（Bug 8）", () => {
     await vi.waitFor(() => {
       expect(router.currentRoute.value.name).toBe("starred");
     });
+    wrapper.unmount();
+  });
+
+  it("v1.6 需求5：首页左侧返回按钮——文档回该书目录、目录回首页、首页置灰", async () => {
+    const { useAuthStore } = await import("@/stores/auth");
+    const auth = useAuthStore();
+    auth.user = {
+      id: "u1",
+      email: "demo@example.com",
+      role: "user",
+      license_status: "active",
+      license_expire_at: null,
+    };
+
+    const AppHeader = (await import("@/components/layout/AppHeader.vue")).default;
+    const wrapper: VueWrapper = mount(AppHeader, {
+      global: { plugins: [pinia, router] },
+      stubs: { NAvatar: true, NTag: true, NDropdown: true },
+    });
+    await nextTick();
+
+    const back = wrapper.find("[data-test='header-back']");
+    expect(back.exists()).toBe(true);
+    // 按钮在导航（首页标签）左侧。
+    const nav = wrapper.find(".app-header__nav");
+    expect(back.element.compareDocumentPosition(nav.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await router.push({ name: "doc", params: { slug: "math", nodeId: "n1" } });
+    await nextTick();
+    expect((back.element as HTMLButtonElement).disabled).toBe(false);
+    await back.trigger("click");
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("space"));
+    expect(router.currentRoute.value.params.slug).toBe("math");
+
+    await back.trigger("click");
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("home"));
+    await nextTick();
+    expect((back.element as HTMLButtonElement).disabled).toBe(true);
     wrapper.unmount();
   });
 

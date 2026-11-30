@@ -166,17 +166,17 @@ describe("登录后立即进入站点（无需刷新）", () => {
     expect(auth.booting).toBe(false);
   });
 
-  it("登录成功后 router.replace('/') 落在首页而不是弹回登录页", async () => {
+  it("登录成功后 router.replace('/app') 落在首页而不是弹回登录页", async () => {
     const { useAuthStore } = await import("@/stores/auth");
     const auth = useAuthStore();
 
     await auth.loginWithCode("demo@example.com", "123456");
-    await router.replace("/");
+    await router.replace("/app");
     await nextTick();
 
     expect(routerErrors).toEqual([]);
     expect(router.currentRoute.value.name).toBe("home");
-    expect(router.currentRoute.value.path).toBe("/");
+    expect(router.currentRoute.value.path).toBe("/app");
   });
 
   it("许可过期时登录后落在到期页，而不是弹回登录页", async () => {
@@ -185,7 +185,7 @@ describe("登录后立即进入站点（无需刷新）", () => {
     const auth = useAuthStore();
 
     await auth.loginWithCode("demo@example.com", "123456");
-    await router.replace("/");
+    await router.replace("/app");
     await nextTick();
 
     expect(router.currentRoute.value.name).toBe("expired");

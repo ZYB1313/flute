@@ -104,6 +104,7 @@ async def create_highlight(
     context_after: str = "",
     annotation: str | None = None,
     chapter_path: str | None = None,
+    color: str = "yellow",
 ) -> Highlight:
     """建一条画线（I1 的落库端，I5 的收藏也走这里）.
 
@@ -122,6 +123,7 @@ async def create_highlight(
         context_before: 前上下文，超过 50 字截断。
         context_after: 后上下文，超过 50 字截断。
         annotation: 批注，可空（I5 的整段收藏就是空）。
+        color: v1.6 需求6 荧光笔颜色（yellow/green/blue/pink/orange/purple）。
         chapter_path: 忽略，见上。
 
     Returns:
@@ -148,6 +150,7 @@ async def create_highlight(
         context_after=normalize_anchor(context_after)[:CONTEXT_CHARS],
         highlighted_text=highlighted_text,
         annotation=annotation or None,
+        color=color,
         status=HighlightStatus.ACTIVE,
     )
     row = await session.get(Highlight, row_id)
@@ -412,6 +415,7 @@ def _serialise(row: Highlight, slug: str, name: str) -> dict[str, Any]:
         "context_after": row.context_after,
         "highlighted_text": row.highlighted_text,
         "annotation": row.annotation,
+        "color": row.color,
         "status": row.status.value if row.status is not None else None,
         "created_at": row.created_at.isoformat() if row.created_at else None,
     }

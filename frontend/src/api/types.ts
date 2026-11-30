@@ -307,12 +307,17 @@ export interface HighlightItem {
   context_after: string;
   highlighted_text: string;
   annotation: string | null;
+  /** v1.6 需求6：荧光笔颜色；旧数据可能缺失，渲染层按 yellow 兜底。 */
+  color?: HighlightColor;
   /** `mismatch` 是诚实态：标灰显示「原文已变动」，数据保留。 */
   status: "active" | "mismatch";
   created_at: string | null;
   /** 乐观项尚未被后端确认；true 时不参与上报与导出。 */
   pending?: boolean;
 }
+
+/** v1.6 需求6：荧光笔调色盘的六种颜色。 */
+export type HighlightColor = "yellow" | "green" | "blue" | "pink" | "orange" | "purple";
 
 /** 建画线的请求体（不含 space_id / node_id / chapter_path，见 H1 与 I2）。 */
 export interface HighlightCreatePayload {
@@ -321,6 +326,7 @@ export interface HighlightCreatePayload {
   context_after: string;
   highlighted_text: string;
   annotation?: string | null;
+  color?: HighlightColor;
 }
 
 /** 画线栏列表响应。 */

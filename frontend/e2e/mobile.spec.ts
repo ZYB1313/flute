@@ -57,9 +57,9 @@ async function openDoc(page: Page, streams?: () => Promise<void>): Promise<void>
   await page.getByRole("button", { name: "获取验证码" }).click();
   await expect(page.getByPlaceholder("6 位数字")).toHaveValue("123456");
   await page.getByRole("button", { name: "登录" }).click();
-  await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible({ timeout: 30_000 });
   await page.goto(`/s/demo/n/${DOC_ID}`);
-  await expect(page.locator(".prose")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".prose")).toBeVisible({ timeout: 30_000 });
 }
 
 /**
@@ -237,13 +237,16 @@ for (const { name, device } of PHONES) {
         });
       });
 
-      const para = page.locator(".prose p").first();
-      // 先滚到视口中部再取坐标。iPhone 13 视口只有 664px 高，首段恰好落在
-      // 底部目录浮标上，elementFromPoint 命中的是浮标而不是段落 —— 长按自然
-      // 不会触发。这是测试的落点问题，不是产品缺陷。
+      // v1.6：正文长按改原生划词+工具条；整段收藏保留在答案类 callout（I3 例外）。
+      // 答案框默认折叠，先展开再长按。
+      await page.locator('.callout[data-callout-type="answer"] summary').first().click();
+      const para = page.locator('.callout[data-callout-type="answer"] p').first();
+      // 先滚到视口中部再取坐标，避免落点在浮标上。
       await para.scrollIntoViewIfNeeded();
       await page.evaluate(() => {
-        document.querySelector(".prose p")?.scrollIntoView({ block: "center" });
+        document
+          .querySelector('.callout[data-callout-type="answer"] p')
+          ?.scrollIntoView({ block: "center" });
       });
       await page.waitForTimeout(300);
       const box = await para.boundingBox();

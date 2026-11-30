@@ -43,6 +43,17 @@ const currentOptions = computed(() => store.questions[store.currentIndex]?.optio
 /** 结果视图的四元组（题号 / 你的答案 / 正确答案 / 结果），仅 submitted 后存在。 */
 const judgedList = computed<JudgedAnswer[]>(() => store.results ?? []);
 
+/** v1.6 需求1：出题等待期的真实进度（正在命制第 xx 题 / 排队位次）。 */
+const generatingLabel = computed(() => {
+  if (store.queuePosition !== null) {
+    return `正在排队…前面约 ${store.queuePosition} 个请求`;
+  }
+  if (store.generatedCount > 0) {
+    return `正在命制第 ${Math.min(store.generatedCount + 1, 4)} 题（已命制 ${store.generatedCount}/4）`;
+  }
+  return "正在命制第 1 题…";
+});
+
 /** 难度中文（结果视图里的小徽标）。 */
 const DIFFICULTY_LABELS: Record<string, string> = {
   easy: "容易",
@@ -110,7 +121,7 @@ function onAddReview(index: number): void {
           type="button"
           class="quiz-modal__choice"
           :class="{ 'quiz-modal__choice--active': store.sessionType === type }"
-          @click="store.choose(type)"
+          @click="store.open(store.spaceSlug ?? '', store.chapter ?? '', type)"
         >
           {{ SESSION_TYPE_LABELS[type] }}
         </button>
@@ -128,16 +139,18 @@ function onAddReview(index: number): void {
       </button>
     </section>
 
-    <!-- 出题中：排队动效 + 近似位次（K2），绝不静态死文字。 -->
+    <!-- 出题中：排队动效 + 逐题命制进度（v1.6 需求1），绝不静态死文字。 -->
     <section v-else-if="store.status === 'generating'" class="quiz-modal__body">
       <span class="quiz-modal__spinner" aria-hidden="true" />
-      <p class="quiz-modal__hint">
-        {{
-          store.queuePosition === null
-            ? "正在出题…"
-            : `正在排队…前面约 ${store.queuePosition} 个请求`
-        }}
-      </p>
+      <p class="quiz-modal__hint" data-test="quiz-generating-label">{{ generatingLabel }}</p>
+      <div class="quiz-modal__dots" aria-hidden="true">
+        <span
+          v-for="n in 4"
+          :key="n"
+          class="quiz-modal__dot"
+          :class="{ 'quiz-modal__dot--answered': n <= store.generatedCount }"
+        />
+      </div>
     </section>
 
     <!-- 作答态：只有题干与选项文本；答案位置、讲解、考点名一律不渲染（E3）。 -->
@@ -195,6 +208,14 @@ function onAddReview(index: number): void {
           提交批改
         </button>
       </div>
+      <button
+        type="button"
+        class="quiz-modal__regen"
+        data-test="quiz-regen"
+        @click="store.restart()"
+      >
+        重新命题
+      </button>
     </section>
 
     <!-- 结果态：讲解/正确答案/概念名只在这里出现（E3 第三层：提交后才渲染）。 -->
@@ -245,6 +266,14 @@ function onAddReview(index: number): void {
         （答对 {{ store.mastery?.stats?.total_correct ?? 0 }} /
         共 {{ store.mastery?.stats?.total_attempts ?? 0 }} 题）
       </p>
+      <button
+        type="button"
+        class="quiz-modal__regen"
+        data-test="quiz-regen"
+        @click="store.restart()"
+      >
+        重新命题
+      </button>
     </section>
 
     <!-- 降级态：E6 的人话通知 + 普通对话正文（关闭时转给对话面板）。 -->
@@ -543,6 +572,23 @@ function onAddReview(index: number): void {
 .quiz-modal__review:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.quiz-modal__regen {
+  align-self: center;
+  min-height: 36px;
+  padding: 0 var(--sp-3);
+  border: 1px dashed var(--c-border);
+  border-radius: var(--sp-2);
+  background: transparent;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.quiz-modal__regen:hover {
+  color: var(--c-text);
+  border-color: var(--c-text-muted);
 }
 
 .quiz-modal__notice {

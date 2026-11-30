@@ -261,7 +261,10 @@ class InternalError(AppError):
 
     code = ErrorCode.INTERNAL
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
-    default_msg = "服务器开小差了，请稍后重试"
+    default_msg = (
+        "服务器内部错误：本次操作未能完成，请稍后重试；"
+        "若持续出现请联系管理员并附上请求编号"
+    )
 
 
 class ServiceUnavailable(AppError):
@@ -559,7 +562,13 @@ def register_exception_handlers(app: FastAPI) -> None:
             _client_ip(request),
             exc_info=exc,
         )
-        return _json_error(request, 500, ErrorCode.DATABASE_ERROR, "数据库异常，请稍后重试")
+        return _json_error(
+            request,
+            500,
+            ErrorCode.DATABASE_ERROR,
+            "数据库异常：服务暂时无法读写数据（可能正在维护或连接中断），请稍后重试；"
+            "若持续出现请联系管理员并附上请求编号。",
+        )
 
     @app.exception_handler(Exception)
     async def _handle_unexpected(request: Request, exc: Exception) -> JSONResponse:

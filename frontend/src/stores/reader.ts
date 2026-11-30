@@ -36,6 +36,65 @@ export interface TreeNode {
   children: TreeNode[];
 }
 
+/** v1.6 需求13：合成文件夹的固定 key（不来自服务端，revealNode 特判）。 */
+export const STUDY_GUIDE_KEY = "__study_guide__";
+export const TEST_PAPERS_KEY = "__test_papers__";
+
+const GUIDE_TITLE_RE = /学习地图|学习路径|看板|dashboard|错因|易错|快速参考|内容地图|篇幅|来源核验/i;
+const TEST_TITLE_RE = /组卷|自测|测试卷|试卷|习题|测验/i;
+
+/**
+ * 把非正文章节归入《学习导引》/《测试题》两个合成文件夹（v1.6 需求13）。
+ *
+ * 判定按标题/路径模式（这些节点在服务端仍是普通 md，没有专用 kind）：
+ * 00-Dashboard 文件夹整棵归学习导引；测试类标题归测试题。两个文件夹置顶、
+ * 默认折叠（loadTree 不把它们加进 expandedKeys），正文排在其后。
+ *
+ * @param roots 排序后的根节点列表。
+ * @returns 归组后的根列表。
+ */
+function groupStudyFolders(roots: TreeNode[]): TreeNode[] {
+  const guide: TreeNode[] = [];
+  const test: TreeNode[] = [];
+  const rest: TreeNode[] = [];
+  for (const node of roots) {
+    const path = node.raw.path ?? "";
+    const title = node.title;
+    const isDashboard = node.kind === "folder" && /00-Dashboard/i.test(path);
+    if (isDashboard || GUIDE_TITLE_RE.test(title)) {
+      guide.push(node);
+    } else if (TEST_TITLE_RE.test(title)) {
+      test.push(node);
+    } else {
+      rest.push(node);
+    }
+  }
+  if (!guide.length && !test.length) return roots;
+  const synthetic = (key: string, title: string, children: TreeNode[]): TreeNode => ({
+    key,
+    title,
+    kind: "folder",
+    isStarred: false,
+    backlinkCount: 0,
+    raw: {
+      id: key,
+      title,
+      kind: "folder",
+      path: key,
+      parent_id: null,
+      sort_order: -1,
+      is_starred: false,
+      backlink_count: 0,
+      published_status: "published",
+    } as unknown as NodeOut,
+    children,
+  });
+  const out: TreeNode[] = [];
+  if (guide.length) out.push(synthetic(STUDY_GUIDE_KEY, "学习导引", guide));
+  if (test.length) out.push(synthetic(TEST_PAPERS_KEY, "测试题", test));
+  return [...out, ...rest];
+}
+
 export const useReaderStore = defineStore("reader", () => {
   const spaces = ref<SpaceOut[]>([]);
   const currentSpaceSlug = ref<string | null>(null);
@@ -104,7 +163,7 @@ export const useReaderStore = defineStore("reader", () => {
       }
     };
     sortRec(roots);
-    return roots;
+    return groupStudyFolders(roots);
   });
 
   /** Ids of every folder, used to auto-expand the tree on first load. */
@@ -206,6 +265,16 @@ export const useReaderStore = defineStore("reader", () => {
   function revealNode(nodeId: string): string[] {
     const byId = new Map(flatNodes.value.map((n) => [n.id, n]));
     const ancestors: string[] = [];
+    // v1.6 需求13：被归入合成文件夹的根节点，定位时要把该文件夹展开。
+    const target = byId.get(nodeId);
+    if (target && target.parent_id === null) {
+      const path = target.path ?? "";
+      if (/00-Dashboard/i.test(path) || GUIDE_TITLE_RE.test(target.title)) {
+        ancestors.push(STUDY_GUIDE_KEY);
+      } else if (TEST_TITLE_RE.test(target.title)) {
+        ancestors.push(TEST_PAPERS_KEY);
+      }
+    }
     let cursor = byId.get(nodeId);
     // 沿 parent_id 上溯。用 seen 防御环形父子关系导致的死循环 —— 数据正常
     // 时不会发生，但一次脏数据不该把整个页面卡死。

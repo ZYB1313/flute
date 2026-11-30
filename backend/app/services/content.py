@@ -703,6 +703,7 @@ async def search_nodes(
     page: int = 1,
     size: int = 20,
     match_any: bool = False,
+    tsquery_expr: str | None = None,
 ) -> SearchOut:
     """Chinese-aware full-text search over visible nodes (B9).
 
@@ -720,6 +721,8 @@ async def search_nodes(
         query: raw user input, already non-empty.
         page: 1-based page.
         size: page size, clamped by the caller.
+        tsquery_expr: v1.6 需求12 二次检索传入的词内 OR 表达式（操作数已按
+            同一分词口径生成）。不传时走默认 match_any/AND 路径，B9 不变。
         match_any: OR the bigrams instead of AND-ing them. **Only the RAG path
             sets this**; the reader-facing search keeps AND semantics.
 
@@ -741,7 +744,11 @@ async def search_nodes(
     """
     started = datetime.now(tz=None)
     tokens = func.kb_bigram_tokenize(query)
-    if match_any:
+    if tsquery_expr is not None:
+        # v1.6 需求12：RAG 二次检索传入「词内 OR」表达式（操作数已由调用方
+        # 按同一分词口径生成并去重）。B9 默认路径不传此参，行为不变。
+        tsquery = func.to_tsquery("simple", tsquery_expr)
+    elif match_any:
         # to_tsquery with ' | ' between grams. The tokeniser emits runs of
         # spaces (it pads non-CJK segments), so a naive replace(' ', ' | ')
         # produces empty operands -- ``极 | 极限 | 限 |  | epsilon`` -- and

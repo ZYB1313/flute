@@ -135,9 +135,12 @@ function backToSite(): void {
 .admin__sider {
   flex: none;
   width: 220px;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow-y: auto;
+  /* v1.6 需求11：整栏不滚，滚动交给菜单区（固定头/脚），
+     否则 flex:1 的菜单把栏撑到内容高、overflow 永不触发。 */
+  overflow: hidden;
   background: var(--c-bg-elev);
   border-right: 1px solid var(--c-border);
 }
@@ -166,10 +169,13 @@ function backToSite(): void {
 
 .admin__menu {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   padding: var(--sp-3) var(--sp-2);
 }
 
 .admin__sider-foot {
+  flex: none;
   padding: var(--sp-3) var(--sp-4);
   border-top: 1px solid var(--c-border);
 }
@@ -224,6 +230,7 @@ function backToSite(): void {
   }
   .admin__sider {
     width: 100%;
+    max-height: 45vh;
     border-right: 0;
     border-bottom: 1px solid var(--c-border);
   }

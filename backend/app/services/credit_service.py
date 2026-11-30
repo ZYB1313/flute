@@ -378,6 +378,69 @@ async def spend(
     return True
 
 
+async def adjust(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    delta: int,
+    reason: str,
+    ref_key: str,
+    detail: dict[str, Any] | None = None,
+) -> bool:
+    """Admin adjustment of a wallet, positive or negative (v1.6 需求11).
+
+    与 :func:`grant` / :func:`spend` 同一幂等纪律，但**不**把扣减计入
+    ``month_spent``（人工调整不是用量，不该挤占月上限）。负向调整夹到 0，
+    流水 ``delta`` 记真实变动量，保证「余额 == 流水之和」不变量。
+
+    Args:
+        session: database session.
+        user_id: owner.
+        delta: signed Credits change; 0 is a no-op.
+        reason: machine code for the ledger.
+        ref_key: idempotency key.
+        detail: context stored on the ledger row.
+
+    Returns:
+        bool: True when this call moved money, False when no-op or already applied.
+    """
+    if delta == 0:
+        return False
+    row = await get_or_create_account(session, user_id=user_id)
+    _roll_month(row)
+    existing = await session.scalar(
+        select(CreditTransaction.id).where(
+            CreditTransaction.user_id == user_id,
+            CreditTransaction.ref_key == ref_key,
+        )
+    )
+    if existing is not None:
+        return False
+    new_balance = max(0, row.balance + delta)
+    applied = new_balance - row.balance
+    if applied == 0:
+        return False
+    row.balance = new_balance
+    if applied > 0:
+        row.granted_total += applied
+    session.add(
+        CreditTransaction(
+            user_id=user_id,
+            delta=applied,
+            balance_after=row.balance,
+            reason=reason,
+            ref_key=ref_key,
+            detail=detail or {},
+        )
+    )
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        return False
+    return True
+
+
 async def price_for(session: AsyncSession, *, feature: str, units: int = 1) -> int:
     """What a feature costs in Credits.
 

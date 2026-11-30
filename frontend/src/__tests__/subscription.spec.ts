@@ -289,7 +289,8 @@ describe("订阅入口（两处）", () => {
     expect(badge.exists()).toBe(true);
     expect(badge.text()).toContain("14000");
     await badge.trigger("click");
-    expect(router.currentRoute.value.name).toBe("subscription");
+    // 本文件把 useRouter 桩成 push spy（见顶部 mock），跳转断言看 push 调用。
+    expect(push).toHaveBeenCalledWith({ name: "subscription" });
     // 自绘菜单：默认收起（grid-rows 0fr），点头像展开。
     const menu = wrapper.find(".app-header__menu");
     expect(menu.classes()).not.toContain("app-header__menu--open");

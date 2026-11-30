@@ -13,10 +13,10 @@
  * 所以让运营显式填一次。
  */
 import { onMounted, ref } from "vue";
-import { NButton, NInput, NSpin, NTag, useMessage } from "naive-ui";
+import { NButton, NInput, NModal, NSpin, NTag, useMessage } from "naive-ui";
 import { useRouter } from "vue-router";
 
-import { createSpace, listSpaces } from "@/api/adminConsole";
+import { createSpace, deleteSpace, listSpaces } from "@/api/adminConsole";
 import type { SpaceRow } from "@/api/adminConsoleTypes";
 import { toApiError } from "@/api/client";
 
@@ -73,6 +73,26 @@ async function onCreate(): Promise<void> {
 
 function openDetail(row: SpaceRow): void {
   void router.push({ name: "admin-book-detail", params: { spaceId: row.id } });
+}
+
+/** v1.6 需求9：删除整本书。硬删级联、不可恢复，必须二次确认。 */
+const deleting = ref<SpaceRow | null>(null);
+const deleteBusy = ref(false);
+
+async function onConfirmDelete(): Promise<void> {
+  const row = deleting.value;
+  if (!row) return;
+  deleteBusy.value = true;
+  try {
+    await deleteSpace(row.id);
+    message.success(`已删除「${row.name}」`);
+    deleting.value = null;
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    deleteBusy.value = false;
+  }
 }
 
 function mb(bytes: number): string {
@@ -134,7 +154,12 @@ function fmtDate(iso: string | null): string {
               <NTag v-if="row.is_archived" size="small" type="warning">已归档</NTag>
               <NTag v-else size="small" type="success">在用</NTag>
             </td>
-            <td><NButton size="tiny" data-test="book-open" @click="openDetail(row)">详情</NButton></td>
+            <td class="bk-ops">
+              <NButton size="tiny" data-test="book-open" @click="openDetail(row)">详情</NButton>
+              <NButton size="tiny" type="error" secondary data-test="book-delete" @click="deleting = row">
+                删除
+              </NButton>
+            </td>
           </tr>
           <tr v-if="spaces.length === 0">
             <td colspan="8" class="bk-empty">还没有书籍，点右上「上传新书」。</td>
@@ -142,6 +167,22 @@ function fmtDate(iso: string | null): string {
         </tbody>
       </table>
     </NSpin>
+
+    <!-- v1.6 需求9：删书二次确认（不可恢复）。 -->
+    <NModal
+      :show="deleting !== null"
+      preset="dialog"
+      type="error"
+      title="删除知识库"
+      :content="`将永久删除「${deleting?.name ?? ''}」及其全部文档、画线与学习记录，不可恢复。确定继续？`"
+      positive-text="永久删除"
+      negative-text="取消"
+      :positive-button-props="{ loading: deleteBusy, type: 'error' }"
+      data-test="book-delete-confirm"
+      @positive-click="onConfirmDelete"
+      @negative-click="deleting = null"
+      @close="deleting = null"
+    />
   </div>
 </template>
 
@@ -160,4 +201,5 @@ function fmtDate(iso: string | null): string {
 .bk-table th, .bk-table td { padding: var(--sp-2); text-align: left; border-bottom: 1px solid var(--c-border); white-space: nowrap; }
 .bk-table th { color: var(--c-text-muted); font-weight: 600; }
 .bk-empty { color: var(--c-text-faint); text-align: center; }
+.bk-ops { display: flex; gap: var(--sp-1); }
 </style>

@@ -92,6 +92,9 @@ const DOC_BODY = [
   "> [!hint]- 提示",
   "> 判断收敛先看单调有界。",
   "",
+  "> [!answer]- 答案",
+  "> 收敛数列必有界，反之不成立。",
+  "",
   "## 性质",
   "",
   "收敛数列必有界，但有界数列未必收敛，这一点常被误解。",
@@ -280,6 +283,7 @@ function resolve(
       context_after: "",
       highlighted_text: String(body?.highlighted_text ?? ""),
       annotation: null,
+      color: String(body?.color ?? "yellow"),
       status: "active",
       created_at: new Date().toISOString(),
     });
@@ -303,6 +307,7 @@ function resolve(
 export async function installApiMocks(
   page: Page,
   requests: Array<{ method: string; path: string }> = [],
+  overrides: { highlights?: { items: unknown[]; total: number } } = {},
 ): Promise<void> {
   await page.route("**/api/v1/**", async (route: Route) => {
     const req = route.request();
@@ -320,6 +325,14 @@ export async function installApiMocks(
       }
     }
 
+    if (method === "GET" && path === "/highlights" && overrides.highlights) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ code: 0, msg: "ok", data: overrides.highlights }),
+      });
+      return;
+    }
     const result = resolve(method, path, body);
     if (result === null) {
       // An endpoint the tests did not anticipate. Fulfil with a 404 envelope so

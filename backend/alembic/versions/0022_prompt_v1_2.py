@@ -46,7 +46,7 @@ def upgrade() -> None:
     """Insert the feynman-1.2.0 and quiz-2 rows, preserving prior versions."""
     from app.models.prompt_template import prompt_fingerprint
     from app.services.feynman_service import FEYNMAN_SYSTEM_PROMPT
-    from app.services.quiz_service import _SYSTEM_PROMPT_QUIZ
+    from app.services.quiz_prompt_v2 import QUIZ_PROMPT_V2
 
     table = sa.table(
         "prompt_templates",
@@ -72,8 +72,8 @@ def upgrade() -> None:
             {
                 "name": "quiz",
                 "version": _QUIZ_VERSION,
-                "content": _SYSTEM_PROMPT_QUIZ,
-                "content_hash": prompt_fingerprint(_SYSTEM_PROMPT_QUIZ),
+                "content": QUIZ_PROMPT_V2,
+                "content_hash": prompt_fingerprint(QUIZ_PROMPT_V2),
                 "source_ref": (
                     "tutor-universal-skills/SKILL.md; docs/转写对照表_tutor测验.md "
                     "(T01-T41, T42-T47 1.2)"

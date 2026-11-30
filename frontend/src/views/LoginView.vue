@@ -97,7 +97,8 @@ const sending = ref(false);
 /** Where to land after a successful sign-in. */
 const redirectTo = computed<string>(() => {
   const raw = route.query.redirect;
-  return typeof raw === "string" && raw.startsWith("/") ? raw : "/";
+  // 根路径已是官网宣传页（nginx 接管），登录默认落点为应用首页 /app。
+  return typeof raw === "string" && raw.startsWith("/") ? raw : "/app";
 });
 
 const isRegister = computed(() => mode.value === "register");

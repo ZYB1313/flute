@@ -345,6 +345,12 @@ class AuditAction(StrEnum):
     TAG_DELETE = "tag_delete"
     TEMP_CLEANUP = "temp_cleanup"
     IMPORT_RETRY = "import_retry"
+    #: v1.6 需求9：管理员删除整本知识库（硬删，级联）。与 NODE_DELETE 分开：
+    #: 「谁删了哪本书」是独立的安全问题，不该淹没在文档级删除里。
+    SPACE_DELETE = "space_delete"
+    #: v1.6 需求11：管理员自定义任意用户 Credits（可加可减）。与支付/邀请
+    #: 的自动 grant 分开，人工调整必须能单独过滤审计。
+    CREDIT_ADJUST = "credit_adjust"
 
 
 class TokenAudience(StrEnum):

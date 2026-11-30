@@ -16,7 +16,7 @@
  * 「契约字段如实转交」，不做任何"加密"（总纲明说防误看不防审查元素）。
  */
 
-import { apiGet, apiPost, ApiError, BASE_URL, toApiError } from "./client";
+import { apiGet, apiPost, ApiError, BASE_URL, friendlyHttpMessage, toApiError } from "./client";
 import { getAccessToken } from "./token";
 
 /** 会话类型（D3：前端控件注入，模型不得追问）。 */
@@ -93,6 +93,8 @@ export interface MasterySummary {
 /** 出题流事件（与后端 `api/v1/quiz.py` 的帧形状对应）。 */
 export type QuizStreamEvent =
   | { type: "queued"; position: number | null }
+  | { type: "question"; index: number; question: QuizQuestion }
+  | { type: "reset" }
   | { type: "questions"; questions: QuizQuestion[] }
   | { type: "degraded"; text: string }
   | { type: "delta"; text: string }
@@ -242,6 +244,14 @@ function parseFrame(frame: string): QuizStreamEvent | null {
         type: "queued",
         position: typeof obj.position === "number" ? obj.position : null,
       };
+    case "question":
+      return {
+        type: "question",
+        index: typeof obj.index === "number" ? obj.index : 0,
+        question: obj.question as QuizQuestion,
+      };
+    case "reset":
+      return { type: "reset" };
     case "questions":
       return {
         type: "questions",
@@ -351,7 +361,7 @@ function bearerHeader(): Record<string, string> {
  */
 async function errorFromResponse(response: Response): Promise<ApiError> {
   let code = response.status * 100;
-  let msg = "请求失败，请稍后重试";
+  let msg = friendlyHttpMessage(response.status);
   let traceId: string | null = null;
   try {
     const body = (await response.json()) as {

@@ -8,13 +8,10 @@
  * 加量包绑定**已登录账号**，由会话鉴权，付完直接给这个账号加 Credits，不铸码、
  * 不填注册框。因此这里没有验证码步骤，也没有「码回填」。
  *
- * 两渠道两种付法
- * --------------
+ * 付法（v1.6 需求16：爱发电暂不启用，只留站内「去支付」）
+ * ------------------------------------------------------
  * 虎皮椒：下单拿二维码，轮询订单状态，付完自动到账。
- * 爱发电：平台不回传我们的订单号，所以靠「邮箱 + 精确金额」把赞助匹配回订单。
- *   弹窗给出作者主页链接，并明确要求用户在自定义信息填**这个邮箱**、赞助**这个
- *   金额**；webhook 核实平台订单后按这两项匹配入账。匹配不上会挂起，由站长后台
- *   人工绑定，不会丢单。
+ * 爱发电渠道的匹配入账能力保留在后端（历史订单不丢），但弹窗不再展示入口。
  *
  * 成本护栏
  * --------
@@ -43,9 +40,10 @@ const emit = defineEmits<{
   settled: [];
 }>();
 
-type Step = "choose" | "pay" | "afdian" | "done" | "error";
+// v1.6 需求16：爱发电暂不启用，弹窗只保留站内「去支付」（虎皮椒）。
+type Step = "choose" | "pay" | "done" | "error";
 const step = ref<Step>("choose");
-const channel = ref<"hupijiao" | "afdian">("hupijiao");
+const channel = ref<"hupijiao">("hupijiao");
 const creating = ref(false);
 const errText = ref("");
 const order = ref<TopupOrderOut | null>(null);
@@ -54,9 +52,8 @@ const paid = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 const availableChannels = computed(() => {
-  const list: { key: "hupijiao" | "afdian"; label: string }[] = [];
+  const list: { key: "hupijiao"; label: string }[] = [];
   if (props.channels.hupijiao) list.push({ key: "hupijiao", label: "在线支付" });
-  if (props.channels.afdian) list.push({ key: "afdian", label: "爱发电" });
   return list;
 });
 
@@ -80,7 +77,7 @@ watch(
     errText.value = "";
     order.value = null;
     paid.value = false;
-    channel.value = props.channels.hupijiao ? "hupijiao" : "afdian";
+    channel.value = "hupijiao";
   },
 );
 
@@ -93,12 +90,8 @@ async function startOrder(): Promise<void> {
   try {
     const out = await createTopupOrder(props.product.id, channel.value);
     order.value = out;
-    if (channel.value === "hupijiao") {
-      step.value = "pay";
-      startPolling(out.out_trade_no);
-    } else {
-      step.value = "afdian";
-    }
+    step.value = "pay";
+    startPolling(out.out_trade_no);
   } catch (err) {
     errText.value = toApiError(err).message;
     step.value = "error";
@@ -131,27 +124,6 @@ function startPolling(outTradeNo: string): void {
   }, 3000);
 }
 
-function openAfdian(): void {
-  const url = order.value?.afdian_home_url;
-  if (url) window.open(url, "_blank", "noopener");
-}
-
-async function checkAfdian(): Promise<void> {
-  if (!order.value) return;
-  errText.value = "";
-  try {
-    const status = await getTopupStatus(order.value.out_trade_no);
-    if (status.status === "paid") {
-      paid.value = true;
-      step.value = "done";
-      emit("settled");
-    } else {
-      errText.value = "尚未收到这笔赞助的到账通知。请确认已在爱发电填写下方邮箱与金额；若已付款，可稍后再查或联系站长。";
-    }
-  } catch (err) {
-    errText.value = toApiError(err).message;
-  }
-}
 </script>
 
 <template>
@@ -226,33 +198,6 @@ async function checkAfdian(): Promise<void> {
           >
             手机支付
           </n-button>
-        </div>
-      </section>
-
-      <!-- 爱发电：作者主页 + 必须填写的邮箱/金额 -->
-      <section v-else-if="step === 'afdian'" class="tp__step">
-        <p class="tp__hint">
-          请在爱发电作者主页赞助 <strong>¥{{ order?.match_amount }}</strong>，并在自定义信息中
-          <strong>准确填写下方邮箱</strong>。赞助成功后系统按「邮箱 + 金额」自动匹配到账。
-        </p>
-        <div class="tp__match">
-          <div class="tp__match-row">
-            <span class="tp__match-label">填写邮箱</span>
-            <code class="tp__match-value">{{ order?.match_email }}</code>
-          </div>
-          <div class="tp__match-row">
-            <span class="tp__match-label">赞助金额</span>
-            <code class="tp__match-value">¥{{ order?.match_amount }}</code>
-          </div>
-        </div>
-        <p class="tp__hint">
-          邮箱与金额必须与上方完全一致，否则无法自动匹配，需站长人工处理。
-        </p>
-        <p v-if="errText" class="tp__error" role="alert">{{ errText }}</p>
-        <div class="tp__actions">
-          <n-button size="small" secondary @click="close">关闭</n-button>
-          <n-button size="small" secondary @click="checkAfdian">我已付款，查询</n-button>
-          <n-button size="small" type="primary" @click="openAfdian">前往爱发电</n-button>
         </div>
       </section>
 

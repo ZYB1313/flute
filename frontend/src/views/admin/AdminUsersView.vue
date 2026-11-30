@@ -18,9 +18,10 @@
  * 「不让这个人再用」的全部效果。需要真删时走后端接口，那应该是一次有意的操作。
  */
 import { computed, onMounted, ref } from "vue";
-import { NButton, NInputNumber, NSpin, NTag, useMessage } from "naive-ui";
+import { NButton, NInputNumber, NModal, NSpin, NTag, useMessage } from "naive-ui";
 
 import {
+  adjustUserCredits,
   extendUserLicense,
   forceLogoutUser,
   listUsers,
@@ -116,6 +117,36 @@ async function onForceLogout(row: AdminUserRow): Promise<void> {
   }
 }
 
+/** v1.6 需求11：自定义任意用户 Credits（可加可减，写审计）。 */
+const creditTarget = ref<AdminUserRow | null>(null);
+const creditValue = ref<number>(0);
+const creditBusy = ref(false);
+
+function openCredits(row: AdminUserRow): void {
+  creditTarget.value = row;
+  creditValue.value = 0;
+}
+
+async function onAdjustCredits(): Promise<void> {
+  const row = creditTarget.value;
+  if (!row) return;
+  const value = creditValue.value;
+  if (!Number.isFinite(value) || value < 0) {
+    message.warning("Credits 数必须是不小于 0 的整数");
+    return;
+  }
+  creditBusy.value = true;
+  try {
+    const result = await adjustUserCredits(row.id, Math.floor(value), "后台自定义");
+    message.success(`已将 ${row.email} 的 Credits 调整为 ${result.balance}`);
+    creditTarget.value = null;
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    creditBusy.value = false;
+  }
+}
+
 function fmtDate(iso: string | null): string {
   return iso ? new Date(iso).toLocaleDateString("zh-CN") : "—";
 }
@@ -177,6 +208,9 @@ function isExpired(iso: string | null): boolean {
               <NButton size="tiny" secondary data-test="user-force-logout" @click="onForceLogout(u)">
                 强制下线
               </NButton>
+              <NButton size="tiny" secondary data-test="user-credits" @click="openCredits(u)">
+                Credits
+              </NButton>
               <span class="us-extend">
                 <NInputNumber
                   v-model:value="extendDays[u.id]"
@@ -208,6 +242,30 @@ function isExpired(iso: string | null): boolean {
         </NButton>
       </div>
     </NSpin>
+
+    <!-- v1.6 需求11：自定义任意用户 Credits。 -->
+    <NModal
+      :show="creditTarget !== null"
+      preset="dialog"
+      title="自定义 Credits"
+      :content="`将 ${creditTarget?.email ?? ''} 的余额调整到指定值（可加可减，记入审计）。`"
+      positive-text="保存"
+      negative-text="取消"
+      :positive-button-props="{ loading: creditBusy }"
+      data-test="user-credits-dialog"
+      @positive-click="onAdjustCredits"
+      @negative-click="creditTarget = null"
+      @close="creditTarget = null"
+    >
+      <NInputNumber
+        v-model:value="creditValue"
+        :min="0"
+        :max="100000000"
+        :precision="0"
+        data-test="user-credits-input"
+        placeholder="目标 Credits 数"
+      />
+    </NModal>
   </div>
 </template>
 

@@ -32,6 +32,9 @@ logger = logging.getLogger("kbsite.body_limit")
 _UPLOAD_PREFIXES: tuple[str, ...] = (
     "/api/v1/admin/imports",
     "/api/v1/admin/assets",
+    # v1.6 需求7：自建库 PDF 上传原来吃 1MB 默认帽 → 413。端点自身仍按
+    # selfbuild_max_upload_mb 校验真实大小，这里只放行到统一上传上限。
+    "/api/v1/self-build",
 )
 
 
