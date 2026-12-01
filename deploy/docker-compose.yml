@@ -325,7 +325,7 @@ services:
       # and only then copy servers/tls.conf.example to servers/tls.conf. nginx
       # refuses to start when a certificate path does not exist, so mounting the
       # TLS block before the cert is issued takes down the whole site.
-      # - ./certbot/conf:/etc/letsencrypt:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
       # - ./certbot/www:/var/www/certbot:ro
       - nginx-logs:/var/log/nginx
     ports:
