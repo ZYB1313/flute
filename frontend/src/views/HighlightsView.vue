@@ -135,13 +135,20 @@ function cancelEdit(): void {
  * 有勾选就只导勾选的，否则按当前筛选条件导 —— 这与用户在屏幕上看到的一致，
  * 不会出现「筛了一本书却导出全部」。
  */
-function onExport(): void {
+async function onExport(): Promise<void> {
   const ids = [...store.selected];
-  const url = highlightApi.exportUrl({
-    book: store.bookFilter || undefined,
-    q: store.keyword.trim() || undefined,
-    ids: ids.length > 0 ? ids : undefined,
-  });
+  let url: string;
+  try {
+    // v1.8：浏览器直连带不了 Authorization 头，先签发短期签名 URL 再下载。
+    url = await highlightApi.signedExportUrl({
+      book: store.bookFilter || undefined,
+      q: store.keyword.trim() || undefined,
+      ids: ids.length > 0 ? ids : undefined,
+    });
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "导出签名失败，请稍后重试");
+    return;
+  }
   const link = document.createElement("a");
   link.href = url;
   link.download = "highlights.txt";

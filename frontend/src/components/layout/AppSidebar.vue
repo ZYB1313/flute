@@ -158,10 +158,27 @@ const totals = computed(() => {
   background: var(--c-bg-elev);
   border-right: 1px solid var(--c-border);
   overflow: hidden;
+  /* v1.8：展开/收起用宽度连续过渡，取代 display:none 硬切。 */
+  transition:
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-right-width 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 子项保持侧栏原宽，收起时由 overflow:hidden 裁切，避免文字逐帧换行抖动。 */
+.sidebar > * {
+  width: var(--w-sidebar);
+  flex: none;
 }
 
 .sidebar--collapsed {
-  display: none;
+  width: var(--w-sidebar-collapsed);
+  border-right-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
+  }
 }
 
 .sidebar__section {
@@ -262,6 +279,15 @@ const totals = computed(() => {
   height: 100%;
   border-right: none;
   background: transparent;
+}
+
+.sidebar--in-sheet > * {
+  width: 100%;
+}
+
+.sidebar--in-sheet > .sidebar__section--grow {
+  flex: 1;
+  min-height: 0;
 }
 
 /* 抽屉里的收藏行满足 44px 触控区（门禁二）。 */

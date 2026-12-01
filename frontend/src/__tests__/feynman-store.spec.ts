@@ -27,7 +27,7 @@ vi.mock("@/api/feynman", () => ({
   streamFeynmanTurn: vi.fn(),
   fetchDashboard: vi.fn(),
   fetchReviewDue: vi.fn(),
-  exportUrl: vi.fn(() => "/api/v1/learning/spaces/book-a/export"),
+  signedExportUrl: vi.fn(async () => "/api/v1/learning/spaces/book-a/export?e=1&u=x&n=y&s=z"),
   purgeLearningData: vi.fn(),
 }));
 

@@ -34,6 +34,7 @@ from app.api.v1.admin import (
     security,
     self_build,
     spaces,
+    sponsor,
     system_status,
     users,
     versions,
@@ -101,3 +102,7 @@ admin_router.include_router(system_status.router)
 # 自建库控制台（v1.3）：MinerU 令牌与拥堵、解析任务监控、用户额度、用量估算。
 # 与 channels 同款泄漏纪律：令牌明文/密永不出现在任何响应里。
 admin_router.include_router(self_build.router)
+
+# 赞助发码对照（v1.9 D6）：增删查、CSV 批量导入、发放状态一览。
+# 凭据明文只在录入请求体里出现，列表只回哈希前 8 位。
+admin_router.include_router(sponsor.router)

@@ -104,7 +104,7 @@ vi.mock("@/api/highlights", () => ({
   bulkDelete: vi.fn().mockResolvedValue({ removed: 0 }),
   resolve: vi.fn().mockResolvedValue({ changed: 0 }),
   counts: vi.fn().mockResolvedValue({}),
-  exportUrl: vi.fn(() => "/api/v1/highlights/export"),
+  signedExportUrl: vi.fn(async () => "/api/v1/highlights/export?e=1&u=x&n=y&s=z"),
 }));
 
 vi.mock("@/api/content", () => ({

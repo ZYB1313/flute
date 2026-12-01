@@ -18,13 +18,13 @@ const api = vi.hoisted(() => ({
   bulkDelete: vi.fn(),
   resolve: vi.fn(),
   counts: vi.fn(),
-  exportUrl: vi.fn((p: { book?: string; q?: string; ids?: string[] }) => {
+  signedExportUrl: vi.fn(async (p: { book?: string; q?: string; ids?: string[] }) => {
     const query = new URLSearchParams();
     if (p.book) query.set("book", p.book);
     if (p.q) query.set("q", p.q);
     if (p.ids?.length) query.set("ids", p.ids.join(","));
     const suffix = query.toString();
-    return `/api/v1/highlights/export${suffix ? `?${suffix}` : ""}`;
+    return `/api/v1/highlights/export${suffix ? `?${suffix}&` : "?"}e=1&u=x&n=y&s=z`;
   }),
 }));
 vi.mock("@/api/highlights", () => api);
@@ -228,8 +228,7 @@ describe("HighlightsView", { timeout: 30_000 }, () => {
     });
 
     await wrapper.find("[data-test='hl-export']").trigger("click");
-
-    expect(clicks).toHaveLength(1);
+    await vi.waitFor(() => expect(clicks).toHaveLength(1));
     expect(clicks[0]).toContain("/highlights/export");
     expect(api.list).toHaveBeenCalledTimes(1); // 没有为了导出再拉一次全量
     wrapper.unmount();
@@ -248,6 +247,7 @@ describe("HighlightsView", { timeout: 30_000 }, () => {
 
     await wrapper.findAll("[data-test='hl-row-check']")[0].setValue(true);
     await wrapper.find("[data-test='hl-export']").trigger("click");
+    await vi.waitFor(() => expect(hrefs).toHaveLength(1));
 
     expect(hrefs[0]).toContain("ids=a");
     expect(hrefs[0]).not.toContain("ids=a%2Cb");

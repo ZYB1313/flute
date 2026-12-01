@@ -247,9 +247,9 @@ describe("登录后立即进入站点（无需刷新）", () => {
       attachTo: document.body,
     });
 
-    // Switch to the registration tab, which adds the activation-code field.
+    // Switch to the activation-code tab (v1.9 三 Tab：登录/试用/激活码，末位).
     const tabs = wrapper.findAll("button.login__tab");
-    await tabs[1]!.trigger("click");
+    await tabs[tabs.length - 1]!.trigger("click");
     await nextTick();
 
     await wrapper.find('input[placeholder="you@example.com"]').setValue("new@example.com");

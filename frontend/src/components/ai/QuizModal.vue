@@ -457,6 +457,11 @@ function onAddReview(index: number): void {
   background: var(--c-accent);
   color: #fff;
   cursor: pointer;
+  /* v1.8：吸底，选完章节后开始按钮始终可见，不被长列表挤出视口。 */
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  box-shadow: 0 -8px 16px var(--c-bg);
 }
 
 .quiz-modal__primary:disabled {

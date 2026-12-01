@@ -957,7 +957,12 @@ async def test_export_endpoint_sets_attachment_headers(session: AsyncSession) ->
     await session.commit()
 
     async with _client(_app(session, user)) as client:
-        response = await client.get("/api/highlights/export", params={"book": "calc"})
+        # v1.8：导出双鉴权。裸 GET 无头无签名会 401（浏览器直连场景），
+        # 这里走「签发 + 无头下载」的真实链路验证附件头。
+        signed = await client.post("/api/highlights/export/sign", json={"book": "calc"})
+        assert signed.status_code == 200
+        url = signed.json()["data"]["url"].replace("/api/v1/", "/api/", 1)
+        response = await client.get(url)
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/plain")

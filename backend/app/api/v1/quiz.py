@@ -515,6 +515,11 @@ async def start_quiz(
     # 预检必须在 StreamingResponse 之前（理由同 ai.py 模块 docstring）。
     await gateway.ensure_available(RoutingMode.QUIZ)
 
+    # v1.9 D2：试用每日 AI 动作限额（与问答/费曼合并计数，拒答短路不计）。
+    from app.services.access_service import bump_ai_usage
+
+    await bump_ai_usage(session, current.user)
+
     messages = assemble_quiz_messages(
         session_type=body.session_type,
         material=[(p.title, p.text) for p in material],

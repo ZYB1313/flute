@@ -28,6 +28,8 @@ __all__ = [
     "PublishStatus",
     "ResultView",
     "SpaceVisibility",
+    "SponsorCredentialType",
+    "SponsorLookupStatus",
     "TokenAudience",
     "UploadSource",
     "UploadStatus",
@@ -75,6 +77,29 @@ class LicenseStatus(StrEnum):
     ACTIVE = "active"
     EXPIRED = "expired"
     REVOKED = "revoked"
+
+
+class SponsorCredentialType(StrEnum):
+    """「已赞助，查询激活码」的凭据类型（D6）。
+
+    表结构不绑定任何平台字段：订单号或邮箱只是两种可配置的自证凭据，
+    具体规则以管理员录入的对照数据为准。
+    """
+
+    ORDER_NO = "order_no"
+    EMAIL = "email"
+
+
+class SponsorLookupStatus(StrEnum):
+    """赞助发码对照行的发放状态（D6）。
+
+    ``unused`` 是「待发放」空槽（凭据已录入、码未补录）；``issued`` 已发码
+    未兑换；``redeemed`` 已被兑换。状态由码的真实状态派生同步，不手工维护。
+    """
+
+    UNUSED = "unused"
+    ISSUED = "issued"
+    REDEEMED = "redeemed"
 
 
 class EntryType(StrEnum):
@@ -351,6 +376,24 @@ class AuditAction(StrEnum):
     #: v1.6 需求11：管理员自定义任意用户 Credits（可加可减）。与支付/邀请
     #: 的自动 grant 分开，人工调整必须能单独过滤审计。
     CREDIT_ADJUST = "credit_adjust"
+    # ---------------- free trial & sponsor lookup (v1.9) ----------------
+    #: 免激活码试用注册成功。与 REGISTER（激活码注册）分开，转化漏斗与
+    #: 「谁在什么时候开始试用」都能单独过滤。
+    TRIAL_REGISTER = "trial_register"
+    #: 管理员对单个用户手动延长试用 N 天（D5，送博主/内测）。
+    TRIAL_EXTEND = "trial_extend"
+    #: 已登录用户用激活码直接兑换开通（试用中购买/到期后激活的闭环路径）。
+    TRIAL_REDEEM = "trial_redeem"
+    #: 赞助凭据查询命中。留痕只记凭据类型与哈希前 8 位 + IP，绝不记明文。
+    SPONSOR_LOOKUP = "sponsor_lookup"
+    #: 管理员录入/导入赞助发码对照（D6）。
+    SPONSOR_IMPORT = "sponsor_import"
+    #: 管理员删除对照行。
+    SPONSOR_DELETE = "sponsor_delete"
+    #: 每日定时任务：到期提醒邮件发送（去重标记防重发）。
+    TRIAL_MAIL_SENT = "trial_mail_sent"
+    #: 每日定时任务：超 30 天未激活账号的学习数据逻辑删除（D3）。
+    TRIAL_DATA_PURGE = "trial_data_purge"
 
 
 class TokenAudience(StrEnum):

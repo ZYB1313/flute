@@ -25,6 +25,7 @@ from app.api.v1 import (
     highlights,
     invite,
     learning,
+    me,
     payments,
     public,
     quiz,
@@ -32,6 +33,7 @@ from app.api.v1 import (
     self_build,
     share,
     shop,
+    sponsor,
     views,
 )
 from app.api.v1.admin.router import admin_router
@@ -120,6 +122,14 @@ api_router.include_router(shop.router)
 
 # 邀请推广（v1.5）：我的邀请码与战绩。handler 自声明 CurrentUser。
 api_router.include_router(invite.router)
+
+# 账号访问状态（v1.9）：GET /me/access，前端一切试用/到期 UI 的唯一数据源。
+# 用 CurrentAccount（只鉴权不锁），到期账号必须能读到自己的状态。
+api_router.include_router(me.router)
+
+# 赞助发码查询（v1.9 D6）：公开端点，凭据哈希精确匹配 + 同 IP 每日限流，
+# 绝不模糊匹配、绝不返回「存在但不匹配」的暗示。
+api_router.include_router(sponsor.router)
 
 # Admin console (E-series). Every handler declares CurrentAdmin itself, so the
 # requirement is visible at each call site rather than inherited silently.

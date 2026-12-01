@@ -230,6 +230,9 @@ function proceed(): void {
               「上传 PDF 自动建库」需要真实 AI 算力，按 <strong>Credits</strong> 计量：注册即赠送一笔 Credits，用完可在「订阅」页自愿购买加量包补充。
               <strong>Credits 用尽不影响上述任何永久功能</strong>，已建好的书永久可读可练。页数与 Credits 的对照见「订阅」页。
             </p>
+            <p>
+              <strong>试用账号激活后立即解锁完整版，试用剩余天数不另作补偿。</strong>
+            </p>
 
             <h3>二、激活期限</h3>
             <p>

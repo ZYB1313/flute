@@ -329,9 +329,14 @@ for (const { name, viewport } of TABLETS) {
       await modal.locator("[data-test='quiz-mode-comp']").click();
       const multi = modal.locator("[data-test='chapter-multi']");
       await expect(multi).toBeVisible();
-      // 一键全选正文：两个正文章节（极限/导数），元信息页不在其中。
-      await multi.locator("[data-test='chapter-select-all']").click();
-      await expect(multi.locator("input[type='checkbox']:checked")).toHaveCount(2);
+      // v1.8：章节选择改为页面中部弹窗；一键选择两个正文章节（极限/导数）。
+      await multi.locator("[data-test='chapter-multi-open']").click();
+      const dialog = page.locator("[data-test='chapter-dialog']");
+      await expect(dialog).toBeVisible();
+      await dialog.locator("[data-test='chapter-select-all']").click();
+      await expect(dialog.locator("input[type='checkbox']:checked")).toHaveCount(2);
+      await dialog.locator(".chapter-dialog__done").click();
+      await expect(dialog).toBeHidden();
 
       await modal.locator(".quiz-modal__choice").first().click();
       await modal.locator(".quiz-modal__primary").click();

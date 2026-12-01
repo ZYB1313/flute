@@ -504,6 +504,24 @@ async def send_verification_code(
                 "该邮箱域名不被允许购买",
                 code=ErrorCode.EMAIL_DOMAIN_BLOCKED,
             )
+    elif purpose == "trial":
+        # v1.9 试用发码：总开关 + 注册开关 + 临时邮箱黑名单（D4）。
+        # 拦在发信之前，机器人不该先烧掉发信额度再被拒。提示不暴露
+        # 黑名单机制本身。IP 24h 上限在建号时计数（只有真注册才占额度）。
+        from app.services.access_service import trial_config
+
+        trial_cfg = await trial_config(session, cfg)
+        if not trial_cfg.enabled or not cfg.registration_enabled:
+            raise Forbidden(
+                "当前未开放注册",
+                code=ErrorCode.REGISTRATION_DISABLED,
+            )
+        domain = addr.rsplit("@", 1)[-1].lower()
+        if domain in trial_cfg.domain_blacklist or not cfg.email_domain_allowed(addr):
+            raise Forbidden(
+                "请使用常用邮箱注册",
+                code=ErrorCode.EMAIL_DOMAIN_BLOCKED,
+            )
 
     # Hourly mail cap per address. incr returns -1 when Redis is down; a
     # telemetry-grade counter failing open is acceptable here because the
@@ -796,6 +814,17 @@ async def redeem_activation_code(
         ip=request_ip,
         detail={"kind": code_row.kind.value, "batch": code_row.batch},
     )
+
+    # v1.9 D3：保留窗口内激活 → 逻辑删除的学习数据原样恢复。超窗口已
+    # 物理清理的数据无从恢复（购买须知不承诺找回超期数据）。
+    from app.services.access_service import restore_trial_data
+
+    await restore_trial_data(session, user.id)
+
+    # v1.9 D6：赞助对照表状态派生同步（码已兑换 → redeemed）。
+    from app.services.sponsor_service import sync_lookup_status_for_code
+
+    await sync_lookup_status_for_code(session, code_row.id)
     return licence
 
 
@@ -876,6 +905,127 @@ async def register_user(
         device_fingerprint=device_fingerprint,
         user_agent=user_agent,
         audit_action=AuditAction.REGISTER,
+        settings=cfg,
+    )
+
+
+async def register_trial_user(
+    session: AsyncSession,
+    *,
+    email: str,
+    code: str,
+    request_ip: str | None,
+    device_fingerprint: str = "",
+    user_agent: str | None = None,
+    settings: Settings | None = None,
+    invite_code: str = "",
+) -> TokenPair:
+    """Free-trial registration: no activation code consumed (v1.9).
+
+    验证码校验通过才建号并写入试用起点——中途流失（没完成验证）不算
+    开始试用。trial_started_at 一经写入任何路径不得改写（防重复登录
+    重置试用）。防滥用（D4）：临时邮箱域名黑名单 + 同 IP 24h 新注册
+    上限，均在验证码校验之前拦截，不消耗验证码。
+
+    Args:
+        session: database session.
+        email: address the code was sent to.
+        code: the numeric verification code (purpose ``trial``).
+        request_ip: client address.
+        device_fingerprint: opaque client id for the session row.
+        user_agent: UA string.
+        settings: configuration override.
+        invite_code: optional referral code (best-effort, same as register).
+
+    Returns:
+        TokenPair: tokens for the freshly created trial account.
+
+    Raises:
+        Forbidden: trial disabled, blacklisted domain, or registration closed.
+        TooManyRequests: per-IP 24h trial registration cap reached.
+        Conflict: the address is already registered.
+        Unauthorized/NotFound: propagated from the verification-code check.
+    """
+    from app.core.errors import Forbidden, TooManyRequests
+    from app.core.ratelimit import get_rate_limiter
+    from app.services.access_service import compute_trial_end, trial_config
+
+    cfg = settings or get_settings()
+    addr = _norm_email(email)
+    trial_cfg = await trial_config(session, cfg)
+    if not trial_cfg.enabled:
+        raise Forbidden("当前未开放免费试用", code=ErrorCode.REGISTRATION_DISABLED)
+    if not cfg.registration_enabled:
+        raise Forbidden("当前未开放注册", code=ErrorCode.REGISTRATION_DISABLED)
+
+    # D4 临时邮箱黑名单：提示不暴露机制本身。
+    domain = addr.rsplit("@", 1)[-1].lower()
+    if domain in trial_cfg.domain_blacklist or not cfg.email_domain_allowed(addr):
+        raise Forbidden("请使用常用邮箱注册", code=ErrorCode.EMAIL_DOMAIN_BLOCKED)
+
+    # D4 同 IP 24h 上限：复用现有 Lua 固定窗口（86400s），第 N+1 个拒绝。
+    ip = request_ip or "unknown"
+    allowed, _current, retry_after = await get_rate_limiter(cfg).hit(
+        "trial_ip", f"ip:{ip}", trial_cfg.ip_register_limit, 86400
+    )
+    if not allowed:
+        raise TooManyRequests(
+            "当前网络注册过于频繁，请稍后再试或登录已有账号",
+            code=ErrorCode.RATE_LIMITED,
+            headers={"Retry-After": str(max(1, retry_after))},
+        )
+
+    existing = await get_user_by_email(session, addr)
+    if existing is not None:
+        raise Conflict(
+            "该邮箱已注册，请直接登录",
+            code=ErrorCode.EMAIL_ALREADY_REGISTERED,
+        )
+
+    await verify_code_row(session, email=addr, purpose="trial", code=code, settings=cfg)
+
+    now = _now()
+    user = User(
+        email=addr,
+        role=UserRole.USER,
+        status=UserStatus.ACTIVE,
+        trial_started_at=now,
+        trial_end=compute_trial_end(now, trial_cfg.days),
+    )
+    session.add(user)
+    await session.flush()
+    # 与 register_user 同模式：刷新 entitlement，避免 user_to_out 投影时
+    # 触发异步懒加载（试用账号无 licence，刷新后为 None）。
+    await session.refresh(user, ["entitlement"])
+
+    if invite_code:
+        try:
+            from app.services import invite_service
+
+            await invite_service.apply_invite_at_registration(
+                session, user=user, invite_code=invite_code
+            )
+        except Exception:
+            logger.warning("invite bind failed for %s", addr, exc_info=True)
+
+    await write_audit(
+        session,
+        action=AuditAction.TRIAL_REGISTER,
+        actor_user_id=user.id,
+        target_type="user",
+        target_id=str(user.id),
+        ip=request_ip,
+        detail={"trial_days": trial_cfg.days, "trial_end": user.trial_end.isoformat()},
+    )
+
+    return await create_session_pair(
+        session,
+        user=user,
+        audience=TokenAudience.USER.value,
+        request_ip=request_ip,
+        device_fingerprint=device_fingerprint,
+        user_agent=user_agent,
+        audit_action=AuditAction.TRIAL_REGISTER,
         settings=cfg,
     )
 

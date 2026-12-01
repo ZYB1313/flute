@@ -28,6 +28,7 @@ __all__ = [
     "CodePurpose",
     "LoginIn",
     "LogoutIn",
+    "RedeemIn",
     "RefreshIn",
     "RegisterIn",
     "SendCodeIn",
@@ -46,7 +47,7 @@ __all__ = [
 #: an attacker from draining the activation-code pool with orders addressed to
 #: emails they do not control -- the per-IP rate limit alone cannot, since IPs
 #: are cheap to rotate.
-CodePurpose = Literal["login", "register", "purchase"]
+CodePurpose = Literal["login", "register", "purchase", "trial"]
 
 
 class _Base(BaseModel):
@@ -101,10 +102,14 @@ class RegisterIn(_Base):
 
     email: EmailStr = Field(max_length=320)
     code: str = Field(min_length=4, max_length=10, pattern=r"^\d+$")
-    activation_code: str = Field(min_length=4, max_length=64)
+    #: v1.9：mode="trial" 时免激活码（走试用注册路径），此时本字段可空。
+    #: 默认 "activation" 保持旧客户端行为零变化（仍强制填码）。
+    activation_code: str = Field(default="", max_length=64)
     #: Optional referral code (v1.5). Blank/unknown is ignored, never an error,
     #: so a typo cannot block a paying signup.
     invite_code: str = Field(default="", max_length=16)
+    #: 注册模式：activation（激活码注册，默认）| trial（7 天免费试用）。
+    mode: Literal["activation", "trial"] = "activation"
 
 
 class LoginIn(_Base):
@@ -117,6 +122,16 @@ class LoginIn(_Base):
 
     email: EmailStr = Field(max_length=320)
     code: str = Field(min_length=4, max_length=10, pattern=r"^\d+$")
+
+
+class RedeemIn(_Base):
+    """已登录用户用激活码直接兑换开通（v1.9 到期弹窗/查询浮窗闭环）。
+
+    Attributes:
+        activation_code: the code as typed/pasted by the signed-in user.
+    """
+
+    activation_code: str = Field(min_length=4, max_length=64)
 
 
 class AdminLoginIn(_Base):

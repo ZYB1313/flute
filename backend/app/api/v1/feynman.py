@@ -265,6 +265,11 @@ async def feynman_turn(
 
     await gateway.ensure_available(RoutingMode.FEYNMAN)
 
+    # v1.9 D2：试用每日 AI 动作限额（与问答/命题合并计数）。
+    from app.services.access_service import bump_ai_usage
+
+    await bump_ai_usage(session, current.user)
+
     # 1.1: feynman gets its OWN budget and history-first trimming. The chat
     # assembler's 400-token C5 budget is smaller than the feynman system prompt
     # alone, so it trimmed away ALL history/passages/profile -- the closing turn

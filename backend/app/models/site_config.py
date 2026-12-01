@@ -191,6 +191,28 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "invite_invitee_credits",
         "invite_inviter_credits",
         "invite_inviter_cap_credits",
+        # ---------- free trial (v1.9) ----------
+        # 总开关：false 时后端整体退回「必须激活码」旧逻辑（试用入口隐藏、
+        # 试用中账号视为到期、派生状态短路），回滚不动数据。
+        "trial_enabled",
+        # 试用天数（D5，默认 7）；到期口径按 D1 的北京时间自然日计算。
+        "trial_days",
+        # 试用账号每日 AI 动作上限（D2，问答/命题/费曼合并计数）。
+        "trial_ai_daily_limit",
+        # 临时邮箱域名黑名单（D4），JSON 字符串数组，后台可维护。
+        "trial_email_domain_blacklist",
+        # 同一 IP 24 小时内新注册试用账号上限（D4，默认 3）。
+        "trial_ip_register_limit",
+        # 「已赞助，查询激活码」的凭据类型（D6）：order_no | email。
+        "sponsor_lookup_credential_type",
+        # 到期数据超 30 天后的物理清理开关（D3：逻辑删除优先，物理清理
+        # 留后台开关；默认 false 只逻辑删除）。
+        "trial_data_physical_purge",
+        # ---------- trial reminder mails (v1.9 需求六/七.5) ----------
+        # 自定义邮件文案（JSON：subject/body，占位符 {site} {days_left}
+        # {data_until} {afdian_url} {domain}），空则用内置默认模板。
+        "trial_mail_expiring_template",
+        "trial_mail_expired_template",
     }
 )
 

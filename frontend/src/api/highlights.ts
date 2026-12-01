@@ -8,7 +8,7 @@
  * 所有函数都走统一的 `apiGet/apiPost/...`，因此错误一律是 `ApiError`，
  * store 只需处理一种形状。
  */
-import { BASE_URL, apiDelete, apiGet, apiPatch, apiPost } from "@/api/client";
+import { apiDelete, apiGet, apiPatch, apiPost } from "@/api/client";
 import type {
   AnnotationCounts,
   HighlightCreatePayload,
@@ -118,25 +118,25 @@ export function counts(slug: string): Promise<AnnotationCounts> {
 }
 
 /**
- * 拼出导出 URL（I4）。
+ * 签发导出签名 URL（I4 / v1.8）。
  *
- * 只返回 URL 不发请求：导出要让**浏览器**去下载（`<a download>`），
- * 用 axios 拉成 blob 会把整份文件读进内存，正好破坏 J1 的流式约束。
+ * 导出要让**浏览器**去下载（`<a download>`），用 axios 拉成 blob 会把整份
+ * 文件读进内存，正好破坏 J1 的流式约束。但浏览器直连带不了 Authorization
+ * 头，裸 URL 只会 401「需要授权」——所以先用 axios（带头）签发一个短期
+ * 单次签名 URL，再把它交给浏览器下载。
  *
  * @param params 筛选条件与勾选 id。
- * @returns 相对 API base 的下载地址。
+ * @returns 带签名参数、可被浏览器直接下载的地址。
  */
-export function exportUrl(params: {
+export async function signedExportUrl(params: {
   book?: string;
   q?: string;
   ids?: string[];
-}): string {
-  const query = new URLSearchParams();
-  if (params.book) query.set("book", params.book);
-  if (params.q) query.set("q", params.q);
-  if (params.ids?.length) query.set("ids", params.ids.join(","));
-  const suffix = query.toString();
-  // 必须带 BASE_URL：这是交给浏览器的绝对下载地址，不经过 axios 实例，
-  // 少了前缀会打到前端路由上，用户下到一个 HTML 而不是 txt。
-  return `${BASE_URL}/highlights/export${suffix ? `?${suffix}` : ""}`;
+}): Promise<string> {
+  const body: Record<string, unknown> = {};
+  if (params.book) body.book = params.book;
+  if (params.q) body.q = params.q;
+  if (params.ids?.length) body.ids = params.ids;
+  const out = await apiPost<{ url: string; expires_at: number }>("/highlights/export/sign", body);
+  return out.url;
 }

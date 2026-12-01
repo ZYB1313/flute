@@ -204,6 +204,27 @@ const GROUPS: GroupSchema[] = [
     title: "Git 同步",
     fields: [{ key: "git_sync_enabled", label: "启用 Git 同步", control: "switch" }],
   },
+  {
+    title: "免费试用（v1.9）",
+    description: "总开关关闭后后端整体退回「必须激活码」旧逻辑，回滚不动数据。",
+    fields: [
+      { key: "trial_enabled", label: "启用免费试用", control: "switch" },
+      { key: "trial_days", label: "试用天数", control: "number", min: 1, max: 365, hint: "默认 7；到期按北京时间自然日计算" },
+      { key: "trial_ai_daily_limit", label: "试用每日 AI 次数", control: "number", min: 1, max: 100000, hint: "问答/命题/费曼合并计数，默认 50" },
+      { key: "trial_ip_register_limit", label: "同 IP 24h 试用注册上限", control: "number", min: 1, max: 100, hint: "默认 3" },
+      { key: "trial_email_domain_blacklist", label: "临时邮箱域名黑名单", control: "textarea", hint: "JSON 数组，如 [\"mailinator.com\",\"yopmail.com\"]" },
+      { key: "sponsor_lookup_credential_type", label: "赞助查询凭据类型", control: "text", hint: "order_no 或 email" },
+      { key: "trial_data_physical_purge", label: "超期数据物理清理", control: "switch", hint: "默认关（只逻辑删除）；开启后超 30 天数据真删" },
+    ],
+  },
+  {
+    title: "试用提醒邮件（v1.9）",
+    description: "自定义文案，占位符 {site} {days_left} {data_until} {afdian_url} {domain}；留空用内置模板。",
+    fields: [
+      { key: "trial_mail_expiring_template", label: "到期前提醒模板", control: "textarea", hint: "JSON：{\"subject\":\"…\",\"body\":\"…\"}" },
+      { key: "trial_mail_expired_template", label: "到期当天模板", control: "textarea", hint: "JSON：{\"subject\":\"…\",\"body\":\"…\"}" },
+    ],
+  },
 ];
 
 /** key -> schema, for fast lookup while rendering. */

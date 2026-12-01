@@ -176,6 +176,12 @@ class Highlight(UUIDPkMixin, Base):
         server_default=text("now()"),
         nullable=False,
     )
+    #: v1.9 D3：到期超 30 天未激活账号的学习数据逻辑删除标记。
+    #: 非空即「已清理」，所有读者查询必须过滤；保留窗口内激活则清空恢复。
+    #: 物理清理（后台开关）才真正 DELETE 这些行。
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     def __repr__(self) -> str:
         """返回紧凑表示。

@@ -218,6 +218,48 @@ export const useAuthStore = defineStore("auth", () => {
   }
 
   /**
+   * Free-trial registration (v1.9): no activation code, trial starts on success.
+   *
+   * Args:
+   *   email: the address the trial code was sent to.
+   *   code: the numeric verification code.
+   *   inviteCode: optional referral code.
+   */
+  async function registerTrial(email: string, code: string, inviteCode = ""): Promise<void> {
+    submitting.value = true;
+    error.value = null;
+    try {
+      applySession(await authApi.registerTrial(email, code, inviteCode));
+      welcomePending.value = true;
+    } catch (err) {
+      fail(err);
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /**
+   * Redeem an activation code for the signed-in account (v1.9 到期闭环).
+   *
+   * Args:
+   *   activationCode: the code as typed/pasted.
+   *
+   * Returns:
+   *   Promise<boolean>: true when the licence is now active.
+   */
+  async function redeemCode(activationCode: string): Promise<boolean> {
+    error.value = null;
+    try {
+      const u = await authApi.redeemCode(activationCode);
+      adopt(u);
+      return true;
+    } catch (err) {
+      fail(err);
+      return false;
+    }
+  }
+
+  /**
    * Dev-only: complete an email-code login with no user interaction.
    *
    * Called from the router guard when the URL carries ``?autologin=<email>``.
@@ -354,6 +396,8 @@ export const useAuthStore = defineStore("auth", () => {
     requestCode,
     loginWithCode,
     registerWithCode,
+    registerTrial,
+    redeemCode,
     devAutoLogin,
     signOut,
     tickResend,

@@ -25,7 +25,7 @@ vi.mock("@/api/highlights", () => ({
   bulkDelete: vi.fn(),
   resolve: vi.fn(),
   counts: vi.fn().mockResolvedValue({}),
-  exportUrl: vi.fn(() => "/x"),
+  signedExportUrl: vi.fn(async () => "/x?e=1&u=x&n=y&s=z"),
 }));
 
 vi.mock("@/composables/useViewport", () => ({

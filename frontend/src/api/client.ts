@@ -102,6 +102,12 @@ export const ErrCode = {
   NO_LICENSE: 40303,
   SPACE_FORBIDDEN: 40304,
   NODE_NOT_FOUND: 40401,
+  /** v1.9 试用到期：拦截器据此弹常驻到期弹窗。 */
+  ACCOUNT_EXPIRED: 40311,
+  /** v1.9 试用态自建库锁定：拦截器据此跳试用锁落地页。 */
+  TRIAL_BLOCKED: 40312,
+  /** v1.9 试用每日 AI 额度用完：拦截器据此提示限额文案。 */
+  AI_DAILY_LIMIT: 42901,
 } as const;
 
 export const BASE_URL: string = import.meta.env.VITE_API_BASE_URL || "/api/v1";
@@ -278,6 +284,15 @@ http.interceptors.response.use(
         }
       }
       signOut();
+    }
+
+    // v1.9：按业务码分发（后端是唯一的锁，这里只做表现层联动）。
+    const bizCode = error.response?.data?.code;
+    if (bizCode === ErrCode.ACCOUNT_EXPIRED) {
+      // 到期：触发常驻弹窗。延迟 import 避免 client↔store 循环依赖。
+      void import("@/stores/access").then(({ useAccessStore }) => {
+        useAccessStore().onAccountExpired();
+      });
     }
     return Promise.reject(error);
   },

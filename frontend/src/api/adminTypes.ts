@@ -69,6 +69,9 @@ export interface PublicSiteConfig {
   invite_invitee_credits?: number;
   invite_inviter_credits?: number;
   invite_inviter_cap_credits?: number;
+  /** Free trial (v1.9): master switch and length, public for the login tab. */
+  trial_enabled?: boolean;
+  trial_days?: number;
 }
 
 // ---------------------------------------------------------------------------

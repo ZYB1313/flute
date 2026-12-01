@@ -20,10 +20,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import CurrentAdmin, CurrentUser
+from app.api.deps import CurrentAccount, CurrentAdmin, CurrentUser
 from app.core.config import get_settings
 from app.core.deps import DbSession, request_ip
-from app.core.errors import ErrorCode, NotFound, Unauthorized
+from app.core.errors import BadRequest, ErrorCode, NotFound, Unauthorized
 from app.core.ratelimit import (
     check_not_blocked,
     check_rate,
@@ -42,6 +42,7 @@ from app.schemas.auth import (
     AdminTotpVerifyIn,
     LoginIn,
     LogoutIn,
+    RedeemIn,
     RefreshIn,
     RegisterIn,
     SendCodeIn,
@@ -59,7 +60,9 @@ from app.services.auth import (
     enrol_and_login,
     login_with_code,
     logout_session,
+    redeem_activation_code,
     refresh_session,
+    register_trial_user,
     register_user,
     send_verification_code,
     user_to_out,
@@ -343,6 +346,26 @@ async def register(
     ip = request_ip(request)
     email = str(payload.email)
     email_domain = email.rsplit("@", 1)[-1].lower() if "@" in email else ""
+
+    # v1.9：试用注册免激活码，走独立服务路径（D4 防滥用在服务层：
+    # 黑名单 + 同 IP 24h 上限）。不消耗激活码，也不进激活码防爆破计数。
+    if payload.mode == "trial":
+        trial_pair: TokenPair = await register_trial_user(
+            session,
+            email=email,
+            code=payload.code,
+            request_ip=ip,
+            device_fingerprint=_fingerprint(request),
+            user_agent=request.headers.get("user-agent"),
+            invite_code=payload.invite_code,
+        )
+        return ok(
+            _session_response(response, trial_pair, audience=trial_pair.audience, request=request)
+        )
+
+    # 激活码注册（默认模式）：保持旧强校验——码必填且必须有效。
+    if len(payload.activation_code.strip()) < 4:
+        raise BadRequest("请填写激活码", code=ErrorCode.VALIDATION_FAILED)
 
     # Reject a blocked caller before touching the database or consuming a code.
     await check_not_blocked(_ACTIVATION_BUCKET, f"ip:{ip}")
@@ -930,6 +953,73 @@ async def me(current: CurrentUser) -> dict[str, Any]:
     Returns:
         dict[str, Any]: ``ok`` envelope with a :class:`UserOut`.
     """
+    return ok(user_to_out(current.user).model_dump())
+
+
+@router.post(
+    "/redeem",
+    response_model=None,
+    summary="已登录用户兑换激活码",
+    dependencies=[Depends(_rate_register)],
+)
+async def redeem(
+    payload: RedeemIn,
+    current: CurrentAccount,
+    request: Request,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Redeem an activation code for the signed-in account (v1.9).
+
+    到期弹窗「购买激活码」与「已赞助，查询激活码」的闭环出口：试用中
+    购买立即升级完整版（剩余天数不补，须知已写明）；到期后激活恢复
+    全部功能，保留窗口内的学习数据原样回归（redeem 服务内处理）。
+
+    与注册同样的连续失败防爆破（IP + 账号双键），白名单接口——到期
+    账号必须能走到这里，所以本端点不做访问状态拦截。
+
+    Args:
+        payload: the activation code as typed/pasted.
+        current: the authenticated principal.
+        request: the incoming request.
+        session: request-scoped database session.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the refreshed user projection.
+
+    Raises:
+        Conflict: the account already holds a licence.
+        Unauthorized / NotFound: invalid / used / expired / revoked code.
+        TooManyRequests: blocked for repeated failures.
+    """
+    ip = request_ip(request)
+    email = current.user.email
+    await check_not_blocked(_ACTIVATION_BUCKET, f"ip:{ip}")
+    await check_not_blocked(_ACTIVATION_BUCKET, f"email:{email}")
+    try:
+        await redeem_activation_code(
+            session, raw_code=payload.activation_code, user=current.user, request_ip=ip
+        )
+    except (Unauthorized, NotFound):
+        blocked_ip = await record_failure(_ACTIVATION_BUCKET, f"ip:{ip}")
+        blocked_email = await record_failure(_ACTIVATION_BUCKET, f"email:{email}")
+        if blocked_ip or blocked_email:
+            await _audit_brute_force_block(session, ip, email.rsplit("@", 1)[-1].lower())
+        raise
+    await clear_failures(_ACTIVATION_BUCKET, f"ip:{ip}")
+    await clear_failures(_ACTIVATION_BUCKET, f"email:{email}")
+    # v1.9 专用审计动词：已登录用户兑换（试用中购买/到期后激活的闭环）。
+    from app.models.enums import AuditAction
+    from app.services.audit import write_audit
+
+    await write_audit(
+        session,
+        action=AuditAction.TRIAL_REDEEM,
+        actor_user_id=current.user.id,
+        target_type="user",
+        target_id=str(current.user.id),
+        ip=ip,
+    )
+    await session.refresh(current.user, ["entitlement"])
     return ok(user_to_out(current.user).model_dump())
 
 

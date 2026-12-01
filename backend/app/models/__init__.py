@@ -29,7 +29,9 @@ from app.models.session import LoginSession, VerificationCode
 from app.models.share import ShareLink
 from app.models.site_config import CONFIG_KEYS, SiteConfig
 from app.models.space import Space
+from app.models.sponsor_lookup import SponsorLookup
 from app.models.tag import NodeTag, Tag
+from app.models.trial import AiDailyUsage
 from app.models.upload import UploadBatch
 from app.models.user import User, UserStar
 from app.models.user_activation import UserActivation
@@ -87,4 +89,7 @@ __all__ = [
     # 是为了让下次有人往这一组里加东西时，先看见这条纪律。
     "LearningEntry",
     "Highlight",
+    # 试用与赞助发码 (v1.9) -- 每日 AI 计数台账与凭据对照表
+    "AiDailyUsage",
+    "SponsorLookup",
 ]

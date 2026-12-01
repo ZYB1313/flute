@@ -373,6 +373,14 @@ async def chat(
     # 预检必须在 StreamingResponse 之前：一旦开始发送，状态码就改不了了。
     await gateway.ensure_available(RoutingMode(body.mode))
 
+    # v1.9 D2：试用账号每日 AI 动作限额（问答/命题/费曼合并计数）。
+    # 挂在拒答短路之后、开流之前：只有真要调上游才扣次数；超限在 SSE
+    # 200 之前抛 429 AI_DAILY_LIMIT。到期瞬间正在进行的请求不中途掐断
+    # （边界7）：计数只发生在请求开始，流一旦开始就不再复查。
+    from app.services.access_service import bump_ai_usage
+
+    await bump_ai_usage(session, current.user)
+
     # C5：预算组装。画像按 (user_id, space_id) 双键查（C3）。
     profile = await build_learning_profile(
         session, user_id=current.user.id, space_id=space.space_id

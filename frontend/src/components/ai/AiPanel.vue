@@ -68,6 +68,8 @@ function onKeydown(event: KeyboardEvent): void {
 <template>
   <section class="ai-panel" aria-label="AI 问答">
     <div class="ai-panel__log" role="log" aria-live="polite">
+      <!-- v1.8：消息进入/离开动效（发送与回包都有反馈）。 -->
+      <TransitionGroup name="ai-msg">
       <div
         v-for="(message, index) in store.messages"
         :key="index"
@@ -93,6 +95,7 @@ function onKeydown(event: KeyboardEvent): void {
           aria-hidden="true"
         />
       </div>
+      </TransitionGroup>
 
       <!-- 排队提示（K2：动效 + 近似位次，绝不用静态死文字）。 -->
       <div v-if="store.status === 'queued'" class="ai-panel__queue">
@@ -188,6 +191,33 @@ function onKeydown(event: KeyboardEvent): void {
   align-self: flex-start;
   background: var(--c-bg-sunken);
   color: var(--c-text);
+}
+
+/* v1.8：气泡进入/离开动效。 */
+.ai-msg-enter-active {
+  transition:
+    opacity 220ms ease,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ai-msg-leave-active {
+  transition: opacity 160ms ease;
+}
+
+.ai-msg-enter-from {
+  opacity: 0;
+  transform: translateY(10px) scale(0.98);
+}
+
+.ai-msg-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-msg-enter-active,
+  .ai-msg-leave-active {
+    transition: none;
+  }
 }
 
 /* 打字光标：一个闪烁的竖条（K2 的「首字到达前显示打字光标占位」）。 */

@@ -121,6 +121,14 @@ const routes = [
         meta: { title: "自建库" },
       },
       {
+        // 自建库试用锁落地页（v1.9）：试用态点自建库进入这里，展示效果示意
+        // 与购买解锁按钮。真正的锁在后端（自建库接口对 trial 态 403）。
+        path: "/self-build-locked",
+        name: "self-build-locked",
+        component: () => import("@/views/SelfBuildLockedView.vue"),
+        meta: { title: "自建库 · 激活后可用" },
+      },
+      {
         // 画线栏（I4）。不加 meta.public，因此自动受登录 + 许可证守卫保护；
         // 数据本身再由后端按 user_id 过滤（I6），两道闸各自独立。
         path: "/highlights",
@@ -239,6 +247,13 @@ const routes = [
         name: "admin-users",
         component: () => import("@/views/admin/AdminUsersView.vue"),
         meta: { admin: true, title: "用户管理" },
+      },
+      {
+        // v1.9 赞助发码对照（D6）：增删查、CSV 批量导入、发放状态一览。
+        path: "sponsor",
+        name: "admin-sponsor",
+        component: () => import("@/views/admin/AdminSponsorView.vue"),
+        meta: { admin: true, title: "赞助发码" },
       },
     ],
   },

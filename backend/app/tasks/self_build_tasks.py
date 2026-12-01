@@ -60,6 +60,17 @@ __all__ = ["run_self_build"]
 #: At most one repair retry per chunk (see module docstring).
 _MAX_REPAIR = 1
 
+#: 阶段中文名（失败详情里告诉用户/运维死在哪一步；与前端 STAGE_LABELS 同口径）。
+_STAGE_LABELS: dict[str, str] = {
+    "uploaded": "上传",
+    "splitting": "拆分",
+    "parsing": "解析",
+    "merging": "合并",
+    "building": "建库",
+    "importing": "入库",
+    "done": "完成",
+}
+
 
 async def _set_stage(
     session: AsyncSession,
@@ -83,9 +94,15 @@ async def _fail(
     """Record a terminal failure with a plain-language explanation (K4)."""
     job.status = "failed"
     job.error_code = info.code
-    job.error_detail = info.message
+    job.error_detail = _with_stage(job, info.message)
     await session.commit()
     logger.info("selfbuild job=%s failed code=%s", job.id, info.code)
+
+
+def _with_stage(job: ParseJob, message: str) -> str:
+    """Prefix a failure message with the stage it died in (v1.8)."""
+    label = _STAGE_LABELS.get(job.stage, job.stage)
+    return f"（失败阶段：{label}）{message}"
 
 
 async def _parse_parts(
@@ -587,7 +604,7 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                 await invite_service.maybe_reward_inviter(
                     session, invitee=owner, exclude_job_id=job.id
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("invite reward failed job=%s", job.id, exc_info=True)
         await session.commit()
         logger.info(
@@ -616,7 +633,7 @@ async def _mark_aborted(job_id: uuid.UUID, info: mineru_client.ParseErrorInfo) -
                 return
             job.status = "failed"
             job.error_code = info.code
-            job.error_detail = info.message
+            job.error_detail = _with_stage(job, info.message)
             await session.commit()
     except Exception:
         logger.exception("selfbuild: could not mark job=%s aborted", job_id)
@@ -670,5 +687,5 @@ def run_self_build(self: object, job_id: str) -> dict[str, Any]:
         return {"ok": False, "reason": "soft_time_limit"}
     except Exception:
         logger.exception("selfbuild job=%s crashed", jid)
-        run_async(_mark_aborted(jid, mineru_client.PARSE_ERRORS["upstream_error"]))
+        run_async(_mark_aborted(jid, mineru_client.PARSE_ERRORS["internal_error"]))
         return {"ok": False, "reason": "crashed"}

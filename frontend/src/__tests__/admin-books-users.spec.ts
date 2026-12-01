@@ -15,6 +15,8 @@ vi.mock("@/api/adminConsole", () => ({
   listUsers: vi.fn(),
   setUserStatus: vi.fn(),
   extendUserLicense: vi.fn(),
+  extendUserTrial: vi.fn(),
+  getTrialFunnel: vi.fn().mockResolvedValue(null),
   forceLogoutUser: vi.fn(),
   adjustUserCredits: vi.fn(),
 }));
@@ -41,6 +43,12 @@ vi.mock("naive-ui", () => ({
   },
   NSpin: { name: "NSpin", template: '<div class="stub-spin"><slot /></div>' },
   NTag: { name: "NTag", props: ["type", "size"], template: '<span class="stub-tag"><slot /></span>' },
+  NSelect: {
+    name: "NSelect",
+    props: ["value", "options", "size"],
+    emits: ["update:value"],
+    template: '<select class="stub-select" :value="value"></select>',
+  },
   NModal: {
     name: "NModal",
     props: ["show", "preset", "title", "content", "positiveText", "negativeText"],

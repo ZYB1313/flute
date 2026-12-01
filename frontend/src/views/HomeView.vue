@@ -14,9 +14,11 @@ import { useRouter } from "vue-router";
 import EmptyState from "@/components/common/EmptyState.vue";
 import GlassIcon from "@/components/common/GlassIcon.vue";
 import { spaceInitials, spacePaletteByIndex } from "@/composables/useSpacePalette";
+import { useAccessStore } from "@/stores/access";
 import { useReaderStore } from "@/stores/reader";
 
 const store = useReaderStore();
+const access = useAccessStore();
 const router = useRouter();
 
 /**
@@ -53,8 +55,12 @@ function open(slug: string): void {
   void router.push({ name: "space", params: { slug } });
 }
 
-/** 进入自建库页面（上传 PDF → 自动解析 → 我的专属知识库）。 */
+/** 进入自建库页面；试用态跳试用锁落地页（v1.9，后端同步 403 TRIAL_BLOCKED）。 */
 function openSelfBuild(): void {
+  if (access.isTrial) {
+    void router.push({ name: "self-build-locked" });
+    return;
+  }
   void router.push({ name: "self-build" });
 }
 </script>
@@ -84,7 +90,12 @@ function openSelfBuild(): void {
             @click="openSelfBuild"
           >
             <span class="space-card__plus" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="26" height="26" fill="none">
+              <!-- v1.9 试用态：锁图标；激活态：加号。入口始终置顶显示。 -->
+              <svg v-if="access.isTrial" viewBox="0 0 24 24" width="26" height="26" fill="none" data-test="selfbuild-lock">
+                <rect x="5" y="10.5" width="14" height="9.5" rx="2" stroke="currentColor" stroke-width="2" />
+                <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+              </svg>
+              <svg v-else viewBox="0 0 24 24" width="26" height="26" fill="none">
                 <path
                   d="M12 5v14M5 12h14"
                   stroke="currentColor"
@@ -97,7 +108,7 @@ function openSelfBuild(): void {
               <span class="space-card__name">自建库</span>
               <span class="space-card__desc">上传 PDF，自动解析成我的专属知识库</span>
               <span class="space-card__meta">
-                <span class="space-card__count">仅自己可见</span>
+                <span class="space-card__count">{{ access.isTrial ? "激活后可用" : "仅自己可见" }}</span>
               </span>
             </span>
             <span class="space-card__arrow" aria-hidden="true">

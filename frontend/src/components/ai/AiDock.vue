@@ -175,8 +175,10 @@ defineExpose({ openTab, openQuiz, open });
       </div>
     </BottomSheet>
 
-    <!-- 宽屏：右侧固定栏。用真实令牌 --h-header，不再引用不存在的 --header-h。 -->
-    <aside v-else-if="open" class="ai-dock__rail" data-test="ai-rail" aria-label="AI 助手">
+    <!-- 宽屏：右侧固定栏。用真实令牌 --h-header，不再引用不存在的 --header-h。
+         v1.8：滑入/滑出过渡，取代 v-if 硬切。 -->
+    <Transition v-else name="dock-rail">
+      <aside v-if="open" class="ai-dock__rail" data-test="ai-rail" aria-label="AI 助手">
       <div class="ai-dock__rail-head">
         <div class="ai-dock__tabs" role="tablist">
           <button
@@ -216,7 +218,8 @@ defineExpose({ openTab, openQuiz, open });
         <AiPanel v-if="tab === 'chat'" />
         <FeynmanPanel v-else />
       </div>
-    </aside>
+      </aside>
+    </Transition>
 
     <!-- 命题：小屏全屏抽屉，宽屏保持 E1 要求的居中 modal（组件自带样式）。 -->
     <BottomSheet
@@ -381,5 +384,26 @@ defineExpose({ openTab, openQuiz, open });
 .ai-dock__rail-close:hover {
   color: var(--c-text);
   background: var(--c-bg-hover);
+}
+
+/* v1.8：右栏滑入/滑出（宽屏）；小屏走 BottomSheet 自带 rise 动效。 */
+.dock-rail-enter-active,
+.dock-rail-leave-active {
+  transition:
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 240ms ease;
+}
+
+.dock-rail-enter-from,
+.dock-rail-leave-to {
+  transform: translateX(28px);
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dock-rail-enter-active,
+  .dock-rail-leave-active {
+    transition: none;
+  }
 }
 </style>

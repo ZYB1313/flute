@@ -447,6 +447,146 @@ async def send_code_with_db_settings(
     await sender.send_verification_code(to, code)
 
 
+# ---------------------------------------------------------------------
+# 试用提醒邮件（v1.9 需求六）：复用同一套 HTML 规范（蓝色卡片 #1890ff、
+# multipart/alternative 纯文本兜底、落款与页脚）。占位符由 render 填入。
+# ---------------------------------------------------------------------
+_TRIAL_HTML_TEMPLATE = (
+    "<div style=\"max-width:520px;margin:0 auto;padding:32px 24px;"
+    "background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,"
+    "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;"
+    "color:#333333;line-height:1.7;\">\n"
+    "  <p style=\"margin:0 0 16px 0;font-size:15px;\">你好，</p>\n"
+    "  <div style=\"margin:24px 0;padding:16px;background:#f0f7ff;"
+    "border-left:4px solid #1890ff;border-radius:4px;\">\n"
+    "    <span style=\"font-size:15px;color:#333333;\">{body_html}</span>\n"
+    "  </div>\n"
+    "  <p style=\"margin:0;font-size:14px;color:#999999;\">—— {site}</p>\n"
+    "  <hr style=\"margin:28px 0 16px 0;border:none;border-top:1px solid #eeeeee;\">\n"
+    "  <p style=\"margin:0;font-size:12px;color:#bbbbbb;\">"
+    "此邮件由系统自动发送，请勿直接回复。</p>\n"
+    "</div>"
+)
+
+
+def render_trial_mail(
+    cfg: Settings,
+    *,
+    kind: str,
+    days_left: int,
+    data_until: str,
+    afdian_url: str,
+    domain: str,
+    custom: dict[str, str] | None = None,
+) -> tuple[str, str, str]:
+    """Render a trial reminder mail (expiring / expired) as subject+text+HTML.
+
+    Args:
+        cfg: resolved settings (site name).
+        kind: ``expiring`` (到期前 24h) or ``expired`` (到期当天).
+        days_left: remaining natural days (expiring only).
+        data_until: data retention deadline, human-readable Beijing date.
+        afdian_url: sponsor homepage URL (may be empty → domain text only).
+        domain: official site domain text (无链接则给域名文本).
+        custom: optional admin-authored {subject, body} override (需求七.5).
+
+    Returns:
+        tuple[str, str, str]: ``(subject, text_body, html_body)``.
+    """
+    from html import escape
+
+    site = escape(cfg.site_name)
+    buy_line = (
+        f"购买方式：前往爱发电主页 {afdian_url} 赞助后凭订单号/邮箱查询激活码；"
+        if afdian_url
+        else f"购买方式：访问官网 {domain} 了解激活码购买；"
+    )
+    if kind == "expiring":
+        default_subject = f"{cfg.site_name} 试用即将结束"
+        default_body = (
+            f"你的 {cfg.site_name} 免费试用将在约 {days_left} 天后结束。"
+            f"试用期间产生的学习数据将保留 30 天（至 {data_until}），"
+            "期间任意时刻激活即可原样恢复。"
+            f"{buy_line}也可在登录后通过「已赞助，查询激活码」找回已购激活码。"
+        )
+    else:
+        default_subject = f"{cfg.site_name} 试用已结束 · 数据保留至 {data_until}"
+        default_body = (
+            f"你的 {cfg.site_name} 免费试用已结束。"
+            f"学习数据保留至 {data_until}，期间激活即可原样恢复；超期将自动清理。"
+            f"{buy_line}已赞助的用户可在登录页或到期弹窗点「已赞助，查询激活码」，"
+            "凭赞助时的订单号/邮箱精确查询并一键激活。"
+        )
+    subject = default_subject
+    body = default_body
+    if custom:
+        if custom.get("subject"):
+            subject = str(custom["subject"]).format(
+                site=cfg.site_name, days_left=days_left, data_until=data_until,
+                afdian_url=afdian_url, domain=domain,
+            )
+        if custom.get("body"):
+            body = str(custom["body"]).format(
+                site=cfg.site_name, days_left=days_left, data_until=data_until,
+                afdian_url=afdian_url, domain=domain,
+            )
+    text = f"{body}\n\n-- {cfg.site_name}"
+    html_body = _TRIAL_HTML_TEMPLATE.format(site=site, body_html=escape(body).replace("\n", "<br>"))
+    return subject, text, html_body
+
+
+async def send_trial_mail_with_db_settings(
+    session: AsyncSession,
+    to: str,
+    *,
+    kind: str,
+    days_left: int,
+    data_until: str,
+    afdian_url: str,
+    domain: str,
+    custom: dict[str, str] | None = None,
+) -> None:
+    """Send a trial reminder using the admin's saved mail configuration.
+
+    与 send_code_with_db_settings 同款 DB 优先解析，复用 mail 队列任务调用。
+
+    Args:
+        session: database session.
+        to: recipient address.
+        kind: expiring | expired.
+        days_left: remaining days.
+        data_until: retention deadline text.
+        afdian_url: sponsor homepage (may be empty).
+        domain: official domain text.
+        custom: optional admin template override.
+
+    Raises:
+        MailDeliveryError: when configuration is incomplete or delivery fails.
+    """
+    from app.services.config_service import mail_settings
+
+    resolved = await mail_settings(session)
+    env = get_settings()
+    cfg = env.model_copy(
+        update={
+            "mail_backend": resolved.backend,
+            "smtp_host": resolved.host,
+            "smtp_port": resolved.port,
+            "smtp_user": resolved.user,
+            "smtp_password": resolved.password,
+            "smtp_from": resolved.sender,
+            "smtp_use_tls": resolved.use_tls,
+            "smtp_starttls": resolved.starttls,
+        }
+    )
+    subject, text, html = render_trial_mail(
+        cfg, kind=kind, days_left=days_left, data_until=data_until,
+        afdian_url=afdian_url, domain=domain, custom=custom,
+    )
+    sender = EmailSender(cfg)
+    await sender._backend.send(to, subject, text, html)
+
+
 _sender: EmailSender | None = None
 
 

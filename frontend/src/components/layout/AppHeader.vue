@@ -15,6 +15,7 @@ import { useRoute, useRouter } from "vue-router";
 import { fetchShopOverview } from "@/api/shop";
 import FeedbackDialog from "@/components/common/FeedbackDialog.vue";
 import InviteDialog from "@/components/invite/InviteDialog.vue";
+import TrialPill from "@/components/trial/TrialPill.vue";
 import { clearRenderCache } from "@/composables/useMarkdown";
 import { useAuthStore } from "@/stores/auth";
 
@@ -392,6 +393,8 @@ watch(
       <n-tag v-if="licenseBadge" :type="licenseBadge.type" size="small" round :bordered="false">
         {{ licenseBadge.text }}
       </n-tag>
+      <!-- v1.9 试用倒计时药丸：数据来自 GET /me/access，剩余≤2天警示色。 -->
+      <TrialPill />
       <!-- 到期日期暂时不显示：初期发放的可能是永久许可，顶着一个具体日期
            反而让读者困惑（以为是倒计时）。数据结构保留，需要时把下面这块恢复即可。
       <span class="app-header__expire" :title="`访问权限有效期至 ${expireText}`">

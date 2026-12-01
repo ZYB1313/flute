@@ -24,6 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.trace import get_trace_id
 
 __all__ = [
+    "AccountExpired",
     "AppError",
     "BadRequest",
     "Conflict",
@@ -36,6 +37,7 @@ __all__ = [
     "PayloadTooLarge",
     "ServiceUnavailable",
     "TooManyRequests",
+    "TrialBlocked",
     "Unauthorized",
     "register_exception_handlers",
 ]
@@ -100,6 +102,12 @@ class ErrorCode:
     SIGNED_URL_INVALID: Final[int] = 40308
     SIGNED_URL_EXPIRED: Final[int] = 40309
     ACCOUNT_DISABLED: Final[int] = 40310
+    #: v1.9 试用到期：除白名单外全部业务接口拒绝。前端拦截器按此码弹
+    #: 常驻到期弹窗（ACCOUNT_EXPIRED 语义）。
+    ACCOUNT_EXPIRED: Final[int] = 40311
+    #: v1.9 试用态访问自建库：功能锁定，前端按此码跳试用锁落地页
+    #: （TRIAL_BLOCKED 语义）。
+    TRIAL_BLOCKED: Final[int] = 40312
 
     # 404xx
     NOT_FOUND: Final[int] = 40400
@@ -120,6 +128,8 @@ class ErrorCode:
     # 422xx / 429xx / 5xx
     UNPROCESSABLE: Final[int] = 42200
     RATE_LIMITED: Final[int] = 42900
+    #: v1.9 试用账号当日 AI 动作额度用完（D2，AI_DAILY_LIMIT 语义）。
+    AI_DAILY_LIMIT: Final[int] = 42901
     INTERNAL: Final[int] = 50000
     DATABASE_ERROR: Final[int] = 50001
     STORAGE_ERROR: Final[int] = 50002
@@ -230,6 +240,27 @@ class LicenseExpired(Forbidden):
 
     code = ErrorCode.LICENSE_EXPIRED
     default_msg = "订阅已到期，请联系站长续期"
+
+
+class AccountExpired(Forbidden):
+    """Trial ended without activation: only the whitelist stays open (403).
+
+    v1.9 到期口径（D1）由 ``access_service.get_access`` 唯一判定；前端
+    拦截器收到此码即弹常驻到期弹窗，购买/查询/兑换是仅有的出口。
+    """
+
+    code = ErrorCode.ACCOUNT_EXPIRED
+    default_msg = "试用已结束，购买激活码或查询已购激活码后继续使用"
+
+
+class TrialBlocked(Forbidden):
+    """Trial accounts cannot use the self-build library (403).
+
+    v1.9：自建库是激活专属功能。前端收到此码跳试用锁落地页（不是 toast）。
+    """
+
+    code = ErrorCode.TRIAL_BLOCKED
+    default_msg = "自建库为激活专属功能，购买激活码后即可使用"
 
 
 class NotFound(AppError):

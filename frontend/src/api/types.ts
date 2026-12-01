@@ -45,7 +45,7 @@ export interface PageMeta {
  * flow creates, and requiring a code sent there stops an attacker from draining
  * the activation-code pool with orders addressed to mailboxes they do not own.
  */
-export type CodePurpose = "login" | "register" | "purchase";
+export type CodePurpose = "login" | "register" | "purchase" | "trial";
 
 export interface SendCodeOut {
   sent: boolean;

@@ -16,7 +16,7 @@
  * SSE 不能走 axios 的整段缓冲。两个模块各自解析自己的事件类型，互不牵动。
  */
 
-import { apiDelete, apiGet, ApiError, BASE_URL, toApiError } from "./client";
+import { apiDelete, apiGet, apiPost, ApiError, BASE_URL, toApiError } from "./client";
 import { getAccessToken } from "./token";
 
 /** 熟练度三档（F23：入门/进阶/精通）。 */
@@ -346,13 +346,16 @@ export async function fetchReviewDue(slug: string): Promise<ReviewDue> {
 }
 
 /**
- * 导出学习数据的下载地址（C8 / 假设⑨）。
+ * 签发学习数据的签名下载地址（C8 / 假设⑨ / v1.8）。
  *
- * 返回 URL 而不是 fetch 成 blob：让浏览器直接下载，前端内存里不留整份数据
- * （J1）。服务端是流式产出，不落文件。
+ * 让浏览器直接下载，前端内存里不留整份数据（J1）；服务端流式产出、不落文件。
+ * 浏览器直连带不了 Authorization 头，故先经 axios 签发短期单次签名 URL。
  */
-export function exportUrl(slug: string): string {
-  return `${BASE_URL}/learning/spaces/${encodeURIComponent(slug)}/export`;
+export async function signedExportUrl(slug: string): Promise<string> {
+  const out = await apiPost<{ url: string; expires_at: number }>(
+    `/learning/spaces/${encodeURIComponent(slug)}/export/sign`,
+  );
+  return out.url;
 }
 
 /**

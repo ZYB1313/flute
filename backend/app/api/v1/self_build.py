@@ -27,12 +27,12 @@ import logging
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, UploadFile
+from fastapi import APIRouter, Depends, UploadFile
 from sqlalchemy import func, select
 
 from app.api.deps import CurrentUser
 from app.core.deps import DbSession
-from app.core.errors import BadRequest, ErrorCode, NotFound
+from app.core.errors import BadRequest, ErrorCode, NotFound, TrialBlocked
 from app.models.self_build import ParseJob
 from app.schemas.common import ok
 from app.services import self_build_service
@@ -41,7 +41,34 @@ from app.services.parse_quota_service import check_quota, quota_view
 
 logger = logging.getLogger("kbsite.api.selfbuild")
 
-router = APIRouter(prefix="/self-build", tags=["self-build"])
+
+async def _block_trial(session: DbSession, current: CurrentUser) -> None:
+    """Block trial accounts from the self-build library (v1.9).
+
+    自建库是激活专属功能，试用态一律 403 TRIAL_BLOCKED。挂在 router 级
+    dependencies 上，覆盖上传/解析任务/重试/取消/额度/列表全部接口——
+    后端是唯一的锁。到期账号先被 CurrentUser 的访问守卫拦成
+    ACCOUNT_EXPIRED（白名单之外），这里只处理试用态。
+
+    Args:
+        session: request-scoped database session.
+        current: the authenticated reader.
+
+    Raises:
+        TrialBlocked: the account is in trial state.
+    """
+    from app.services.access_service import STATE_TRIAL, get_access
+
+    info = await get_access(session, current.user)
+    if info.state == STATE_TRIAL:
+        raise TrialBlocked()
+
+
+router = APIRouter(
+    prefix="/self-build",
+    tags=["self-build"],
+    dependencies=[Depends(_block_trial)],
+)
 
 __all__ = ["router"]
 

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -31,7 +31,14 @@ from app.db.session import get_db
 from app.models.enums import TokenAudience, UserRole
 from app.services.auth import AuthContext, resolve_session_by_access
 
-__all__ = ["CurrentAdmin", "CurrentUser", "get_admin_context", "get_user_context"]
+__all__ = [
+    "CurrentAccount",
+    "CurrentAdmin",
+    "CurrentUser",
+    "get_account_context",
+    "get_admin_context",
+    "get_user_context",
+]
 
 _BEARER_PREFIX = "bearer "
 
@@ -61,12 +68,21 @@ def _extract_token(authorization: str | None) -> str:
 
 async def get_user_context(
     session: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
     authorization: Annotated[str | None, Header()] = None,
 ) -> AuthContext:
     """Resolve a **user**-audience access token into an AuthContext.
 
+    v1.9：统一访问状态守卫挂在这里——所有声明 ``CurrentUser`` 的业务
+    接口自动受锁。到期账号除白名单（登录/验证码/登出/refresh、购买与
+    回调、激活码兑换、赞助查询、GET /me/access、管理员后台）外一律
+    403 ACCOUNT_EXPIRED。白名单端点不声明 CurrentUser（公开）或使用
+    ``CurrentAccount``（只鉴权不锁）。后端是唯一的锁，前端弹窗只是
+    表现层。
+
     Args:
         session: request-scoped database session.
+        request: the incoming request (whitelist path matching).
         authorization: the ``Authorization`` header.
 
     Returns:
@@ -74,14 +90,54 @@ async def get_user_context(
 
     Raises:
         Unauthorized: missing/invalid token, revoked session, inactive user.
+        AccountExpired: trial ended and the path is not whitelisted.
     """
     token = _extract_token(authorization)
-    return await resolve_session_by_access(
+    ctx = await resolve_session_by_access(
         session,
         access_token=token,
         audience=TokenAudience.USER.value,
         settings=get_settings(),
     )
+    if not _is_access_whitelisted(request.url.path):
+        from app.services.access_service import check_access
+
+        await check_access(session, ctx.user)
+    return ctx
+
+
+#: 到期账号仍可访问的认证类端点（相对 api_prefix 的路径）。购买/回调/
+#: 赞助查询/兑换/访问状态本身是公开端点或走 CurrentAccount，不在此列。
+_ACCESS_WHITELIST: frozenset[str] = frozenset(
+    {
+        "/auth/login",
+        "/auth/register",
+        "/auth/send-code",
+        "/auth/refresh",
+        "/auth/logout",
+        "/auth/redeem",
+        "/auth/admin/login",
+        "/auth/admin/logout",
+        "/auth/admin/refresh",
+        "/me/access",
+    }
+)
+
+
+def _is_access_whitelisted(path: str) -> bool:
+    """Whether a request path bypasses the expiry gate.
+
+    Args:
+        path: the full request path (includes the API prefix).
+
+    Returns:
+        bool: True for whitelisted auth/account endpoints and admin routes.
+    """
+    prefix = get_settings().api_prefix
+    rel = path[len(prefix) :] if path.startswith(prefix) else path
+    if rel.startswith("/admin"):
+        return True
+    return rel in _ACCESS_WHITELIST
 
 
 async def get_admin_context(
@@ -116,5 +172,35 @@ async def get_admin_context(
     return ctx
 
 
+async def get_account_context(
+    session: Annotated[AsyncSession, Depends(get_db)],
+    authorization: Annotated[str | None, Header()] = None,
+) -> AuthContext:
+    """Resolve a user token WITHOUT the expiry gate (v1.9 whitelist).
+
+    供 ``GET /me/access`` 与 ``POST /auth/redeem`` 使用：到期账号必须
+    能读到自己的状态、能走激活出口。这两个端点之外一律用 CurrentUser。
+
+    Args:
+        session: request-scoped database session.
+        authorization: the ``Authorization`` header.
+
+    Returns:
+        AuthContext: the resolved principal.
+
+    Raises:
+        Unauthorized: missing/invalid token, revoked session, inactive user.
+    """
+    token = _extract_token(authorization)
+    return await resolve_session_by_access(
+        session,
+        access_token=token,
+        audience=TokenAudience.USER.value,
+        settings=get_settings(),
+    )
+
+
 CurrentUser = Annotated[AuthContext, Depends(get_user_context)]
 CurrentAdmin = Annotated[AuthContext, Depends(get_admin_context)]
+#: 只鉴权、不受到期锁的账号依赖（白名单端点专用）。
+CurrentAccount = Annotated[AuthContext, Depends(get_account_context)]

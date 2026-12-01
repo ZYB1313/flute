@@ -102,6 +102,21 @@ beat_schedule = {
         "schedule": crontab(minute="*/10"),
         "options": {"queue": "maintenance"},
     },
+    # v1.9 试用提醒邮件：每日 03:30（Asia/Shanghai）扫描到期前 24h 与
+    # 到期当天的账号，去重标记防重发，已激活自动跳过。任务自带分布式锁，
+    # 多实例不重复执行；单 worker 部署同样兼容。
+    "trial-reminder-scan": {
+        "task": "app.tasks.trial_tasks.scan_trial_reminders",
+        "schedule": crontab(hour=3, minute=30),
+        "options": {"queue": "maintenance"},
+    },
+    # v1.9 D3 数据保留清理：每日 04:00 逻辑删除到期超 30 天未激活账号的
+    # 学习数据；物理清理由后台开关 trial_data_physical_purge 控制。
+    "trial-data-purge": {
+        "task": "app.tasks.trial_tasks.purge_expired_trial_data",
+        "schedule": crontab(hour=4, minute=0),
+        "options": {"queue": "maintenance"},
+    },
 }
 
 # Register the schedule on the app so `celery -A app.tasks.celery_app beat`

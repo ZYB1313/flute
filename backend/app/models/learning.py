@@ -174,6 +174,10 @@ class LearningEntry(UUIDPkMixin, Base):
         server_default=text("now()"),
         nullable=False,
     )
+    #: v1.9 D3：到期超 30 天未激活账号的学习数据逻辑删除标记（同 highlights）。
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     def __repr__(self) -> str:
         """返回紧凑表示。

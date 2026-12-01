@@ -33,7 +33,7 @@ vi.mock("@/api/feynman", () => ({
   LEVEL_LABELS: { beginner: "入门", intermediate: "进阶", advanced: "熟练" },
   fetchDashboard: vi.fn(),
   fetchReviewDue: vi.fn(),
-  exportUrl: vi.fn(() => "/api/v1/learning/export"),
+  signedExportUrl: vi.fn(async () => "/api/v1/learning/export?e=1&u=x&n=y&s=z"),
   purgeLearningData: vi.fn(),
 }));
 

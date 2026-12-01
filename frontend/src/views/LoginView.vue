@@ -62,7 +62,7 @@ function onCodeAcquired(codeValue: string): void {
   showToast("激活码已填入，请获取验证码完成注册");
 }
 
-type Mode = "login" | "register";
+type Mode = "login" | "register" | "trial";
 
 const mode = ref<Mode>("login");
 const email = ref("");
@@ -102,6 +102,12 @@ const redirectTo = computed<string>(() => {
 });
 
 const isRegister = computed(() => mode.value === "register");
+const isTrial = computed(() => mode.value === "trial");
+/** v1.9：试用 Tab 是否渲染（公开配置总开关，默认开）。 */
+const trialEnabled = computed(() => site.config?.trial_enabled !== false);
+const trialDays = computed(() => site.config?.trial_days ?? 7);
+/** 三 Tab 的滑动指示条位置索引。 */
+const tabIndex = computed(() => (mode.value === "login" ? 0 : mode.value === "trial" ? 1 : 2));
 const emailValid = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim()));
 const canSubmit = computed(
   () =>
@@ -330,7 +336,11 @@ async function onSendClick(): Promise<void> {
 async function submit(): Promise<void> {
   if (!canSubmit.value) return;
   try {
-    if (isRegister.value) {
+    if (isTrial.value) {
+      // v1.9：免激活码试用注册，验证码通过即建号并开始试用。
+      await auth.registerTrial(email.value.trim(), code.value.trim(), inviteCode.value.trim());
+      message.success("试用已开通");
+    } else if (isRegister.value) {
       await auth.registerWithCode(
         email.value.trim(),
         code.value.trim(),
@@ -486,22 +496,35 @@ async function submit(): Promise<void> {
       </aside>
 
       <form class="login__card" @submit.prevent="submit">
-      <div class="login__tabs" role="tablist">
-        <!-- 滑动指示条：一个实体在两个标签间平移，比各自闪变背景更有方向感。 -->
+      <div class="login__tabs" :class="{ 'login__tabs--three': trialEnabled }" role="tablist">
+        <!-- 滑动指示条：一个实体在标签间平移，比各自闪变背景更有方向感。
+             v1.9 三 Tab（登录/免费试用/激活码），位置由 tabIndex 驱动。 -->
         <span
           class="login__tab-glide"
-          :class="{ 'login__tab-glide--right': isRegister }"
+          :style="{ transform: `translateX(calc(${tabIndex} * (100% + var(--sp-1) + 2px)))` }"
           aria-hidden="true"
         />
         <button
           type="button"
           role="tab"
-          :aria-selected="!isRegister"
+          :aria-selected="mode === 'login'"
           class="login__tab"
-          :class="{ 'login__tab--active': !isRegister }"
+          :class="{ 'login__tab--active': mode === 'login' }"
           @click="switchMode('login')"
         >
           登录
+        </button>
+        <button
+          v-if="trialEnabled"
+          type="button"
+          role="tab"
+          :aria-selected="isTrial"
+          class="login__tab"
+          :class="{ 'login__tab--active': isTrial }"
+          data-test="tab-trial"
+          @click="switchMode('trial')"
+        >
+          {{ trialDays }} 天免费试用
         </button>
         <button
           type="button"
@@ -511,7 +534,7 @@ async function submit(): Promise<void> {
           :class="{ 'login__tab--active': isRegister }"
           @click="switchMode('register')"
         >
-          激活码注册
+          激活码
         </button>
       </div>
 
@@ -555,11 +578,28 @@ async function submit(): Promise<void> {
       <!-- 阿里云验证码的渲染容器。未开启时脚本不加载，这里始终是空元素。 -->
       <div id="login-captcha-element" />
 
-      <!-- 高度平滑容器：grid-rows 0fr↔1fr 过渡，切换时卡片高度连续变化不跳变。 -->
-      <div class="login__mode" :class="{ 'login__mode--open': isRegister }">
+      <!-- 高度平滑容器：grid-rows 0fr↔1fr 过渡，切换时卡片高度连续变化不跳变。
+           v1.9：试用态也展开（只露邀请码可选字段，不消耗激活码、不弹购买须知）。 -->
+      <div class="login__mode" :class="{ 'login__mode--open': isRegister || isTrial }">
         <div class="login__mode-inner">
       <transition name="login-fade">
-        <div v-if="isRegister" key="register" class="login__field-group">
+        <div v-if="isTrial" key="trial" class="login__field-group">
+          <p class="login__trial-note" data-test="trial-note">
+            注册即开始 {{ trialDays }} 天免费试用：官方知识库阅读/搜索/图谱、AI 问答/命题/费曼、
+            画线批注/收藏/错题/学习地图全开；自建库为激活专属。试用无需激活码。
+          </p>
+          <label class="login__field">
+            <span class="login__label">邀请码（可选）</span>
+            <n-input
+              v-model:value="inviteCode"
+              placeholder="好友的邀请码，填了双方得 Credits"
+              size="large"
+              autocomplete="off"
+              maxlength="16"
+            />
+          </label>
+        </div>
+        <div v-else-if="isRegister" key="register" class="login__field-group">
           <label class="login__field">
             <span class="login__label">
               激活码
@@ -619,11 +659,11 @@ async function submit(): Promise<void> {
         :loading="auth.submitting"
         attr-type="submit"
       >
-        {{ isRegister ? "注册并登录" : "登录" }}
+        {{ isTrial ? "开始免费试用" : isRegister ? "注册并登录" : "登录" }}
       </n-button>
 
       <p class="login__hint">
-        登录使用邮箱验证码，无需密码。首次使用请在「激活码注册」中填写站长发放的激活码。
+        登录使用邮箱验证码，无需密码。新用户可点「{{ trialDays }} 天免费试用」直接注册试用；已有激活码请在「激活码」中填写。
       </p>
 
       <footer class="login__footer">
@@ -885,6 +925,21 @@ async function submit(): Promise<void> {
 
 .login__tab-glide--right {
   transform: translateX(calc(100% + var(--sp-1) + 2px));
+}
+
+/* v1.9 三 Tab：等宽三列，指示条宽度按三分之一计。位置由内联 transform
+   驱动（tabIndex），这里只改几何。试用关闭时回退两列旧布局。 */
+.login__tabs--three {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+.login__tabs--three .login__tab-glide {
+  width: calc(33.333% - var(--sp-1) - 2px);
+}
+.login__trial-note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+  line-height: 1.6;
 }
 
 .login__tab {

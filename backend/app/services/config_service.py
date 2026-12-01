@@ -213,6 +213,10 @@ PUBLIC_KEYS: frozenset[str] = frozenset(
         "captcha_scene_id",
         "captcha_prefix",
         "captcha_region",
+        # v1.9 试用：登录页需要知道是否渲染「7 天免费试用」Tab 与天数文案。
+        # 黑名单/IP 上限/凭据类型等运营细节不公开（防枚举与机制暴露）。
+        "trial_enabled",
+        "trial_days",
     }
 )
 
@@ -472,6 +476,11 @@ async def public_payload(session: AsyncSession) -> dict[str, Any]:
             payload[row.key] = row.value
     for key, default in invite_defaults.items():
         payload.setdefault(key, default)
+
+    # v1.9 试用：总开关与天数必须有默认值（env 兜底），否则未写配置行的
+    # 部署会让登录页误判试用关闭。与 captcha 默认值同理。
+    payload.setdefault("trial_enabled", env.trial_enabled)
+    payload.setdefault("trial_days", env.trial_days)
     return payload
 
 

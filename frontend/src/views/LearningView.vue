@@ -25,7 +25,7 @@ import { computed, onMounted, ref } from "vue";
 
 import { toApiError } from "@/api/client";
 import {
-  exportUrl,
+  signedExportUrl,
   fetchDashboard,
   fetchReviewDue,
   purgeLearningData,
@@ -105,6 +105,33 @@ function onSpaceChange(next: string): void {
   void load();
 }
 
+/** 导出进行中标记（防连点造成两次签发）。 */
+const exporting = ref(false);
+
+/**
+ * 导出学习数据（v1.8）：先签发短期签名 URL，再交浏览器流式下载。
+ *
+ * 浏览器直连带不了 Authorization 头，裸 URL 只会 401「需要授权」。
+ */
+async function onExport(): Promise<void> {
+  const current = slug.value;
+  if (!current || exporting.value) return;
+  exporting.value = true;
+  try {
+    const url = await signedExportUrl(current);
+    const link = document.createElement("a");
+    link.href = url;
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } catch (err) {
+    errorMsg.value = toApiError(err).message;
+  } finally {
+    exporting.value = false;
+  }
+}
+
 /** 打开清空确认框（不直接删）。 */
 function askPurge(): void {
   confirming.value = true;
@@ -166,10 +193,8 @@ onMounted(async () => {
           class="learning__export"
           size="small"
           secondary
-          tag="a"
-          :href="slug ? exportUrl(slug) : undefined"
-          :disabled="!slug"
-          target="_blank"
+          :disabled="!slug || exporting"
+          @click="onExport"
         >
           导出学习数据
         </NButton>

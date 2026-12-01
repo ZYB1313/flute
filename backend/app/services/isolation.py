@@ -211,7 +211,12 @@ class UserScopedRepository:
         self.user_id = user_id
 
     def _scoped(self, stmt: Select[Any]) -> Select[Any]:
-        """Attach the mandatory owner filter.
+        """Attach the mandatory owner filter (and soft-delete filter).
+
+        v1.9 D3：带 ``deleted_at`` 列的用户态模型（highlights /
+        learning_entries）在此统一排除逻辑删除行——到期超保留窗口被
+        清理的数据对所有读者查询不可见，保留窗口内激活清空标记后自动
+        恢复。过滤挂在仓储这一层，调用方无从忘记。
 
         Args:
             stmt: a select over ``self.model``.
@@ -219,7 +224,11 @@ class UserScopedRepository:
         Returns:
             Select: the same statement with ``user_id`` pinned.
         """
-        return stmt.where(self.model.user_id == self.user_id)
+        stmt = stmt.where(self.model.user_id == self.user_id)
+        deleted_col = getattr(self.model, "deleted_at", None)
+        if deleted_col is not None:
+            stmt = stmt.where(deleted_col.is_(None))
+        return stmt
 
     async def insert(self, **values: Any) -> uuid.UUID:
         """Create one row owned by this principal.

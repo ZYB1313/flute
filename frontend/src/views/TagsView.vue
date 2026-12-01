@@ -47,39 +47,43 @@ function openTag(name: string): void {
  * Mapped onto a bounded range instead of proportional to count: a single
  * heavily-used tag would otherwise dwarf everything else into illegibility.
  */
-const SIZES = [13, 15, 17, 20, 24];
+const SIZES = [13, 15, 18, 22, 28];
+const WEIGHTS = [450, 500, 560, 640, 720];
 
 const maxCount = computed(() =>
   store.tags.reduce((max, t) => Math.max(max, t.node_count), 1),
 );
 
-function sizeFor(count: number): number {
+/** 热度档 0–4：字号/字重/色档共用，词云的「大小即热度」才成立。 */
+function levelFor(count: number): number {
   const ratio = count / maxCount.value;
-  const index = Math.min(SIZES.length - 1, Math.floor(ratio * SIZES.length));
-  return SIZES[index] ?? SIZES[0];
+  return Math.min(SIZES.length - 1, Math.floor(ratio * SIZES.length));
 }
+
+function sizeFor(count: number): number {
+  return SIZES[levelFor(count)] ?? SIZES[0];
+}
+
+/** 确定性微旋转：词云观感，幅度克制保证可读与可点。 */
+function tiltFor(name: string): number {
+  let hash = 0;
+  for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) % 997;
+  return (hash % 5) - 2;
+}
+
+/** 云面顺序：按名称哈希打散，热度大小交错形成云的形状（确定性，不随渲染抖动）。 */
+const cloudTags = computed(() =>
+  [...visibleTags.value].sort((a, b) => {
+    const ha = tiltFor(a.name) * 31 + a.name.length;
+    const hb = tiltFor(b.name) * 31 + b.name.length;
+    return ha - hb || a.name.localeCompare(b.name);
+  }),
+);
 
 const visibleTags = computed(() => {
   const needle = filter.value.trim().toLowerCase();
   if (!needle) return store.tags;
   return store.tags.filter((t) => t.name.toLowerCase().includes(needle));
-});
-
-/**
- * Tags grouped by their top-level segment.
- *
- * `数学/分析` and `数学/代数` share the `数学` root, and grouping by it mirrors
- * how the notes are actually organised -- a flat alphabetical list of slashed
- * paths hides that structure.
- */
-const grouped = computed(() => {
-  const buckets = new Map<string, typeof visibleTags.value>();
-  for (const tag of visibleTags.value) {
-    const root = tag.name.includes("/") ? tag.name.split("/")[0] : "未分组";
-    if (!buckets.has(root)) buckets.set(root, []);
-    buckets.get(root)?.push(tag);
-  }
-  return [...buckets.entries()].map(([root, tags]) => ({ root, tags }));
 });
 
 onMounted(async () => {
@@ -130,28 +134,25 @@ onMounted(async () => {
         </template>
       </EmptyState>
 
-      <div v-else class="tags-view__groups">
-        <section v-for="group in grouped" :key="group.root" class="tag-group">
-          <h2 class="tag-group__root">{{ group.root }}</h2>
-          <ul class="tag-group__list">
-            <li v-for="tag in group.tags" :key="tag.name">
-              <!-- A real button, not a span: it navigates, so it must be focusable,
-                   activate on Enter/Space, and announce itself as actionable. The
-                   previous span had a pointer cursor but no handler at all, which
-                   is exactly why "clicking a tag does nothing". -->
-              <button
-                class="tag-chip"
-                type="button"
-                :style="{ fontSize: `${sizeFor(tag.node_count)}px` }"
-                :title="`查看「${tag.name}」下的 ${tag.node_count} 篇笔记`"
-                @click="openTag(tag.name)"
-              >
-                <span class="tag-chip__name">{{ tag.name }}</span>
-                <span class="tag-chip__count">{{ tag.node_count }}</span>
-              </button>
-            </li>
-          </ul>
-        </section>
+      <!-- v1.8：词云面。大小/字重/色档映射热度，混排成云；每个词仍是真按钮。 -->
+      <div v-else class="tag-cloud" data-test="tag-cloud">
+        <button
+          v-for="tag in cloudTags"
+          :key="tag.name"
+          class="tag-chip"
+          type="button"
+          :data-level="levelFor(tag.node_count)"
+          :style="{
+            fontSize: `${sizeFor(tag.node_count)}px`,
+            fontWeight: WEIGHTS[levelFor(tag.node_count)],
+            transform: `rotate(${tiltFor(tag.name)}deg)`,
+          }"
+          :title="`查看「${tag.name}」下的 ${tag.node_count} 篇笔记`"
+          @click="openTag(tag.name)"
+        >
+          <span class="tag-chip__name">{{ tag.name }}</span>
+          <span class="tag-chip__count">{{ tag.node_count }}</span>
+        </button>
       </div>
     </div>
   </div>
@@ -216,28 +217,14 @@ onMounted(async () => {
   padding: var(--sp-7);
 }
 
-.tags-view__groups {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-5);
-}
-
-.tag-group__root {
-  margin: 0 0 var(--sp-3);
-  font-size: var(--fs-sm);
-  font-weight: 640;
-  color: var(--c-text-faint);
-  letter-spacing: 0.04em;
-}
-
-.tag-group__list {
-  list-style: none;
-  margin: 0;
-  padding: var(--sp-4);
+/* v1.8 词云面：居中混排、基线对齐，大小交错形成云的轮廓。 */
+.tag-cloud {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-3);
+  justify-content: center;
   align-items: baseline;
+  gap: var(--sp-3) var(--sp-4);
+  padding: var(--sp-6) var(--sp-4);
   border: 1px solid var(--c-border);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
@@ -251,7 +238,7 @@ onMounted(async () => {
   display: inline-flex;
   align-items: baseline;
   gap: var(--sp-1);
-  padding: 0;
+  padding: 2px 4px;
   border: 0;
   background: none;
   font-family: inherit;
@@ -259,13 +246,47 @@ onMounted(async () => {
   line-height: 1.4;
   cursor: pointer;
   border-radius: var(--r-sm);
-  transition: color var(--t-fast);
+  transition:
+    color var(--t-fast),
+    scale 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 热度色档：越热越亮越实，越冷越淡（仍保持可读对比）。 */
+.tag-chip[data-level="0"] {
+  color: color-mix(in srgb, var(--c-accent) 52%, var(--c-text-muted));
+}
+.tag-chip[data-level="1"] {
+  color: color-mix(in srgb, var(--c-accent) 70%, var(--c-text-muted));
+}
+.tag-chip[data-level="2"] {
+  color: color-mix(in srgb, var(--c-accent) 85%, var(--c-text));
+}
+.tag-chip[data-level="3"] {
+  color: var(--c-accent);
+}
+.tag-chip[data-level="4"] {
+  color: var(--c-accent-hover);
 }
 
 .tag-chip:hover {
   color: var(--c-accent-hover);
   text-decoration: underline;
   text-underline-offset: 3px;
+  scale: 1.07;
+}
+
+.tag-chip:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tag-chip {
+    transition: none;
+  }
+  .tag-chip:hover {
+    scale: 1;
+  }
 }
 
 .tag-chip__count {

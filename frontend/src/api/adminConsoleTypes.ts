@@ -292,6 +292,12 @@ export interface AdminUserRow {
   license_expire_at: string | null;
   last_login_at: string | null;
   login_count: number;
+  /** v1.9 派生访问状态：activated / trial / expired。 */
+  access_state?: string;
+  trial_end?: string | null;
+  trial_days_left?: number;
+  trial_extended_by?: number | null;
+  data_expires_at?: string | null;
 }
 
 /** 分页元信息，后端 `ok()` 包装里的 meta。 */

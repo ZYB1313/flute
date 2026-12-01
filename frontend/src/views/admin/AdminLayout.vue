@@ -35,6 +35,8 @@ const menuOptions: MenuOption[] = [
   { label: "激活码批次", key: "admin-codes" },
   // 用户管理紧跟激活码：发码之后紧接着就是「谁兑换了、要不要处置」。
   { label: "用户管理", key: "admin-users" },
+  // v1.9 赞助发码对照：用户凭订单号/邮箱自查激活码的数据源。
+  { label: "赞助发码", key: "admin-sponsor" },
   { label: "系统状态", key: "admin-system" },
   { label: "审计日志", key: "admin-audit" },
   { label: "站点配置", key: "admin-config" },

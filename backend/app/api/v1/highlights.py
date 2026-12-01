@@ -21,16 +21,18 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.deps import CurrentUser
+from app.api.deps import CurrentUser, get_user_context
 from app.api.isolation import ResolvedSpace
 from app.api.v1.ai import resolve_space_from_slug
 from app.core.deps import DbSession
-from app.core.errors import BadRequest, ErrorCode, NotFound
+from app.core.errors import BadRequest, ErrorCode, NotFound, Unauthorized
 from app.schemas.common import ok
+from app.services import signed_url_service
+from app.services.auth import _ENTITLEMENT_LOAD
 from app.services.highlight_service import (
     MAX_BULK_DELETE,
     MAX_RESOLVE_BATCH,
@@ -344,25 +346,150 @@ async def resolve(
     return ok({"changed": changed})
 
 
+async def _export_principal(
+    session: DbSession,
+    authorization: str | None,
+    *,
+    route: str,
+    query: str,
+    e: int | None,
+    u: str | None,
+    n: str | None,
+    s: str | None,
+) -> Any:
+    """Resolve the caller for a browser-downloadable export (v1.8).
+
+    ``<a download>`` cannot send an Authorization header, so a Bearer-only
+    endpoint answers 401 and the browser reports "needs authorization". Two
+    ways to authorise, mirroring the in-book picture endpoint:
+
+    * **Bearer header** — the ordinary session path (API clients, tests).
+    * **Single-use signed URL** — ``e/u/n/s`` issued by ``/export/sign`` and
+      bound to the exact query string; the nonce is consumed on download.
+
+    Args:
+        session: request-scoped database session.
+        authorization: optional ``Authorization: Bearer`` header.
+        route: export path without query, for signature binding.
+        query: the received query string without signature parameters.
+        e: signature expiry timestamp.
+        u: id of the user the URL was issued to.
+        n: single-use nonce.
+        s: HMAC signature.
+
+    Returns:
+        Any: an :class:`AuthContext` (Bearer) or a minimal stand-in carrying
+        the loaded user (signature path), both readable by ``scope`` helpers.
+
+    Raises:
+        Unauthorized: neither a valid Bearer token nor a valid signature.
+    """
+    if authorization:
+        return await get_user_context(session, authorization)
+    if e is not None and u and n and s:
+        await signed_url_service.verify_export_url(
+            route, query, expires=e, user_id=u, nonce=n, signature=s
+        )
+        from app.models.user import User
+
+        try:
+            uid = uuid.UUID(u)
+        except (ValueError, TypeError):
+            raise Unauthorized("下载链接无效", code=ErrorCode.UNAUTHENTICATED) from None
+        user = await session.get(User, uid, options=[_ENTITLEMENT_LOAD])
+        if user is None or user.status.value != "active":
+            raise Unauthorized("下载链接无效", code=ErrorCode.UNAUTHENTICATED)
+
+        class _Ctx:
+            pass
+
+        ctx = _Ctx()
+        ctx.user = user  # type: ignore[attr-defined]
+        return ctx
+    raise Unauthorized("请先登录", code=ErrorCode.UNAUTHENTICATED)
+
+
+def _query_without_signature(request: Request) -> str:
+    """Rebuild the urlencoded query string minus the four signature params."""
+    return "&".join(
+        f"{key}={value}"
+        for key, value in request.query_params.multi_items()
+        if key not in ("e", "u", "n", "s")
+    )
+
+
+class ExportSignIn(BaseModel):
+    """签发导出签名 URL 的请求体（筛选条件与勾选 id）."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    book: str | None = Field(default=None, max_length=200)
+    q: str | None = Field(default=None, max_length=500)
+    ids: list[str] | None = Field(default=None, max_length=MAX_EXPORT_IDS)
+
+
+@router.post("/export/sign", summary="签发画线导出签名 URL")
+async def sign_export(
+    current: CurrentUser,
+    body: ExportSignIn,
+) -> dict[str, Any]:
+    """Issue a short-lived signed URL the browser can download without headers.
+
+    Args:
+        current: 已登录读者。
+        body: 筛选条件与勾选 id（与 GET /export 同口径）。
+
+    Returns:
+        dict[str, Any]: ``ok`` 封装的 ``{url, expires_at}``。
+    """
+    from urllib.parse import urlencode
+
+    query_params: list[tuple[str, str]] = []
+    if body.book:
+        query_params.append(("book", body.book))
+    if body.q:
+        query_params.append(("q", body.q))
+    if body.ids:
+        query_params.append(("ids", ",".join(body.ids)))
+    query = urlencode(query_params)
+    url = await signed_url_service.issue_export_url(
+        "/highlights/export", query, user_id=str(current.user_id)
+    )
+    return ok({"url": url, "expires_at": int(url.split("e=")[1].split("&")[0])})
+
+
 @router.get("/export")
 async def export(
-    current: CurrentUser,
+    request: Request,
     session: DbSession,
     book: str | None = None,
     q: str | None = None,
     ids: str | None = None,
+    authorization: Annotated[str | None, Header()] = None,
+    e: Annotated[int | None, Query()] = None,
+    u: Annotated[str | None, Query(max_length=64)] = None,
+    n: Annotated[str | None, Query(max_length=64)] = None,
+    s: Annotated[str | None, Query(max_length=128)] = None,
 ) -> StreamingResponse:
     """流式导出画线 txt（I4 / J1）.
 
     四要素：时间 / 章节 / 语句 / 批注，条间空一行。服务端游标逐行取，
     峰值内存与条数无关；不落临时文件。
 
+    鉴权双通道（v1.8）：Bearer 头，或 ``/export/sign`` 签发的单次签名 URL
+    （浏览器 ``<a download>`` 无法带头，签名即传输层授权）。
+
     Args:
-        current: 已登录读者。
+        request: 入站请求（用于重建签名绑定的查询串）。
         session: 请求作用域会话。
         book: 按书筛选的 slug。
         q: 关键词。
         ids: 逗号分隔的勾选 id；给了就只导出这些。
+        authorization: 可选 Bearer 头。
+        e: 签名过期时间戳。
+        u: 签发用户 id。
+        n: 单次 nonce。
+        s: HMAC 签名。
 
     Returns:
         StreamingResponse: ``text/plain`` 附件流。
@@ -370,8 +497,19 @@ async def export(
     Raises:
         BadRequest: ids 数量超上限（改用筛选导出，而不是把几万个 UUID 塞进 URL）。
         NotFound: 指定了书但对该用户不可见。
+        Unauthorized: 无头且无有效签名。
     """
-    space_id = await _resolve_book_slug(session, current, book)
+    principal = await _export_principal(
+        session,
+        authorization,
+        route="/highlights/export",
+        query=_query_without_signature(request),
+        e=e,
+        u=u,
+        n=n,
+        s=s,
+    )
+    space_id = await _resolve_book_slug(session, principal, book)
     if book and space_id is None:
         raise NotFound("知识库不存在或无权访问", code=ErrorCode.SPACE_FORBIDDEN)
 
@@ -391,7 +529,7 @@ async def export(
     return StreamingResponse(
         export_highlights_txt(
             session,
-            user_id=current.user.id,
+            user_id=principal.user.id,
             space_id=space_id,
             keyword=q,
             row_ids=row_ids,

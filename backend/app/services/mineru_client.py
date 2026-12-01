@@ -154,6 +154,13 @@ PARSE_ERRORS: Final[dict[str, ParseErrorInfo]] = {
         True,
         False,
     ),
+    "internal_error": ParseErrorInfo(
+        "internal_error",
+        "平台内部处理异常，未能完成本次解析（不是解析服务故障）。可以重试；"
+        "若反复出现请联系管理员。",
+        True,
+        False,
+    ),
     "timeout": ParseErrorInfo(
         "timeout",
         "解析耗时超出预期，已停止等待。文档较大时容易发生，可以重试。",

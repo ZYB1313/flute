@@ -84,6 +84,66 @@ export function login(email: string, code: string): Promise<SessionOut> {
 }
 
 /**
+ * Free-trial registration (v1.9): no activation code consumed.
+ *
+ * Args:
+ *   email: the address the trial code was sent to.
+ *   code: the numeric verification code (purpose `trial`).
+ *   invite_code: optional referral code.
+ *
+ * Returns:
+ *   Promise<SessionOut>: the new trial session.
+ */
+export function registerTrial(
+  email: string,
+  code: string,
+  invite_code = "",
+): Promise<SessionOut> {
+  return apiPost<SessionOut>("/auth/register", {
+    email,
+    code,
+    mode: "trial",
+    invite_code,
+  });
+}
+
+/**
+ * Redeem an activation code for the signed-in account (v1.9 到期闭环).
+ *
+ * Args:
+ *   activation_code: the code as typed/pasted.
+ *
+ * Returns:
+ *   Promise<UserOut>: the refreshed user projection (licence now active).
+ */
+export function redeemCode(activation_code: string): Promise<UserOut> {
+  return apiPost<UserOut>("/auth/redeem", { activation_code });
+}
+
+/** Derived access state from GET /me/access (v1.9, frontend's only source). */
+export interface AccessInfo {
+  state: "activated" | "trial" | "expired";
+  trial_end: string | null;
+  days_left: number;
+  day_index: number;
+  trial_days: number;
+  ai_used_today: number;
+  ai_limit: number | null;
+  data_expires_at: string | null;
+  stats: { lines: number; annotations: number; ai_asks: number };
+}
+
+/**
+ * Fetch the current account's derived access state (v1.9).
+ *
+ * Returns:
+ *   Promise<AccessInfo>: state / trial_end / days_left / ai quota / retention.
+ */
+export function fetchAccess(): Promise<AccessInfo> {
+  return apiGet<AccessInfo>("/me/access");
+}
+
+/**
  * Admin console login with a password (A4 / E1).
  *
  * Returns an **admin-audience** session, OR — when the account has a second

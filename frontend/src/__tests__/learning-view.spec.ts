@@ -28,7 +28,7 @@ vi.mock("@/api/feynman", () => ({
   streamFeynmanTurn: vi.fn(),
   fetchDashboard: vi.fn(),
   fetchReviewDue: vi.fn(),
-  exportUrl: vi.fn((slug: string) => `/api/v1/learning/spaces/${slug}/export`),
+  signedExportUrl: vi.fn(async (slug: string) => `/api/v1/learning/spaces/${slug}/export?e=1&u=x&n=y&s=z`),
   purgeLearningData: vi.fn(),
 }));
 
@@ -163,13 +163,24 @@ describe("LearningView：看板实时聚合（C2/C8）", () => {
     expect(wrapper.find(".learning__row").text()).toContain("极限的唯一性");
   });
 
-  it("导出按钮指向流式下载地址（不在前端造 blob）", async () => {
+  it("导出点击后签发签名 URL 交浏览器下载（不在前端造 blob）", async () => {
     const wrapper = mount(LearningView);
     await flushPromises();
+    const clicks: string[] = [];
+    const originalCreate = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      const el = originalCreate(tag);
+      if (tag === "a") el.click = () => clicks.push(el.getAttribute("href") ?? "");
+      return el;
+    });
 
-    expect(wrapper.find(".learning__export").attributes("data-href")).toBe(
-      "/api/v1/learning/spaces/book-a/export",
-    );
+    await wrapper.find(".learning__export").trigger("click");
+    await flushPromises();
+
+    expect(clicks).toHaveLength(1);
+    expect(clicks[0]).toContain("/api/v1/learning/spaces/book-a/export");
+    expect(clicks[0]).toContain("s=z");
+    vi.restoreAllMocks();
   });
 });
 

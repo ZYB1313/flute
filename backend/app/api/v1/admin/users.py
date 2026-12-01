@@ -82,24 +82,38 @@ async def list_users(
     current: CurrentAdmin,
     page: int = Query(default=1, ge=1),
     size: int = Query(default=20, ge=1, le=200),
+    access_state: str = Query(default="", description="按访问状态筛选：trial/expired/activated"),
 ) -> dict[str, Any]:
-    """List registered users with their license status.
+    """List registered users with their license and trial access state.
+
+    v1.9：新增访问状态列（试用中·剩 N 天 / 已到期·数据保留至 X / 已激活）
+    与状态筛选。状态由 access_service 派生，与读者侧 /me/access 同源。
 
     Args:
         session: request-scoped database session.
         current: authenticated admin principal.
         page: 1-based page number.
         size: rows per page.
+        access_state: optional derived-state filter.
 
     Returns:
         dict[str, Any]: paginated user list.
     """
-    # Count total non-deleted users.
-    count_stmt = (
-        select(func.count())
-        .select_from(User)
-        .where(User.status != UserStatus.DELETED)
-    )
+    from app.services.access_service import get_access
+
+    base_where = [User.status != UserStatus.DELETED]
+    now = datetime.now(UTC)
+    if access_state == "trial":
+        base_where.extend([User.trial_started_at.is_not(None), User.trial_end > now])
+    elif access_state == "expired":
+        base_where.extend([User.trial_started_at.is_not(None), User.trial_end <= now])
+    elif access_state == "activated":
+        base_where.append(
+            User.id.in_(select(License.user_id).where(License.status == LicenseStatus.ACTIVE))
+        )
+
+    # Count total non-deleted users (with the optional state filter).
+    count_stmt = select(func.count()).select_from(User).where(*base_where)
     count_result = await session.execute(count_stmt)
     total = count_result.scalar() or 0
 
@@ -108,7 +122,7 @@ async def list_users(
     data_stmt = (
         select(User)
         .options(selectinload(User.entitlement))
-        .where(User.status != UserStatus.DELETED)
+        .where(*base_where)
         .order_by(User.created_at.desc())
         .offset(offset)
         .limit(size)
@@ -119,6 +133,7 @@ async def list_users(
     items = []
     for u in users:
         lic = u.entitlement
+        info = await get_access(session, u, now=now)
         items.append({
             "id": str(u.id),
             "email": u.email,
@@ -132,6 +147,11 @@ async def list_users(
             ),
             "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
             "login_count": u.login_count,
+            "access_state": info.state,
+            "trial_end": info.trial_end,
+            "trial_days_left": info.days_left,
+            "trial_extended_by": u.trial_extended_by,
+            "data_expires_at": info.data_expires_at,
         })
 
     pages = max(1, -(-total // size)) if size > 0 else 1
@@ -363,3 +383,159 @@ async def force_logout(
     )
 
     return ok({"user_id": user_id, "sessions_revoked": revoked})
+
+
+@router.post("/users/{user_id}/extend-trial")
+async def extend_trial(
+    user_id: str,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+    days: int = Query(default=7, ge=1, le=365),
+) -> dict[str, Any]:
+    """Extend one user's trial by N days (v1.9 D5, 送博主/内测).
+
+    只顺延 trial_end 并累计 trial_extended_by；**绝不改写 trial_started_at**
+    （试用起点一经写入任何路径不得改写）。到期账号延长后重新进入试用态，
+    倒计时药丸与 /me/access 即时反映新到期时间（边界6）。
+
+    Args:
+        user_id: UUID of the user.
+        request: the incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin principal.
+        days: extension days (1..365).
+
+    Returns:
+        dict[str, Any]: new trial_end and cumulative extension.
+
+    Raises:
+        NotFound: user missing or never had a trial.
+    """
+    uid = _uid(user_id)
+    user = await session.get(User, uid)
+    if user is None:
+        raise NotFound("用户不存在")
+    if user.trial_started_at is None or user.trial_end is None:
+        raise NotFound("该账号没有试用记录，无法延长")
+
+    now = datetime.now(UTC)
+    # 已到期从当前时刻起算顺延，未到期在原终点上叠加（与 extend-license 同口径）。
+    base = user.trial_end if user.trial_end > now else now
+    new_end = base + timedelta(days=days)
+    old_end = user.trial_end
+    user.trial_end = new_end
+    user.trial_extended_by = (user.trial_extended_by or 0) + days
+    # 延长后数据保留窗口重新打开：清理标记复位（若尚未物理清理）。
+    user.trial_data_purged_at = None
+    await session.flush()
+
+    await write_audit(
+        session,
+        action=AuditAction.TRIAL_EXTEND,
+        actor_user_id=current.user.id,
+        target_type="user",
+        target_id=str(uid),
+        ip=request_ip(request),
+        detail={
+            "days": days,
+            "old_trial_end": old_end.isoformat(),
+            "new_trial_end": new_end.isoformat(),
+            "cumulative_extended_by": user.trial_extended_by,
+        },
+    )
+    return ok({
+        "user_id": user_id,
+        "new_trial_end": new_end.isoformat(),
+        "extended_days": days,
+        "trial_extended_by": user.trial_extended_by,
+    })
+
+
+@router.get("/trial/funnel")
+async def trial_funnel(
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Conversion funnel card (v1.9 需求七.4).
+
+    总注册 / 试用中 / 已到期未激活 / 已激活 / 近 7 与 30 天试用→激活转化率。
+    转化口径：窗口内开始试用且当前已激活的账号数 / 窗口内开始试用的账号数。
+
+    Args:
+        session: request-scoped database session.
+        current: authenticated admin principal.
+
+    Returns:
+        dict[str, Any]: funnel counters and conversion rates.
+    """
+    from app.models.user_activation import UserActivation
+
+    now = datetime.now(UTC)
+    non_deleted = User.status != UserStatus.DELETED
+    total = int(
+        await session.scalar(select(func.count()).select_from(User).where(non_deleted)) or 0
+    )
+    trial_started = User.trial_started_at.is_not(None)
+    in_trial = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(non_deleted, trial_started, User.trial_end > now)
+        )
+        or 0
+    )
+    expired_unactivated = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(
+                non_deleted,
+                trial_started,
+                User.trial_end <= now,
+                User.id.not_in(select(License.user_id)),
+            )
+        )
+        or 0
+    )
+    activated = int(
+        await session.scalar(
+            select(func.count()).select_from(License).where(License.status == LicenseStatus.ACTIVE)
+        )
+        or 0
+    )
+
+    async def _window(days: int) -> dict[str, Any]:
+        since = now - timedelta(days=days)
+        started = int(
+            await session.scalar(
+                select(func.count())
+                .select_from(User)
+                .where(non_deleted, trial_started, User.trial_started_at >= since)
+            )
+            or 0
+        )
+        converted = int(
+            await session.scalar(
+                select(func.count())
+                .select_from(User)
+                .where(
+                    non_deleted,
+                    trial_started,
+                    User.trial_started_at >= since,
+                    User.id.in_(select(UserActivation.user_id)),
+                )
+            )
+            or 0
+        )
+        rate = round(converted / started, 4) if started else 0.0
+        return {"started": started, "converted": converted, "rate": rate}
+
+    return ok({
+        "total_registered": total,
+        "in_trial": in_trial,
+        "expired_unactivated": expired_unactivated,
+        "activated": activated,
+        "last_7_days": await _window(7),
+        "last_30_days": await _window(30),
+    })

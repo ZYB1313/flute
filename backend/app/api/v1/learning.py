@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -28,9 +28,12 @@ from app.api.isolation import ResolvedSpace
 
 # 与 ai.py / quiz.py 共享同一依赖对象（H1 行为逐字一致，测试可一并覆盖）。
 from app.api.v1.ai import resolve_space_from_slug
+from app.api.v1.highlights import _export_principal, _query_without_signature
 from app.core.deps import DbSession
-from app.core.errors import BadRequest, ErrorCode
+from app.core.errors import BadRequest, ErrorCode, NotFound
 from app.schemas.common import ok
+from app.services import signed_url_service
+from app.services.content import list_visible_spaces
 from app.services.mastery_service import (
     add_to_review_queue,
     compute_dashboard,
@@ -40,6 +43,7 @@ from app.services.mastery_service import (
     purge_learning_data,
     record_quiz_submission,
 )
+from app.services.scope import scope_from_context
 
 __all__ = ["router"]
 
@@ -250,11 +254,49 @@ async def review_due(
     )
 
 
-@router.get("/spaces/{slug}/export")
-async def export_data(
+@router.post("/spaces/{slug}/export/sign", summary="签发学习导出签名 URL")
+async def sign_export_data(
+    slug: str,
     current: CurrentUser,
     session: DbSession,
     space: ResolvedSpaceDep,
+) -> dict[str, Any]:
+    """Issue a signed URL the browser can download without headers (v1.8).
+
+    Args:
+        slug: 书的 slug（H1 解析）。
+        current: 已登录读者。
+        session: 请求作用域会话。
+        space: 已通过 H1 校验的书。
+
+    Returns:
+        dict[str, Any]: ``ok`` 封装的 ``{url, expires_at}``。
+    """
+    route = f"/learning/spaces/{slug}/export"
+    url = await signed_url_service.issue_export_url(route, "", user_id=str(current.user_id))
+    return ok({"url": url, "expires_at": int(url.split("e=")[1].split("&")[0])})
+
+
+async def _resolve_space_for_export(session: DbSession, principal: Any, slug: str) -> Any:
+    """Re-run the H1 visibility check for a signature-authed export caller."""
+    scope = scope_from_context(principal)
+    visible = await list_visible_spaces(session, scope)
+    space = next((sp for sp in visible if sp.slug == slug), None)
+    if space is None:
+        raise NotFound("知识库不存在或无权访问", code=ErrorCode.SPACE_FORBIDDEN)
+    return space
+
+
+@router.get("/spaces/{slug}/export")
+async def export_data(
+    slug: str,
+    request: Request,
+    session: DbSession,
+    authorization: Annotated[str | None, Header()] = None,
+    e: Annotated[int | None, Query()] = None,
+    u: Annotated[str | None, Query(max_length=64)] = None,
+    n: Annotated[str | None, Query(max_length=64)] = None,
+    s: Annotated[str | None, Query(max_length=128)] = None,
 ) -> StreamingResponse:
     """Stream this reader's learning data as a JSON download (C8 / 假设⑨).
 
@@ -262,16 +304,35 @@ async def export_data(
     time and never buffered whole, and no temporary file is created (J1 / D6).
     ``Content-Disposition`` makes the browser save it rather than render it.
 
+    鉴权双通道（v1.8）：Bearer 头，或 ``export/sign`` 签发的单次签名 URL；
+    签名路径仍重跑 H1 可见性校验（许可吊销即时生效）。
+
     Args:
-        current: 已登录读者。
+        slug: 书的 slug。
+        request: 入站请求（重建签名绑定的查询串）。
         session: 请求作用域会话。
-        space: 已通过 H1 校验的书。
+        authorization: 可选 Bearer 头。
+        e: 签名过期时间戳。
+        u: 签发用户 id。
+        n: 单次 nonce。
+        s: HMAC 签名。
 
     Returns:
         StreamingResponse: ``application/json`` 附件流。
     """
+    principal = await _export_principal(
+        session,
+        authorization,
+        route=f"/learning/spaces/{slug}/export",
+        query=_query_without_signature(request),
+        e=e,
+        u=u,
+        n=n,
+        s=s,
+    )
+    space = await _resolve_space_for_export(session, principal, slug)
     return StreamingResponse(
-        export_learning_data(session, user_id=current.user.id, space_id=space.space_id),
+        export_learning_data(session, user_id=principal.user.id, space_id=space.id),
         media_type="application/json; charset=utf-8",
         headers={
             # ASCII filename on purpose: a non-ASCII Content-Disposition value
@@ -279,7 +340,7 @@ async def export_data(
             # save a mangled name. ``space.name`` is a Chinese display name, so
             # the id is used instead -- ResolvedSpace carries only id and name,
             # and the id is both ASCII and stable.
-            "Content-Disposition": f'attachment; filename="learning-{space.space_id}.json"',
+            "Content-Disposition": f'attachment; filename="learning-{space.id}.json"',
             "Cache-Control": "no-store",
             "X-Accel-Buffering": "no",
         },

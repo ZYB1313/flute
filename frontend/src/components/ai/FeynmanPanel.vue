@@ -407,11 +407,24 @@ function onKeydown(event: KeyboardEvent): void {
   color: #fff;
 }
 
+/* v1.8：setup 区自身内滚。外层 pane 是 overflow:hidden，内容超高时
+   「开始」按钮排在末尾被硬裁且不可滚——用户选完章节找不到开始按钮。 */
 .feynman__setup {
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
   padding: var(--sp-4);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 开始按钮吸底：无论滚到哪里都可见可点。 */
+.feynman__start {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  box-shadow: 0 -8px 16px var(--c-bg);
 }
 
 .feynman__lead {
@@ -499,6 +512,24 @@ function onKeydown(event: KeyboardEvent): void {
   line-height: 1.8;
   white-space: pre-wrap;
   word-break: break-word;
+  animation: feynman-turn-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes feynman-turn-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .feynman__turn {
+    animation: none;
+  }
 }
 
 .feynman__cursor {

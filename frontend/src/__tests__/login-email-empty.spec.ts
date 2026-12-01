@@ -167,8 +167,9 @@ describe("注册区邀请说明（1.5）", () => {
       attachTo: document.body,
     });
     await new Promise((r) => setTimeout(r, 50));
-    // 切到注册标签（第二个 .login__tab）。
-    await wrapper.findAll(".login__tab")[1].trigger("click");
+    // 切到激活码注册标签（v1.9 三 Tab：登录/试用/激活码，末位）。
+    const tabs = wrapper.findAll(".login__tab");
+    await tabs[tabs.length - 1].trigger("click");
     return wrapper;
   }
 

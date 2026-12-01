@@ -36,8 +36,11 @@ from app.core.security import sign_url_payload, verify_url_signature
 __all__ = [
     "DEFAULT_TTL",
     "consume_nonce",
+    "export_resource_key",
+    "issue_export_url",
     "issue_signed_url",
     "validate_signed_url",
+    "verify_export_url",
 ]
 
 logger = logging.getLogger("kbsite.signed_url")
@@ -183,3 +186,80 @@ async def validate_signed_url(
     consumed = await consume_nonce(nonce)
     if not consumed:
         raise Forbidden("签名链接已被使用", code=ErrorCode.SIGNED_URL_INVALID)
+
+
+def export_resource_key(route: str, query: str) -> str:
+    """Bind an export signature to its exact query string.
+
+    A signed export URL must not be replayable with different filters: the
+    HMAC covers ``route?query`` so swapping ``book``/``q``/``ids`` invalidates
+    it. The route prefix keeps a highlights signature from authorising a
+    learning export (or vice versa).
+
+    Args:
+        route: the export path without query (e.g. ``/highlights/export``).
+        query: the urlencoded query string, exactly as it will be sent.
+
+    Returns:
+        str: the resource key to sign / verify.
+    """
+    return f"export:{route}?{query}"
+
+
+async def issue_export_url(
+    route: str,
+    query: str,
+    *,
+    user_id: str,
+    ttl_seconds: int | None = None,
+) -> str:
+    """Issue a single-use signed download URL for an export endpoint.
+
+    Args:
+        route: export path without query.
+        query: urlencoded query string the browser will send.
+        user_id: id of the user the URL is issued to.
+        ttl_seconds: validity window; defaults to :data:`DEFAULT_TTL`.
+
+    Returns:
+        str: absolute API path with ``e/u/n/s`` signature parameters.
+    """
+    params = await issue_signed_url(
+        export_resource_key(route, query), user_id=user_id, ttl_seconds=ttl_seconds
+    )
+    suffix = f"?{query}&" if query else "?"
+    return (
+        f"/api/v1{route}{suffix}e={params['e']}&u={params['u']}"
+        f"&n={params['n']}&s={params['s']}"
+    )
+
+
+async def verify_export_url(
+    route: str,
+    query: str,
+    *,
+    expires: int,
+    user_id: str,
+    nonce: str,
+    signature: str,
+) -> None:
+    """Validate a signed export URL, re-binding the live query string.
+
+    Args:
+        route: export path without query.
+        query: the query string actually received (signature params excluded).
+        expires: unix timestamp from the ``e`` parameter.
+        user_id: from the ``u`` parameter.
+        nonce: from the ``n`` parameter.
+        signature: from the ``s`` parameter.
+
+    Raises:
+        Forbidden: expired, tampered, replayed with other filters, or reused.
+    """
+    await validate_signed_url(
+        export_resource_key(route, query),
+        expires=expires,
+        user_id=user_id,
+        nonce=nonce,
+        signature=signature,
+    )

@@ -18,14 +18,17 @@
  * 「不让这个人再用」的全部效果。需要真删时走后端接口，那应该是一次有意的操作。
  */
 import { computed, onMounted, ref } from "vue";
-import { NButton, NInputNumber, NModal, NSpin, NTag, useMessage } from "naive-ui";
+import { NButton, NInputNumber, NModal, NSelect, NSpin, NTag, useMessage } from "naive-ui";
 
 import {
   adjustUserCredits,
   extendUserLicense,
+  extendUserTrial,
   forceLogoutUser,
+  getTrialFunnel,
   listUsers,
   setUserStatus,
+  type TrialFunnel,
 } from "@/api/adminConsole";
 import type { AdminUserRow } from "@/api/adminConsoleTypes";
 import { toApiError } from "@/api/client";
@@ -39,6 +42,53 @@ const size = ref(20);
 const total = ref(0);
 const pages = ref(1);
 
+/** v1.9 访问状态筛选与转化漏斗。 */
+const accessFilter = ref("");
+const filterOptions = [
+  { label: "全部状态", value: "" },
+  { label: "试用中", value: "trial" },
+  { label: "已到期未激活", value: "expired" },
+  { label: "已激活", value: "activated" },
+];
+const funnel = ref<TrialFunnel | null>(null);
+async function loadFunnel(): Promise<void> {
+  try {
+    funnel.value = await getTrialFunnel();
+  } catch {
+    funnel.value = null;
+  }
+}
+/** 每个用户各自的延长试用天数。 */
+const trialDays = ref<Record<string, number>>({});
+async function onExtendTrial(row: AdminUserRow): Promise<void> {
+  const days = trialDays.value[row.id] ?? 7;
+  if (!Number.isFinite(days) || days < 1) {
+    message.warning("天数至少为 1");
+    return;
+  }
+  if (!window.confirm(`确定给 ${row.email} 延长 ${days} 天试用？会记入审计日志。`)) return;
+  try {
+    const result = await extendUserTrial(row.id, days);
+    message.success(`试用已延长至 ${fmtDate(result.new_trial_end)}`);
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  }
+}
+/** 访问状态列文案。 */
+function accessLabel(row: AdminUserRow): string {
+  if (row.access_state === "trial") return `试用中 · 剩 ${row.trial_days_left ?? 0} 天`;
+  if (row.access_state === "expired") {
+    return `已到期 · 数据保留至 ${fmtDate(row.data_expires_at ?? null)}`;
+  }
+  return "已激活";
+}
+function accessTagType(row: AdminUserRow): "success" | "warning" | "error" {
+  if (row.access_state === "trial") return "warning";
+  if (row.access_state === "expired") return "error";
+  return "success";
+}
+
 /** 每个用户各自的天数输入，避免共用一个值导致改 A 却填了 B 的天数。 */
 const extendDays = ref<Record<string, number>>({});
 
@@ -48,12 +98,13 @@ const hasNext = computed(() => page.value < pages.value);
 async function refresh(): Promise<void> {
   loading.value = true;
   try {
-    const data = await listUsers(page.value, size.value);
+    const data = await listUsers(page.value, size.value, accessFilter.value);
     users.value = data.items;
     total.value = data.meta.total;
     pages.value = data.meta.pages;
     for (const u of data.items) {
       if (extendDays.value[u.id] === undefined) extendDays.value[u.id] = 30;
+      if (trialDays.value[u.id] === undefined) trialDays.value[u.id] = 7;
     }
   } catch (err) {
     message.error(toApiError(err).message);
@@ -62,7 +113,15 @@ async function refresh(): Promise<void> {
   }
 }
 
-onMounted(refresh);
+async function onFilterChange(): Promise<void> {
+  page.value = 1;
+  await refresh();
+}
+
+onMounted(() => {
+  void refresh();
+  void loadFunnel();
+});
 
 async function goPage(delta: number): Promise<void> {
   page.value += delta;
@@ -166,6 +225,27 @@ function isExpired(iso: string | null): boolean {
       </p>
     </header>
 
+    <!-- v1.9 转化漏斗卡。 -->
+    <div v-if="funnel" class="us-funnel" data-test="trial-funnel">
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ funnel.total_registered }}</span><span>总注册</span></div>
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ funnel.in_trial }}</span><span>试用中</span></div>
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ funnel.expired_unactivated }}</span><span>已到期未激活</span></div>
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ funnel.activated }}</span><span>已激活</span></div>
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ (funnel.last_7_days.rate * 100).toFixed(1) }}%</span><span>近7天转化</span></div>
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ (funnel.last_30_days.rate * 100).toFixed(1) }}%</span><span>近30天转化</span></div>
+    </div>
+
+    <div class="us-filter">
+      <NSelect
+        v-model:value="accessFilter"
+        :options="filterOptions"
+        size="small"
+        :style="{ width: '180px' }"
+        data-test="user-access-filter"
+        @update:value="onFilterChange"
+      />
+    </div>
+
     <NSpin :show="loading">
       <table class="us-table">
         <thead>
@@ -173,6 +253,7 @@ function isExpired(iso: string | null): boolean {
             <th>邮箱</th>
             <th>角色</th>
             <th>账号状态</th>
+            <th>访问状态</th>
             <th>访问权限</th>
             <th>到期</th>
             <th>最近登录</th>
@@ -187,6 +268,11 @@ function isExpired(iso: string | null): boolean {
             <td>
               <NTag size="small" :type="u.status === 'active' ? 'success' : 'error'">
                 {{ u.status === "active" ? "正常" : "已禁用" }}
+              </NTag>
+            </td>
+            <td>
+              <NTag size="small" :type="accessTagType(u)" data-test="user-access-state">
+                {{ accessLabel(u) }}
               </NTag>
             </td>
             <td>{{ u.license_status ?? "未开通" }}</td>
@@ -224,10 +310,23 @@ function isExpired(iso: string | null): boolean {
                   延长天数
                 </NButton>
               </span>
+              <span v-if="u.access_state === 'trial' || u.access_state === 'expired'" class="us-extend">
+                <NInputNumber
+                  v-model:value="trialDays[u.id]"
+                  size="tiny"
+                  :min="1"
+                  :max="365"
+                  :style="{ width: '72px' }"
+                  data-test="user-trial-days"
+                />
+                <NButton size="tiny" secondary data-test="user-extend-trial" @click="onExtendTrial(u)">
+                  延长试用
+                </NButton>
+              </span>
             </td>
           </tr>
           <tr v-if="users.length === 0">
-            <td colspan="8" class="us-empty">还没有注册用户。</td>
+            <td colspan="9" class="us-empty">还没有注册用户。</td>
           </tr>
         </tbody>
       </table>
@@ -284,6 +383,16 @@ function isExpired(iso: string | null): boolean {
 .us-empty { color: var(--c-text-faint); text-align: center; }
 
 .us-ops { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.us-funnel { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin-top: var(--sp-4); }
+.us-funnel-item {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: var(--sp-2) var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--c-bg-sunken);
+  font-size: var(--fs-xs); color: var(--c-text-muted);
+}
+.us-funnel-num { font-size: var(--fs-lg); font-weight: 700; color: var(--c-text); }
+.us-filter { margin-top: var(--sp-3); }
 .us-extend { display: inline-flex; gap: var(--sp-1); align-items: center; }
 
 .us-pager { display: flex; gap: var(--sp-3); align-items: center; justify-content: center; margin-top: var(--sp-4); }

@@ -114,6 +114,9 @@ app.conf.update(
         # ADD the listener (entrypoint default + a dedicated worker service),
         # not to share a pool with login mail.
         "app.tasks.self_build_tasks.*": {"queue": "selfbuild"},
+        # v1.9 试用维护（提醒邮件扫描 + 数据保留清理）：路由到 maintenance，
+        # 与既有看门狗同池，entrypoint 默认队列已消费它。
+        "app.tasks.trial_tasks.*": {"queue": "maintenance"},
     },
     # Default queue for anything unrouted.
     task_default_queue="default",
@@ -166,6 +169,7 @@ app.conf.imports = (
     "app.tasks.maintenance_tasks",
     "app.tasks.ai_gateway_tasks",
     "app.tasks.self_build_tasks",
+    "app.tasks.trial_tasks",
     "app.tasks.beat",
 )
 

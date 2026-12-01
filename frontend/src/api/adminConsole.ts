@@ -290,9 +290,34 @@ export function getSystemStatus(): Promise<SystemStatus> {
 // 这组封装把已有的后端能力接上界面，不新增任何后端逻辑。
 // ---------------------------------------------------------------------------
 
-/** 用户列表（分页，含许可证状态）。 */
-export function listUsers(page = 1, size = 20): Promise<AdminUserPage> {
-  return adminGet<AdminUserPage>("/admin/users", { page, size });
+/** 用户列表（分页，含许可证状态；v1.9 可按访问状态筛选）。 */
+export function listUsers(page = 1, size = 20, accessState = ""): Promise<AdminUserPage> {
+  const params: Record<string, unknown> = { page, size };
+  if (accessState) params.access_state = accessState;
+  return adminGet<AdminUserPage>("/admin/users", params);
+}
+
+/** v1.9 延长试用 N 天（D5）：只顺延 trial_end，绝不改写试用起点。 */
+export function extendUserTrial(
+  userId: string,
+  days: number,
+): Promise<{ user_id: string; new_trial_end: string; extended_days: number; trial_extended_by: number }> {
+  return adminPost<{ user_id: string; new_trial_end: string; extended_days: number; trial_extended_by: number }>(
+    `/admin/users/${userId}/extend-trial?days=${days}`,
+  );
+}
+
+/** v1.9 转化漏斗卡数据。 */
+export interface TrialFunnel {
+  total_registered: number;
+  in_trial: number;
+  expired_unactivated: number;
+  activated: number;
+  last_7_days: { started: number; converted: number; rate: number };
+  last_30_days: { started: number; converted: number; rate: number };
+}
+export function getTrialFunnel(): Promise<TrialFunnel> {
+  return adminGet<TrialFunnel>("/admin/trial/funnel");
 }
 
 /**

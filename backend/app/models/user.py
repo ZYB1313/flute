@@ -123,6 +123,25 @@ class User(UUIDPkMixin, TimestampMixin, Base):
     )
     totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # ---------------- free trial (v1.9) ----------------
+    #: 试用起点：注册成功（或存量迁移补发）时一次性写入，之后任何业务路径
+    #: 不得改写——「重复登录重置试用」正是要防住的滥用。管理员延长试用只
+    #: 顺延 trial_end，绝不回头动这个字段。
+    trial_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: 试用到期时刻（UTC 存储）。口径：注册日 + TRIAL_DAYS - 1 天的北京时间
+    #: 次日 00:00:00，即第 TRIAL_DAYS 个自然日 23:59:59（Asia/Shanghai）到期。
+    trial_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: 管理员累计手动延长的天数（送博主/内测），可空；审计详情另存明细。
+    trial_extended_by: Mapped[int | None] = mapped_column(nullable=True)
+    #: D3 数据保留：到期后学习数据保留 30 天，超期由定时任务逻辑删除
+    #: （highlights.deleted_at / learning_entries.deleted_at），激活即恢复。
+    #: 本字段记录清理已执行，防止重复扫描；物理清理另走后台开关。
+    trial_data_purged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     # Named `entitlement`, not `license`: `license` shadows a Python
     # builtin, and ruff A003 is right to complain about that on a class.
     #

@@ -26,11 +26,27 @@ import { computed, onMounted, ref, watch } from "vue";
 
 import CodeFloatingWidget from "@/components/common/CodeFloatingWidget.vue";
 import WelcomeOverlay from "@/components/common/WelcomeOverlay.vue";
+import TrialExpiredModal from "@/components/trial/TrialExpiredModal.vue";
+import TrialFloatingBar from "@/components/trial/TrialFloatingBar.vue";
+import { useAccessStore } from "@/stores/access";
 import { useAuthStore } from "@/stores/auth";
 import { useUiStore } from "@/stores/ui";
 
 const ui = useUiStore();
 const auth = useAuthStore();
+const access = useAccessStore();
+
+// v1.9：会话确认（boot 完成且已登录）后拉取访问状态；登出即重置。
+// 到期弹窗由 access store 驱动，刷新页面必重新拉取（D8）。
+watch(
+  () => [auth.booting, auth.isSignedIn] as const,
+  ([booting, signedIn]) => {
+    if (booting) return;
+    if (signedIn) void access.refresh();
+    else access.reset();
+  },
+  { immediate: true },
+);
 
 const naiveTheme = computed(() => (ui.isDark ? darkTheme : null));
 
@@ -120,6 +136,9 @@ watch(
           <CodeFloatingWidget />
           <!-- 全屏欢迎：注册成功 / 本地 demo 登录后一次性播放，淡出即卸载。 -->
           <WelcomeOverlay v-if="auth.welcomePending" @done="auth.clearWelcome" />
+          <!-- v1.9 到期常驻弹窗（不可 ESC/遮罩关闭）与底部悬浮条（D8）。 -->
+          <TrialExpiredModal />
+          <TrialFloatingBar />
         </n-message-provider>
       </n-dialog-provider>
     </n-loading-bar-provider>

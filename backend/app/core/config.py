@@ -508,6 +508,35 @@ class Settings(BaseSettings):
     rate_limit_fail_open: bool = True
     alert_ip_threshold: int = 200
     alert_ip_window_seconds: int = 60
+    # 赞助凭据查询（v1.9 D6）：同 IP 每日 5 次，防枚举。按北京时间自然日
+    # 重置，与试用 AI 限额同口径；走 Redis Lua 固定窗口（86400s）。
+    rate_limit_sponsor_lookup: str = "5/day"
+
+    # ---------- free trial (v1.9) ----------
+    # 总开关（回滚用）：false 时后端整体退回「必须激活码」旧逻辑——试用
+    # 注册入口拒绝、试用中账号视为到期、派生状态短路。DB 配置键
+    # trial_enabled 优先于本 env 值（与 registration_enabled 同模式）。
+    trial_enabled: bool = True
+    # 试用天数（D5 默认 7）。到期口径 D1：注册日 + trial_days - 1 天的
+    # 北京时间次日 00:00:00（UTC 存储）。
+    trial_days: int = Field(default=7, ge=1, le=365)
+    # 试用账号每日 AI 动作上限（D2，问答/命题/费曼合并计数，北京时间
+    # 自然日重置）。后台配置键 trial_ai_daily_limit 优先。
+    trial_ai_daily_limit: int = Field(default=50, ge=1, le=100000)
+    # 同一 IP 24 小时内新注册试用账号上限（D4 轻量档，默认 3）。
+    trial_ip_register_limit: int = Field(default=3, ge=1, le=100)
+    # 临时邮箱域名黑名单（D4），CSV；后台 JSON 数组配置优先。
+    trial_email_domain_blacklist: str = (
+        "mailinator.com,guerrillamail.com,10minutemail.com,tempmail.com,"
+        "temp-mail.org,yopmail.com,throwawaymail.com,getnada.com,dispostable.com,"
+        "sharklasers.com,trashmail.com,fakeinbox.com"
+    )
+    # 「已赞助，查询激活码」凭据类型（D6）：order_no | email，后台可改。
+    sponsor_lookup_credential_type: str = "order_no"
+    # 到期数据超保留窗口后的物理清理开关（D3：逻辑删除优先）。默认 false。
+    trial_data_physical_purge: bool = False
+    # 试用提醒邮件里的官网域名文本（无链接则给域名文本，需求六）。
+    trial_mail_domain: str = "www.flutekb.cn"
 
     # ---------- security headers ----------
     csp_report_only: bool = False
