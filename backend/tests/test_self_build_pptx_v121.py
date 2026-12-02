@@ -169,18 +169,81 @@ async def test_upload_pptx_creates_job_with_slide_count(
     assert job is not None and job.storage_key.endswith(".pptx")
 
 
+def _fixture(name: str) -> bytes:
+    """真实 PowerPoint 产物夹具（Office 16 SaveAs 生成，非手工构造）。"""
+    from pathlib import Path
+
+    return (Path(__file__).parent / "fixtures" / name).read_bytes()
+
+
+def test_legacy_ppt_parse_extracts_text_notes_and_picture() -> None:
+    """1.2.1 任务五b：真实 .ppt（97-2003 二进制）解析出标题/正文/备注/图片。"""
+    from app.services import self_build_service
+    from app.services.ppt_legacy import parse_ppt
+
+    data = _fixture("legacy_deck.ppt")
+    slides, images = parse_ppt(data)
+    assert len(slides) == 2
+    assert slides[0].title == "数列极限"
+    assert "epsilon 语言是极限的严格定义" in slides[0].body[0]
+    assert slides[0].notes == "这是演讲者备注甲"
+    assert slides[1].title == "导数与微分"
+    # 母版家具文本不得混入。
+    joined = "\n".join(s.title + "\n".join(s.body) for s in slides)
+    assert "单击此处编辑母版" not in joined
+    assert images and next(iter(images.values()))[:8] == b"\x89PNG\r\n\x1a\n"
+
+    # 服务层产物形状与 pptx 同构。
+    assert self_build_service.count_ppt_slides(data) == 2
+    md, imgs, meta = self_build_service.ppt_to_markdown(data)
+    assert "## 第 1 页" in md and "### 数列极限" in md
+    assert "> [!note]- 演讲者备注" in md and "这是演讲者备注甲" in md
+    assert imgs and meta and meta[0]["referenced"]
+
+
 @pytest.mark.asyncio
-async def test_old_ppt_format_is_refused_with_save_as_hint(
-    client: AsyncClient, session: AsyncSession, storage_root
+async def test_legacy_ppt_upload_creates_job(
+    client: AsyncClient, session: AsyncSession, storage_root, monkeypatch
 ) -> None:
-    auth = await _auth(client, session, "sb-pptx-old@example.com")
+    """真实 .ppt 上传被接受，页数=幻灯片数，落盘 key 为 .ppt。"""
+    auth = await _auth(client, session, "sb-ppt-legacy@example.com")
+    dispatched: list[str] = []
+    from app.tasks import self_build_tasks
+
+    monkeypatch.setattr(
+        self_build_tasks.run_self_build, "delay", lambda job_id: dispatched.append(job_id)
+    )
     resp = await client.post(
         f"{_PREFIX}/self-build/jobs",
         headers=auth,
-        files={"file": ("老讲义.ppt", b"\xd0\xcf\x11\xe0legacy", "application/vnd.ms-powerpoint")},
+        files={
+            "file": ("老讲义.ppt", _fixture("legacy_deck.ppt"), "application/vnd.ms-powerpoint")
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    out = resp.json()["data"]
+    assert out["page_count"] == 2
+    assert dispatched == [out["id"]]
+    import uuid as _uuid
+
+    from app.models.self_build import ParseJob
+
+    job = await session.get(ParseJob, _uuid.UUID(out["id"]))
+    assert job is not None and job.storage_key.endswith(".ppt")
+
+
+@pytest.mark.asyncio
+async def test_corrupt_legacy_ppt_is_refused(
+    client: AsyncClient, session: AsyncSession, storage_root
+) -> None:
+    auth = await _auth(client, session, "sb-ppt-bad@example.com")
+    resp = await client.post(
+        f"{_PREFIX}/self-build/jobs",
+        headers=auth,
+        files={"file": ("坏讲义.ppt", b"\xd0\xcf\x11\xe0legacy", "application/vnd.ms-powerpoint")},
     )
     assert resp.status_code == 400
-    assert "另存为 .pptx" in resp.json()["msg"]
+    assert "无法读取" in resp.json()["msg"]
 
 
 @pytest.mark.asyncio

@@ -21,6 +21,7 @@ vi.mock("@/api/adminSelfBuild", () => ({
   listSelfBuildJobs: vi.fn(),
   listSelfBuildQuotas: vi.fn(),
   patchSelfBuildQuota: vi.fn(),
+  signSelfBuildFile: vi.fn(),
 }));
 
 vi.mock("naive-ui", () => ({
@@ -97,6 +98,11 @@ const SUMMARY = {
       id: "j1",
       user_email: "reader@example.com",
       title: "高等数学",
+      filename: "第一讲.pptx 等 2 个文件",
+      files: [
+        { index: 0, filename: "第一讲.pptx", pages: 20, done: true },
+        { index: 1, filename: "第二讲.ppt", pages: 30, done: false },
+      ],
       page_count: 450,
       part_count: 3,
       stage: "parsing",
@@ -269,6 +275,34 @@ describe("自建库控制台", () => {
     await save!.trigger("click");
     await flushPromises();
     expect(api.patchSelfBuildQuota).toHaveBeenCalledWith("u1", 0);
+    wrapper.unmount();
+  });
+
+  it("1.2.1 任务A：任务行展示上传文件清单与下载按钮", async () => {
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const text = wrapper.text();
+    expect(text).toContain("第一讲.pptx");
+    expect(text).toContain("第二讲.ppt");
+    expect(wrapper.find("[data-test='asb-file-dl-j1-0']").exists()).toBe(true);
+    expect(wrapper.find("[data-test='asb-file-dl-j1-1']").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("1.2.1 任务A：点下载先签名再触发浏览器下载", async () => {
+    vi.mocked(api.signSelfBuildFile).mockResolvedValue({
+      url: "/api/v1/admin/self-build/jobs/j1/files/0/download?e=1&u=x&n=y&s=z",
+      expires_at: 1,
+      filename: "第一讲.pptx",
+    } as never);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    await wrapper.find("[data-test='asb-file-dl-j1-0']").trigger("click");
+    await flushPromises();
+    expect(api.signSelfBuildFile).toHaveBeenCalledWith("j1", 0);
+    expect(clickSpy).toHaveBeenCalled();
+    clickSpy.mockRestore();
     wrapper.unmount();
   });
 });

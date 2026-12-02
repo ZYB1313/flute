@@ -31,7 +31,7 @@ import {
   fetchQuota,
   isTerminal,
   retryJob,
-  uploadPdf,
+  uploadFiles,
   type SelfBuildJob,
   type SelfBuildQuota,
 } from "@/api/selfBuild";
@@ -53,8 +53,10 @@ const errorMsg = ref<string | null>(null);
 const noticeMsg = ref<string | null>(null);
 const helpOpen = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
-const pickedFile = ref<File | null>(null);
+/** 1.2.1 任务五b：多选文件，**列表顺序即合并顺序**（可上移/下移/移除）。 */
+const pickedFiles = ref<File[]>([]);
 const bookTitle = ref("");
+const MAX_FILES = 20;
 
 /** 轮询间隔：与后台导入进度一致，2 秒足够顺滑又不压服务端。 */
 const POLL_MS = 2000;
@@ -98,7 +100,7 @@ const isWaitError = computed(() => {
 
 const canSubmit = computed(
   () =>
-    !!pickedFile.value &&
+    pickedFiles.value.length > 0 &&
     !uploading.value &&
     !activeJob.value &&
     (quota.value?.enabled ?? false),
@@ -126,31 +128,56 @@ function pickFile(): void {
   fileInput.value?.click();
 }
 
-function onFileChange(event: Event): void {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0] ?? null;
-  // 清空 input，否则连续选同一个文件不会触发 change。
-  input.value = "";
-  if (!file) return;
+/** 校验单个文件，返回错误文案或 null。 */
+function validateFile(file: File): string | null {
   const lowered = file.name.toLowerCase();
-  // 1.2.1 任务五：新增 .pptx；老二进制 .ppt 明确引导另存。
-  if (lowered.endsWith(".ppt")) {
-    errorMsg.value = "暂不支持老版 .ppt 格式，请用 PowerPoint/WPS 另存为 .pptx 后再上传。";
-    return;
-  }
-  if (!(lowered.endsWith(".pdf") || lowered.endsWith(".pptx"))) {
-    errorMsg.value = "目前支持 PDF 与 .pptx 文件。";
-    return;
+  // 1.2.1 任务五b：PDF / .pptx / 老版 .ppt 都支持（本地解析）。
+  if (!(lowered.endsWith(".pdf") || lowered.endsWith(".pptx") || lowered.endsWith(".ppt"))) {
+    return `「${file.name}」格式不支持：目前支持 PDF、.pptx 与 .ppt 文件。`;
   }
   const maxMb = quota.value?.max_upload_mb ?? 60;
   if (file.size > maxMb * 1024 * 1024) {
-    errorMsg.value = `文件超过 ${maxMb}MB 上限，请压缩后再上传。`;
+    return `「${file.name}」超过 ${maxMb}MB 上限，请压缩后再上传。`;
+  }
+  return null;
+}
+
+function onFileChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const chosen = Array.from(input.files ?? []);
+  // 清空 input，否则连续选同一批文件不会触发 change。
+  input.value = "";
+  if (!chosen.length) return;
+  for (const file of chosen) {
+    const err = validateFile(file);
+    if (err) {
+      errorMsg.value = err;
+      return;
+    }
+  }
+  const merged = [...pickedFiles.value, ...chosen];
+  if (merged.length > MAX_FILES) {
+    errorMsg.value = `一次最多上传 ${MAX_FILES} 个文件，请分批建库。`;
     return;
   }
-  pickedFile.value = file;
-  if (!bookTitle.value) {
-    bookTitle.value = file.name.replace(/\.(pdf|pptx)$/i, "");
+  // 追加到列表末尾：顺序即合并顺序，用户可用上移/下移调整。
+  pickedFiles.value = merged;
+  if (!bookTitle.value && pickedFiles.value.length) {
+    bookTitle.value = pickedFiles.value[0].name.replace(/\.(pdf|pptx|ppt)$/i, "");
   }
+}
+
+function removeFile(index: number): void {
+  pickedFiles.value = pickedFiles.value.filter((_, i) => i !== index);
+}
+
+function moveFile(index: number, dir: -1 | 1): void {
+  const target = index + dir;
+  if (target < 0 || target >= pickedFiles.value.length) return;
+  const next = [...pickedFiles.value];
+  const [item] = next.splice(index, 1);
+  next.splice(target, 0, item);
+  pickedFiles.value = next;
 }
 
 async function refresh(): Promise<void> {
@@ -174,17 +201,17 @@ async function refresh(): Promise<void> {
 }
 
 async function startUpload(): Promise<void> {
-  if (!pickedFile.value || !canSubmit.value) return;
+  if (!pickedFiles.value.length || !canSubmit.value) return;
   uploading.value = true;
   uploadPercent.value = 0;
   errorMsg.value = null;
   noticeMsg.value = null;
   try {
-    const job = await uploadPdf(pickedFile.value, bookTitle.value.trim(), (p) => {
+    const job = await uploadFiles(pickedFiles.value, bookTitle.value.trim(), (p) => {
       uploadPercent.value = p;
     });
     jobs.value = [job, ...jobs.value];
-    pickedFile.value = null;
+    pickedFiles.value = [];
     bookTitle.value = "";
     noticeMsg.value = "已开始解析。这一步可能需要几分钟到几十分钟，页面可以离开，回来还能看到进度。";
     startPolling();
@@ -278,7 +305,7 @@ onBeforeUnmount(stopPolling);
       <header class="sb__head">
         <div>
           <h1 class="sb__title">自建库</h1>
-          <p class="sb__subtitle">上传 PDF 或 PPT（.pptx），平台自动解析成你的专属知识库（仅自己可见）</p>
+          <p class="sb__subtitle">上传 PDF 或 PPT（.pptx / .ppt，可多选按序合并），平台自动解析成你的专属知识库（仅自己可见）</p>
         </div>
         <div class="sb__head-actions">
           <!-- 醒目积分余额：点击进余额/订阅页（明细/订阅/须知）。 -->
@@ -357,25 +384,63 @@ onBeforeUnmount(stopPolling);
           自建库功能当前未开放，请稍后再试或联系站长。
         </p>
 
-        <!-- 上传区 -->
+        <!-- 上传区（1.2.1 任务五b：可多选，按列表顺序合并成一个库） -->
         <div v-if="!activeJob" class="sb__upload">
           <input
             ref="fileInput"
             class="sb__file"
             type="file"
-            accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx"
+            multiple
+            accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx,application/vnd.ms-powerpoint,.ppt"
             @change="onFileChange"
           />
           <div class="sb__pick">
-            <NButton secondary @click="pickFile">选择 PDF / PPT 文件</NButton>
-            <span v-if="pickedFile" class="sb__picked">
-              {{ pickedFile.name }}（{{ (pickedFile.size / 1024 / 1024).toFixed(1) }}MB）
-            </span>
-            <span v-else class="sb__picked sb__picked--empty">
-              支持 PDF 与 .pptx，最大 {{ quota?.max_upload_mb ?? 60 }}MB
+            <NButton secondary data-test="sb-pick" @click="pickFile">选择 PDF / PPT 文件（可多选）</NButton>
+            <span class="sb__picked sb__picked--empty">
+              支持 PDF、.pptx 与 .ppt，单个最大 {{ quota?.max_upload_mb ?? 60 }}MB
             </span>
           </div>
-          <label v-if="pickedFile" class="sb__field">
+          <p class="sb__order-hint" data-test="sb-order-hint">
+            可一次选择多个文件（最多 {{ MAX_FILES }} 个）。<strong>请按学习顺序排列</strong>：
+            系统会按下方列表从上到下的顺序，把它们整理成同一个知识库。可用「上移 / 下移」调整顺序。
+          </p>
+          <ol v-if="pickedFiles.length" class="sb__file-list" data-test="sb-file-list">
+            <li v-for="(file, index) in pickedFiles" :key="`${file.name}-${index}`" class="sb__file-item">
+              <span class="sb__file-order">{{ index + 1 }}</span>
+              <span class="sb__file-name">
+                {{ file.name }}（{{ (file.size / 1024 / 1024).toFixed(1) }}MB）
+              </span>
+              <span class="sb__file-actions">
+                <button
+                  type="button"
+                  class="sb__file-btn"
+                  :disabled="index === 0"
+                  :data-test="`sb-file-up-${index}`"
+                  @click="moveFile(index, -1)"
+                >
+                  上移
+                </button>
+                <button
+                  type="button"
+                  class="sb__file-btn"
+                  :disabled="index === pickedFiles.length - 1"
+                  :data-test="`sb-file-down-${index}`"
+                  @click="moveFile(index, 1)"
+                >
+                  下移
+                </button>
+                <button
+                  type="button"
+                  class="sb__file-btn sb__file-btn--remove"
+                  :data-test="`sb-file-remove-${index}`"
+                  @click="removeFile(index)"
+                >
+                  移除
+                </button>
+              </span>
+            </li>
+          </ol>
+          <label v-if="pickedFiles.length" class="sb__field">
             <span class="sb__field-label">书名</span>
             <input v-model="bookTitle" class="sb__input" type="text" maxlength="200" />
           </label>
@@ -494,7 +559,7 @@ onBeforeUnmount(stopPolling);
 
         <EmptyState
           v-if="!jobs.length"
-          description="还没有解析记录。选择一份 PDF 或 .pptx 开始建立你的第一个知识库。"
+          description="还没有解析记录。选择 PDF 或 PPT 文件（可多选）开始建立你的第一个知识库。"
         />
       </template>
     </div>
@@ -511,8 +576,8 @@ onBeforeUnmount(stopPolling);
       <div class="sb__guide">
         <h3>三步就能用</h3>
         <ol>
-          <li><strong>选文件</strong>：点「选择 PDF / PPT 文件」，挑一份你要学的 PDF 或 .pptx 讲义（老版 .ppt 请先另存为 .pptx）。</li>
-          <li><strong>起个名</strong>：书名默认用文件名，可以改成你喜欢的名字。</li>
+          <li><strong>选文件</strong>：点「选择 PDF / PPT 文件（可多选）」，支持 PDF、.pptx 与老版 .ppt。多个文件<strong>按列表顺序</strong>整理成同一个知识库，请用「上移 / 下移」把学习顺序排好。</li>
+          <li><strong>起个名</strong>：书名默认用首个文件名，可以改成你喜欢的名字。</li>
           <li><strong>点开始</strong>：剩下全自动 —— 平台会解析文字与图片，再整理成带练习题的学习笔记。</li>
         </ol>
 
@@ -533,7 +598,7 @@ onBeforeUnmount(stopPolling);
         <h3>失败了怎么办</h3>
         <ul>
           <li>提示<strong>排队 / 请稍后</strong>：解析服务忙，等一会儿点「重试解析」即可，不是你的文件有问题。</li>
-          <li>提示<strong>文件无法解析</strong>：文件可能损坏或加了密码，换一份未加密的 PDF 或 .pptx。</li>
+          <li>提示<strong>文件无法解析</strong>：文件可能损坏或加了密码，换一份未加密的 PDF 或 PPT。</li>
           <li>提示<strong>额度不足</strong>：本月可等下月，或先传页数少一些的文档。</li>
           <li>提示<strong>联系管理员</strong>：平台侧配置问题，重试也没用，请找站长。</li>
         </ul>
@@ -713,6 +778,72 @@ onBeforeUnmount(stopPolling);
 
 .sb__picked--empty {
   color: var(--c-text-faint);
+}
+
+/* 1.2.1 任务五b：多选有序文件列表。 */
+.sb__order-hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  color: var(--c-text-muted);
+}
+.sb__file-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.sb__file-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-sunken);
+}
+.sb__file-order {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--c-accent);
+  color: #fff;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+.sb__file-name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  word-break: break-all;
+}
+.sb__file-actions {
+  flex: none;
+  display: flex;
+  gap: var(--sp-1);
+}
+.sb__file-btn {
+  min-height: 32px;
+  padding: 2px 8px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-sm);
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.sb__file-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.sb__file-btn--remove {
+  color: var(--c-danger, #d4380d);
 }
 
 .sb__field {

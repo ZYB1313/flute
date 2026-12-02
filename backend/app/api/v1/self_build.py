@@ -189,85 +189,141 @@ async def list_jobs(session: DbSession, current: CurrentUser) -> dict[str, Any]:
     return ok([_job_out(j, space_slug=slugs.get(j.space_id)) for j in rows])
 
 
-@router.post("/jobs", summary="上传 PDF 建库")
-async def create_job(
-    file: UploadFile,
-    session: DbSession,
-    current: CurrentUser,
-    title: str = "",
-) -> dict[str, Any]:
-    """Accept a PDF and start the pipeline.
+#: 一次上传最多文件数（多选按序合并成一个库；20 与综合测试章节上限同量级）。
+_MAX_FILES_PER_JOB = 20
+
+_CONTENT_TYPES = {
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "ppt": "application/vnd.ms-powerpoint",
+    "pdf": "application/pdf",
+}
+
+
+def _count_one(filename: str, data: bytes, max_mb: int) -> tuple[str, int]:
+    """Validate one uploaded file and count its pages/slides.
 
     Args:
-        file: the uploaded PDF.
+        filename: original upload name.
+        data: the file bytes.
+        max_mb: per-file ceiling.
+
+    Returns:
+        tuple: ``(extension, page_count)``.
+
+    Raises:
+        BadRequest: wrong type, empty, too large, unreadable, or zero pages.
+    """
+    lowered = filename.lower()
+    is_pptx = lowered.endswith(".pptx")
+    is_ppt = lowered.endswith(".ppt")
+    if not (lowered.endswith(".pdf") or is_pptx or is_ppt):
+        raise BadRequest(
+            f"「{filename}」格式不支持：目前支持 PDF、.pptx 与 .ppt 文件",
+            code=ErrorCode.BAD_REQUEST,
+        )
+    if not data:
+        raise BadRequest(f"「{filename}」是空文件", code=ErrorCode.BAD_REQUEST)
+    if len(data) > max_mb * 1024 * 1024:
+        raise BadRequest(
+            f"「{filename}」超过 {max_mb}MB 上限，请压缩后再上传",
+            code=ErrorCode.BAD_REQUEST,
+        )
+    try:
+        if is_pptx:
+            pages = self_build_service.count_slides(data)
+        elif is_ppt:
+            pages = self_build_service.count_ppt_slides(data)
+        else:
+            pages = self_build_service.count_pages(data)
+    except ValueError as exc:
+        if is_pptx or is_ppt:
+            detail = f"「{filename}」无法读取，可能已损坏或不是有效的 PPT 文件。请换一份文件。"
+        elif str(exc) == "encrypted":
+            detail = f"「{filename}」已加密，无法解析。请提供未加密的文件。"
+        else:
+            detail = f"「{filename}」无法读取，可能已损坏。请换一份文件。"
+        raise BadRequest(detail, code=ErrorCode.BAD_REQUEST) from None
+    if pages <= 0:
+        kind = "幻灯片" if (is_pptx or is_ppt) else "页面"
+        raise BadRequest(
+            f"「{filename}」没有可解析的{kind}", code=ErrorCode.BAD_REQUEST
+        )
+    ext = "pptx" if is_pptx else ("ppt" if is_ppt else "pdf")
+    return ext, pages
+
+
+@router.post("/jobs", summary="上传资料建库（可多选，按序合并）")
+async def create_job(
+    session: DbSession,
+    current: CurrentUser,
+    file: UploadFile | None = None,
+    files: list[UploadFile] | None = None,
+    title: str = "",
+) -> dict[str, Any]:
+    """Accept one or more ordered files and start the pipeline.
+
+    1.2.1 任务五b：多选上传。``files``（multipart 同名多值）按**上传顺序**
+    合并成一个库；旧单文件契约 ``file`` 原样保留（两者同传时 files 优先）。
+    每个文件独立校验与计页，全部通过才落盘建任务——拒绝不留孤儿对象。
+
+    Args:
         session: request-scoped database session.
         current: the authenticated reader.
-        title: optional book name; defaults to the file name without extension.
+        file: legacy single-file field.
+        files: ordered multi-file field (the frontend sends selection order).
+        title: optional book name; defaults to the first file name.
 
     Returns:
         dict[str, Any]: ``ok`` envelope with the new job.
 
     Raises:
-        BadRequest: feature disabled, wrong file type, too large, unreadable PDF,
+        BadRequest: feature disabled, no file, wrong type, too large, unreadable,
         or insufficient allowance.
     """
     enabled = await get_config(session, "selfbuild_enabled", default=True)
     if not enabled:
         raise BadRequest("自建库功能当前未开放", code=ErrorCode.BAD_REQUEST)
 
-    filename = (file.filename or "document.pdf").strip()
-    lowered = filename.lower()
-    # 1.2.1 任务五：新增 .pptx（本地解析）；老二进制 .ppt 读不了，明确引导另存。
-    is_pptx = lowered.endswith(".pptx")
-    if lowered.endswith(".ppt"):
+    uploads = list(files or [])
+    if not uploads and file is not None:
+        uploads = [file]
+    if not uploads:
+        raise BadRequest("请选择要上传的文件", code=ErrorCode.BAD_REQUEST)
+    if len(uploads) > _MAX_FILES_PER_JOB:
         raise BadRequest(
-            "暂不支持老版 .ppt 格式，请用 PowerPoint/WPS 另存为 .pptx 后再上传",
+            f"一次最多上传 {_MAX_FILES_PER_JOB} 个文件，请分批建库",
             code=ErrorCode.BAD_REQUEST,
         )
-    if not (lowered.endswith(".pdf") or is_pptx):
-        raise BadRequest("目前支持 PDF 与 .pptx 文件", code=ErrorCode.BAD_REQUEST)
 
     max_mb = int(
         await get_config(session, "selfbuild_max_upload_mb", default=_DEFAULT_MAX_MB)
     )
-    data = await file.read()
-    if not data:
-        raise BadRequest("文件为空", code=ErrorCode.BAD_REQUEST)
-    if len(data) > max_mb * 1024 * 1024:
-        raise BadRequest(
-            f"文件超过 {max_mb}MB 上限，请压缩后再上传", code=ErrorCode.BAD_REQUEST
-        )
-
-    try:
-        pages = (
-            self_build_service.count_slides(data)
-            if is_pptx
-            else self_build_service.count_pages(data)
-        )
-    except ValueError as exc:
-        if is_pptx:
-            detail = "这份 .pptx 无法读取，可能已损坏或不是有效的演示文稿。请换一份文件。"
-        elif str(exc) == "encrypted":
-            detail = "这份 PDF 已加密，无法解析。请提供未加密的文件。"
-        else:
-            detail = "这份 PDF 无法读取，可能已损坏。请换一份文件。"
-        raise BadRequest(detail, code=ErrorCode.BAD_REQUEST) from None
-    if pages <= 0:
-        raise BadRequest(
-            "这份演示文稿没有可解析的幻灯片" if is_pptx else "这份 PDF 没有可解析的页面",
-            code=ErrorCode.BAD_REQUEST,
-        )
+    # 先全部读入并校验（拒绝不落盘）；20×60MB 的理论上界由请求体帽兜底。
+    prepared: list[tuple[str, str, bytes, int]] = []
+    total_pages = 0
+    for upload in uploads:
+        filename = (upload.filename or "document.pdf").strip()
+        data = await upload.read()
+        ext, pages = _count_one(filename, data, max_mb)
+        prepared.append((filename, ext, data, pages))
+        total_pages += pages
 
     # Refuse before writing anything: no orphan object, no phantom job.
-    await check_quota(session, user_id=current.user_id, pages=pages)
+    await check_quota(session, user_id=current.user_id, pages=total_pages)
 
-    name = (title or filename.rsplit(".", 1)[0]).strip()[:200] or "我的知识库"
+    first_name = prepared[0][0]
+    name = (title or first_name.rsplit(".", 1)[0]).strip()[:200] or "我的知识库"
+    display_name = (
+        first_name
+        if len(prepared) == 1
+        else f"{first_name} 等 {len(prepared)} 个文件"
+    )
     job = ParseJob(
         user_id=current.user_id,
         title=name,
-        filename=filename[:300],
+        filename=display_name[:300],
         storage_key="",
-        page_count=pages,
+        page_count=total_pages,
         stage="uploaded",
         status="pending",
         error_code="",
@@ -278,25 +334,36 @@ async def create_job(
 
     from app.services.storage import get_storage
 
-    ext = "pptx" if is_pptx else "pdf"
-    key = f"selfbuild/{current.user_id}/{job.id}.{ext}"
-    # storage.put takes a readable stream, not bytes (see StorageBackend.put).
-    await get_storage().put(
-        key,
-        io.BytesIO(data),
-        content_type=(
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-            if is_pptx
-            else "application/pdf"
-        ),
-    )
-    job.storage_key = key
+    storage = get_storage()
+    files_meta: list[dict[str, Any]] = []
+    for index, (filename, ext, data, pages) in enumerate(prepared):
+        key = f"selfbuild/{current.user_id}/{job.id}/f{index}.{ext}"
+        # storage.put takes a readable stream, not bytes (see StorageBackend.put).
+        await storage.put(key, io.BytesIO(data), content_type=_CONTENT_TYPES[ext])
+        files_meta.append(
+            {
+                "index": index,
+                "filename": filename[:300],
+                "storage_key": key,
+                "pages": pages,
+                "done": False,
+            }
+        )
+    job.files_json = files_meta
+    # 单文件任务的 storage_key 保持旧口径（首个文件的 key），旧读取路径不破坏。
+    job.storage_key = files_meta[0]["storage_key"]
     await session.commit()
 
     from app.tasks.self_build_tasks import run_self_build
 
     run_self_build.delay(str(job.id))
-    logger.info("selfbuild job=%s queued pages=%s user=%s", job.id, pages, current.user_id)
+    logger.info(
+        "selfbuild job=%s queued files=%s pages=%s user=%s",
+        job.id,
+        len(prepared),
+        total_pages,
+        current.user_id,
+    )
     return ok(_job_out(job))
 
 

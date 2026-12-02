@@ -28,12 +28,14 @@ import {
   listSelfBuildJobs,
   listSelfBuildQuotas,
   patchSelfBuildQuota,
+  signSelfBuildFile,
   updateMineruToken,
   type AdminJobSummary,
   type AdminQuotaRow,
   type MineruGroupRow,
   type MineruTokenRow,
 } from "@/api/adminSelfBuild";
+import { adminHttp } from "@/api/adminClient";
 import { toApiError } from "@/api/client";
 
 const message = useMessage();
@@ -162,6 +164,23 @@ function statusLabel(status: string): string {
     cancelled: "已取消",
   };
   return map[status] ?? status;
+}
+
+/** 1.2.1 任务A：下载用户上传的原始文件（先签名再浏览器直连）。 */
+async function onDownloadFile(jobId: string, fileIndex: number): Promise<void> {
+  try {
+    const { url } = await signSelfBuildFile(jobId, fileIndex);
+    const base = adminHttp.defaults.baseURL ?? "";
+    const href = url.startsWith(base) ? url : `${base}${url.replace(/^\/api\/v1/, "")}`;
+    const link = document.createElement("a");
+    link.href = href;
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  }
 }
 
 onMounted(refresh);
@@ -334,6 +353,7 @@ onMounted(refresh);
             <tr>
               <th>用户</th>
               <th>书名</th>
+              <th>上传文件</th>
               <th>页数/分片</th>
               <th>阶段</th>
               <th>状态</th>
@@ -346,6 +366,25 @@ onMounted(refresh);
             <tr v-for="job in summary.jobs" :key="job.id">
               <td>{{ job.user_email }}</td>
               <td>{{ job.title }}</td>
+              <td class="asb__files-cell">
+                <!-- 1.2.1 任务A：管理员可见上传文件并下载原始文件。 -->
+                <template v-if="job.files && job.files.length">
+                  <div v-for="file in job.files" :key="file.index" class="asb__file-row">
+                    <span class="asb__file-name" :title="file.filename">
+                      {{ file.index + 1 }}. {{ file.filename }}（{{ file.pages }}页）
+                    </span>
+                    <button
+                      type="button"
+                      class="asb__file-dl"
+                      :data-test="`asb-file-dl-${job.id}-${file.index}`"
+                      @click="onDownloadFile(job.id, file.index)"
+                    >
+                      下载
+                    </button>
+                  </div>
+                </template>
+                <span v-else class="asb__file-name">{{ job.filename }}</span>
+              </td>
               <td>{{ job.page_count }} / {{ job.part_count }}</td>
               <td>{{ job.stage }}（{{ job.progress }}%）</td>
               <td>{{ statusLabel(job.status) }}</td>
@@ -540,6 +579,19 @@ onMounted(refresh);
   color: var(--c-text-faint);
   font-size: var(--fs-xs);
 }
+
+/* 1.2.1 任务A：上传文件列与下载按钮。 */
+.asb__files-cell { max-width: 280px; }
+.asb__file-row { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+.asb__file-name {
+  font-size: var(--fs-xs); word-break: break-all; color: var(--c-text);
+}
+.asb__file-dl {
+  flex: none; border: 1px solid var(--c-border); border-radius: var(--r-sm);
+  background: var(--c-bg-elev); color: var(--c-accent); font: inherit;
+  font-size: var(--fs-xs); padding: 1px 8px; cursor: pointer;
+}
+.asb__file-dl:hover { background: var(--c-bg-hover); }
 
 .asb__stats {
   display: flex;

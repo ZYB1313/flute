@@ -105,28 +105,40 @@ def _with_stage(job: ParseJob, message: str) -> str:
     return f"（失败阶段：{label}）{message}"
 
 
-async def _parse_parts(
+async def _parse_parts_for_file(
     session: AsyncSession,
     job: ParseJob,
     parts: list[self_build_service.PdfPart],
     client: httpx.AsyncClient,
+    *,
+    state: list[dict[str, Any]],
+    ref_prefix: str,
+    progress_base: int = 0,
+    progress_total: int = 0,
 ) -> tuple[list[bytes], mineru_client.ParseErrorInfo | None]:
-    """Submit and poll every unfinished part, charging only successes.
+    """Submit and poll every unfinished part of ONE file, charging successes.
+
+    1.2.1 任务五b：状态与计费键参数化——多文件任务每个 PDF 有自己的分片状态
+    （存在 files_json 的 entry 里）与 ``job:{id}:file:{fi}:part:{i}`` 计费键；
+    旧单文件任务传 ``job.parts_json`` 与 ``job:{id}:part`` 前缀，口径不变。
 
     Args:
         session: database session.
-        job: the job row (its ``parts_json`` carries per-part state).
-        parts: the split PDF parts.
+        job: the job row.
+        parts: the split PDF parts of this file.
         client: shared HTTP client.
+        state: per-part state list (mutated in place; caller persists it).
+        ref_prefix: idempotency prefix for charging, e.g. ``job:{id}:file:0``.
+        progress_base: finished parts before this file (global progress).
+        progress_total: total parts across all files (0 = use this file's count).
 
     Returns:
         tuple: ``(zips_in_order, error)``. ``error`` is set when any part could
         not finish; the zips list still holds whatever succeeded, so a retry can
         reuse them.
     """
-    state: list[dict[str, Any]] = list(job.parts_json or [])
     if len(state) != len(parts):
-        state = [
+        state[:] = [
             {
                 "index": p.index,
                 "first_page": p.first_page,
@@ -137,14 +149,11 @@ async def _parse_parts(
             }
             for p in parts
         ]
+    total = progress_total or len(parts)
     zips: list[bytes] = [b""] * len(parts)
     first_error: mineru_client.ParseErrorInfo | None = None
 
     pending = [i for i, item in enumerate(state) if not item.get("done")]
-    if not pending:
-        # Everything already parsed on an earlier attempt: fetch nothing, the
-        # stored zips are re-downloaded by the caller from the stored URLs.
-        pass
 
     for index in pending:
         pick = await pick_token(session)
@@ -162,7 +171,7 @@ async def _parse_parts(
         part = parts[index]
         name = f"part-{index + 1}.pdf"
         batch_id, urls, err = await mineru_client.request_upload_urls(
-            client, token=token, parts=[(name, f"{job.id}-{index}")]
+            client, token=token, parts=[(name, f"{ref_prefix}-{index}")]
         )
         if err is not None:
             await record_token_result(
@@ -182,8 +191,10 @@ async def _parse_parts(
             first_error = first_error or upload_err
             continue
 
-        async def _progress(done: int, total: int, *, _index: int = index) -> None:
-            await _set_stage(session, job, "parsing", done=_index, total=len(parts))
+        async def _progress(done: int, total_: int, *, _index: int = index) -> None:
+            await _set_stage(
+                session, job, "parsing", done=progress_base + _index, total=total
+            )
 
         results = await mineru_client.poll_batch(
             client,
@@ -223,11 +234,12 @@ async def _parse_parts(
             session,
             user_id=job.user_id,
             pages=part.pages,
-            ref_key=f"job:{job.id}:part:{index}",
+            ref_key=f"{ref_prefix}:part:{index}",
         )
         job.charged_pages += part.pages
-        job.parts_json = state
-        await _set_stage(session, job, "parsing", done=index + 1, total=len(parts))
+        await _set_stage(
+            session, job, "parsing", done=progress_base + index + 1, total=total
+        )
 
     # Re-fetch parts finished on an earlier attempt so the merge sees everything.
     for index, item in enumerate(state):
@@ -239,9 +251,74 @@ async def _parse_parts(
             else:
                 item["done"] = False
                 first_error = first_error or err
-    job.parts_json = state
     await session.commit()
     return zips, first_error
+
+
+def _merge_images(
+    new_images: dict[str, bytes],
+    new_meta: list[dict[str, Any]],
+    images: dict[str, bytes],
+    meta: list[dict[str, Any]],
+    seen_digests: dict[str, str],
+    *,
+    prefix: str,
+) -> dict[str, str]:
+    """Merge one file's pictures into the job-wide set, dedup by content hash.
+
+    多文件合并时图片名加文件前缀防碰撞；同字节图复用已有名字并累加 repeat
+    （与 merge_mineru_zips 的去重口径一致）。返回 旧名→新名 映射，调用方据此
+    重写该文件 markdown 里的引用。meta 的 referenced/context_hint 由调用方
+    在全部 markdown 合并后统一重算。
+    """
+    rename: dict[str, str] = {}
+    for name, raw in new_images.items():
+        digest = _image_digest(raw)
+        if digest in seen_digests:
+            existing = seen_digests[digest]
+            rename[name] = existing
+            for m in meta:
+                if m["name"] == existing:
+                    m["repeat"] = int(m.get("repeat", 1)) + 1
+            continue
+        final = f"{prefix}{name}"
+        images[final] = raw
+        seen_digests[digest] = final
+        rename[name] = final
+        entry = next((m for m in new_meta if m["name"] == name), None)
+        meta.append(
+            {
+                "name": final,
+                "width": int(entry.get("width", 0)) if entry else 0,
+                "height": int(entry.get("height", 0)) if entry else 0,
+                "repeat": int(entry.get("repeat", 1)) if entry else 1,
+                "context_hint": False,
+                "referenced": True,
+            }
+        )
+    return rename
+
+
+def _rewrite_image_refs(markdown: str, rename: dict[str, str]) -> str:
+    """Rewrite one file's picture references to the merged names.
+
+    覆盖三种引用形状：``![[name]]``（deck 嵌入）、``images/name``（MinerU
+    合并产物）、``(name)``（裸括号）。长名先替换，避免短名是长名前缀时误伤。
+    """
+    for old in sorted(rename, key=len, reverse=True):
+        new = rename[old]
+        if old == new:
+            continue
+        markdown = markdown.replace(f"![[{old}]]", f"![[{new}]]")
+        markdown = markdown.replace(f"images/{old}", f"images/{new}")
+        markdown = markdown.replace(f"({old})", f"({new})")
+    return markdown
+
+
+def _image_digest(raw: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(raw).hexdigest()
 
 
 async def _build_files(
@@ -494,80 +571,174 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
 
         from app.services.storage import get_storage
 
-        try:
-            pdf_bytes = await get_storage().get(job.storage_key)
-        except FileNotFoundError:
-            await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
-            return {"ok": False, "reason": "file_missing"}
+        storage = get_storage()
 
-        # 1.2.1 任务五：.pptx 走本地抽取（无 MinerU 分片/排队/上游额度），
-        # 产物与 merge_mineru_zips 同形状，建库/入库/检索链路零改动。
-        is_pptx = str(job.storage_key).lower().endswith(".pptx")
-        duplicate_sources: list[dict[str, Any]] = []
-        if is_pptx:
-            await _set_stage(session, job, "splitting")
+        # 1.2.1 任务五b：多文件有序批次。files_json 为空=旧单文件任务，
+        # 包装成单元素列表，下游逻辑统一。顺序即用户上传顺序。
+        file_entries: list[dict[str, Any]] = list(job.files_json or [])
+        if not file_entries:
+            file_entries = [
+                {
+                    "index": 0,
+                    "filename": job.filename,
+                    "storage_key": job.storage_key,
+                    "pages": job.page_count,
+                    "done": False,
+                }
+            ]
+        # 旧单文件任务的 PDF 分片状态在 parts_json；多文件任务逐文件存 parts。
+        legacy_parts_state: list[dict[str, Any]] = list(job.parts_json or [])
+
+        await _set_stage(session, job, "splitting")
+        # 每个文件的产物：(markdown, images, meta, 计费页数, 是否已成功)。
+        per_file: list[dict[str, Any]] = []
+        total_parts = 0
+        for entry in file_entries:
+            key = str(entry.get("storage_key") or "")
             try:
-                markdown, images, meta = self_build_service.pptx_to_markdown(pdf_bytes)
-            except ValueError:
+                raw = await storage.get(key)
+            except FileNotFoundError:
                 await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
-                return {"ok": False, "reason": "bad_pptx"}
-            job.part_count = 1
-            await session.commit()
-            await _set_stage(session, job, "parsing", total=1)
-            if not markdown.strip():
-                await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
-                return {"ok": False, "reason": "empty_markdown"}
-            # 本地抽取成功即计费（与 PDF 成功分片同口径；ref_key 幂等，重试不重扣）。
-            await commit_pages(
-                session,
-                user_id=job.user_id,
-                pages=job.page_count,
-                ref_key=f"job:{job.id}:part:0",
-            )
-            job.charged_pages += job.page_count
-            await _set_stage(session, job, "parsing", done=1, total=1)
-            await _set_stage(session, job, "merging")
-        else:
-            await _set_stage(session, job, "splitting")
-            try:
-                parts = self_build_service.split_pdf(
-                    pdf_bytes, pages_per_part=config["split_pages"]
-                )
-            except ValueError:
-                await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
-                return {"ok": False, "reason": "bad_pdf"}
-            job.page_count = sum(p.pages for p in parts)
-            job.part_count = len(parts)
-            await session.commit()
-
-            await _set_stage(session, job, "parsing", total=len(parts))
-
-        async with httpx.AsyncClient(follow_redirects=True) as client:
-            if not is_pptx:
-                zips, parse_err = await _parse_parts(session, job, parts, client)
-                if parse_err is not None and not all(zips):
-                    await _fail(session, job, parse_err)
-                    return {"ok": False, "reason": parse_err.code}
-
-                await _set_stage(session, job, "merging")
-                markdown, images, meta = self_build_service.merge_mineru_zips(
-                    zips,
-                    page_offsets=[p.first_page for p in parts],
-                    duplicate_sources=duplicate_sources,
-                )
-                if duplicate_sources:
-                    logger.info(
-                        "selfbuild job=%s excluded %s duplicate source(s): %s",
-                        job.id,
-                        len(duplicate_sources),
-                        [d["excluded"] for d in duplicate_sources],
-                    )
-                if not markdown.strip():
+                return {"ok": False, "reason": "file_missing"}
+            key_lower = key.lower()
+            is_pptx = key_lower.endswith(".pptx")
+            is_ppt = key_lower.endswith(".ppt")
+            if is_pptx or is_ppt:
+                try:
+                    if is_pptx:
+                        md, imgs, mt = self_build_service.pptx_to_markdown(raw)
+                    else:
+                        md, imgs, mt = self_build_service.ppt_to_markdown(raw)
+                except ValueError:
+                    await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
+                    return {"ok": False, "reason": "bad_deck"}
+                if not md.strip():
                     await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
                     return {"ok": False, "reason": "empty_markdown"}
+                per_file.append(
+                    {
+                        "entry": entry,
+                        "kind": "deck",
+                        "markdown": md,
+                        "images": imgs,
+                        "meta": mt,
+                        "parts": [],
+                    }
+                )
+                total_parts += 1
+            else:
+                try:
+                    parts = self_build_service.split_pdf(
+                        raw, pages_per_part=config["split_pages"]
+                    )
+                except ValueError:
+                    await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
+                    return {"ok": False, "reason": "bad_pdf"}
+                entry["pages"] = sum(p.pages for p in parts)
+                per_file.append(
+                    {"entry": entry, "kind": "pdf", "parts": parts}
+                )
+                total_parts += len(parts)
+        job.page_count = sum(int(e.get("pages") or 0) for e in file_entries)
+        job.part_count = total_parts
+        job.files_json = file_entries
+        await session.commit()
+        await _set_stage(session, job, "parsing", total=max(1, total_parts))
+
+        duplicate_sources: list[dict[str, Any]] = []
+        done_parts = 0
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            merged_chunks: list[str] = []
+            images: dict[str, bytes] = {}
+            meta: list[dict[str, Any]] = []
+            seen_image_digests: dict[str, str] = {}
+            page_offset = 0
+            for fi, item in enumerate(per_file):
+                entry = item["entry"]
+                fname = str(entry.get("filename") or f"文件{fi + 1}")
+                if item["kind"] == "deck":
+                    # 本地抽取：成功即计费（ref_key 幂等，重试不重扣）。
+                    if not entry.get("done"):
+                        await commit_pages(
+                            session,
+                            user_id=job.user_id,
+                            pages=int(entry.get("pages") or 0),
+                            ref_key=f"job:{job.id}:file:{fi}",
+                        )
+                        job.charged_pages += int(entry.get("pages") or 0)
+                        entry["done"] = True
+                        job.files_json = file_entries
+                        await session.commit()
+                    md, imgs, mt = item["markdown"], item["images"], item["meta"]
+                    rename = _merge_images(
+                        imgs, mt, images, meta, seen_image_digests, prefix=f"f{fi + 1}-"
+                    )
+                    md = _rewrite_image_refs(md, rename)
+                    merged_chunks.append(f"# 来源文件：{fname}\n\n{md}")
+                    done_parts += 1
+                    await _set_stage(session, job, "parsing", done=done_parts, total=total_parts)
+                else:
+                    parts = item["parts"]
+                    # PDF：复用分片级解析与计费。多文件任务把分片状态存进
+                    # entry["parts_state"]；旧单文件任务沿用 parts_json。
+                    if len(per_file) == 1 and not job.files_json:
+                        job.parts_json = legacy_parts_state
+                    sub_job_state = entry.get("parts_state") or (
+                        legacy_parts_state if len(per_file) == 1 else []
+                    )
+                    entry["parts_state"] = sub_job_state
+                    zips, parse_err = await _parse_parts_for_file(
+                        session,
+                        job,
+                        parts,
+                        client,
+                        state=sub_job_state,
+                        ref_prefix=f"job:{job.id}:file:{fi}",
+                        progress_base=done_parts,
+                        progress_total=total_parts,
+                    )
+                    if parse_err is not None and not all(zips):
+                        job.files_json = file_entries
+                        await session.commit()
+                        await _fail(session, job, parse_err)
+                        return {"ok": False, "reason": parse_err.code}
+                    md, imgs, mt = self_build_service.merge_mineru_zips(
+                        zips,
+                        page_offsets=[p.first_page + page_offset for p in parts],
+                        duplicate_sources=duplicate_sources,
+                    )
+                    if not md.strip():
+                        await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
+                        return {"ok": False, "reason": "empty_markdown"}
+                    rename = _merge_images(
+                        imgs, mt, images, meta, seen_image_digests, prefix=f"f{fi + 1}-"
+                    )
+                    md = _rewrite_image_refs(md, rename)
+                    merged_chunks.append(f"# 来源文件：{fname}\n\n{md}")
+                    done_parts += len(parts)
+                    entry["done"] = True
+                    job.files_json = file_entries
+                    await session.commit()
+                page_offset += int(entry.get("pages") or 0)
+
+            await _set_stage(session, job, "merging")
+            markdown = "\n\n".join(merged_chunks)
+            if duplicate_sources:
+                logger.info(
+                    "selfbuild job=%s excluded %s duplicate source(s): %s",
+                    job.id,
+                    len(duplicate_sources),
+                    [d["excluded"] for d in duplicate_sources],
+                )
+            # 全部 markdown 合并后统一重算 referenced/context_hint（跨文件引用
+            # 与图注提示以最终文本为准）。
+            for mitem in meta:
+                name = str(mitem["name"])
+                mitem["referenced"] = name in markdown
+                mitem["context_hint"] = self_build_service._has_figure_hint(markdown, name)
             # Hand the bytes to the visual pass without storing them on the row.
-            for item in meta:
-                item["data"] = images.get(str(item["name"]))
+            for mitem in meta:
+                mitem["data"] = images.get(str(mitem["name"]))
 
             payload, findings, tokens, build_err = await _build_files(
                 session,

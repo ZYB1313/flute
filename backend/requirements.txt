@@ -49,9 +49,12 @@ qrcode[pil]>=8.0,<9.0
 # Pure Python (no system deps, no GPU) — fits the 2GB / 40GB box.
 pypdf>=5.1.0,<6.0.0
 # 1.2.1 task 5: local .pptx extraction (slides → markdown + images). MinerU has
-# no documented pptx support; the old binary .ppt format is refused with a
-# "save as .pptx" hint instead of pulling in LibreOffice on the 2GB box.
+# no documented pptx support.
 python-pptx>=1.0.0,<1.1.0
+# 1.2.1 task 5b: read the OLE compound file of legacy .ppt (PowerPoint 97-2003).
+# Pure Python; the binary record stream is parsed by app/services/ppt_legacy.py
+# instead of pulling in LibreOffice on the 2GB box.
+olefile>=0.47,<0.48
 
 # ---------- git sync (E3) ----------
 GitPython>=3.1.43,<4.0.0

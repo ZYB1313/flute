@@ -394,6 +394,12 @@ class AuditAction(StrEnum):
     TRIAL_MAIL_SENT = "trial_mail_sent"
     #: 每日定时任务：超 30 天未激活账号的学习数据逻辑删除（D3）。
     TRIAL_DATA_PURGE = "trial_data_purge"
+    #: 管理员查看用户发给 AI 的内容（1.2.1 任务B，站主改约 I20）。
+    AI_CONTENT_VIEW = "ai_content_view"
+    #: 管理员导出用户 AI 内容为 .md。
+    AI_CONTENT_EXPORT = "ai_content_export"
+    #: 管理员下载用户自建库上传的原始文件。
+    SELF_BUILD_FILE_DOWNLOAD = "self_build_file_download"
 
 
 class TokenAudience(StrEnum):

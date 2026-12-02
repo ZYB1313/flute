@@ -25,6 +25,7 @@ from fastapi import APIRouter
 from app.api.v1.admin import (
     activation_codes,
     afdian,
+    ai_content,
     audit,
     channels,
     config,
@@ -106,3 +107,7 @@ admin_router.include_router(self_build.router)
 # 赞助发码对照（v1.9 D6）：增删查、CSV 批量导入、发放状态一览。
 # 凭据明文只在录入请求体里出现，列表只回哈希前 8 位。
 admin_router.include_router(sponsor.router)
+
+# 用户发给 AI 的内容（1.2.1 任务B，站主改约 I20）：分页查看 + 签名导出 .md。
+# 独立端点，不混进通用后台列表；每次查看/导出写审计。
+admin_router.include_router(ai_content.router)

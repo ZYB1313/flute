@@ -48,11 +48,21 @@ export interface MineruGroupRow {
   congested: boolean;
 }
 
+/** 任务里的一个上传文件（1.2.1 任务A：管理员可见可下载）。 */
+export interface AdminJobFile {
+  index: number;
+  filename: string;
+  pages: number;
+  done: boolean;
+}
+
 /** 解析任务监控行。 */
 export interface AdminJobRow {
   id: string;
   user_email: string;
   title: string;
+  filename: string;
+  files: AdminJobFile[];
   page_count: number;
   part_count: number;
   stage: string;
@@ -144,4 +154,12 @@ export function patchSelfBuildQuota(
   bonusPages: number,
 ): Promise<{ user_id: string; remaining_pages: number }> {
   return adminPatch(`/admin/self-build/quotas/${userId}`, { bonus_pages: bonusPages });
+}
+
+/** 签发某个上传文件的单次下载 URL（1.2.1 任务A）。 */
+export function signSelfBuildFile(
+  jobId: string,
+  fileIndex: number,
+): Promise<{ url: string; expires_at: number; filename: string }> {
+  return adminPost(`/admin/self-build/jobs/${jobId}/files/${fileIndex}/sign`, {});
 }

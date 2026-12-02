@@ -124,8 +124,32 @@ export async function uploadPdf(
   title = "",
   onProgress?: (percent: number) => void,
 ): Promise<SelfBuildJob> {
+  return uploadFiles([file], title, onProgress);
+}
+
+/**
+ * 上传一个或多个文件并开始建库（1.2.1 任务五b：多选按序合并）。
+ *
+ * **数组顺序即合并顺序**：后端按 files 字段的 multipart 顺序整理成一个库。
+ * 单文件也走同一函数（files 字段），后端兼容旧 file 字段。
+ *
+ * Args:
+ *   files: 用户选择的文件（有序）。
+ *   title: 可选书名（留空则用首个文件名）。
+ *   onProgress: 上传字节进度（不是解析进度）。
+ *
+ * Returns:
+ *   Promise<SelfBuildJob>: 新建的任务，随后用它轮询解析进度。
+ */
+export async function uploadFiles(
+  files: File[],
+  title = "",
+  onProgress?: (percent: number) => void,
+): Promise<SelfBuildJob> {
   const form = new FormData();
-  form.append("file", file);
+  for (const file of files) {
+    form.append("files", file);
+  }
   try {
     const res = await http.post<OkEnvelope<SelfBuildJob>>("/self-build/jobs", form, {
       params: title ? { title } : undefined,

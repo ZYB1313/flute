@@ -337,6 +337,18 @@ async def chat(
         [message.model_dump() for message in body.messages]
     )
 
+    # 1.2.1 任务B：用户发给 AI 的内容落台账（站主改约 I20，管理端可见可导出）。
+    # 挂在拒答短路之前：用户确实发了内容，无论检索是否命中都记录。
+    from app.services.ai_content_service import record_user_input
+
+    await record_user_input(
+        session,
+        user_id=current.user.id,
+        space_id=space.space_id,
+        mode="chat",
+        content=query,
+    )
+
     # C4：检索强制带 space_id（服务端注入的那个），跨书内容根本进不来。
     passages = await retrieve_passages(
         session,

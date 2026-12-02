@@ -303,6 +303,20 @@ async def feynman_turn(
 
     await bump_ai_usage(session, current.user)
 
+    # 1.2.1 任务B：用户讲述落台账（开轮/收尾轮 user_text 为空，自动跳过）。
+    from app.services.ai_content_service import record_user_input
+
+    await record_user_input(
+        session,
+        user_id=current.user.id,
+        space_id=space.space_id,
+        mode="feynman",
+        content=body.user_text,
+        chapter=body.chapter,
+        turn_index=body.turn_index,
+        round_id=round_id,
+    )
+
     # 1.1: feynman gets its OWN budget and history-first trimming. The chat
     # assembler's 400-token C5 budget is smaller than the feynman system prompt
     # alone, so it trimmed away ALL history/passages/profile -- the closing turn

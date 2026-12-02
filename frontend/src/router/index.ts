@@ -255,6 +255,13 @@ const routes = [
         component: () => import("@/views/admin/AdminSponsorView.vue"),
         meta: { admin: true, title: "赞助发码" },
       },
+      {
+        // 1.2.1 任务B：用户发给 AI 的内容（站主改约 I20），查看 + 导出 .md。
+        path: "ai-content",
+        name: "admin-ai-content",
+        component: () => import("@/views/admin/AdminAiContentView.vue"),
+        meta: { admin: true, title: "用户 AI 内容" },
+      },
     ],
   },
   {

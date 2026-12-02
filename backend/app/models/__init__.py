@@ -15,6 +15,7 @@ from __future__ import annotations
 from app.models.activation import ActivationCode, License
 from app.models.afdian import AfdianOrder
 from app.models.ai_channel import ChannelUsage, ModelChannel
+from app.models.ai_message import AiUserMessage
 from app.models.credit import CreditAccount, CreditTransaction
 from app.models.highlight import Highlight
 from app.models.learning import LearningEntry
@@ -92,4 +93,6 @@ __all__ = [
     # 试用与赞助发码 (v1.9) -- 每日 AI 计数台账与凭据对照表
     "AiDailyUsage",
     "SponsorLookup",
+    # 用户→AI 输入台账 (1.2.1 任务B) -- 站主改约 I20，管理端可见可导出
+    "AiUserMessage",
 ]

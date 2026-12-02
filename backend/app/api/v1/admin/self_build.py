@@ -26,9 +26,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
@@ -41,6 +41,7 @@ from app.models.enums import AuditAction
 from app.models.self_build import MinerUToken, ParseJob, ParseQuota
 from app.models.user import User
 from app.schemas.common import ok
+from app.services import signed_url_service
 from app.services.audit import write_audit
 from app.services.config_service import get_config
 from app.services.parse_quota_service import quota_view
@@ -343,6 +344,18 @@ async def list_jobs(
                     "id": str(j.id),
                     "user_email": emails.get(j.user_id, ""),
                     "title": j.title,
+                    "filename": j.filename,
+                    # 1.2.1 任务A：管理员可见上传文件清单（名称/页数/序号），
+                    # 下载走独立签名端点，storage_key 不出现在列表里。
+                    "files": [
+                        {
+                            "index": fe.get("index"),
+                            "filename": fe.get("filename"),
+                            "pages": fe.get("pages"),
+                            "done": bool(fe.get("done")),
+                        }
+                        for fe in (j.files_json or [])
+                    ],
                     "page_count": j.page_count,
                     "part_count": j.part_count,
                     "stage": j.stage,
@@ -736,4 +749,160 @@ async def economics(session: DbSession, current: CurrentAdmin) -> dict[str, Any]
                 "MinerU 转付费后请把实际每页成本填入 mineru_cost_per_page。"
             ),
         }
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1.2.1 任务A：管理员查看/下载用户自建库上传的原始文件
+# ---------------------------------------------------------------------------
+
+#: 下载签名绑定的资源 key 前缀（与导出签名同机制，单次 nonce）。
+_FILE_DOWNLOAD_ROUTE = "/admin/self-build/jobs/{job_id}/files/{file_index}/download"
+
+
+@router.post("/jobs/{job_id}/files/{file_index}/sign", summary="签发原始文件下载 URL")
+async def sign_file_download(
+    job_id: uuid.UUID,
+    file_index: int,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Issue a single-use signed URL for one uploaded source file.
+
+    <a download> 带不了 Bearer 头，沿用 v1.8 签名 URL 模式。签名绑定到
+    具体 job+文件序号，换文件即失效。
+
+    Args:
+        job_id: the parse job.
+        file_index: 0-based index into files_json (0 for legacy single-file jobs).
+        session: request-scoped session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``{url, expires_at, filename}``.
+    """
+    job = await session.get(ParseJob, job_id)
+    if job is None:
+        raise NotFound("任务不存在", code=ErrorCode.NOT_FOUND)
+    entries = list(job.files_json or [])
+    if not entries:
+        entries = [{"index": 0, "filename": job.filename, "storage_key": job.storage_key}]
+    if file_index < 0 or file_index >= len(entries):
+        raise NotFound("文件不存在", code=ErrorCode.NOT_FOUND)
+    entry = entries[file_index]
+    route = _FILE_DOWNLOAD_ROUTE.format(job_id=job_id, file_index=file_index)
+    url = await signed_url_service.issue_export_url(route, "", user_id=str(current.user_id))
+    from urllib.parse import parse_qs, urlsplit
+
+    expires = int(parse_qs(urlsplit(url).query)["e"][0])
+    return ok(
+        {
+            "url": url,
+            "expires_at": expires,
+            "filename": entry.get("filename") or f"file{file_index}",
+        }
+    )
+
+
+@router.get("/jobs/{job_id}/files/{file_index}/download", summary="下载原始上传文件")
+async def download_file(
+    job_id: uuid.UUID,
+    file_index: str,
+    request: Request,
+    session: DbSession,
+    authorization: Annotated[str | None, Header()] = None,
+    e: int | None = Query(default=None),
+    u: str | None = Query(default=None, max_length=64),
+    n: str | None = Query(default=None, max_length=64),
+    s: str | None = Query(default=None, max_length=128),
+) -> Any:
+    """Stream one uploaded source file back to the admin.
+
+    鉴权双通道（手动）：Bearer 走 get_admin_context，或单次签名 URL（校验
+    签发者仍是活跃管理员）。下载写审计。优先 storage.local_path + FileResponse
+    流式（防 2GB 主机内存尖峰），回退 storage.get。
+
+    Args:
+        job_id: the parse job.
+        file_index: 0-based file index.
+        request: incoming request.
+        session: request-scoped session.
+        authorization: optional Bearer header.
+        e: signature expiry.
+        u: issuing admin id.
+        n: single-use nonce.
+        s: HMAC signature.
+
+    Returns:
+        FileResponse or Response: the file bytes as an attachment.
+    """
+    from fastapi.responses import FileResponse, Response
+
+    from app.api.deps import get_admin_context
+    from app.core.errors import Unauthorized
+    from app.services.storage import get_storage
+
+    route = _FILE_DOWNLOAD_ROUTE.format(job_id=job_id, file_index=file_index)
+    via_signature = e is not None and u is not None and n is not None and s is not None
+    if authorization:
+        ctx = await get_admin_context(session, authorization)
+        actor_id = ctx.user_id
+    elif via_signature:
+        await signed_url_service.verify_export_url(
+            route, "", expires=int(e), user_id=str(u), nonce=str(n), signature=str(s)
+        )
+        signer = await session.get(User, uuid.UUID(str(u)))
+        if signer is None or signer.role.value != "admin" or signer.status.value != "active":
+            raise Unauthorized("下载链接无效", code=ErrorCode.UNAUTHENTICATED)
+        actor_id = signer.id
+    else:
+        raise Unauthorized("请先登录", code=ErrorCode.UNAUTHENTICATED)
+
+    # 鉴权通过后才解析文件序号（匿名请求先拿 401，不因路径参数格式拿 400）。
+    try:
+        idx = int(file_index)
+    except ValueError:
+        raise NotFound("文件不存在", code=ErrorCode.NOT_FOUND) from None
+    job = await session.get(ParseJob, job_id)
+    if job is None:
+        raise NotFound("任务不存在", code=ErrorCode.NOT_FOUND)
+    entries = list(job.files_json or [])
+    if not entries:
+        entries = [{"index": 0, "filename": job.filename, "storage_key": job.storage_key}]
+    if idx < 0 or idx >= len(entries):
+        raise NotFound("文件不存在", code=ErrorCode.NOT_FOUND)
+    entry = entries[idx]
+    key = str(entry.get("storage_key") or "")
+    filename = str(entry.get("filename") or f"file{idx}")
+
+    await write_audit(
+        session,
+        action=AuditAction.SELF_BUILD_FILE_DOWNLOAD,
+        actor_user_id=actor_id,
+        target_type="parse_job",
+        target_id=str(job_id),
+        ip=request.client.host if request.client else None,
+        detail={"file_index": idx, "filename": filename},
+    )
+    await session.commit()
+
+    storage = get_storage()
+    # ASCII filename for Content-Disposition safety; the real name is in the audit.
+    safe_name = f"selfbuild_{job_id.hex[:8]}_f{idx}"
+    ext = key.rsplit(".", 1)[-1] if "." in key else "bin"
+    local = storage.local_path(key)
+    if local:
+        return FileResponse(
+            local,
+            media_type="application/octet-stream",
+            filename=f"{safe_name}.{ext}",
+        )
+    try:
+        data = await storage.get(key)
+    except FileNotFoundError:
+        raise NotFound("文件已不存在", code=ErrorCode.NOT_FOUND) from None
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}.{ext}"'},
     )

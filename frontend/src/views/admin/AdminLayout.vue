@@ -37,6 +37,8 @@ const menuOptions: MenuOption[] = [
   { label: "用户管理", key: "admin-users" },
   // v1.9 赞助发码对照：用户凭订单号/邮箱自查激活码的数据源。
   { label: "赞助发码", key: "admin-sponsor" },
+  // 1.2.1 任务B：用户发给 AI 的内容（站主改约 I20），查看 + 导出 .md。
+  { label: "用户 AI 内容", key: "admin-ai-content" },
   { label: "系统状态", key: "admin-system" },
   { label: "审计日志", key: "admin-audit" },
   { label: "站点配置", key: "admin-config" },

@@ -227,6 +227,12 @@ class ParseJob(UUIDPkMixin, TimestampMixin, Base):
     parts_json: Mapped[list] = mapped_column(
         JsonDict, nullable=False, default=list, server_default=text("'[]'")
     )
+    #: 1.2.1 任务五b：多文件有序批次 ``[{index, filename, storage_key, pages,
+    #: done, charged}]``。空列表=旧单文件任务（读 storage_key）。顺序即用户
+    #: 上传顺序，建库时按序合并成一个库。
+    files_json: Mapped[list] = mapped_column(
+        JsonDict, nullable=False, default=list, server_default=text("'[]'")
+    )
     report_json: Mapped[dict] = mapped_column(
         JsonDict, nullable=False, default=dict, server_default=text("'{}'")
     )

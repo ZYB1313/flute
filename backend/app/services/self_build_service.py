@@ -58,8 +58,10 @@ __all__ = [
     "call_build_model",
     "chunk_markdown",
     "count_pages",
+    "count_ppt_slides",
     "count_slides",
     "merge_mineru_zips",
+    "ppt_to_markdown",
     "pptx_to_markdown",
     "progress_for",
     "split_pdf",
@@ -304,6 +306,90 @@ def pptx_to_markdown(data: bytes) -> tuple[str, dict[str, bytes], list[dict[str,
                 "width": info["width"],
                 "height": info["height"],
                 "repeat": seen_hashes.get(info["digest"], 1),
+                "context_hint": _has_figure_hint(merged, name),
+                "referenced": name in merged,
+            }
+        )
+    return merged, images, meta
+
+
+def count_ppt_slides(data: bytes) -> int:
+    """Count a legacy .ppt deck's slides (1.2.1 task 5b).
+
+    Args:
+        data: the .ppt bytes.
+
+    Returns:
+        int: slide count.
+
+    Raises:
+        ValueError: the file is not a readable PowerPoint 97-2003 deck.
+    """
+    from app.services.ppt_legacy import parse_ppt
+
+    slides, _images = parse_ppt(data)
+    return len(slides)
+
+
+def ppt_to_markdown(data: bytes) -> tuple[str, dict[str, bytes], list[dict[str, Any]]]:
+    """Extract a legacy .ppt deck into the same shape as :func:`pptx_to_markdown`.
+
+    The binary reader lives in :mod:`app.services.ppt_legacy` (pure Python, no
+    LibreOffice on the 2GB box). Pictures come from the Pictures stream without
+    per-slide positions, so they are appended as a trailing 「本讲义图片」
+    section — the build step's image funnel decides keep/drop and placement
+    from context, exactly as it does for MinerU output.
+
+    Args:
+        data: the .ppt bytes.
+
+    Returns:
+        tuple: ``(markdown, images_by_name, image_meta)``.
+
+    Raises:
+        ValueError: the deck cannot be read.
+    """
+    from app.services.ppt_legacy import parse_ppt
+
+    slides, raw_images = parse_ppt(data)
+
+    chunks: list[str] = []
+    for slide in slides:
+        lines: list[str] = [f"## 第 {slide.index} 页"]
+        if slide.title:
+            lines.append(f"### {slide.title}")
+        lines.extend(slide.body)
+        if slide.notes:
+            lines.append("")
+            lines.append("> [!note]- 演讲者备注")
+            lines.extend(f"> {ln}" for ln in slide.notes.splitlines())
+        chunks.append("\n".join(lines))
+
+    images: dict[str, bytes] = {}
+    meta_by_name: dict[str, dict[str, Any]] = {}
+    if raw_images:
+        pic_lines: list[str] = ["## 本讲义图片"]
+        for name, raw in raw_images.items():
+            images[name] = raw
+            width, height = _image_size(raw)
+            meta_by_name[name] = {
+                "name": name,
+                "width": width,
+                "height": height,
+                "digest": _digest(raw),
+            }
+            pic_lines.append(f"![[{name}]]")
+        chunks.append("\n".join(pic_lines))
+
+    merged = "\n\n".join(chunks)
+    meta: list[dict[str, Any]] = []
+    for name, info in meta_by_name.items():
+        meta.append(
+            {
+                "name": name,
+                "width": info["width"],
+                "height": info["height"],
+                "repeat": 1,
                 "context_hint": _has_figure_hint(merged, name),
                 "referenced": name in merged,
             }

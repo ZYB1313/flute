@@ -635,7 +635,14 @@ async def test_soft_delete_preserves_highlights(
 async def test_no_admin_endpoint_leaks_private_learning_data(
     admin_client: AsyncClient, session: AsyncSession
 ) -> None:
-    """逐个后台端点扫，响应体里不得出现另一账号的画线/批注/学习记录内容。"""
+    """逐个**通用**后台端点扫，响应体里不得出现另一账号的画线/批注/学习记录内容。
+
+    1.2.1 任务B 站主改约 I20：新增**专用**端点 /admin/ai-content*（用户发给 AI
+    的原话）与 /admin/self-build/jobs/{id}/files/*（上传原件下载），它们**有意**
+    暴露这些内容、每次访问写审计，不在本扫描样本里。本测试守的是其余通用端点
+    （users/nodes/audit/spaces/config 等）仍不泄漏——改约只开了那两扇专用门，
+    没有把通用列表的墙拆掉。
+    """
     from app.models.enums import EntryType
     from app.models.learning import LearningEntry
     from app.services.highlight_service import create_highlight

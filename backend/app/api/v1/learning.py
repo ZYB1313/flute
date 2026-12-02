@@ -145,6 +145,17 @@ async def submit_quiz(
         answers=[answer.model_dump() for answer in body.answers],
         submission_id=body.submission_id,
     )
+    # 1.2.1 任务B：用户作答落台账（命题模式用户发给 AI 的内容）。
+    from app.services.ai_content_service import record_quiz_answers
+
+    await record_quiz_answers(
+        session,
+        user_id=current.user.id,
+        space_id=space.space_id,
+        chapter=body.chapter,
+        answers=[answer.model_dump() for answer in body.answers],
+        submission_id=body.submission_id,
+    )
     await session.commit()
     mastery = await compute_mastery(session, user_id=current.user.id, space_id=space.space_id)
     logger.info(

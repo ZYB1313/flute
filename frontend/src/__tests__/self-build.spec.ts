@@ -29,6 +29,7 @@ vi.mock("@/api/selfBuild", () => ({
   fetchJobs: vi.fn(),
   fetchJob: vi.fn(),
   uploadPdf: vi.fn(),
+  uploadFiles: vi.fn(),
   retryJob: vi.fn(),
   cancelJob: vi.fn(),
   isTerminal: (job: { status: string }) =>
@@ -238,12 +239,14 @@ describe("自建库页：合规声明与帮助", () => {
   });
 });
 
-describe("自建库页：文件类型校验（1.2.1 任务五）", () => {
-  /** 模拟选文件：直接给 input 塞 File 并触发 change。 */
-  async function pick(wrapper: ReturnType<typeof mount>, name: string) {
+describe("自建库页：文件类型校验与多选（1.2.1 任务五/五b）", () => {
+  /** 模拟选文件：直接给 input 塞 File（可多个）并触发 change。 */
+  async function pick(wrapper: ReturnType<typeof mount>, ...names: string[]) {
     const input = wrapper.find("input[type='file']");
-    const file = new File([new Uint8Array(8)], name, { type: "application/octet-stream" });
-    Object.defineProperty(input.element, "files", { value: [file], configurable: true });
+    const files = names.map(
+      (name) => new File([new Uint8Array(8)], name, { type: "application/octet-stream" }),
+    );
+    Object.defineProperty(input.element, "files", { value: files, configurable: true });
     await input.trigger("change");
     await flushPromises();
   }
@@ -259,11 +262,12 @@ describe("自建库页：文件类型校验（1.2.1 任务五）", () => {
     wrapper.unmount();
   });
 
-  it("老版 .ppt 给另存为 .pptx 的专属提示", async () => {
+  it("老版 .ppt 也被接受（任务五b：本地解析）", async () => {
     const wrapper = mount(SelfBuildView);
     await flushPromises();
     await pick(wrapper, "老讲义.ppt");
-    expect(wrapper.find(".sb__error").text()).toContain("另存为 .pptx");
+    expect(wrapper.find(".sb__error").exists()).toBe(false);
+    expect(wrapper.text()).toContain("老讲义.ppt");
     wrapper.unmount();
   });
 
@@ -275,10 +279,59 @@ describe("自建库页：文件类型校验（1.2.1 任务五）", () => {
     wrapper.unmount();
   });
 
-  it("上传控件 accept 含 .pptx", async () => {
+  it("上传控件 multiple 且 accept 含 .pptx 与 .ppt", async () => {
     const wrapper = mount(SelfBuildView);
     await flushPromises();
-    expect(wrapper.find("input[type='file']").attributes("accept")).toContain(".pptx");
+    const input = wrapper.find("input[type='file']");
+    expect(input.attributes("multiple")).toBeDefined();
+    expect(input.attributes("accept")).toContain(".pptx");
+    expect(input.attributes("accept")).toContain(".ppt");
+    wrapper.unmount();
+  });
+
+  it("多选按选择顺序入列表，顺序说明就位", async () => {
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    await pick(wrapper, "第一章.pptx", "第二章.ppt", "第三章.pdf");
+    const items = wrapper.findAll(".sb__file-item");
+    expect(items.length).toBe(3);
+    expect(items[0].text()).toContain("第一章.pptx");
+    expect(items[1].text()).toContain("第二章.ppt");
+    expect(items[2].text()).toContain("第三章.pdf");
+    expect(wrapper.find("[data-test='sb-order-hint']").text()).toContain("按学习顺序");
+    wrapper.unmount();
+  });
+
+  it("上移/下移/移除真的改变列表顺序", async () => {
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    await pick(wrapper, "A.pdf", "B.pdf", "C.pdf");
+    // 把 C 上移一位 → A C B
+    await wrapper.find("[data-test='sb-file-up-2']").trigger("click");
+    let names = wrapper.findAll(".sb__file-name").map((n) => n.text());
+    expect(names[0]).toContain("A.pdf");
+    expect(names[1]).toContain("C.pdf");
+    expect(names[2]).toContain("B.pdf");
+    // 移除中间的 C → A B
+    await wrapper.find("[data-test='sb-file-remove-1']").trigger("click");
+    names = wrapper.findAll(".sb__file-name").map((n) => n.text());
+    expect(names.length).toBe(2);
+    expect(names[1]).toContain("B.pdf");
+    wrapper.unmount();
+  });
+
+  it("提交按列表顺序调用 uploadFiles", async () => {
+    vi.mocked(api.uploadFiles).mockResolvedValue(job() as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    await pick(wrapper, "第一讲.pptx", "第二讲.ppt");
+    await wrapper.find("[data-test='sb-file-up-1']").trigger("click"); // 第二讲在前
+    const start = wrapper.findAll(".stub-button").find((b) => b.text().includes("开始解析并建库"));
+    await start!.trigger("click");
+    await flushPromises();
+    expect(api.uploadFiles).toHaveBeenCalledTimes(1);
+    const sent = vi.mocked(api.uploadFiles).mock.calls[0][0] as File[];
+    expect(sent.map((f) => f.name)).toEqual(["第二讲.ppt", "第一讲.pptx"]);
     wrapper.unmount();
   });
 });
