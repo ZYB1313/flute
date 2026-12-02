@@ -21,7 +21,7 @@
  * 抽屉的关闭一律转发到各 store 自己的 close/reset —— 中止在途请求的责任
  * 仍在 store 里（A10 的槽位释放依赖它），坞站只管容器开合。
  */
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import AiPanel from "@/components/ai/AiPanel.vue";
 import FeynmanPanel from "@/components/ai/FeynmanPanel.vue";
@@ -31,6 +31,7 @@ import { useViewport } from "@/composables/useViewport";
 import { useAiStore } from "@/stores/ai";
 import { useFeynmanStore } from "@/stores/feynman";
 import { useQuizStore } from "@/stores/quiz";
+import { useUiStore } from "@/stores/ui";
 
 const props = defineProps<{
   /** 当前书 slug；为空时坞站不显示入口（没进书就没有可问的内容）。 */
@@ -43,9 +44,21 @@ const { isCompact } = useViewport();
 const ai = useAiStore();
 const feynman = useFeynmanStore();
 const quiz = useQuizStore();
+const ui = useUiStore();
 
 /** 坞站是否展开（宽屏右栏 / 小屏底部抽屉共用这一个开关）。 */
 const open = ref(false);
+
+// 1.2.1 任务七：宽屏右栏展开时主区让位（padding-right），笔记不被遮挡。
+// 小屏底部抽屉天然全宽覆盖，无让位语义，旗标保持 false。
+watch(
+  [open, isCompact],
+  ([isOpen, compact]) => {
+    ui.setAiRailOpen(isOpen && !compact);
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => ui.setAiRailOpen(false));
 /** 当前标签页。 */
 const tab = ref<"chat" | "feynman">("chat");
 
@@ -388,7 +401,8 @@ defineExpose({ openTab, openQuiz, open });
   z-index: var(--z-drawer);
   display: flex;
   flex-direction: column;
-  width: min(420px, 100vw);
+  /* 1.2.1 任务七：加宽（420→clamp(420,42vw,560)）；主区同步让位不遮挡笔记。 */
+  width: min(var(--w-ai-rail), 100vw);
   background: var(--c-bg-elev);
   border-left: 1px solid var(--c-border);
   box-shadow: -6px 0 24px rgb(0 0 0 / 12%);

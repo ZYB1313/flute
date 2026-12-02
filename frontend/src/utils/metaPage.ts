@@ -10,6 +10,15 @@ const META_TITLE_RE =
   /学习地图|学习路径图|看板|dashboard|错因|易错陷阱|组卷|自测卷|测试卷|内容地图|快速参考|篇幅地图|来源核验/i;
 
 /**
+ * 习题章节判定（1.2.1 任务二，与后端 quiz_service.is_exercise_page 同口径）。
+ *
+ * 真实语料的习题形态：每章一份「NN-章名练习.md」（微积分上），以及
+ * 「习题/练习/practice」命名的册子。数字前缀本身不是习题特征
+ * （concepts/05-不定积分.md 是正文），只认「练习/习题/practice」字样。
+ */
+const EXERCISE_RE = /练习|习题|practice/i;
+
+/**
  * 是否为非正文页（学习导引/测试卷/看板等）。
  *
  * @param title 节点标题。
@@ -22,7 +31,18 @@ export function isMetaPage(title: string, path: string): boolean {
 }
 
 /**
- * 从扁平节点里筛出可选正文章节（kind=md 且非元信息页）。
+ * 是否为习题章节（费曼/命题均不得以其为对象）。
+ *
+ * @param title 节点标题。
+ * @param path 节点路径（可空串）。
+ * @returns true 表示习题章节。
+ */
+export function isExercisePage(title: string, path: string): boolean {
+  return EXERCISE_RE.test(title) || EXERCISE_RE.test(path);
+}
+
+/**
+ * 从扁平节点里筛出可选正文章节（kind=md、非元信息页且非习题章节）。
  *
  * @param nodes 扁平节点列表（reader.flatNodes 形状）。
  * @returns 正文章节标题列表（去重保序）。
@@ -34,6 +54,7 @@ export function bodyChapters(
   for (const n of nodes) {
     if (n.kind !== "md") continue;
     if (isMetaPage(n.title, n.path ?? "")) continue;
+    if (isExercisePage(n.title, n.path ?? "")) continue;
     if (!out.includes(n.title)) out.push(n.title);
   }
   return out;

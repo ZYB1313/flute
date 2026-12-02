@@ -35,7 +35,10 @@ _FEYNMAN_VERSION: str = "feynman-1.4.0"
 def upgrade() -> None:
     """Insert the feynman-1.4.0 row, preserving prior versions."""
     from app.models.prompt_template import prompt_fingerprint
-    from app.services.feynman_service import FEYNMAN_SYSTEM_PROMPT
+
+    # 1.2.1 任务三：活常量升 1.5.0 后，本迁移改读冻结模块（冻结纪律，
+    # 与 0013/0020/0029 同款）；冻结原文哈希与生产历史行逐字一致。
+    from app.services.feynman_prompt_v1_4 import FEYNMAN_SYSTEM_PROMPT_V1_4 as FEYNMAN_SYSTEM_PROMPT
 
     table = sa.table(
         "prompt_templates",

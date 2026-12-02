@@ -238,6 +238,51 @@ describe("自建库页：合规声明与帮助", () => {
   });
 });
 
+describe("自建库页：文件类型校验（1.2.1 任务五）", () => {
+  /** 模拟选文件：直接给 input 塞 File 并触发 change。 */
+  async function pick(wrapper: ReturnType<typeof mount>, name: string) {
+    const input = wrapper.find("input[type='file']");
+    const file = new File([new Uint8Array(8)], name, { type: "application/octet-stream" });
+    Object.defineProperty(input.element, "files", { value: [file], configurable: true });
+    await input.trigger("change");
+    await flushPromises();
+  }
+
+  it("接受 .pptx 并默认书名去扩展名", async () => {
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    await pick(wrapper, "高数讲义.pptx");
+    expect(wrapper.find(".sb__error").exists()).toBe(false);
+    expect(wrapper.text()).toContain("高数讲义.pptx");
+    const title = wrapper.find(".sb__input");
+    expect((title.element as HTMLInputElement).value).toBe("高数讲义");
+    wrapper.unmount();
+  });
+
+  it("老版 .ppt 给另存为 .pptx 的专属提示", async () => {
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    await pick(wrapper, "老讲义.ppt");
+    expect(wrapper.find(".sb__error").text()).toContain("另存为 .pptx");
+    wrapper.unmount();
+  });
+
+  it("其他类型仍拒绝且文案含 pptx", async () => {
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    await pick(wrapper, "笔记.txt");
+    expect(wrapper.find(".sb__error").text()).toContain(".pptx");
+    wrapper.unmount();
+  });
+
+  it("上传控件 accept 含 .pptx", async () => {
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    expect(wrapper.find("input[type='file']").attributes("accept")).toContain(".pptx");
+    wrapper.unmount();
+  });
+});
+
 describe("自建库页：进度与失败重试", () => {
   it("进行中展示阶段文案与进度条", async () => {
     vi.mocked(api.fetchJobs).mockResolvedValue([job()] as never);

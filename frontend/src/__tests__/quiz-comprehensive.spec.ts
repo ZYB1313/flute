@@ -135,4 +135,19 @@ describe("全选正文口径（与后端 is_meta_page 一致）", () => {
     expect(isMetaPage("看板", "")).toBe(true);
     expect(isMetaPage("极限", "数学/极限.md")).toBe(false);
   });
+
+  it("1.2.1 任务二：习题章节不可选，数字前缀正文不误伤", async () => {
+    const { isExercisePage } = await import("@/utils/metaPage");
+    const nodes = [
+      { kind: "md", title: "05-不定积分", path: "concepts/05-不定积分.md" },
+      { kind: "md", title: "05-不定积分练习", path: "微积分上/05-不定积分/05-不定积分练习.md" },
+      { kind: "md", title: "习题册", path: "习题册.md" },
+      { kind: "md", title: "换元积分法", path: "微积分上/05-不定积分/换元积分法.md" },
+    ];
+    expect(bodyChapters(nodes)).toEqual(["05-不定积分", "换元积分法"]);
+    expect(isExercisePage("05-不定积分练习", "")).toBe(true);
+    expect(isExercisePage("第一章", "习题/第一章.md")).toBe(true);
+    // 正对照：数字前缀本身不是习题特征。
+    expect(isExercisePage("05-不定积分", "concepts/05-不定积分.md")).toBe(false);
+  });
 });

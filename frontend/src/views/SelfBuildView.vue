@@ -132,8 +132,14 @@ function onFileChange(event: Event): void {
   // 清空 input，否则连续选同一个文件不会触发 change。
   input.value = "";
   if (!file) return;
-  if (!file.name.toLowerCase().endsWith(".pdf")) {
-    errorMsg.value = "目前只支持 PDF 文件。";
+  const lowered = file.name.toLowerCase();
+  // 1.2.1 任务五：新增 .pptx；老二进制 .ppt 明确引导另存。
+  if (lowered.endsWith(".ppt")) {
+    errorMsg.value = "暂不支持老版 .ppt 格式，请用 PowerPoint/WPS 另存为 .pptx 后再上传。";
+    return;
+  }
+  if (!(lowered.endsWith(".pdf") || lowered.endsWith(".pptx"))) {
+    errorMsg.value = "目前支持 PDF 与 .pptx 文件。";
     return;
   }
   const maxMb = quota.value?.max_upload_mb ?? 60;
@@ -143,7 +149,7 @@ function onFileChange(event: Event): void {
   }
   pickedFile.value = file;
   if (!bookTitle.value) {
-    bookTitle.value = file.name.replace(/\.pdf$/i, "");
+    bookTitle.value = file.name.replace(/\.(pdf|pptx)$/i, "");
   }
 }
 
@@ -272,7 +278,7 @@ onBeforeUnmount(stopPolling);
       <header class="sb__head">
         <div>
           <h1 class="sb__title">自建库</h1>
-          <p class="sb__subtitle">上传 PDF，平台自动解析成你的专属知识库（仅自己可见）</p>
+          <p class="sb__subtitle">上传 PDF 或 PPT（.pptx），平台自动解析成你的专属知识库（仅自己可见）</p>
         </div>
         <div class="sb__head-actions">
           <!-- 醒目积分余额：点击进余额/订阅页（明细/订阅/须知）。 -->
@@ -357,16 +363,16 @@ onBeforeUnmount(stopPolling);
             ref="fileInput"
             class="sb__file"
             type="file"
-            accept="application/pdf,.pdf"
+            accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx"
             @change="onFileChange"
           />
           <div class="sb__pick">
-            <NButton secondary @click="pickFile">选择 PDF 文件</NButton>
+            <NButton secondary @click="pickFile">选择 PDF / PPT 文件</NButton>
             <span v-if="pickedFile" class="sb__picked">
               {{ pickedFile.name }}（{{ (pickedFile.size / 1024 / 1024).toFixed(1) }}MB）
             </span>
             <span v-else class="sb__picked sb__picked--empty">
-              支持 PDF，最大 {{ quota?.max_upload_mb ?? 60 }}MB
+              支持 PDF 与 .pptx，最大 {{ quota?.max_upload_mb ?? 60 }}MB
             </span>
           </div>
           <label v-if="pickedFile" class="sb__field">
@@ -488,7 +494,7 @@ onBeforeUnmount(stopPolling);
 
         <EmptyState
           v-if="!jobs.length"
-          description="还没有解析记录。选择一份 PDF 开始建立你的第一个知识库。"
+          description="还没有解析记录。选择一份 PDF 或 .pptx 开始建立你的第一个知识库。"
         />
       </template>
     </div>
@@ -505,7 +511,7 @@ onBeforeUnmount(stopPolling);
       <div class="sb__guide">
         <h3>三步就能用</h3>
         <ol>
-          <li><strong>选文件</strong>：点「选择 PDF 文件」，挑一份你要学的 PDF。</li>
+          <li><strong>选文件</strong>：点「选择 PDF / PPT 文件」，挑一份你要学的 PDF 或 .pptx 讲义（老版 .ppt 请先另存为 .pptx）。</li>
           <li><strong>起个名</strong>：书名默认用文件名，可以改成你喜欢的名字。</li>
           <li><strong>点开始</strong>：剩下全自动 —— 平台会解析文字与图片，再整理成带练习题的学习笔记。</li>
         </ol>
@@ -527,7 +533,7 @@ onBeforeUnmount(stopPolling);
         <h3>失败了怎么办</h3>
         <ul>
           <li>提示<strong>排队 / 请稍后</strong>：解析服务忙，等一会儿点「重试解析」即可，不是你的文件有问题。</li>
-          <li>提示<strong>文件无法解析</strong>：文件可能损坏或加了密码，换一份未加密的 PDF。</li>
+          <li>提示<strong>文件无法解析</strong>：文件可能损坏或加了密码，换一份未加密的 PDF 或 .pptx。</li>
           <li>提示<strong>额度不足</strong>：本月可等下月，或先传页数少一些的文档。</li>
           <li>提示<strong>联系管理员</strong>：平台侧配置问题，重试也没用，请找站长。</li>
         </ul>

@@ -23,6 +23,10 @@ vi.mock("@/api/feynman", () => ({
   LEVEL_LABELS: { beginner: "入门", intermediate: "进阶", advanced: "精通" },
   PERSONA_LABELS: { student: "好奇的学生", teacher: "循循善诱的教师" },
   DEFAULT_PERSONA: "student",
+  GUIDE_LABELS: { exam: "备考复习", explore: "深度探索" },
+  DEFAULT_GUIDE: "exam",
+  GUIDE_HINT:
+    "深度探索模式下，AI 会更多地引导用户理解概念；备考复习模式下，AI 会更多地引导用户练习解题",
   MIN_QUESTIONS: 3,
   MAX_QUESTIONS: 10,
   DEFAULT_QUESTIONS: 6,
@@ -116,6 +120,65 @@ describe("FeynmanPanel：setup 态参数控件（D3）", () => {
     expect((wrapper.find(".feynman__count").element as HTMLInputElement).value).toBe("6");
     // 开轮前不发请求。
     expect(mockedStream).not.toHaveBeenCalled();
+  });
+
+  it("1.2.1 任务六：关闭重开后最近一轮以可展开抽屉呈现，内容完整", async () => {
+    const store = useFeynmanStore();
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        { type: "delta", text: "第 1 题：什么是极限？" },
+        { type: "done", turn_index: 0 },
+      ]),
+    );
+    store.open("book-a", "极限与连续");
+    await store.start();
+    await store.submitAnswer("极限就是无限接近");
+    store.close();
+
+    // 重开面板：setup 态下方出现折叠抽屉。
+    store.open("book-a", "极限与连续");
+    const wrapper = mount(FeynmanPanel);
+    const drawer = wrapper.find("[data-test='feynman-last-round']");
+    expect(drawer.exists()).toBe(true);
+    expect(drawer.element.tagName).toBe("DETAILS");
+    // 默认折叠。
+    expect((drawer.element as HTMLDetailsElement).open).toBe(false);
+    expect(wrapper.find("[data-test='feynman-last-round-toggle']").text()).toContain("上一轮对话");
+
+    // 展开后内容完整：我的回答 + AI 提问都在。
+    (drawer.element as HTMLDetailsElement).open = true;
+    await flushPromises();
+    const text = drawer.element.textContent ?? "";
+    expect(text).toContain("极限就是无限接近");
+    expect(text).toContain("什么是极限");
+    wrapper.unmount();
+  });
+
+  it("1.2.1 任务四：档位默认备考复习、可切换、小字说明就位", async () => {
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    const wrapper = mount(FeynmanPanel);
+
+    // 默认落在备考复习。
+    expect(store.guide).toBe("exam");
+    const examBtn = wrapper.find("[data-test='feynman-guide-exam']");
+    const exploreBtn = wrapper.find("[data-test='feynman-guide-explore']");
+    expect(examBtn.exists()).toBe(true);
+    expect(examBtn.classes()).toContain("feynman__guide-btn--active");
+
+    // 需求逐字小字说明。
+    expect(wrapper.find("[data-test='feynman-guide-hint']").text()).toBe(
+      "深度探索模式下，AI 会更多地引导用户理解概念；备考复习模式下，AI 会更多地引导用户练习解题",
+    );
+
+    // 切换到深度探索真的写回 store。
+    await exploreBtn.trigger("click");
+    expect(store.guide).toBe("explore");
+    expect(exploreBtn.classes()).toContain("feynman__guide-btn--active");
+
+    // 切回备考复习。
+    await examBtn.trigger("click");
+    expect(store.guide).toBe("exam");
   });
 
   it("改题数控件真的写回 store（不是只改了 DOM）", async () => {

@@ -58,7 +58,9 @@ __all__ = [
     "call_build_model",
     "chunk_markdown",
     "count_pages",
+    "count_slides",
     "merge_mineru_zips",
+    "pptx_to_markdown",
     "progress_for",
     "split_pdf",
 ]
@@ -141,6 +143,172 @@ def count_pages(data: bytes) -> int:
         raise
     except Exception as exc:
         raise ValueError("unreadable") from exc
+
+
+def count_slides(data: bytes) -> int:
+    """Count a .pptx deck's slides (1.2.1 task 5).
+
+    Slide count plays the same role page count plays for PDFs: quota check,
+    charging and the source map all reuse the existing per-page machinery.
+
+    Args:
+        data: the .pptx bytes.
+
+    Returns:
+        int: slide count.
+
+    Raises:
+        ValueError: the file is not a readable .pptx (corrupt, or the old binary
+        .ppt format renamed). The caller maps this to a plain-language refusal.
+    """
+    from pptx import Presentation
+
+    try:
+        prs = Presentation(io.BytesIO(data))
+        return len(prs.slides)
+    except Exception as exc:
+        raise ValueError("unreadable") from exc
+
+
+def pptx_to_markdown(data: bytes) -> tuple[str, dict[str, bytes], list[dict[str, Any]]]:
+    """Extract a .pptx deck into markdown + images locally (1.2.1 task 5).
+
+    Why local instead of MinerU: the upstream has no documented pptx support and
+    the whole client/split/storage path is PDF-shaped. A .pptx is a zip of XML +
+    media, so python-pptx can emit exactly the ``markdown + images`` shape the
+    build step already consumes — skipping the upstream queue and its quota.
+
+    Output shape mirrors :func:`merge_mineru_zips` so everything downstream
+    (chunk → build → pack → import_zip → search_vector) is reused unchanged:
+    one ``## 第 N 页`` heading per slide, slide title as ``###``, text frames as
+    prose/tables, pictures deduplicated by content hash and referenced inline.
+
+    Args:
+        data: the .pptx bytes.
+
+    Returns:
+        tuple: ``(markdown, images_by_name, image_meta)``; meta carries
+        width/height/repeat/context_hint/referenced like the MinerU merge.
+
+    Raises:
+        ValueError: the deck cannot be read.
+    """
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    try:
+        prs = Presentation(io.BytesIO(data))
+    except Exception as exc:
+        raise ValueError("unreadable") from exc
+
+    chunks: list[str] = []
+    images: dict[str, bytes] = {}
+    meta_by_name: dict[str, dict[str, Any]] = {}
+    seen_hashes: dict[str, int] = {}
+
+    def _register_image(raw: bytes, ext: str) -> str | None:
+        """Store one picture once; repeated bytes reuse the first name."""
+        if not raw:
+            return None
+        digest = _digest(raw)
+        for name, info in meta_by_name.items():
+            if info["digest"] == digest:
+                seen_hashes[digest] = seen_hashes.get(digest, 1) + 1
+                return name
+        name = f"slide{len(images) + 1}.{ext.lstrip('.') or 'png'}"
+        images[name] = raw
+        width, height = _image_size(raw)
+        meta_by_name[name] = {
+            "name": name,
+            "width": width,
+            "height": height,
+            "digest": digest,
+        }
+        seen_hashes[digest] = 1
+        return name
+
+    def _walk_shapes(shapes: Any, lines: list[str]) -> None:
+        for shape in shapes:
+            if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                _walk_shapes(shape.shapes, lines)
+                continue
+            if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                try:
+                    blob = shape.image.blob
+                    ext = shape.image.ext or "png"
+                except Exception:
+                    # 损坏/不支持的内嵌图：跳过该图，不拖垮整页抽取。
+                    logger.debug("pptx: unreadable picture shape skipped", exc_info=True)
+                    continue
+                name = _register_image(blob, ext)
+                if name:
+                    lines.append(f"![[{name}]]")
+                continue
+            if getattr(shape, "has_table", False):
+                table = shape.table
+                rows = [
+                    "| "
+                    + " | ".join(cell.text.strip().replace("\n", " ") for cell in row.cells)
+                    + " |"
+                    for row in table.rows
+                ]
+                if rows:
+                    lines.append(rows[0])
+                    lines.append("|" + "---|" * len(table.columns))
+                    lines.extend(rows[1:])
+                continue
+            if getattr(shape, "has_text_frame", False):
+                for para in shape.text_frame.paragraphs:
+                    text = "".join(run.text for run in para.runs).strip()
+                    if not text:
+                        continue
+                    # 缩进层级转列表，保留讲义的条目结构。
+                    prefix = "- " if para.level > 0 else ""
+                    lines.append(f"{prefix}{text}")
+
+    for index, slide in enumerate(prs.slides, start=1):
+        lines: list[str] = [f"## 第 {index} 页"]
+        title = ""
+        try:
+            if slide.shapes.title is not None and slide.shapes.title.has_text_frame:
+                title = slide.shapes.title.text_frame.text.strip()
+        except Exception:
+            title = ""
+        if title:
+            lines.append(f"### {title}")
+        body: list[str] = []
+        _walk_shapes(slide.shapes, body)
+        # 标题文本会在正文遍历里重复出现一次，去掉紧邻标题的重复行。
+        if title:
+            body = [ln for ln in body if ln.strip() != title]
+        lines.extend(body)
+        # 演讲者备注也是学习素材，折叠保留。
+        try:
+            if slide.has_notes_slide:
+                notes = slide.notes_slide.notes_text_frame.text.strip()
+                if notes:
+                    lines.append("")
+                    lines.append("> [!note]- 演讲者备注")
+                    lines.extend(f"> {ln}" for ln in notes.splitlines())
+        except Exception:
+            # 备注损坏不影响正文抽取，记日志即可。
+            logger.debug("pptx: unreadable notes on slide %s", index, exc_info=True)
+        chunks.append("\n".join(lines))
+
+    merged = "\n\n".join(chunks)
+    meta: list[dict[str, Any]] = []
+    for name, info in meta_by_name.items():
+        meta.append(
+            {
+                "name": name,
+                "width": info["width"],
+                "height": info["height"],
+                "repeat": seen_hashes.get(info["digest"], 1),
+                "context_hint": _has_figure_hint(merged, name),
+                "referenced": name in merged,
+            }
+        )
+    return merged, images, meta
 
 
 def split_pdf(data: bytes, *, pages_per_part: int = SPLIT_PAGES) -> list[PdfPart]:

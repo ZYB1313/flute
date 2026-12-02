@@ -458,10 +458,11 @@ async def _create_private_space(
     collide (and never overwrite each other — I9's rule).
     """
     slug = f"my-{job.id.hex[:12]}"
+    source_label = "演示文稿" if str(job.storage_key).lower().endswith(".pptx") else "PDF"
     space = Space(
         name=job.title,
         slug=slug,
-        description="由我上传的 PDF 自动解析生成",
+        description=f"由我上传的 {source_label} 自动解析生成",
         visibility=SpaceVisibility.PRIVATE,
         owner_id=job.user_id,
     )
@@ -499,42 +500,71 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
             return {"ok": False, "reason": "file_missing"}
 
-        await _set_stage(session, job, "splitting")
-        try:
-            parts = self_build_service.split_pdf(
-                pdf_bytes, pages_per_part=config["split_pages"]
-            )
-        except ValueError:
-            await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
-            return {"ok": False, "reason": "bad_pdf"}
-        job.page_count = sum(p.pages for p in parts)
-        job.part_count = len(parts)
-        await session.commit()
-
-        await _set_stage(session, job, "parsing", total=len(parts))
-        async with httpx.AsyncClient(follow_redirects=True) as client:
-            zips, parse_err = await _parse_parts(session, job, parts, client)
-            if parse_err is not None and not all(zips):
-                await _fail(session, job, parse_err)
-                return {"ok": False, "reason": parse_err.code}
-
-            await _set_stage(session, job, "merging")
-            duplicate_sources: list[dict[str, Any]] = []
-            markdown, images, meta = self_build_service.merge_mineru_zips(
-                zips,
-                page_offsets=[p.first_page for p in parts],
-                duplicate_sources=duplicate_sources,
-            )
-            if duplicate_sources:
-                logger.info(
-                    "selfbuild job=%s excluded %s duplicate source(s): %s",
-                    job.id,
-                    len(duplicate_sources),
-                    [d["excluded"] for d in duplicate_sources],
-                )
+        # 1.2.1 任务五：.pptx 走本地抽取（无 MinerU 分片/排队/上游额度），
+        # 产物与 merge_mineru_zips 同形状，建库/入库/检索链路零改动。
+        is_pptx = str(job.storage_key).lower().endswith(".pptx")
+        duplicate_sources: list[dict[str, Any]] = []
+        if is_pptx:
+            await _set_stage(session, job, "splitting")
+            try:
+                markdown, images, meta = self_build_service.pptx_to_markdown(pdf_bytes)
+            except ValueError:
+                await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
+                return {"ok": False, "reason": "bad_pptx"}
+            job.part_count = 1
+            await session.commit()
+            await _set_stage(session, job, "parsing", total=1)
             if not markdown.strip():
                 await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
                 return {"ok": False, "reason": "empty_markdown"}
+            # 本地抽取成功即计费（与 PDF 成功分片同口径；ref_key 幂等，重试不重扣）。
+            await commit_pages(
+                session,
+                user_id=job.user_id,
+                pages=job.page_count,
+                ref_key=f"job:{job.id}:part:0",
+            )
+            job.charged_pages += job.page_count
+            await _set_stage(session, job, "parsing", done=1, total=1)
+            await _set_stage(session, job, "merging")
+        else:
+            await _set_stage(session, job, "splitting")
+            try:
+                parts = self_build_service.split_pdf(
+                    pdf_bytes, pages_per_part=config["split_pages"]
+                )
+            except ValueError:
+                await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
+                return {"ok": False, "reason": "bad_pdf"}
+            job.page_count = sum(p.pages for p in parts)
+            job.part_count = len(parts)
+            await session.commit()
+
+            await _set_stage(session, job, "parsing", total=len(parts))
+
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            if not is_pptx:
+                zips, parse_err = await _parse_parts(session, job, parts, client)
+                if parse_err is not None and not all(zips):
+                    await _fail(session, job, parse_err)
+                    return {"ok": False, "reason": parse_err.code}
+
+                await _set_stage(session, job, "merging")
+                markdown, images, meta = self_build_service.merge_mineru_zips(
+                    zips,
+                    page_offsets=[p.first_page for p in parts],
+                    duplicate_sources=duplicate_sources,
+                )
+                if duplicate_sources:
+                    logger.info(
+                        "selfbuild job=%s excluded %s duplicate source(s): %s",
+                        job.id,
+                        len(duplicate_sources),
+                        [d["excluded"] for d in duplicate_sources],
+                    )
+                if not markdown.strip():
+                    await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
+                    return {"ok": False, "reason": "empty_markdown"}
             # Hand the bytes to the visual pass without storing them on the row.
             for item in meta:
                 item["data"] = images.get(str(item["name"]))

@@ -80,6 +80,54 @@ function persistDraft(value: string): void {
   }
 }
 
+/**
+ * 1.2.1 任务七：问答历史按书持久化（关闭重开/刷新后多轮仍在）。
+ *
+ * 键含 slug：换书不串味（H3 精神）。只存完整轮次（过滤空 assistant 占位），
+ * 上限 60 条防长对话撑爆配额；读写失败一律静默降级（与草稿同一纪律）。
+ */
+const HISTORY_KEY_PREFIX = "kbsite.ai.history.";
+const HISTORY_MAX = 60;
+
+function historyKey(slug: string): string {
+  return `${HISTORY_KEY_PREFIX}${slug}`;
+}
+
+function readHistory(slug: string): ChatMessage[] {
+  try {
+    const raw = localStorage.getItem(historyKey(slug));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (m): m is ChatMessage =>
+          typeof m === "object" &&
+          m !== null &&
+          ((m as ChatMessage).role === "user" || (m as ChatMessage).role === "assistant") &&
+          typeof (m as ChatMessage).content === "string" &&
+          (m as ChatMessage).content.trim() !== "",
+      )
+      .slice(-HISTORY_MAX);
+  } catch {
+    return [];
+  }
+}
+
+function persistHistory(slug: string | null, messages: ChatMessage[]): void {
+  if (!slug) return;
+  try {
+    const complete = messages.filter((m) => m.content.trim() !== "").slice(-HISTORY_MAX);
+    if (complete.length === 0) {
+      localStorage.removeItem(historyKey(slug));
+    } else {
+      localStorage.setItem(historyKey(slug), JSON.stringify(complete));
+    }
+  } catch {
+    // 配额满或隐私模式：内存历史仍在，本 tab 照常工作。
+  }
+}
+
 export const useAiStore = defineStore("ai", () => {
   const messages = ref<ChatMessage[]>([]);
   const input = ref<string>(readDraft());
@@ -151,6 +199,7 @@ export const useAiStore = defineStore("ai", () => {
       return;
     }
     messages.value.push({ role: "assistant", content: text });
+    persistHistory(spaceSlug.value, messages.value);
   }
 
   /**
@@ -165,10 +214,16 @@ export const useAiStore = defineStore("ai", () => {
     if (slug === spaceSlug.value) {
       return;
     }
-    spaceSlug.value = slug;
+    // 1.2.1 任务七：先清旧书会话再换 slug——reset 会按 spaceSlug 清持久化，
+    // 顺序颠倒会把旧书历史写进新书的键（换书串味的根因形状）。
     reset();
+    spaceSlug.value = slug;
     useQuizStore().reset();
     useFeynmanStore().reset();
+    // 恢复这本书此前的多轮问答（关闭重开/刷新不丢）。
+    if (slug) {
+      messages.value = readHistory(slug);
+    }
   }
 
   /**
@@ -331,6 +386,9 @@ export const useAiStore = defineStore("ai", () => {
       messages.value.splice(assistantIndex, 1);
     }
 
+    // 1.2.1 任务七：每轮落定即持久化（含取消/失败路径，已上屏的轮次不丢）。
+    persistHistory(slug, messages.value);
+
     if (cancelled) {
       status.value = "idle";
       // 取消不丢输入（K2）：把原文放回输入框与草稿，用户可改了再发。
@@ -359,10 +417,22 @@ export const useAiStore = defineStore("ai", () => {
     activeController?.abort();
   }
 
-  /** 清空对话与错误，回到初始态（模式切换或用户点「新对话」时用）。 */
-  function reset(): void {
+  /**
+   * 清空对话与错误，回到初始态（模式切换或用户点「新对话」时用）。
+   *
+   * 1.2.1 任务七：默认只清内存——setSpace/setMode 内部也走 reset，若连持久化
+   * 一起清，切书瞬间就会把旧书历史删掉（切回无法恢复）。显式「新对话」传
+   * clearPersisted=true 才连本书的持久化一起清。
+   *
+   * Args:
+   *   clearPersisted: 是否同时清除本书的持久化历史。
+   */
+  function reset(clearPersisted = false): void {
     activeController?.abort();
     activeController = null;
+    if (clearPersisted) {
+      persistHistory(spaceSlug.value, []);
+    }
     messages.value = [];
     error.value = null;
     queuePosition.value = null;

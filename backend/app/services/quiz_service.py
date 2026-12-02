@@ -44,6 +44,7 @@ __all__ = [
     "QuizParseFailure",
     "QuizQuestion",
     "assemble_quiz_messages",
+    "is_exercise_page",
     "is_meta_page",
     "parse_quiz_payload",
 ]
@@ -388,6 +389,29 @@ def is_meta_page(title: str, path: str) -> bool:
     if "00-Dashboard" in path:
         return True
     return bool(_META_TITLE_RE.search(title))
+
+
+#: 习题章节判定（1.2.1 任务二，与前端 utils/metaPage.isExercisePage 同口径）。
+#: 真实语料的习题形态：每章一份「NN-章名练习.md」（微积分上），以及
+#: 「习题/练习/practice」命名的册子。数字前缀本身不是习题特征
+#: （concepts/05-不定积分.md 是正文），只认「练习/习题/practice」字样。
+_EXERCISE_RE: Final[re.Pattern[str]] = re.compile(r"练习|习题|practice", re.IGNORECASE)
+
+
+def is_exercise_page(title: str, path: str) -> bool:
+    """Whether a node is an exercise chapter (1.2.1 task 2).
+
+    费曼与命题都不得以习题章节为对象：标题或路径命中「练习/习题/practice」
+    即判为习题。与元信息页判定分开——习题是正文的一种，但只能练不能讲/命题。
+
+    Args:
+        title: 节点标题。
+        path: 节点路径（可空串）。
+
+    Returns:
+        bool: True 表示习题章节。
+    """
+    return bool(_EXERCISE_RE.search(title) or _EXERCISE_RE.search(path))
 
 
 class _QuizStreamValidator:

@@ -40,12 +40,12 @@ async function onCodeAcquired(code: string): Promise<void> {
       </span>
       <h2 class="sbl-title">自建库 · 激活后可用</h2>
       <p class="sbl-desc">
-        上传你的 PDF 讲义/教材，Flute 自动解析成你的专属知识库：
+        上传你的 PDF 讲义/教材或 PPT（.pptx），Flute 自动解析成你的专属知识库：
         章节树、全文搜索、关系图谱、AI 问答/命题/费曼全部就绪，仅自己可见。
       </p>
       <ol class="sbl-steps">
-        <li>上传 PDF（支持大文件分片解析）</li>
-        <li>PDF 解析自动转写 + AI 整理成结构化知识库</li>
+        <li>上传 PDF 或 .pptx（PDF 支持大文件分片解析）</li>
+        <li>自动解析转写 + AI 整理成结构化知识库</li>
         <li>像官方知识库一样阅读、批注、测验、画图谱</li>
       </ol>
       <n-button type="primary" size="large" block data-test="sbl-buy" @click="purchaseOpen = true">
@@ -53,7 +53,7 @@ async function onCodeAcquired(code: string): Promise<void> {
       </n-button>
       <n-button secondary size="large" block @click="router.back()">返回</n-button>
     </div>
-    <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" @acquired="onCodeAcquired" />
+    <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" force-afdian @acquired="onCodeAcquired" />
   </div>
 </template>
 

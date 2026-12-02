@@ -49,6 +49,25 @@ export const PERSONA_LABELS: Record<FeynmanPersona, string> = {
 /** 默认性格：好奇的学生（费曼学习法的本意是「教别人」，学生角色更贴合）。 */
 export const DEFAULT_PERSONA: FeynmanPersona = "student";
 
+/**
+ * 1.2.1 任务四：双档引导。`exam` = 备考复习（默认，应试练习导向）；
+ * `explore` = 深度探索（概念理解导向，沿用现有 Skill）。
+ */
+export type FeynmanGuide = "exam" | "explore";
+
+/** 档位展示名（与后端 GUIDE_LABELS 一致）。 */
+export const GUIDE_LABELS: Record<FeynmanGuide, string> = {
+  exam: "备考复习",
+  explore: "深度探索",
+};
+
+/** 默认档位：备考复习（需求明确的默认值）。 */
+export const DEFAULT_GUIDE: FeynmanGuide = "exam";
+
+/** 两档差异的小字说明（需求逐字文案）。 */
+export const GUIDE_HINT =
+  "深度探索模式下，AI 会更多地引导用户理解概念；备考复习模式下，AI 会更多地引导用户练习解题";
+
 /** D7 的五档严重度，顺序即严重程度排序（1.2 技能：错误/未作答/讲后仍未通过 > 含糊 > 部分正确）。 */
 export const SEVERITY_VALUES = ["错误", "未作答", "讲后仍未通过", "含糊", "部分正确"] as const;
 export type Severity = (typeof SEVERITY_VALUES)[number];
@@ -99,6 +118,8 @@ export interface FeynmanTurnParams {
   roundId: string;
   /** 1.2（F63）：AI 性格，setup 下拉选定后整轮不变。 */
   persona: FeynmanPersona;
+  /** 1.2.1 任务四：引导档位，setup 选定后整轮不变；缺省备考复习。 */
+  guide?: FeynmanGuide;
   /** v1.7 需求6：测试模式，默认 single。 */
   mode?: "single" | "comprehensive";
   /** v1.7 需求6：综合测试多选章节（>=2）。 */
@@ -212,6 +233,7 @@ export async function* streamFeynmanTurn(
           closing: params.closing,
           round_id: params.roundId,
           persona: params.persona,
+          guide: params.guide ?? "exam",
           mode: params.mode ?? "single",
           chapters: params.chapters ?? [],
         }),

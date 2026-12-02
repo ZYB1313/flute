@@ -81,6 +81,20 @@ export const useUiStore = defineStore("ui", () => {
   const searchOpen = ref(false);
 
   /**
+   * 1.2.1 任务七：AI 右栏是否展开（宽屏形态）。
+   *
+   * 写它的是 AiDock（右栏开合），读它的是 ReaderLayout（主区 padding-right
+   * 让位，笔记不被遮挡）。两者是兄弟组件，沿用 navDirection 的 store 通路。
+   * 小屏底部抽屉形态不写此旗标（抽屉天然全宽覆盖，无让位语义）。
+   */
+  const aiRailOpen = ref(false);
+
+  /** 记录 AI 右栏开合（仅宽屏形态调用）。 */
+  function setAiRailOpen(open: boolean): void {
+    aiRailOpen.value = open;
+  }
+
+  /**
    * 页面转场方向。顶栏点击导航时写入，阅读区外壳据此选择进场/离场位移方向。
    *
    * 放在 store 而不是组件本地：写它的是顶栏，读它的是内容区外壳，两者是兄弟
@@ -260,6 +274,8 @@ export const useUiStore = defineStore("ui", () => {
     fontScale,
     sidebarCollapsed,
     searchOpen,
+    aiRailOpen,
+    setAiRailOpen,
     navDirection,
     setNavDirection,
     systemPrefersDark,

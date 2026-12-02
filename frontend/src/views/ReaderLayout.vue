@@ -142,7 +142,10 @@ watch(
            `border-top` straight across the sidebar's background -- the visible
            "colour break" at the foot of the table of contents. -->
       <div class="reader-layout__content">
-        <main class="reader-layout__main">
+        <main
+          class="reader-layout__main"
+          :class="{ 'reader-layout__main--ai-open': ui.aiRailOpen }"
+        >
           <!-- 方向性转场：往右导航时新页从右侧滑入、旧页往左退出，反之镜像。
                mode=out-in 保证同一时刻只有一个页面在位，不会两页叠着抢滚动条。 -->
           <router-view v-slot="{ Component }">
@@ -268,6 +271,20 @@ watch(
   min-height: 0;
   overflow: hidden;
   background: var(--c-bg);
+  /* 1.2.1 任务七：AI 右栏开合时主区宽度连续过渡（与右栏滑入同节奏）。 */
+  transition: padding-right 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 右栏展开：主区右侧让出同宽空间，笔记主体不被遮挡（平板/电脑同规则）。
+   正文卡片 flex:1 + min-width:0 会随之收窄；≤900px 走底部抽屉，此旗标恒 false。 */
+.reader-layout__main--ai-open {
+  padding-right: var(--w-ai-rail);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader-layout__main {
+    transition: none;
+  }
 }
 
 .reader-layout__footer {

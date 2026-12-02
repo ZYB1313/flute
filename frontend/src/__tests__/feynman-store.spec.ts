@@ -20,6 +20,10 @@ vi.mock("@/api/feynman", () => ({
   LEVEL_LABELS: { beginner: "入门", intermediate: "进阶", advanced: "精通" },
   PERSONA_LABELS: { student: "好奇的学生", teacher: "循循善诱的教师" },
   DEFAULT_PERSONA: "student",
+  GUIDE_LABELS: { exam: "备考复习", explore: "深度探索" },
+  DEFAULT_GUIDE: "exam",
+  GUIDE_HINT:
+    "深度探索模式下，AI 会更多地引导用户理解概念；备考复习模式下，AI 会更多地引导用户练习解题",
   MIN_QUESTIONS: 3,
   MAX_QUESTIONS: 10,
   DEFAULT_QUESTIONS: 6,
@@ -223,6 +227,76 @@ describe("feynman store：A10 按轮开关流（本阶段核心门禁）", () =>
     expect(firstRound).toBeTruthy();
     expect(second.roundId).toBe(firstRound);
     expect(second.turnIndex).toBe(1);
+  });
+
+  it("1.2.1 任务四：开轮默认带备考复习档，切换后整轮携带", async () => {
+    const store = useFeynmanStore();
+    await reachAwaiting(store);
+    const first = mockedStream.mock.calls[0][0] as FeynmanTurnParams;
+    expect(first.guide).toBe("exam");
+
+    // 重开一轮切深度探索。
+    store.open("book-a", "极限与连续");
+    expect(store.guide).toBe("exam"); // open 重置回默认
+    store.setGuide("explore");
+    await store.start();
+    const second = mockedStream.mock.calls[1][0] as FeynmanTurnParams;
+    expect(second.guide).toBe("explore");
+  });
+
+  it("1.2.1 任务二：习题章节开轮被拦截，不发请求", async () => {
+    const store = useFeynmanStore();
+    store.open("book-a", "05-不定积分练习");
+    await store.start();
+    expect(store.status).toBe("setup");
+    expect(store.error).toContain("习题章节");
+    expect(mockedStream).not.toHaveBeenCalled();
+
+    // 正对照：数字前缀的正文章节不受影响。
+    store.open("book-a", "05-不定积分");
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        { type: "delta", text: "第 1 题" },
+        { type: "done", turn_index: 0 },
+      ]),
+    );
+    await store.start();
+    expect(store.status).toBe("awaiting");
+    expect(mockedStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("1.2.1 任务六：关闭保留最近一轮快照，重开可见，开新轮清除", async () => {
+    const store = useFeynmanStore();
+    await reachAwaiting(store);
+    await store.submitAnswer("我用自己的话讲了一遍");
+    expect(store.history.length).toBeGreaterThanOrEqual(3);
+
+    store.close();
+    expect(store.status).toBe("idle");
+    // 快照完整：问答记录 + 章节 + 进度。
+    expect(store.lastRound).not.toBeNull();
+    expect(store.lastRound!.slug).toBe("book-a");
+    expect(store.lastRound!.chapter).toBe("极限与连续");
+    expect(store.lastRound!.history.some((m) => m.content.includes("我用自己的话讲了一遍"))).toBe(true);
+
+    // 重开（open 不清快照）→ 抽屉数据仍在。
+    store.open("book-a", "极限与连续");
+    expect(store.lastRound).not.toBeNull();
+
+    // 仅保留最近一轮：再跑一轮再关，快照被覆盖为新的一轮。
+    await store.start();
+    expect(store.lastRound).toBeNull(); // 开新轮即清
+    await store.submitAnswer("第二轮的回答");
+    store.close();
+    expect(store.lastRound!.history.some((m) => m.content.includes("第二轮的回答"))).toBe(true);
+    expect(store.lastRound!.history.some((m) => m.content.includes("我用自己的话讲了一遍"))).toBe(false);
+  });
+
+  it("1.2.1 任务六：空轮关闭不留空壳快照", () => {
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    store.close();
+    expect(store.lastRound).toBeNull();
   });
 
   it("思考期 close 不会留下在途请求（没有流可中断也不报错）", async () => {

@@ -29,12 +29,15 @@ import { computed, ref } from "vue";
 
 import { ApiError } from "@/api/client";
 import { isWeakNetwork } from "@/composables/useNetworkQuality";
+import { isExercisePage } from "@/utils/metaPage";
 import {
+  DEFAULT_GUIDE,
   DEFAULT_PERSONA,
   DEFAULT_QUESTIONS,
   MAX_QUESTIONS,
   MIN_QUESTIONS,
   streamFeynmanTurn,
+  type FeynmanGuide,
   type FeynmanLevel,
   type FeynmanPersona,
   type WeaknessItem,
@@ -54,6 +57,24 @@ export type FeynmanStatus =
 export interface FeynmanMessage {
   role: string;
   content: string;
+}
+
+/**
+ * 1.2.1 任务六：关闭边栏时保留的「最近一轮」快照。
+ *
+ * 仅保留最近一轮（单槽覆盖）：关闭再打开，上一轮以可展开抽屉呈现，
+ * 展开后问答记录与收尾清单完整。开新轮（start）即清——抽屉是「上一轮」，
+ * 不是历史档案。
+ */
+export interface FeynmanRoundSnapshot {
+  slug: string;
+  chapter: string;
+  history: FeynmanMessage[];
+  assistantText: string;
+  weaknesses: WeaknessItem[];
+  passed: string[];
+  turnIndex: number;
+  questionCount: number;
 }
 
 /** 讲解草稿的存储键（K1）。与 ai store 的草稿分开，两种模式的输入互不覆盖。 */
@@ -82,6 +103,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
   const level = ref<FeynmanLevel>("beginner");
   /** 1.2（F63）：AI 性格，setup 下拉选定，整轮不变；默认好奇的学生。 */
   const persona = ref<FeynmanPersona>(DEFAULT_PERSONA);
+  /** 1.2.1 任务四：引导档位，setup 选定整轮不变；默认备考复习。 */
+  const guide = ref<FeynmanGuide>(DEFAULT_GUIDE);
   /** v1.7 需求6：测试模式（single 默认；comprehensive 多选章节）。 */
   const mode = ref<"single" | "comprehensive">("single");
   /** v1.7 需求6：综合测试多选章节（仅限正文）。 */
@@ -115,6 +138,9 @@ export const useFeynmanStore = defineStore("feynman", () => {
    * 移到 store 并持久化，与 ai store 的草稿同一套纪律。
    */
   const draft = ref<string>(readDraft());
+
+  /** 1.2.1 任务六：最近一轮快照（关闭边栏不丢对话，仅留最近一轮）。 */
+  const lastRound = ref<FeynmanRoundSnapshot | null>(null);
 
   let activeController: AbortController | null = null;
 
@@ -173,6 +199,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     chapter.value = currentChapter;
     level.value = "beginner";
     persona.value = DEFAULT_PERSONA;
+    guide.value = DEFAULT_GUIDE;
     questionCount.value = DEFAULT_QUESTIONS;
     clearRound();
     status.value = "setup";
@@ -196,6 +223,16 @@ export const useFeynmanStore = defineStore("feynman", () => {
    */
   function setPersona(next: FeynmanPersona): void {
     persona.value = next;
+  }
+
+  /**
+   * 设置引导档位（1.2.1 任务四）。只在 setup 态可改；开轮后整轮保持。
+   *
+   * Args:
+   *   next: 两档之一。
+   */
+  function setGuide(next: FeynmanGuide): void {
+    guide.value = next;
   }
 
   /**
@@ -239,9 +276,18 @@ export const useFeynmanStore = defineStore("feynman", () => {
       error.value = "综合测试至少选择 2 个章节";
       return;
     }
+    // 1.2.1 任务二：习题章节不可讲解（自定义输入绕过下拉禁选时的第二道闸）。
+    const targets = mode.value === "comprehensive" ? chapters.value : [chapter.value];
+    const exercise = targets.find((t) => isExercisePage(t, ""));
+    if (exercise) {
+      error.value = `「${exercise}」是习题章节，不能用于费曼讲解；请选择正文笔记章节`;
+      return;
+    }
     roundId.value = newRoundId();
     turnIndex.value = 0;
     history.value = [];
+    // 1.2.1 任务六：开新轮即清「上一轮」抽屉（它只属于上一轮）。
+    lastRound.value = null;
     await runTurn("", false);
   }
 
@@ -342,6 +388,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
           closing,
           roundId: roundId.value,
           persona: persona.value,
+          guide: guide.value,
           mode: mode.value,
           chapters: chapters.value,
           signal: controller.signal,
@@ -459,6 +506,24 @@ export const useFeynmanStore = defineStore("feynman", () => {
 
   /** 关闭面板：真中止在途请求 + 清空本轮（不动 ai store 的输入草稿）。 */
   function close(): void {
+    // 1.2.1 任务六：有实质内容的一轮在关闭前留快照（单槽覆盖=仅最近一轮）。
+    // 空轮（setup 刚打开就关）不留，避免抽屉里出现空壳。
+    const hasContent =
+      history.value.length > 0 ||
+      assistantText.value.trim() !== "" ||
+      weaknesses.value.length > 0;
+    if (hasContent && spaceSlug.value) {
+      lastRound.value = {
+        slug: spaceSlug.value,
+        chapter: chapter.value,
+        history: [...history.value],
+        assistantText: assistantText.value,
+        weaknesses: [...weaknesses.value],
+        passed: [...passed.value],
+        turnIndex: turnIndex.value,
+        questionCount: questionCount.value,
+      };
+    }
     activeController?.abort();
     activeController = null;
     inFlight.value = false;
@@ -490,10 +555,12 @@ export const useFeynmanStore = defineStore("feynman", () => {
     activeController = null;
     inFlight.value = false;
     clearRound();
+    lastRound.value = null;
     spaceSlug.value = null;
     chapter.value = "";
     level.value = "beginner";
     persona.value = DEFAULT_PERSONA;
+    guide.value = DEFAULT_GUIDE;
     mode.value = "single";
     chapters.value = [];
     questionCount.value = DEFAULT_QUESTIONS;
@@ -506,6 +573,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
     chapter,
     level,
     persona,
+    guide,
+    setGuide,
     mode,
     chapters,
     setMode,
@@ -523,6 +592,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     degradedRender,
     draft,
     setDraft,
+    lastRound,
     closingFailed,
     progressLabel,
     isLastTurn,

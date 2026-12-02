@@ -100,6 +100,9 @@
   --w-toc: 232px;
   --h-header: 54px;
   --prose-max: 46rem;
+  /* 1.2.1 任务七：AI 右栏加宽（420→560 上限，随视口收缩）。
+     打开时主区以同值 padding-right 让位，笔记主体不被遮挡。 */
+  --w-ai-rail: clamp(420px, 42vw, 560px);
 
   /* --- motion --- */
   --t-fast: 120ms ease-out;

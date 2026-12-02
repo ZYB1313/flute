@@ -20,10 +20,13 @@ import { computed, ref } from "vue";
 import { NButton, NInput, NInputNumber, NSelect } from "naive-ui";
 
 import {
+  GUIDE_HINT,
+  GUIDE_LABELS,
   LEVEL_LABELS,
   MAX_QUESTIONS,
   MIN_QUESTIONS,
   PERSONA_LABELS,
+  type FeynmanGuide,
   type FeynmanLevel,
   type FeynmanPersona,
 } from "@/api/feynman";
@@ -31,6 +34,7 @@ import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import ChapterMultiSelect from "@/components/ai/ChapterMultiSelect.vue";
 import { useFeynmanStore } from "@/stores/feynman";
 import { useReaderStore } from "@/stores/reader";
+import { isExercisePage, isMetaPage } from "@/utils/metaPage";
 
 const store = useFeynmanStore();
 const reader = useReaderStore();
@@ -51,8 +55,17 @@ const reader = useReaderStore();
  */
 const chapterOptions = computed(() =>
   reader.flatNodes
-    .filter((n) => n.kind !== "folder")
-    .map((n) => ({ label: n.title, value: n.title })),
+    // 1.2.1 任务二：元信息页不展示；习题章节展示但禁选（灰化+标注），
+    // 让用户知道它存在却不可讲解，而不是凭空消失。
+    .filter((n) => n.kind === "md" && !isMetaPage(n.title, n.path ?? ""))
+    .map((n) => {
+      const exercise = isExercisePage(n.title, n.path ?? "");
+      return {
+        label: exercise ? `${n.title}（习题章节，不可讲解）` : n.title,
+        value: n.title,
+        disabled: exercise,
+      };
+    }),
 );
 
 /** 章节控件的绑定代理。 */
@@ -91,6 +104,18 @@ const personaOptions = (Object.keys(PERSONA_LABELS) as FeynmanPersona[]).map((va
   value,
   label: PERSONA_LABELS[value],
 }));
+
+/** 引导档位选项（1.2.1 任务四：备考复习默认在前）。 */
+const guideOptions = (["exam", "explore"] as FeynmanGuide[]).map((value) => ({
+  value,
+  label: GUIDE_LABELS[value],
+}));
+
+/** 档位控件的绑定代理。 */
+const guideModel = computed<FeynmanGuide>({
+  get: () => store.guide,
+  set: (value) => store.setGuide(value),
+});
 
 /** 本轮是否正在跑（排队或出字）。思考期为 false —— A10 的可见证据。 */
 const busy = computed(() => store.status === "streaming");
@@ -199,6 +224,25 @@ function onKeydown(event: KeyboardEvent): void {
           :options="personaOptions"
         />
       </label>
+      <!-- 1.2.1 任务四：双档引导（默认备考复习）+ 需求逐字小字说明。 -->
+      <div class="feynman__field">
+        <span class="feynman__label">引导档位</span>
+        <div class="feynman__guide" role="radiogroup" aria-label="引导档位">
+          <button
+            v-for="opt in guideOptions"
+            :key="opt.value"
+            type="button"
+            class="feynman__guide-btn"
+            :class="{ 'feynman__guide-btn--active': store.guide === opt.value }"
+            :data-test="`feynman-guide-${opt.value}`"
+            :aria-pressed="store.guide === opt.value"
+            @click="guideModel = opt.value"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+        <p class="feynman__guide-hint" data-test="feynman-guide-hint">{{ GUIDE_HINT }}</p>
+      </div>
       <label class="feynman__field">
         <span class="feynman__label">题数</span>
         <NInputNumber
@@ -233,6 +277,10 @@ function onKeydown(event: KeyboardEvent): void {
         v-if="store.mode === 'comprehensive'"
         v-model="chaptersModel"
       />
+      <!-- 1.2.1 任务二：习题章节强触发的拦截提示（开轮前第二道闸）。 -->
+      <p v-if="store.error" class="feynman__setup-error" role="alert" data-test="feynman-setup-error">
+        {{ store.error }}
+      </p>
       <NButton
         class="feynman__start"
         type="primary"
@@ -241,6 +289,61 @@ function onKeydown(event: KeyboardEvent): void {
       >
         开始
       </NButton>
+
+      <!-- 1.2.1 任务六：关闭边栏保留的最近一轮，折叠小抽屉（仅最近一轮）。
+           原生 details/summary：键盘可达、零 JS，与站内 callout 同一模式。 -->
+      <details
+        v-if="store.lastRound && store.lastRound.slug === store.spaceSlug"
+        class="feynman__last-round"
+        data-test="feynman-last-round"
+      >
+        <summary class="feynman__last-round-summary" data-test="feynman-last-round-toggle">
+          上一轮对话 · {{ store.lastRound.chapter || "未命名章节" }}
+        </summary>
+        <div class="feynman__last-round-body">
+          <div
+            v-for="(msg, index) in store.lastRound.history"
+            :key="index"
+            class="feynman__last-msg"
+            :class="msg.role === 'user' ? 'feynman__last-msg--user' : 'feynman__last-msg--ai'"
+          >
+            <span class="feynman__last-role">{{ msg.role === "user" ? "我" : "AI" }}</span>
+            <AiMarkdown v-if="msg.role !== 'user'" :text="msg.content" />
+            <p v-else class="feynman__last-text">{{ msg.content }}</p>
+          </div>
+          <!-- 最后一条助手正文可能尚未进 history（等待讲述时关闭）。 -->
+          <div
+            v-if="store.lastRound.assistantText && !store.lastRound.history.some((m) => m.role === 'assistant' && m.content === store.lastRound!.assistantText)"
+            class="feynman__last-msg feynman__last-msg--ai"
+          >
+            <span class="feynman__last-role">AI</span>
+            <AiMarkdown :text="store.lastRound.assistantText" />
+          </div>
+          <div v-if="store.lastRound.weaknesses.length" class="feynman__last-closing">
+            <h4 class="feynman__last-closing-title">薄弱点清单</h4>
+            <ol class="feynman__weak-list">
+              <li
+                v-for="(item, index) in store.lastRound.weaknesses"
+                :key="index"
+                class="feynman__weak"
+              >
+                <div class="feynman__weak-head">
+                  <span class="feynman__concept">{{ item.concept_name }}</span>
+                  <span class="feynman__severity" :data-severity="item.severity">{{ item.severity }}</span>
+                </div>
+                <p class="feynman__evidence">{{ item.evidence }}</p>
+                <p class="feynman__suggestion">{{ item.suggestion }}</p>
+              </li>
+            </ol>
+          </div>
+          <div v-if="store.lastRound.passed.length" class="feynman__passed">
+            <span class="feynman__passed-label">已掌握</span>
+            <span v-for="(name, index) in store.lastRound.passed" :key="index" class="feynman__passed-item">
+              {{ name }}
+            </span>
+          </div>
+        </div>
+      </details>
     </div>
 
     <!-- 进行中 / 等待讲述 / 收尾：共用一个正文区。 -->
@@ -379,6 +482,100 @@ function onKeydown(event: KeyboardEvent): void {
   min-height: 0;
   background: var(--c-bg);
   border-left: 1px solid var(--c-border);
+}
+
+/* 1.2.1 任务六：上一轮折叠抽屉（边栏下方，仅最近一轮）。 */
+.feynman__last-round {
+  margin-top: 4px;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  background: var(--c-bg-sunken);
+}
+.feynman__last-round-summary {
+  padding: 10px 12px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text-muted);
+  user-select: none;
+}
+.feynman__last-round-summary:hover {
+  color: var(--c-text);
+}
+.feynman__last-round-body {
+  padding: 4px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.feynman__last-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.feynman__last-role {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--c-text-faint);
+}
+.feynman__last-msg--user .feynman__last-role {
+  color: var(--c-accent);
+}
+.feynman__last-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.feynman__last-closing-title {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* 1.2.1 任务四：双档引导按钮（与模式切换同形状，触控 ≥36px）。 */
+.feynman__guide {
+  display: flex;
+  gap: 8px;
+}
+.feynman__guide-btn {
+  flex: 1;
+  min-height: 36px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  cursor: pointer;
+  font-size: 13px;
+}
+.feynman__guide-btn--active {
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+  color: #fff;
+  font-weight: 600;
+}
+.feynman__guide-hint {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--c-text-faint);
+}
+
+/* 1.2.1 任务二：设置态拦截提示（习题章节等）。 */
+.feynman__setup-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--c-danger, #d4380d) 10%, transparent);
+  color: var(--c-danger, #d4380d);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 /* v1.7 需求6：模式切换（综合测试强调色，与普通模式区分）。 */

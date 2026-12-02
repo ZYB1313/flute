@@ -40,6 +40,7 @@ import {
   type QuizQuestion,
   type QuizSessionType,
 } from "@/api/quiz";
+import { isExercisePage } from "@/utils/metaPage";
 
 /** 命题模式状态机的七个状态。 */
 export type QuizStatus =
@@ -298,6 +299,13 @@ export const useQuizStore = defineStore("quiz", () => {
     }
     if (mode.value === "comprehensive" && chapters.value.length < 2) {
       error.value = "综合测试至少选择 2 个章节";
+      return;
+    }
+    // 1.2.1 任务二：习题章节不可命题（当前阅读章恰为习题时的前置拦截）。
+    const targets = mode.value === "comprehensive" ? chapters.value : [currentChapter];
+    const exercise = targets.find((t) => isExercisePage(t, ""));
+    if (exercise) {
+      error.value = `「${exercise}」是习题章节，不能用于命题；请选择正文笔记章节`;
       return;
     }
 

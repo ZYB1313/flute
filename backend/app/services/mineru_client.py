@@ -138,13 +138,13 @@ PARSE_ERRORS: Final[dict[str, ParseErrorInfo]] = {
     ),
     "bad_file": ParseErrorInfo(
         "bad_file",
-        "这份 PDF 无法解析：文件可能已损坏、被加密，或不含可识别内容。请换一份文件。",
+        "这份文件无法解析：可能已损坏、被加密，或不含可识别内容。请换一份文件。",
         False,
         False,
     ),
     "scanned_only": ParseErrorInfo(
         "scanned_only",
-        "这份 PDF 主要是扫描图片，解析结果可能不完整。可继续，但建议核对内容。",
+        "这份文件主要是扫描图片，解析结果可能不完整。可继续，但建议核对内容。",
         True,
         False,
     ),

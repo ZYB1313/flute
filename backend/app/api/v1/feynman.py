@@ -37,12 +37,15 @@ from app.api.isolation import RequestScope, ResolvedSpace
 from app.api.v1.ai import Gateway, get_gateway, resolve_space_from_slug  # noqa: F401
 from app.core.config import get_settings
 from app.core.deps import DbSession
+from app.core.errors import FieldValidationError
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
 from app.services.feynman_service import (
     FEYNMAN_SYSTEM_PROMPT,
     FORMAT_RETRY_INSTRUCTION,
+    GUIDE_BLOCKS,
     PERSONA_LABELS,
+    RECALIBRATION_BLOCK,
     ClosingResult,
     parse_closing_payload,
     persist_weaknesses,
@@ -50,6 +53,7 @@ from app.services.feynman_service import (
     record_parse_failure,
 )
 from app.services.mastery_weights import build_concept_weights, format_weight_block
+from app.services.quiz_service import is_exercise_page, is_meta_page
 from app.services.rag_context import Passage, assemble_feynman_messages
 from app.services.rag_retrieval import build_learning_profile, retrieve_passages
 
@@ -108,6 +112,10 @@ class FeynmanTurnRequest(BaseModel):
     #: 好奇的学生 (default), ``teacher`` = 循循善诱的教师. Affects tone and
     #: guidance only, never the judgement standards or the closing contract.
     persona: Literal["student", "teacher"] = "student"
+    #: 1.2.1 任务四：双档引导。``exam`` = 备考复习（**默认**，应试练习导向），
+    #: ``explore`` = 深度探索（概念理解导向，沿用现有 Skill）。只影响提问导向，
+    #: 判定/收尾契约不变。旧客户端不传该字段时落默认档。
+    guide: Literal["exam", "explore"] = "exam"
     #: v1.7 需求6：综合测试模式（多选章节，跨章联系概念）。默认 single 保持旧契约。
     mode: Literal["single", "comprehensive"] = "single"
     chapters: list[str] = Field(default_factory=list, max_length=20)
@@ -175,12 +183,21 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
             "这些参数已由系统确定，不要再问我。请以该性格提出第 1 题，"
             "提完即停等我回答。"
         )
+    # 1.2.1 任务三：后续轮也重申章节（首轮指令在历史裁剪里可能被整轮丢掉，
+    # 章节名只出现在首轮是越界提问的根因之一）。
+    scope_note = (
+        "【综合测试】跨章节：" + "、".join(body.chapters) + "。"
+        if body.mode == "comprehensive"
+        else f"章节限定：{body.chapter}。"
+    )
     return (
         f"这是第 {body.turn_index} 题（共 {body.question_count} 题）。"
+        f"{scope_note}"
         f"我的回答是：{body.user_text.strip()}\n"
         f"请以「{persona_label}」性格按四档判定；非正确档按性格讲解并讲完换角度复测，"
         "复测通过才提下一问，复测不过记「讲后仍未通过」进下一问；"
-        "若我答对就简短肯定并随机唱一次反调，守住再提下一问。提完即停。"
+        "若我答对就简短肯定并随机唱一次反调，守住再提下一问。"
+        "提问不得越出上述章节范围。提完即停。"
     )
 
 
@@ -214,6 +231,14 @@ async def feynman_turn(
     round_id = body.round_id or request_id
     mix = question_mix(body.question_count, body.level)
 
+    # 1.2.1 任务二：习题章节不得作为费曼讲解对象（前端已不可选，这里拦强触发）。
+    targets = body.chapters if body.mode == "comprehensive" else [body.chapter]
+    for target in targets:
+        if is_exercise_page(target, ""):
+            raise FieldValidationError(
+                f"「{target}」是习题章节，不能用于费曼讲解；请选择正文笔记章节"
+            )
+
     profile = await build_learning_profile(
         session, user_id=current.user.id, space_id=space.space_id
     )
@@ -234,18 +259,26 @@ async def feynman_turn(
                 session, scope, space_id=space.space_id, query=chapter, limit=3
             )
             for hit in hits:
+                # 1.2.1 任务二/三：元信息页与习题片段不得混入讲解素材。
+                if is_meta_page(hit.title, "") or is_exercise_page(hit.title, ""):
+                    continue
                 key = f"{hit.title}:{hit.text[:80]}"
                 if key not in seen:
                     seen.add(key)
                     merged.append(hit)
         passages: Sequence[Passage] = merged
     else:
-        passages = await retrieve_passages(
+        raw = await retrieve_passages(
             session,
             scope,
             space_id=space.space_id,
             query=body.user_text.strip() or body.chapter,
         )
+        passages = [
+            hit
+            for hit in raw
+            if not is_meta_page(hit.title, "") and not is_exercise_page(hit.title, "")
+        ]
 
     headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
 
@@ -275,13 +308,20 @@ async def feynman_turn(
     # alone, so it trimmed away ALL history/passages/profile -- the closing turn
     # then saw no answer evidence and probabilistically emitted an empty list
     # ("本章无薄弱点"). The window covers the whole round (question_count turns).
+    # 1.2.1 任务四：档位段拼入 system（基础常量不动，4000 字节门禁只钉基础）。
+    system_prompt = FEYNMAN_SYSTEM_PROMPT + "\n" + GUIDE_BLOCKS[body.guide]
+    # 1.2.1 任务三：每 N 轮重读校准（默认 3，环境变量可调）。校准块拼在 system
+    # 末尾——靠近生成端重申语气与章节边界；收尾轮同样校准（语气不跑偏）。
+    settings = get_settings()
+    if body.turn_index % settings.ai_feynman_recalibrate_every_turns == 0:
+        system_prompt += "\n" + RECALIBRATION_BLOCK
     messages = assemble_feynman_messages(
         query=_turn_instruction(body, mix),
         passages=passages,
         history=body.history,
         profile=profile,
-        system_prompt=FEYNMAN_SYSTEM_PROMPT,
-        budget=get_settings().ai_feynman_context_budget_tokens,
+        system_prompt=system_prompt,
+        budget=settings.ai_feynman_context_budget_tokens,
         history_turns=max(body.question_count, 6),
         profile_floor=80,
     )

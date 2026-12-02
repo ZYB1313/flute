@@ -54,6 +54,7 @@ from app.api.isolation import RequestScope, ResolvedSpace
 from app.api.v1.ai import Gateway, get_gateway, resolve_space_from_slug  # noqa: F401
 from app.core.config import get_settings
 from app.core.deps import DbSession
+from app.core.errors import FieldValidationError
 from app.models.enums import NodeKind, PublishStatus
 from app.models.node import Node, NodeContent
 from app.services.ai_gateway.gateway import GatewayEventKind
@@ -64,6 +65,7 @@ from app.services.quiz_service import (
     QuizQuestion,
     _QuizStreamValidator,
     assemble_quiz_messages,
+    is_exercise_page,
     is_meta_page,
 )
 from app.services.rag_context import (
@@ -223,7 +225,10 @@ async def _resolve_material(
     if row is not None:
         node, body = row
         # v1.6 需求2：学习地图/看板/错因/组卷等非正文页不得作为命题素材。
-        if not is_meta_page(str(node.title), str(node.path or "")):
+        # 1.2.1 任务二：习题章节同样不得作为命题素材。
+        if not is_meta_page(str(node.title), str(node.path or "")) and not is_exercise_page(
+            str(node.title), str(node.path or "")
+        ):
             text = _strip_frontmatter(str(body)).strip()
             if text:
                 passages.append(Passage(title=str(node.title), text=text, score=1e9))
@@ -232,7 +237,11 @@ async def _resolve_material(
         # 直查不中（前端传的是标题片段、或章节名与路径不一致）→ 检索兜底。
         # 多取几条再过滤元信息页，保证正文片段不被目录/前言挤占。
         hits = await retrieve_passages(session, scope, space_id=space_id, query=chapter, limit=8)
-        passages.extend(hit for hit in hits if not is_meta_page(hit.title, ""))
+        passages.extend(
+            hit
+            for hit in hits
+            if not is_meta_page(hit.title, "") and not is_exercise_page(hit.title, "")
+        )
         passages = passages[:4]
 
     for concept in list(focus_concepts)[:_FOCUS_SEARCH_LIMIT]:
@@ -452,6 +461,15 @@ async def start_quiz(
         NoChannelAvailable: 有资料可出题但没有任何可用通道（与对话端点同款 503）。
     """
     request_id = uuid.uuid4().hex
+
+    # 1.2.1 任务二：习题章节不得作为命题对象。前端已不可选，这里是强触发的
+    # 第二道闸（直接打接口也拦），在任何检索/通道动作之前抛 400。
+    targets = body.chapters if body.mode == "comprehensive" else [body.chapter]
+    for target in targets:
+        if is_exercise_page(target, ""):
+            raise FieldValidationError(
+                f"「{target}」是习题章节，不能用于命题；请选择正文笔记章节"
+            )
 
     # 画像按双键查（C3）。T07：掌握度画像注入出题上下文（薄弱概念影响选题方向，
     # 最近错因影响干扰项设计——都是原文「薄弱概念重考」的数据底座）。

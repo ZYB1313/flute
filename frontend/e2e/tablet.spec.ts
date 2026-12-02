@@ -399,6 +399,46 @@ for (const { name, viewport } of TABLETS) {
       expect(after).toBeGreaterThan(0); // 真的能下滑
     });
 
+    test("1.2.1 任务七：AI 右栏加宽且笔记主体不被遮挡", async ({ page }) => {
+      await login(page);
+      await page.goto(`/s/demo/n/${DOC_ID}`);
+      await expect(page.locator(".prose")).toBeVisible({ timeout: 30_000 });
+
+      await page.locator("[data-test='dock-chat']").click();
+      const rail = page.locator("[data-test='ai-rail']");
+      await expect(rail).toBeVisible();
+
+      // 加宽：右栏宽度 > 旧 420px（1080/1024 视口下 clamp 落 42vw≈453/430）。
+      // 让位：笔记卡片右缘 ≤ 右栏左缘（主区 padding-right 生效），轮询抗过渡时序。
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const r = document.querySelector("[data-test='ai-rail']") as HTMLElement;
+              const a = document.querySelector(".doc-view__article") as HTMLElement;
+              return r.getBoundingClientRect().left - a.getBoundingClientRect().right;
+            }),
+          { timeout: 5_000 },
+        )
+        .toBeGreaterThanOrEqual(-1);
+      const width = await rail.evaluate((el) => el.getBoundingClientRect().width);
+      expect(width).toBeGreaterThan(420);
+
+      // 收起后主区恢复全宽（让位可逆）。
+      await page.locator("[data-test='dock-rail-close']").click();
+      await expect(rail).toBeHidden();
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const main = document.querySelector(".reader-layout__main") as HTMLElement;
+              return parseFloat(getComputedStyle(main).paddingRight);
+            }),
+          { timeout: 5_000 },
+        )
+        .toBeLessThan(1);
+    });
+
     test("需求5：顶栏返回按钮可见且文档→书→首页", async ({ page }) => {
       await login(page);
       const back = page.locator("[data-test='header-back']");

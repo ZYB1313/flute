@@ -25,16 +25,26 @@ import { NButton, NCheckbox, NInput, NSpin } from "naive-ui";
 
 import { toApiError } from "@/api/client";
 import { createOrder, getOrderStatus } from "@/api/paymentApi";
+import { getMyCodes } from "@/api/siteApi";
 import { useAuthStore } from "@/stores/auth";
 import { useSiteStore } from "@/stores/site";
 
 const site = useSiteStore();
+const props = defineProps<{
+  open: boolean;
+  email: string;
+  /**
+   * 试用期入口强制走爱发电（1.2.1 任务一）：与登录页购买同一套赞助链路，
+   * 不再调用虎皮椒下单接口。渠道未启用时给出配置提示而不是静默换渠道。
+   */
+  forceAfdian?: boolean;
+}>();
 /** 合规切换后走爱发电：须知文案与下一步动作随之变化，虎皮椒流程保留作后备。 */
 const afdianMode = computed(
-  () => !!site.config?.afdian_enabled && !site.config?.hupijiao_enabled,
+  () =>
+    !!props.forceAfdian ||
+    (!!site.config?.afdian_enabled && !site.config?.hupijiao_enabled),
 );
-
-const props = defineProps<{ open: boolean; email: string }>();
 const emit = defineEmits<{
   "update:open": [value: boolean];
   /** 付款成功拿到码，交给登录页填进注册输入框。 */
@@ -43,7 +53,7 @@ const emit = defineEmits<{
 
 const auth = useAuthStore();
 
-type Step = "notice" | "pay" | "done" | "error";
+type Step = "notice" | "pay" | "done" | "error" | "afdian";
 const step = ref<Step>("notice");
 const agreed = ref(false);
 const email = ref("");
@@ -54,6 +64,9 @@ const errText = ref("");
 const copied = ref(false);
 /** 发码成功后的送达说明，与登录页同一口径。 */
 const sentNotice = ref("");
+/** 爱发电赞助后的取码状态（试用入口专用）。 */
+const lookingUp = ref(false);
+const lookupNotice = ref("");
 
 const outTradeNo = ref("");
 const qrcodeUrl = ref("");
@@ -194,15 +207,56 @@ function retry(): void {
   errText.value = "";
 }
 
-/** 须知读完后的下一步：爱发电模式跳作者主页（新标签），否则进入虎皮椒下单页。 */
+/** 须知读完后的下一步：爱发电模式进赞助取码步骤，否则进入虎皮椒下单页。 */
 function proceed(): void {
   if (afdianMode.value) {
-    const url = site.config?.afdian_home_url;
-    if (url) window.open(url, "_blank", "noopener");
-    close();
+    if (!site.config?.afdian_enabled) {
+      errText.value = "爱发电渠道暂未开启，请联系站长开启后再购买";
+      return;
+    }
+    step.value = "afdian";
     return;
   }
   step.value = "pay";
+}
+
+/** 打开爱发电作者主页（新标签）。赞助时须在自定义信息里填注册邮箱。 */
+function openAfdian(): void {
+  const url = site.config?.afdian_home_url;
+  if (url) window.open(url, "_blank", "noopener");
+}
+
+/**
+ * 赞助完成后凭邮箱取码（与登录页浮窗同一接口 /site/my-codes）。
+ *
+ * 命中未兑换的码 → 走 done 步展示 + acquired 事件（试用入口自动兑换）。
+ * 未命中 → 提示核对邮箱或稍后再查（webhook 到账可能有延迟），不暗示存在。
+ * 该接口每 IP 每分钟限 5 次，手动点按不会触顶；失败不弹错误墙。
+ */
+async function lookupAfdianCode(): Promise<void> {
+  const address = email.value.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) || lookingUp.value) return;
+  lookingUp.value = true;
+  errText.value = "";
+  lookupNotice.value = "";
+  try {
+    const out = await getMyCodes(address);
+    const live = out.codes[0];
+    if (live?.code) {
+      acquiredCode.value = live.code;
+      step.value = "done";
+      emit("acquired", live.code);
+    } else {
+      lookupNotice.value =
+        "暂未查询到该邮箱的激活码。请确认赞助时自定义信息填写的邮箱与此处一致；刚赞助成功可稍等片刻再查。";
+    }
+  } catch (err) {
+    const apiErr = toApiError(err);
+    errText.value =
+      apiErr.httpStatus === 429 ? "查询过于频繁，请稍后再试" : apiErr.message;
+  } finally {
+    lookingUp.value = false;
+  }
 }
 </script>
 
@@ -287,6 +341,8 @@ function proceed(): void {
             <p>下单即视为你已阅读并同意本须知。本须知可能不定期更新，更新后将在本页面公示。</p>
           </div>
 
+          <p v-if="errText" class="pf__error" role="alert">{{ errText }}</p>
+
           <div class="pf__agree">
             <n-checkbox v-model:checked="agreed" data-test="purchase-agree">
               我已阅读并知悉
@@ -304,6 +360,61 @@ function proceed(): void {
             >
               {{ afdianMode ? "前往爱发电赞助" : "购买" }}
             </n-button>
+          </div>
+        </section>
+
+        <!-- 爱发电赞助步骤：跳主页赞助 → 回本站凭邮箱取码（试用入口闭环）。 -->
+        <section v-else-if="step === 'afdian'" key="afdian" class="pf__card">
+          <header class="pf__head">
+            <h2 class="pf__title">前往爱发电赞助</h2>
+            <button class="pf__close" type="button" aria-label="关闭" @click="close">
+              关闭
+            </button>
+          </header>
+
+          <div class="pf__form">
+            <p class="pf__hint">
+              1. 在爱发电作者主页赞助第一个发电方案（18.80 元），并在<strong>自定义信息</strong>中准确填写你的注册邮箱。
+            </p>
+            <n-button
+              type="primary"
+              size="large"
+              block
+              data-test="purchase-afdian-open"
+              @click="openAfdian"
+            >
+              打开爱发电主页 →
+            </n-button>
+            <p class="pf__hint">
+              2. 赞助完成后回到这里，用同一邮箱查询你的激活码，查到即可一键激活。
+            </p>
+            <label class="pf__field">
+              <span>注册邮箱</span>
+              <n-input
+                v-model:value="email"
+                size="large"
+                placeholder="you@example.com"
+                data-test="purchase-afdian-email"
+              />
+            </label>
+            <p v-if="errText" class="pf__error" role="alert">{{ errText }}</p>
+            <p v-if="lookupNotice" class="pf__hint" role="status" data-test="purchase-afdian-notice">
+              {{ lookupNotice }}
+            </p>
+            <n-button
+              type="primary"
+              size="large"
+              block
+              :disabled="!emailValid"
+              :loading="lookingUp"
+              data-test="purchase-afdian-lookup"
+              @click="lookupAfdianCode"
+            >
+              我已赞助，查询激活码
+            </n-button>
+            <p class="pf__hint">
+              支付成功但未收到激活码，请在 24 小时内联系 flute1266@qq.com，附上支付凭证与下单邮箱。
+            </p>
           </div>
         </section>
 
@@ -416,7 +527,7 @@ function proceed(): void {
           <p v-if="errText" class="pf__error" role="alert">{{ errText }}</p>
 
           <n-button type="primary" size="large" block data-test="purchase-use" @click="useCode">
-            {{ acquiredCode ? "填入并继续注册" : "去登录" }}
+            {{ acquiredCode ? (forceAfdian ? "立即激活并继续" : "填入并继续注册") : "去登录" }}
           </n-button>
         </section>
 

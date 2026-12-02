@@ -185,6 +185,10 @@ function onAddReview(index: number): void {
         v-if="store.mode === 'comprehensive'"
         v-model="chaptersModel"
       />
+      <!-- 1.2.1 任务二：习题章节强触发的拦截提示（开轮前第二道闸）。 -->
+      <p v-if="store.error" class="quiz-modal__notice" role="alert" data-test="quiz-setup-error">
+        {{ store.error }}
+      </p>
       <button
         type="button"
         class="quiz-modal__primary"

@@ -48,6 +48,10 @@ qrcode[pil]>=8.0,<9.0
 # v1.3 self-built library: count pages and split >200-page PDFs before MinerU.
 # Pure Python (no system deps, no GPU) — fits the 2GB / 40GB box.
 pypdf>=5.1.0,<6.0.0
+# 1.2.1 task 5: local .pptx extraction (slides → markdown + images). MinerU has
+# no documented pptx support; the old binary .ppt format is refused with a
+# "save as .pptx" hint instead of pulling in LibreOffice on the 2GB box.
+python-pptx>=1.0.0,<1.1.0
 
 # ---------- git sync (E3) ----------
 GitPython>=3.1.43,<4.0.0

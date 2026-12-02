@@ -135,7 +135,10 @@ def test_chat_assembler_shape_is_unchanged() -> None:
 
 def test_feynman_prompt_carries_the_new_closing_constraints() -> None:
     """The 1.2 prompt binds the list to the round record and adds passed."""
-    assert FEYNMAN_PROMPT_VERSION == "feynman-1.4.0"
+    assert FEYNMAN_PROMPT_VERSION == "feynman-1.5.0"
+    # 1.2.1 任务三：章节边界硬约束进入提示词（防漂移）。
+    assert "严格限定注入章节" in FEYNMAN_SYSTEM_PROMPT
+    assert "禁越界它章" in FEYNMAN_SYSTEM_PROMPT
     # v1.2.1 需求8：学生语气活泼化进入提示词，且带「少量/不幼稚」约束。
     assert "语气活泼" in FEYNMAN_SYSTEM_PROMPT
     assert "不幼稚" in FEYNMAN_SYSTEM_PROMPT
@@ -162,6 +165,21 @@ def test_frozen_v1_3_prompt_matches_historical_seed() -> None:
     assert "好奇的学生——像初学者好奇追问，答错/答不全/含糊时切学科教师讲解" in (
         FEYNMAN_SYSTEM_PROMPT_V1_3
     )
+
+
+def test_frozen_v1_4_prompt_matches_historical_seed() -> None:
+    """0031 必须播冻结的 1.4.0 原文（1.2.1 任务三冻结纪律）。"""
+    import hashlib
+
+    from app.services.feynman_prompt_v1_4 import FEYNMAN_SYSTEM_PROMPT_V1_4
+
+    # 冻结原文哈希与升级前生产常量逐字一致（升级时实测记录）。
+    assert hashlib.sha256(FEYNMAN_SYSTEM_PROMPT_V1_4.encode("utf-8")).hexdigest() == (
+        "6106bccf60c3ab42a11859a874f4bbe6a00b9251e10040b727db809f02448f3f"
+    )
+    # 1.4.0 不含 1.5.0 的章节边界条款；1.5.0 活常量含。
+    assert "禁越界它章" not in FEYNMAN_SYSTEM_PROMPT_V1_4
+    assert "禁越界它章" in FEYNMAN_SYSTEM_PROMPT
 
 
 async def _user(session: AsyncSession, email: str) -> User:

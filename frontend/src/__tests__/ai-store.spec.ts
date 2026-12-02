@@ -133,6 +133,97 @@ describe("ai store 草稿持久化（K1：输入不丢）", () => {
   });
 });
 
+describe("ai store 多轮历史保留（1.2.1 任务七）", () => {
+  it("关闭重开（同书 setSpace 同值）历史轮次不丢", async () => {
+    const store = useAiStore();
+    mockedStreamChat.mockReturnValue(
+      fakeStream([
+        { type: "delta", text: "第一轮回答" },
+        { type: "done" },
+      ]),
+    );
+    store.setInput("第一轮问题");
+    await store.send();
+    expect(store.messages).toHaveLength(2);
+
+    // 关闭边栏不清 ai.messages（AiDock 只关容器）；重开 setSpace 同值直接 return。
+    store.setSpace("book-a");
+    expect(store.messages).toHaveLength(2);
+    expect(store.messages[0].content).toBe("第一轮问题");
+  });
+
+  it("刷新（store 重建）后按书恢复多轮历史", async () => {
+    const store = useAiStore();
+    mockedStreamChat.mockReturnValue(
+      fakeStream([
+        { type: "delta", text: "回答甲" },
+        { type: "done" },
+      ]),
+    );
+    store.setInput("问题甲");
+    await store.send();
+    mockedStreamChat.mockReturnValue(
+      fakeStream([
+        { type: "delta", text: "回答乙" },
+        { type: "done" },
+      ]),
+    );
+    store.setInput("问题乙");
+    await store.send();
+    expect(store.messages).toHaveLength(4);
+
+    // 模拟刷新：重建 pinia，再进同一本书。
+    setActivePinia(createPinia());
+    const fresh = useAiStore();
+    fresh.setSpace("book-a");
+    expect(fresh.messages).toHaveLength(4);
+    expect(fresh.messages.map((m) => m.content)).toEqual([
+      "问题甲",
+      "回答甲",
+      "问题乙",
+      "回答乙",
+    ]);
+  });
+
+  it("换书不串味：新书历史独立，切回旧书恢复", async () => {
+    const store = useAiStore();
+    mockedStreamChat.mockReturnValue(
+      fakeStream([
+        { type: "delta", text: "A书回答" },
+        { type: "done" },
+      ]),
+    );
+    store.setInput("A书问题");
+    await store.send();
+
+    store.setSpace("book-b");
+    expect(store.messages).toHaveLength(0);
+
+    store.setSpace("book-a");
+    expect(store.messages).toHaveLength(2);
+    expect(store.messages[0].content).toBe("A书问题");
+  });
+
+  it("显式 reset（新对话）清历史且不被持久化复活", async () => {
+    const store = useAiStore();
+    mockedStreamChat.mockReturnValue(
+      fakeStream([
+        { type: "delta", text: "旧回答" },
+        { type: "done" },
+      ]),
+    );
+    store.setInput("旧问题");
+    await store.send();
+    store.reset(true); // 显式「新对话」：连持久化一起清
+    expect(store.messages).toHaveLength(0);
+
+    setActivePinia(createPinia());
+    const fresh = useAiStore();
+    fresh.setSpace("book-a");
+    expect(fresh.messages).toHaveLength(0);
+  });
+});
+
 describe("ai store 正常流（idle → streaming → done）", () => {
   it("发送后进入 streaming，delta 累积进当前回答，done 后转 idle", async () => {
     mockedStreamChat.mockReturnValue(

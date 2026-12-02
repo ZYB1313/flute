@@ -49,7 +49,7 @@ async function onCodeAcquired(code: string): Promise<void> {
             <tr><td>官方知识库阅读/搜索/图谱</td><td>✓</td><td>✓</td></tr>
             <tr><td>AI 问答/命题/费曼</td><td>每日 {{ access.info?.ai_limit ?? 50 }} 次</td><td>不限</td></tr>
             <tr><td>画线批注/收藏/错题/学习地图</td><td>✓</td><td>✓</td></tr>
-            <tr><td>自建库（上传 PDF 建库）</td><td class="tp-lock">激活专属</td><td>✓</td></tr>
+            <tr><td>自建库（上传 PDF/PPT 建库）</td><td class="tp-lock">激活专属</td><td>✓</td></tr>
           </tbody>
         </table>
         <n-button type="primary" size="small" block data-test="trial-card-buy" @click="purchaseOpen = true">
@@ -57,7 +57,7 @@ async function onCodeAcquired(code: string): Promise<void> {
         </n-button>
       </div>
     </transition>
-    <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" @acquired="onCodeAcquired" />
+    <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" force-afdian @acquired="onCodeAcquired" />
   </div>
 </template>
 

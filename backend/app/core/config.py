@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     dev_mode: bool = True
     debug: bool = False
     app_name: str = "kb-site"
-    app_version: str = "1.2.0"
+    app_version: str = "1.2.1"
     api_prefix: str = "/api/v1"
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
@@ -399,6 +399,12 @@ class Settings(BaseSettings):
     #: 概率性输出空清单（「本章无薄弱点」假象的根因）。费曼与命题一样是独立形状，
     #: 预算独立；C5 的 400 仍只约束普通对话。A13：走环境变量。
     ai_feynman_context_budget_tokens: int = Field(default=2600, ge=800, le=8000)
+    #: 1.2.1 任务三（防漂移）：每隔多少轮在 system 里重申一次费曼 Skill 的
+    #: 语气与章节边界（「重读校准」）。服务端本就每轮全量注入 system，但长对话
+    #: 里模型注意力会漂离早段规则；周期性在**靠近生成端**的位置重申校准块，
+    #: 把语气与提问边界拉回。默认 3（需求「约 3 轮」），A13 环境变量可调；
+    #: 1 = 每轮都校准。校准块很短（~60 token），不挤占历史预算。
+    ai_feynman_recalibrate_every_turns: int = Field(default=3, ge=1, le=10)
 
     # ---------- protection ----------
     watermark_enabled: bool = True

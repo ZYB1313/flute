@@ -216,8 +216,16 @@ async def create_job(
         raise BadRequest("自建库功能当前未开放", code=ErrorCode.BAD_REQUEST)
 
     filename = (file.filename or "document.pdf").strip()
-    if not filename.lower().endswith(".pdf"):
-        raise BadRequest("目前只支持 PDF 文件", code=ErrorCode.BAD_REQUEST)
+    lowered = filename.lower()
+    # 1.2.1 任务五：新增 .pptx（本地解析）；老二进制 .ppt 读不了，明确引导另存。
+    is_pptx = lowered.endswith(".pptx")
+    if lowered.endswith(".ppt"):
+        raise BadRequest(
+            "暂不支持老版 .ppt 格式，请用 PowerPoint/WPS 另存为 .pptx 后再上传",
+            code=ErrorCode.BAD_REQUEST,
+        )
+    if not (lowered.endswith(".pdf") or is_pptx):
+        raise BadRequest("目前支持 PDF 与 .pptx 文件", code=ErrorCode.BAD_REQUEST)
 
     max_mb = int(
         await get_config(session, "selfbuild_max_upload_mb", default=_DEFAULT_MAX_MB)
@@ -231,14 +239,24 @@ async def create_job(
         )
 
     try:
-        pages = self_build_service.count_pages(data)
-    except ValueError as exc:
-        detail = "这份 PDF 已加密，无法解析。请提供未加密的文件。" if str(exc) == "encrypted" else (
-            "这份 PDF 无法读取，可能已损坏。请换一份文件。"
+        pages = (
+            self_build_service.count_slides(data)
+            if is_pptx
+            else self_build_service.count_pages(data)
         )
+    except ValueError as exc:
+        if is_pptx:
+            detail = "这份 .pptx 无法读取，可能已损坏或不是有效的演示文稿。请换一份文件。"
+        elif str(exc) == "encrypted":
+            detail = "这份 PDF 已加密，无法解析。请提供未加密的文件。"
+        else:
+            detail = "这份 PDF 无法读取，可能已损坏。请换一份文件。"
         raise BadRequest(detail, code=ErrorCode.BAD_REQUEST) from None
     if pages <= 0:
-        raise BadRequest("这份 PDF 没有可解析的页面", code=ErrorCode.BAD_REQUEST)
+        raise BadRequest(
+            "这份演示文稿没有可解析的幻灯片" if is_pptx else "这份 PDF 没有可解析的页面",
+            code=ErrorCode.BAD_REQUEST,
+        )
 
     # Refuse before writing anything: no orphan object, no phantom job.
     await check_quota(session, user_id=current.user_id, pages=pages)
@@ -260,9 +278,18 @@ async def create_job(
 
     from app.services.storage import get_storage
 
-    key = f"selfbuild/{current.user_id}/{job.id}.pdf"
+    ext = "pptx" if is_pptx else "pdf"
+    key = f"selfbuild/{current.user_id}/{job.id}.{ext}"
     # storage.put takes a readable stream, not bytes (see StorageBackend.put).
-    await get_storage().put(key, io.BytesIO(data), content_type="application/pdf")
+    await get_storage().put(
+        key,
+        io.BytesIO(data),
+        content_type=(
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            if is_pptx
+            else "application/pdf"
+        ),
+    )
     job.storage_key = key
     await session.commit()
 
