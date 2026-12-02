@@ -44,31 +44,65 @@ function openTag(name: string): void {
 /**
  * Font size scaled by usage, so the "cloud" shape is meaningful.
  *
- * Mapped onto a bounded range instead of proportional to count: a single
- * heavily-used tag would otherwise dwarf everything else into illegibility.
+ * 1.2.1 需求4：对数映射 + 更宽字号带。线性分桶会让绝大多数低频词挤在最小档、
+ * 大小差异看不出；log 压缩头部极值的同时拉开中低频梯度（12→32px）。
  */
-const SIZES = [13, 15, 18, 22, 28];
 const WEIGHTS = [450, 500, 560, 640, 720];
+const FONT_MIN = 12;
+const FONT_MAX = 32;
+
+/**
+ * 水标签黑名单（1.2.1 需求4）：笔记类型/学科大类这类「每篇都挂」的父级领域词，
+ * 进云只会霸占字号、淹没真正有区分度的主题词。仍可在筛选框搜到、详情页可达。
+ */
+const WATER_TAGS = new Set([
+  "概念笔记",
+  "高等数学",
+  "线性代数",
+  "概率论",
+  "数理统计",
+  "大学物理",
+  "笔记",
+  "学习",
+  "数学",
+  "物理",
+  "化学",
+]);
+
+function isWaterTag(name: string): boolean {
+  const base = name.split("/").pop() ?? name;
+  return WATER_TAGS.has(name) || WATER_TAGS.has(base);
+}
+
+const cloudSource = computed(() => store.tags.filter((t) => !isWaterTag(t.name)));
 
 const maxCount = computed(() =>
-  store.tags.reduce((max, t) => Math.max(max, t.node_count), 1),
+  cloudSource.value.reduce((max, t) => Math.max(max, t.node_count), 1),
 );
 
-/** 热度档 0–4：字号/字重/色档共用，词云的「大小即热度」才成立。 */
+/** 热度档 0–4：字重/色档共用；字号走连续对数映射。 */
 function levelFor(count: number): number {
-  const ratio = count / maxCount.value;
-  return Math.min(SIZES.length - 1, Math.floor(ratio * SIZES.length));
+  const ratio = Math.log1p(count) / Math.log1p(maxCount.value);
+  return Math.min(WEIGHTS.length - 1, Math.floor(ratio * WEIGHTS.length));
 }
 
 function sizeFor(count: number): number {
-  return SIZES[levelFor(count)] ?? SIZES[0];
+  const ratio = Math.log1p(count) / Math.log1p(maxCount.value);
+  return Math.round(FONT_MIN + (FONT_MAX - FONT_MIN) * ratio);
 }
 
-/** 确定性微旋转：词云观感，幅度克制保证可读与可点。 */
+/** 确定性微旋转：词云观感，幅度克制保证可读与可点（±3°）。 */
 function tiltFor(name: string): number {
   let hash = 0;
   for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) % 997;
-  return (hash % 5) - 2;
+  return (hash % 7) - 3;
+}
+
+/** 确定性纵向抖动：打破基线对齐的整齐感，让云面轮廓松散自然。 */
+function dyFor(name: string): number {
+  let hash = 7;
+  for (const ch of name) hash = (hash * 33 + ch.charCodeAt(0)) % 991;
+  return (hash % 9) - 4;
 }
 
 /** 云面顺序：按名称哈希打散，热度大小交错形成云的形状（确定性，不随渲染抖动）。 */
@@ -82,8 +116,8 @@ const cloudTags = computed(() =>
 
 const visibleTags = computed(() => {
   const needle = filter.value.trim().toLowerCase();
-  if (!needle) return store.tags;
-  return store.tags.filter((t) => t.name.toLowerCase().includes(needle));
+  if (!needle) return cloudSource.value;
+  return cloudSource.value.filter((t) => t.name.toLowerCase().includes(needle));
 });
 
 onMounted(async () => {
@@ -118,7 +152,7 @@ onMounted(async () => {
       </div>
 
       <EmptyState
-        v-else-if="!store.tags.length"
+        v-else-if="!cloudSource.length"
         variant="empty"
         title="还没有标签"
         description="文档尚未标注标签。标签来自文档属性与正文中的标记。"
@@ -145,7 +179,7 @@ onMounted(async () => {
           :style="{
             fontSize: `${sizeFor(tag.node_count)}px`,
             fontWeight: WEIGHTS[levelFor(tag.node_count)],
-            transform: `rotate(${tiltFor(tag.name)}deg)`,
+            transform: `rotate(${tiltFor(tag.name)}deg) translateY(${dyFor(tag.name)}px)`,
           }"
           :title="`查看「${tag.name}」下的 ${tag.node_count} 篇笔记`"
           @click="openTag(tag.name)"
@@ -217,13 +251,15 @@ onMounted(async () => {
   padding: var(--sp-7);
 }
 
-/* v1.8 词云面：居中混排、基线对齐，大小交错形成云的轮廓。 */
+/* v1.8 词云面；1.2.1 需求4：两端对齐取代逐行居中——居中换行会让整云收拢成
+   中心辐射的圆形；space-between 让行缘参差、轮廓松散，配合字号对数映射与
+   纵向抖动形成真正的云状混排。 */
 .tag-cloud {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
+  justify-content: space-between;
   align-items: baseline;
-  gap: var(--sp-3) var(--sp-4);
+  gap: var(--sp-4) var(--sp-5);
   padding: var(--sp-6) var(--sp-4);
   border: 1px solid var(--c-border);
   border-radius: var(--r-lg);

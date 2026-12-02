@@ -46,6 +46,7 @@ vi.mock("@/api/auth", () => ({
   sendCode: vi.fn(),
   login: vi.fn(),
   register: vi.fn(),
+  registerTrial: vi.fn(),
   adminLogin: vi.fn(),
   logout: vi.fn(),
   me: vi.fn(),
@@ -167,7 +168,7 @@ describe("注册区邀请说明（1.5）", () => {
       attachTo: document.body,
     });
     await new Promise((r) => setTimeout(r, 50));
-    // 切到激活码注册标签（v1.9 三 Tab：登录/试用/激活码，末位）。
+    // 切到注册标签（v1.9 三 Tab：登录/试用/注册，末位）。
     const tabs = wrapper.findAll(".login__tab");
     await tabs[tabs.length - 1].trigger("click");
     return wrapper;
@@ -193,6 +194,33 @@ describe("注册区邀请说明（1.5）", () => {
     expect(wrapper.find(".login__mode").classes()).toContain("login__mode--open");
     await wrapper.findAll(".login__tab")[0].trigger("click");
     expect(wrapper.find(".login__mode").classes()).not.toContain("login__mode--open");
+    wrapper.unmount();
+  });
+
+  it("注册Tab名为「注册」，试用↔注册切换有高度衔接（1.2.1 需求1/2）", async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/login", component: { template: "<div/>" } }],
+    });
+    await router.push("/login");
+    await router.isReady();
+    const LoginView = (await import("@/views/LoginView.vue")).default;
+    const wrapper = mount(LoginView, {
+      global: { plugins: [router] },
+      attachTo: document.body,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    const tabs = wrapper.findAll(".login__tab");
+    expect(tabs[tabs.length - 1].text()).toBe("注册");
+    // 试用→注册：容器保持展开，且交叉淡化与行高过渡都在。
+    await tabs[1].trigger("click");
+    await tabs[2].trigger("click");
+    expect(wrapper.find(".login__mode").classes()).toContain("login__mode--open");
+    expect(wrapper.find(".login__mode-inner").exists()).toBe(true);
+    const css = (await import("@/views/LoginView.vue?raw")).default as unknown as string;
+    expect(css).toContain("transition: grid-template-rows");
+    expect(css).toContain("grid-template-rows: 0px");
+    expect(css).toContain("align-items: start");
     wrapper.unmount();
   });
 

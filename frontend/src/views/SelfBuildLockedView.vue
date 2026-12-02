@@ -45,7 +45,7 @@ async function onCodeAcquired(code: string): Promise<void> {
       </p>
       <ol class="sbl-steps">
         <li>上传 PDF（支持大文件分片解析）</li>
-        <li>MinerU 自动转写 + AI 整理成结构化知识库</li>
+        <li>PDF 解析自动转写 + AI 整理成结构化知识库</li>
         <li>像官方知识库一样阅读、批注、测验、画图谱</li>
       </ol>
       <n-button type="primary" size="large" block data-test="sbl-buy" @click="purchaseOpen = true">

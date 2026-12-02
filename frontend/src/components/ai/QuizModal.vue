@@ -22,7 +22,7 @@
  * 先把通知与对话正文转给对话面板（`aiStore.receiveNotice`），再关闭——「降级为
  * 普通对话」的会话延续发生在对话面板里，输入框与草稿始终在 ai store，不受影响。
  */
-import { computed } from "vue";
+import { computed, ref } from "vue";
 
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import ChapterMultiSelect from "@/components/ai/ChapterMultiSelect.vue";
@@ -41,6 +41,19 @@ const SESSION_ORDER: QuizSessionType[] = ["diagnostic", "specialized", "review"]
 /** 当前题（active 态渲染的唯一定制数据源：刻意只取题干与选项两个字段）。 */
 const currentStem = computed(() => store.questions[store.currentIndex]?.stem ?? "");
 const currentOptions = computed(() => store.questions[store.currentIndex]?.options ?? []);
+
+/** 1.2.1 需求5：切题滑动方向（下一题向左滑、上一题向右滑）。 */
+const slideName = ref("quiz-slide-left");
+
+function goNext(): void {
+  slideName.value = "quiz-slide-left";
+  store.next();
+}
+
+function goPrev(): void {
+  slideName.value = "quiz-slide-right";
+  store.prev();
+}
 
 /** 结果视图的四元组（题号 / 你的答案 / 正确答案 / 结果），仅 submitted 后存在。 */
 const judgedList = computed<JudgedAnswer[]>(() => store.results ?? []);
@@ -209,28 +222,35 @@ function onAddReview(index: number): void {
           }"
         />
       </div>
-      <!-- v1.7 需求4：题干走 markdown/数学渲染；仍只渲染 stem 字段（E3 不变）。 -->
-      <div class="quiz-modal__stem"><AiMarkdown inline :text="currentStem" /></div>
-      <div class="quiz-modal__options">
-        <button
-          v-for="(option, optionIndex) in currentOptions"
-          :key="optionIndex"
-          type="button"
-          class="quiz-modal__option"
-          :class="{
-            'quiz-modal__option--selected': store.answers[store.currentIndex] === optionIndex,
-          }"
-          @click="store.select(optionIndex)"
-        >
-          <AiMarkdown inline :text="option" />
-        </button>
+      <!-- 1.2.1 需求5：题干+选项按题号 keyed 叠放滑动切换；导航静止不随题滑动。
+           v1.7 需求4：题干走 markdown/数学渲染；仍只渲染 stem 字段（E3 不变）。 -->
+      <div class="quiz-modal__slide">
+        <transition :name="slideName">
+          <div :key="store.currentIndex" class="quiz-modal__q">
+            <div class="quiz-modal__stem"><AiMarkdown inline :text="currentStem" /></div>
+            <div class="quiz-modal__options">
+              <button
+                v-for="(option, optionIndex) in currentOptions"
+                :key="optionIndex"
+                type="button"
+                class="quiz-modal__option"
+                :class="{
+                  'quiz-modal__option--selected': store.answers[store.currentIndex] === optionIndex,
+                }"
+                @click="store.select(optionIndex)"
+              >
+                <AiMarkdown inline :text="option" />
+              </button>
+            </div>
+          </div>
+        </transition>
       </div>
       <div class="quiz-modal__nav">
         <button
           type="button"
           class="quiz-modal__navbtn"
           :disabled="store.currentIndex === 0"
-          @click="store.prev()"
+          @click="goPrev()"
         >
           上一题
         </button>
@@ -238,7 +258,7 @@ function onAddReview(index: number): void {
           v-if="store.currentIndex < store.questions.length - 1"
           type="button"
           class="quiz-modal__navbtn"
-          @click="store.next()"
+          @click="goNext()"
         >
           下一题
         </button>
@@ -698,6 +718,64 @@ function onAddReview(index: number): void {
   color: var(--c-text);
   line-height: 1.8;
   white-space: pre-wrap;
+}
+
+/* 1.2.1 需求5：切题滑动——新旧题叠放同一格，旧题滑出、新题滑入，方向随导航。 */
+.quiz-modal__slide {
+  display: grid;
+  overflow: hidden;
+}
+.quiz-modal__slide > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.quiz-modal__q {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.quiz-slide-left-enter-active,
+.quiz-slide-right-enter-active {
+  transition:
+    opacity 220ms cubic-bezier(0.25, 1, 0.35, 1),
+    transform 260ms cubic-bezier(0.25, 1, 0.35, 1);
+}
+.quiz-slide-left-leave-active,
+.quiz-slide-right-leave-active {
+  transition:
+    opacity 160ms ease,
+    transform 200ms ease;
+  pointer-events: none;
+}
+.quiz-slide-left-enter-from {
+  opacity: 0;
+  transform: translateX(36px);
+}
+.quiz-slide-left-leave-to {
+  opacity: 0;
+  transform: translateX(-36px);
+}
+.quiz-slide-right-enter-from {
+  opacity: 0;
+  transform: translateX(-36px);
+}
+.quiz-slide-right-leave-to {
+  opacity: 0;
+  transform: translateX(36px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .quiz-slide-left-enter-active,
+  .quiz-slide-left-leave-active,
+  .quiz-slide-right-enter-active,
+  .quiz-slide-right-leave-active {
+    transition-duration: 1ms;
+  }
+  .quiz-slide-left-enter-from,
+  .quiz-slide-left-leave-to,
+  .quiz-slide-right-enter-from,
+  .quiz-slide-right-leave-to {
+    transform: none;
+  }
 }
 
 /* 移动端全屏抽屉（E5），适配安全区。 */

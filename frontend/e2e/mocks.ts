@@ -237,8 +237,10 @@ function resolve(
   }
   if (m === "POST" && path === "/auth/login") {
     // A wrong code is rejected, so the test can assert the error path too.
+    // 40112 = CODE_WRONG（真实后端口径）；40115 是「邮箱已注册」，登录页会据此
+    // 自动切登录模式，mock 误用会污染错误路径用例（1.2.1 修正）。
     if (String(body?.code ?? "") !== "123456") {
-      return fail(40115, "验证码错误或已过期", 401);
+      return fail(40112, "验证码错误或已过期", 401);
     }
     return ok(pair(READER_USER));
   }

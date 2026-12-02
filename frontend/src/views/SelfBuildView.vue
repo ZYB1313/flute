@@ -36,12 +36,15 @@ import {
   type SelfBuildQuota,
 } from "@/api/selfBuild";
 import { toApiError } from "@/api/client";
+import { fetchShopOverview } from "@/api/shop";
 import { useReaderStore } from "@/stores/reader";
 
 const router = useRouter();
 const reader = useReaderStore();
 
 const quota = ref<SelfBuildQuota | null>(null);
+/** 1.2.1 需求7：/self-build/quota 被试用守卫拦截时的钱包兜底（与顶栏徽标同源）。 */
+const walletBalance = ref<number | null>(null);
 const jobs = ref<SelfBuildJob[]>([]);
 const loading = ref(true);
 const uploading = ref(false);
@@ -101,9 +104,13 @@ const canSubmit = computed(
     (quota.value?.enabled ?? false),
 );
 
-/** Credits 余额（v1.4：账本口径）。旧后端无此字段时按页数×费率兜底。 */
+/** Credits 余额（v1.4：账本口径）。旧后端无此字段时按页数×费率兜底；
+ *  试用态额度接口被守卫拦截时读订阅总览钱包（1.2.1 需求7），不再误显 0。 */
 const creditsBalance = computed(
-  () => quota.value?.credits_balance ?? (quota.value?.remaining_pages ?? 0) * creditsPerPage.value,
+  () =>
+    quota.value?.credits_balance ??
+    walletBalance.value ??
+    (quota.value?.remaining_pages ?? 0) * creditsPerPage.value,
 );
 
 /** 每页消耗多少 Credits，与后端计费同源。 */
@@ -147,6 +154,14 @@ async function refresh(): Promise<void> {
     jobs.value = list;
   } catch (err) {
     errorMsg.value = toApiError(err).message;
+    // 1.2.1 需求7：试用守卫拦的是「建库功能」，不是钱包可读性。
+    // 顶栏徽标走 /shop/overview 不受守卫影响，这里同源兜底，余额不再显示 0。
+    try {
+      const ov = await fetchShopOverview();
+      walletBalance.value = ov.wallet.balance;
+    } catch {
+      walletBalance.value = null;
+    }
   } finally {
     loading.value = false;
   }

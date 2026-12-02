@@ -135,7 +135,11 @@ def test_chat_assembler_shape_is_unchanged() -> None:
 
 def test_feynman_prompt_carries_the_new_closing_constraints() -> None:
     """The 1.2 prompt binds the list to the round record and adds passed."""
-    assert FEYNMAN_PROMPT_VERSION == "feynman-1.3.0"
+    assert FEYNMAN_PROMPT_VERSION == "feynman-1.4.0"
+    # v1.2.1 需求8：学生语气活泼化进入提示词，且带「少量/不幼稚」约束。
+    assert "语气活泼" in FEYNMAN_SYSTEM_PROMPT
+    assert "不幼稚" in FEYNMAN_SYSTEM_PROMPT
+    assert "偶加神态语气词少量" in FEYNMAN_SYSTEM_PROMPT
     # v1.7 需求5：量化权重规则进入提示词。
     assert "【量化权重】" in FEYNMAN_SYSTEM_PROMPT
     assert "逐题核对本轮问答记录" in FEYNMAN_SYSTEM_PROMPT
@@ -146,6 +150,18 @@ def test_feynman_prompt_carries_the_new_closing_constraints() -> None:
     assert "讲后仍未通过" in FEYNMAN_SYSTEM_PROMPT
     # Still a compression, not the original essay (D1 gate).
     assert len(FEYNMAN_SYSTEM_PROMPT.encode("utf-8")) < 4000
+
+
+def test_frozen_v1_3_prompt_matches_historical_seed() -> None:
+    """0029 必须播冻结的 1.3.0 原文，而不是随活常量漂移（1.2.1 冻结纪律）。"""
+    from app.services.feynman_prompt_v1_3 import FEYNMAN_SYSTEM_PROMPT_V1_3
+
+    # 1.3.0 的性格块不含 1.4.0 的语气活泼化措辞。
+    assert "语气活泼轻快" not in FEYNMAN_SYSTEM_PROMPT_V1_3
+    assert "【量化权重】" in FEYNMAN_SYSTEM_PROMPT_V1_3
+    assert "好奇的学生——像初学者好奇追问，答错/答不全/含糊时切学科教师讲解" in (
+        FEYNMAN_SYSTEM_PROMPT_V1_3
+    )
 
 
 async def _user(session: AsyncSession, email: str) -> User:

@@ -18,7 +18,7 @@ import { useRoute, useRouter } from "vue-router";
 
 import { getMyCodes } from "@/api/siteApi";
 import type { BuyerCode } from "@/api/adminTypes";
-import { toApiError } from "@/api/client";
+import { ErrCode, toApiError } from "@/api/client";
 import PurchaseFlow from "@/components/auth/PurchaseFlow.vue";
 import LightfallBackground from "@/components/common/LightfallBackground.vue";
 import { FEEDBACK_EMAIL } from "@/constants/site";
@@ -261,6 +261,43 @@ function switchMode(next: Mode): void {
 }
 
 /**
+ * 模式区高度衔接（1.2.1 需求2）。
+ *
+ * 0fr↔1fr 只覆盖「登录↔展开」的开合；试用↔注册两者都展开，行高随内容瞬时跳变。
+ * 这里在交叉淡化的进出场钩子里量出新内容的真实高度，把外层行高写成像素值，
+ * 让 grid-template-rows 在「旧高度↔新高度」之间连续过渡（像素↔像素可插值）。
+ * 量不到高度（无布局环境）时回退类名驱动的 0fr/1fr，行为与旧版一致。
+ */
+const modeInner = ref<HTMLElement | null>(null);
+const modeHeight = ref<number | null>(null);
+const modeStyle = computed(() =>
+  modeHeight.value !== null && (isRegister.value || isTrial.value)
+    ? { gridTemplateRows: `${modeHeight.value}px` }
+    : undefined,
+);
+
+function onModeEnter(el: Element): void {
+  // enter 钩子在元素插入后触发，此时才量得到真实高度（before-enter 尚未入 DOM）。
+  const h = (el as HTMLElement).getBoundingClientRect().height;
+  if (h > 0) modeHeight.value = h;
+}
+
+function onModeBeforeLeave(): void {
+  // 收起（回登录）时撤掉像素行高，让 0px 接管过渡；试用↔注册互切不撤。
+  if (!isRegister.value && !isTrial.value) modeHeight.value = null;
+}
+
+function remeasureMode(): void {
+  if (!isRegister.value && !isTrial.value) return;
+  const inner = modeInner.value;
+  // 叠放淡化期间 scrollHeight 取两者较大值，离场结束后复量得到精确高度。
+  if (inner && inner.scrollHeight > 0) modeHeight.value = inner.scrollHeight;
+}
+
+onMounted(() => window.addEventListener("resize", remeasureMode));
+onBeforeUnmount(() => window.removeEventListener("resize", remeasureMode));
+
+/**
  * 底部浮窗提示。
  *
  * 用自绘浮窗而不是 naive 的 message：规格要求提示出现在**页面下方**并停留
@@ -354,7 +391,14 @@ async function submit(): Promise<void> {
     }
     await router.replace(redirectTo.value);
   } catch {
-    message.error(auth.error ?? "登录失败");
+    // 1.2.1 需求3：邮箱已注册（40115）不是失败终点——切回登录并保留邮箱，
+    // 用户只需重新获取登录验证码；switchMode 会清掉注册用途的旧码。
+    if ((isTrial.value || isRegister.value) && auth.errorCode === ErrCode.EMAIL_ALREADY_REGISTERED) {
+      switchMode("login");
+      showToast("该邮箱已注册，已为你切换到登录，请获取验证码登录");
+    } else {
+      message.error(auth.error ?? "登录失败");
+    }
   }
 }
 </script>
@@ -498,7 +542,7 @@ async function submit(): Promise<void> {
       <form class="login__card" @submit.prevent="submit">
       <div class="login__tabs" :class="{ 'login__tabs--three': trialEnabled }" role="tablist">
         <!-- 滑动指示条：一个实体在标签间平移，比各自闪变背景更有方向感。
-             v1.9 三 Tab（登录/免费试用/激活码），位置由 tabIndex 驱动。 -->
+             v1.9 三 Tab（登录/免费试用/注册），位置由 tabIndex 驱动。 -->
         <span
           class="login__tab-glide"
           :style="{ transform: `translateX(calc(${tabIndex} * (100% + var(--sp-1) + 2px)))` }"
@@ -534,7 +578,7 @@ async function submit(): Promise<void> {
           :class="{ 'login__tab--active': isRegister }"
           @click="switchMode('register')"
         >
-          激活码
+          注册
         </button>
       </div>
 
@@ -580,9 +624,19 @@ async function submit(): Promise<void> {
 
       <!-- 高度平滑容器：grid-rows 0fr↔1fr 过渡，切换时卡片高度连续变化不跳变。
            v1.9：试用态也展开（只露邀请码可选字段，不消耗激活码、不弹购买须知）。 -->
-      <div class="login__mode" :class="{ 'login__mode--open': isRegister || isTrial }">
-        <div class="login__mode-inner">
-      <transition name="login-fade">
+      <div
+        class="login__mode"
+        :class="{ 'login__mode--open': isRegister || isTrial }"
+        :style="modeStyle"
+      >
+        <div ref="modeInner" class="login__mode-inner">
+      <transition
+        name="login-fade"
+        appear
+        @enter="onModeEnter"
+        @before-leave="onModeBeforeLeave"
+        @after-leave="remeasureMode"
+      >
         <div v-if="isTrial" key="trial" class="login__field-group">
           <p class="login__trial-note" data-test="trial-note">
             注册即开始 {{ trialDays }} 天免费试用：官方知识库阅读/搜索/图谱、AI 问答/命题/费曼、
@@ -663,7 +717,7 @@ async function submit(): Promise<void> {
       </n-button>
 
       <p class="login__hint">
-        登录使用邮箱验证码，无需密码。新用户可点「{{ trialDays }} 天免费试用」直接注册试用；已有激活码请在「激活码」中填写。
+        登录使用邮箱验证码，无需密码。新用户可点「{{ trialDays }} 天免费试用」直接注册试用；已有激活码请在「注册」中填写。
       </p>
 
       <footer class="login__footer">
@@ -965,7 +1019,8 @@ async function submit(): Promise<void> {
    配合内层 overflow 裁切，避免内容在高度动画中溢出闪现。 */
 .login__mode {
   display: grid;
-  grid-template-rows: 0fr;
+  /* 0px 而非 0fr：与测量出的像素行高同类型才可连续插值（1.2.1 需求2）。 */
+  grid-template-rows: 0px;
   transition: grid-template-rows 460ms cubic-bezier(0.25, 1, 0.35, 1);
 }
 
@@ -982,6 +1037,8 @@ async function submit(): Promise<void> {
    新的淡入并极轻微缩放，配合外层高度连续过渡，观感是「内容溶解切换」而非滑入。 */
 .login__mode-inner {
   display: grid;
+  /* 顶对齐：叠放淡化时新旧内容各自保持自然高度，进场钩子才量得准。 */
+  align-items: start;
 }
 
 .login__mode-inner > * {

@@ -234,6 +234,18 @@ describe("开始按钮不再被裁（图5b）", () => {
     const block = css.slice(css.indexOf(".quiz-modal__primary {"));
     expect(block.slice(0, 400)).toContain("position: sticky");
   });
+
+  it("命题弹窗宽屏入场有过渡、切题有方向滑动（1.2.1 需求5）", () => {
+    const dock = src("../components/ai/AiDock.vue");
+    expect(dock).toContain('name="quiz-pop"');
+    expect(dock).toContain("quiz-pop-enter-active");
+    expect(dock).toContain("prefers-reduced-motion");
+    const quiz = src("../components/ai/QuizModal.vue");
+    expect(quiz).toContain("quiz-slide-left-enter-active");
+    expect(quiz).toContain("quiz-slide-right-enter-active");
+    expect(quiz).toContain(":key=\"store.currentIndex\"");
+    expect(quiz).toContain("prefers-reduced-motion");
+  });
 });
 
 describe("边栏与消息动效（图5c）", () => {
@@ -267,6 +279,9 @@ describe("标签词云（需求4）", () => {
       { name: "重点", node_count: 12 },
       { name: "数学/分析", node_count: 3 },
       { name: "冷门", node_count: 1 },
+      // 1.2.1 需求4：水标签（笔记类型/学科大类）不进云面。
+      { name: "概念笔记", node_count: 27 },
+      { name: "高等数学", node_count: 20 },
     ];
     contentApi.listTags.mockResolvedValue(tags as never);
     const View = (await import("@/views/TagsView.vue")).default;
@@ -283,8 +298,14 @@ describe("标签词云（需求4）", () => {
       Number(styleOf(name).match(/font-weight:\s*(\d+)/)?.[1] ?? 0);
     expect(sizeOf("重点")).toBeGreaterThan(sizeOf("冷门"));
     expect(weightOf("重点")).toBeGreaterThan(weightOf("冷门"));
+    // 对数映射：中频与低频之间也要有明显梯度（旧线性分桶二者同档）。
+    expect(sizeOf("数学/分析")).toBeGreaterThan(sizeOf("冷门"));
     const levels = chips.map((c) => c.attributes("data-level"));
     expect(new Set(levels).size).toBeGreaterThan(1);
+    // 1.2.1 需求4：水标签不进云面。
+    const cloudText = wrapper.find("[data-test='tag-cloud']").text();
+    expect(cloudText).not.toContain("概念笔记");
+    expect(cloudText).not.toContain("高等数学");
     wrapper.unmount();
   });
 });

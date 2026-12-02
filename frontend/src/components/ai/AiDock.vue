@@ -234,11 +234,46 @@ defineExpose({ openTab, openQuiz, open });
         <QuizModal @close="onQuizClose" />
       </div>
     </BottomSheet>
-    <QuizModal v-else-if="quizOpen" @close="onQuizClose" />
+    <!-- 1.2.1 需求5：宽屏入场过渡（遮罩淡入+面板上浮缩放），取代 v-if 硬切。 -->
+    <Transition v-else name="quiz-pop" appear>
+      <QuizModal v-if="quizOpen" @close="onQuizClose" />
+    </Transition>
   </div>
 </template>
 
 <style scoped>
+/* 1.2.1 需求5：命题浮窗入场——遮罩淡入、面板微缩放上浮，关闭时快速淡出。 */
+.quiz-pop-enter-active {
+  transition: opacity 240ms cubic-bezier(0.25, 1, 0.35, 1);
+}
+.quiz-pop-leave-active {
+  transition: opacity 160ms ease;
+}
+.quiz-pop-enter-from,
+.quiz-pop-leave-to {
+  opacity: 0;
+}
+.quiz-pop-enter-active :deep(.quiz-modal__header),
+.quiz-pop-enter-active :deep(.quiz-modal__body) {
+  animation: quiz-pop-rise 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes quiz-pop-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .quiz-pop-enter-active,
+  .quiz-pop-leave-active {
+    transition-duration: 1ms;
+  }
+  .quiz-pop-enter-active :deep(.quiz-modal__header),
+  .quiz-pop-enter-active :deep(.quiz-modal__body) {
+    animation: none;
+  }
+}
+
 .ai-dock__launchers {
   display: flex;
   flex-wrap: wrap;

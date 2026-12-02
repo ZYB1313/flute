@@ -64,6 +64,7 @@ vi.mock("@/api/auth", () => ({
   sendCode: vi.fn(),
   login: vi.fn(),
   register: vi.fn(),
+  registerTrial: vi.fn(),
   adminLogin: vi.fn(),
   logout: vi.fn(),
   me: vi.fn(),
@@ -247,7 +248,7 @@ describe("登录后立即进入站点（无需刷新）", () => {
       attachTo: document.body,
     });
 
-    // Switch to the activation-code tab (v1.9 三 Tab：登录/试用/激活码，末位).
+    // Switch to the register tab (v1.9 三 Tab：登录/试用/注册，末位).
     const tabs = wrapper.findAll("button.login__tab");
     await tabs[tabs.length - 1]!.trigger("click");
     await nextTick();
@@ -265,6 +266,68 @@ describe("登录后立即进入站点（无需刷新）", () => {
     });
 
     expect(authApi.register).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it("注册遇已注册邮箱(40115)自动切回登录并保留邮箱（1.2.1 需求3）", async () => {
+    const { ApiError } = await import("@/api/client");
+    vi.mocked(authApi.register).mockRejectedValue(
+      new ApiError("该邮箱已注册，请直接登录", 40115, null, 409),
+    );
+    const LoginView = (await import("@/views/LoginView.vue")).default;
+    const wrapper: VueWrapper = mount(LoginView, {
+      global: { plugins: [pinia, router] },
+      attachTo: document.body,
+    });
+    const tabs = wrapper.findAll("button.login__tab");
+    await tabs[tabs.length - 1]!.trigger("click");
+    await nextTick();
+    await wrapper.find('input[placeholder="you@example.com"]').setValue("dup@example.com");
+    await wrapper.find('input[placeholder="6 位数字"]').setValue("111222");
+    await wrapper
+      .find('input[placeholder^="站长发放的激活码"]')
+      .setValue("KB-AAAA-BBBB-CCCC-DDDD");
+    await nextTick();
+    await wrapper.find("form").trigger("submit");
+    await vi.waitFor(() => {
+      expect(wrapper.findAll("button.login__tab")[0]!.classes()).toContain(
+        "login__tab--active",
+      );
+    });
+    // 邮箱保留（填充），注册用途旧码清空。
+    expect(
+      (wrapper.find('input[placeholder="you@example.com"]').element as HTMLInputElement).value,
+    ).toBe("dup@example.com");
+    expect(
+      (wrapper.find('input[placeholder="6 位数字"]').element as HTMLInputElement).value,
+    ).toBe("");
+    wrapper.unmount();
+  });
+
+  it("试用注册遇已注册邮箱同样自动切回登录（1.2.1 需求3）", async () => {
+    const { ApiError } = await import("@/api/client");
+    vi.mocked(authApi.registerTrial).mockRejectedValue(
+      new ApiError("该邮箱已注册，请直接登录", 40115, null, 409),
+    );
+    const LoginView = (await import("@/views/LoginView.vue")).default;
+    const wrapper: VueWrapper = mount(LoginView, {
+      global: { plugins: [pinia, router] },
+      attachTo: document.body,
+    });
+    await wrapper.find('[data-test="tab-trial"]').trigger("click");
+    await nextTick();
+    await wrapper.find('input[placeholder="you@example.com"]').setValue("dup@example.com");
+    await wrapper.find('input[placeholder="6 位数字"]').setValue("111222");
+    await nextTick();
+    await wrapper.find("form").trigger("submit");
+    await vi.waitFor(() => {
+      expect(wrapper.findAll("button.login__tab")[0]!.classes()).toContain(
+        "login__tab--active",
+      );
+    });
+    expect(
+      (wrapper.find('input[placeholder="you@example.com"]').element as HTMLInputElement).value,
+    ).toBe("dup@example.com");
     wrapper.unmount();
   });
 });

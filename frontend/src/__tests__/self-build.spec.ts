@@ -58,9 +58,15 @@ vi.mock("naive-ui", () => ({
   },
 }));
 
+vi.mock("@/api/shop", () => ({
+  fetchShopOverview: vi.fn(),
+}));
+
 import HomeView from "@/views/HomeView.vue";
 import SelfBuildView from "@/views/SelfBuildView.vue";
 import * as api from "@/api/selfBuild";
+import * as shopApi from "@/api/shop";
+import { ApiError } from "@/api/client";
 import { useReaderStore } from "@/stores/reader";
 
 const push = vi.fn();
@@ -212,6 +218,22 @@ describe("自建库页：合规声明与帮助", () => {
     // v1.4：文案改为 Credits 口径，但「失败与重试不扣」这条承诺必须仍在。
     expect(quota.text()).toContain("失败与重试不扣");
     expect(quota.text()).toContain("Credits");
+    wrapper.unmount();
+  });
+
+  it("试用态额度接口被守卫拦截时余额读订阅钱包而非0（1.2.1 需求7）", async () => {
+    vi.mocked(api.fetchQuota).mockRejectedValue(
+      new ApiError("试用期间自建库锁定", 40312, null, 403),
+    );
+    vi.mocked(shopApi.fetchShopOverview).mockResolvedValue({
+      wallet: { balance: 15000 },
+    } as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const badge = wrapper.find('[data-test="sb-credits"]');
+    expect(badge.exists()).toBe(true);
+    expect(badge.text()).toContain("15000");
+    expect(badge.text()).not.toContain(">0<");
     wrapper.unmount();
   });
 });
