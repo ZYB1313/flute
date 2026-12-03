@@ -5,6 +5,8 @@
 
 > **2026-11-24 更新（v1.5）**：可实测项已填好；仅服务器实际发行版/clone 路径等只有站主知道的项保留说明。现状以本文与 docs/HANDOFF_v1.5.md 为准。
 
+> **2026-12-02 更新**：① 首页白屏（Cannot read properties of undefined (reading 'length')）已修：接口信封 data:null 会绕过类型检查流入 store，现在所有列表赋值处 Array.isArray 兜底、组件读长度用可选链，新增 16 条回归测试（frontend/src/__tests__/home-defensive.spec.ts）。② 线上 HTTPS 运维配置已代码化：80 端口 301 跳 HTTPS、deploy/nginx/servers/tls.conf（flutekb.cn 证书）随仓库生效、SPA 回源代理头补齐、低内存 compose 档补齐 /etc/letsencrypt:ro 挂载。**本地无证书跑完整栈会被 301 到未监听端口**，本地开发用 core 栈 + npm run dev。详见 docs/HANDOFF_2026-12-02_首页防御与HTTPS固化.md。
+
 ## 1. 一句话定位
 
 一个「Obsidian 风格知识库 + AI 助学（普通问答 / 命题测验 / 费曼讲解）」的单机学习网站。用户凭激活码兑换账号读书，AI 只读不改书，所有学习痕迹（画线、批注、错题、薄弱概念）按用户隔离记账。

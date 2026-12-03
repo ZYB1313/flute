@@ -75,7 +75,8 @@ export function spacePaletteByIndex(index: number): SpacePalette {
  * →「LA」）。比 emoji 更能指认具体是哪本书，且对比度可控。
  */
 export function spaceInitials(name: string): string {
-  const trimmed = name.trim();
+  // 接口异常时条目字段可能缺失，name 兜底为空串走「库」占位，不能抛 TypeError。
+  const trimmed = name?.trim() ?? "";
   if (!trimmed) return "库";
   if (/[\u4e00-\u9fff]/.test(trimmed)) {
     return trimmed.slice(0, 2);

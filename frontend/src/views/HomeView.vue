@@ -46,7 +46,8 @@ const visibilityLabel = computed(() => {
 });
 
 onMounted(() => {
-  if (!store.spaces.length) {
+  // 可选链防御：接口异常/初始态下 spaces 可能为空值，读 .length 不能崩。
+  if (!store.spaces?.length) {
     void store.loadSpaces();
   }
 });
@@ -125,7 +126,7 @@ function openSelfBuild(): void {
           </button>
         </li>
         <li
-          v-for="(space, index) in store.spaces"
+          v-for="(space, index) in store.spaces ?? []"
           :key="space.id"
           class="home__cell"
           :style="{ '--enter-delay': `${(index + 1) * 55}ms` }"
@@ -170,7 +171,7 @@ function openSelfBuild(): void {
       </ul>
 
       <EmptyState
-        v-if="!store.spacesLoading && !store.spaces.length"
+        v-if="!store.spacesLoading && !store.spaces?.length"
         variant="no-access"
         title="暂无站长提供的知识库"
         description="你的激活码还没有关联任何知识库。你可以用上面的「自建库」上传自己的 PDF，或联系站长确认授权范围。"

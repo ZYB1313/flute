@@ -321,11 +321,15 @@ services:
       # snippets/workers.conf above, and Docker applies mounts shallowest-path
       # first so the generated app.conf is unaffected.
       - ./nginx/conf.d/default.conf:/etc/nginx/conf.d/default.conf:ro
-      # Uncomment BOTH after obtaining certificates (deploy/certbot/README.md),
-      # and only then copy servers/tls.conf.example to servers/tls.conf. nginx
-      # refuses to start when a certificate path does not exist, so mounting the
-      # TLS block before the cert is issued takes down the whole site.
+      # ACTIVE since 2026-12-02: servers/tls.conf ships enabled for flutekb.cn
+      # and needs the host's Let's Encrypt directory. nginx refuses to start
+      # when a certificate path does not exist -- on a fresh host, issue the
+      # cert (deploy/certbot/README.md) before starting this stack, or remove
+      # servers/tls.conf and restore plain-HTTP serving in the template.
+      # Mirrored in docker-compose.low-memory.yml (YAML replaces volume lists).
       - /etc/letsencrypt:/etc/letsencrypt:ro
+      # Webroot for the HTTP-01 challenge; uncomment only for the webroot
+      # issuance/renewal flow in deploy/certbot/README.md.
       # - ./certbot/www:/var/www/certbot:ro
       - nginx-logs:/var/log/nginx
     ports:

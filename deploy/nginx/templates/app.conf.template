@@ -30,9 +30,12 @@
 #
 # HTTPS is enabled by DROPPING A FILE, not by uncommenting this one:
 #   include /etc/nginx/servers/*.conf;   (last line below)
-# resolves to zero files by default -- which nginx accepts, verified -- so the
-# site is HTTP-only until you copy servers/tls.conf.example to servers/tls.conf
-# (after a certificate exists). See deploy/certbot/README.md.
+# The repo ships servers/tls.conf ACTIVE for flutekb.cn (codified 2026-12-02
+# from the live server), and the :80 block below 301-redirects to HTTPS.
+# On a fresh host without a certificate, remove/rename tls.conf AND restore
+# the include in the :80 block (see the HTTP behaviour note below), or every
+# request 301s to a port that is not listening yet.
+# See deploy/certbot/README.md.
 # =====================================================================
 
 server {
@@ -57,36 +60,39 @@ server {
         return 200 "ok\n";
     }
 
-    # ---- HTTP behaviour ---------------------------------------------
-    # Default: serve the app over plain HTTP. This is correct for local/dev
-    # and for any deployment that has not enabled TLS -- the site works out of
-    # the box with no certificate.
+    # ---- HTTP behaviour: force HTTPS (codified 2026-12-02) -------------
+    # Production (flutekb.cn) serves TLS only: every plain-HTTP request is
+    # 301-redirected to the same host+URI on https. servers/tls.conf carries
+    # the :443 block and the certificate paths.
     #
-    # TO FORCE HTTPS once servers/tls.conf is in place, replace the include
-    # line below with:
-    #     return 301 https://$host$request_uri;
-    # The ACME and health locations above are unaffected either way (a
-    # location match beats a server-level return), so certificate renewal and
-    # the healthcheck keep working over port 80. Do NOT enable the redirect
-    # before tls.conf exists, or you will 301 every request to a port that is
-    # not listening yet.
-    include /etc/nginx/snippets/kb-site.conf;
+    # The ACME and health locations above are unaffected (a location match
+    # beats a server-level return), so certificate renewal and the compose
+    # healthcheck keep working over port 80.
+    #
+    # WARNING: this redirect requires servers/tls.conf AND a valid certificate
+    # to be in place. On a fresh host without TLS, restore
+    #     include /etc/nginx/snippets/kb-site.conf;
+    # instead of the return below, or you will 301 every request to a port
+    # that is not listening yet.
+    return 301 https://$host$request_uri;
 }
 
 # =====================================================================
-# Optional extra servers -- the :443 TLS block lives here.
+# Extra servers -- the :443 TLS block lives here.
 #
-# The glob resolves to zero files by default, which nginx treats as "nothing
-# to include" rather than an error (verified with `nginx -t` against an empty
-# directory). So the stack is HTTP-only until you add a file. To enable HTTPS:
+# servers/tls.conf ships ACTIVE (flutekb.cn, codified 2026-12-02). The glob
+# also tolerates an empty directory (verified with `nginx -t`), so removing
+# tls.conf cleanly falls back to a single :80 server -- but then also restore
+# the include in the :80 block above, or requests 301 to a dead port.
 #
-#   1. Obtain a certificate (deploy/certbot/README.md).
-#   2. Uncomment the certbot volume mounts on the nginx service in
-#      deploy/docker-compose.yml.
-#   3. cp deploy/nginx/servers/tls.conf.example deploy/nginx/servers/tls.conf
+# To enable HTTPS on a NEW domain:
+#   1. Obtain a certificate (deploy/certbot/README.md). The
+#      /etc/letsencrypt mount is already active in docker-compose.yml and
+#      the low-memory profile; uncomment ./certbot/www only if you use the
+#      webroot issuance/renewal flow.
+#   2. cp deploy/nginx/servers/tls.conf.example deploy/nginx/servers/tls.conf
 #      and set the domain in its certificate paths.
-#   4. (Optional) force HTTP->HTTPS per the note in the :80 block above.
-#   5. docker compose ... exec nginx nginx -t   # must pass before reload
+#   3. docker compose ... exec nginx nginx -t   # must pass before reload
 #
 # servers/ is bind-mounted read-only into the container (see compose). Files
 # here are NOT envsubst-processed -- only templates/*.template is -- so a

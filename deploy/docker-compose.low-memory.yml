@@ -389,6 +389,11 @@ services:
       - ./nginx/snippets/workers-low-memory.conf:/etc/nginx/snippets/workers.conf:ro
       - ./nginx/servers:/etc/nginx/servers:ro
       - ./nginx/conf.d/default.conf:/etc/nginx/conf.d/default.conf:ro
+      # TLS certs: MUST mirror the base stack (YAML replaces lists across -f
+      # files). servers/tls.conf is active and nginx refuses to start when
+      # /etc/letsencrypt/live/flutekb.cn is absent -- without this mount the
+      # 2GB production profile cannot serve HTTPS at all.
+      - /etc/letsencrypt:/etc/letsencrypt:ro
       - nginx-logs:/var/log/nginx
     logging: *low-mem-logging
     deploy:

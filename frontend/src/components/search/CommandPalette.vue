@@ -266,8 +266,8 @@ watch(
           <span class="palette__hit-path">{{ hit.path }}</span>
           <!-- eslint-disable-next-line vue/no-v-html -- re-sanitised below -->
           <span class="palette__hit-snippet" v-html="sanitizeSnippet(hit.snippet)" />
-          <span v-if="hit.tags.length" class="palette__hit-tags">
-            <span v-for="tag in hit.tags" :key="tag" class="palette__tag">{{ tag }}</span>
+          <span v-if="hit.tags?.length" class="palette__hit-tags">
+            <span v-for="tag in hit.tags ?? []" :key="tag" class="palette__tag">{{ tag }}</span>
           </span>
         </button>
       </div>

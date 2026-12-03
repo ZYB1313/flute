@@ -4,6 +4,13 @@
 > `http://localhost:8000`，无需域名和证书。
 > 只有当你要把站点放到公网服务器上、用真实域名对外提供服务时，才需要按下面步骤做。
 
+> **当前状态（2026-12-02 固化）**：线上 flutekb.cn 的 HTTPS 已生效，仓库内
+> `servers/tls.conf` 为**激活态**，`app.conf.template` 的 :80 块已改为
+> `return 301 https://$host$request_uri`，`/etc/letsencrypt:/etc/letsencrypt:ro`
+> 挂载在基础栈与低内存档**都已启用**。下文「取消注释挂载」等步骤仅适用于
+> 全新域名/全新服务器；给现有生产机续期时**不要**把 301 改回 include，
+> ACME location 在 301 之下仍可达（location 匹配优先于 server 级 return）。
+
 ---
 
 ## 一、前置条件

@@ -175,7 +175,10 @@ export const useReaderStore = defineStore("reader", () => {
     spacesLoading.value = true;
     error.value = null;
     try {
-      spaces.value = await contentApi.listSpaces();
+      // 信封 data 可能为 null（库初始态/接口异常），unwrap 的 as T 会放行，
+      // 这里必须兜底成数组，否则首页读 .length 直接白屏（2026-12-02 线上事故）。
+      const list = await contentApi.listSpaces();
+      spaces.value = Array.isArray(list) ? list : [];
     } catch (err) {
       error.value = toApiError(err).message;
       spaces.value = [];
@@ -196,12 +199,14 @@ export const useReaderStore = defineStore("reader", () => {
     try {
       const payload = await contentApi.getSpaceTree(slug);
       currentSpaceSlug.value = slug;
-      currentSpace.value = payload.space;
-      flatNodes.value = payload.nodes;
+      // payload 或其 nodes 可能为 null/undefined：一律兜底，派生的 tree/folderKeys
+      // 与侧栏都读 flatNodes，一处兜底全链路安全。
+      currentSpace.value = payload?.space ?? null;
+      flatNodes.value = Array.isArray(payload?.nodes) ? payload.nodes : [];
       // Expand the top level by default; deep folders stay collapsed so a large
       // vault does not open as an unreadable wall.
       if (expandedKeys.value.length === 0) {
-        expandedKeys.value = payload.nodes
+        expandedKeys.value = flatNodes.value
           .filter((n) => n.kind === "folder" && n.parent_id === null)
           .map((n) => n.id);
       }
@@ -238,8 +243,9 @@ export const useReaderStore = defineStore("reader", () => {
         contentApi.getNodeTags(nodeId).catch(() => [] as string[]),
       ]);
       doc.value = detail;
-      backlinks.value = links;
-      docTags.value = tagList;
+      // resolve 出 null 时 catch 不到，赋值处兜底成空数组。
+      backlinks.value = Array.isArray(links) ? links : [];
+      docTags.value = Array.isArray(tagList) ? tagList : [];
     } catch (err) {
       doc.value = null;
       error.value = toApiError(err).message;
@@ -317,7 +323,8 @@ export const useReaderStore = defineStore("reader", () => {
 
   async function loadTags(): Promise<void> {
     try {
-      tags.value = await contentApi.listTags();
+      const list = await contentApi.listTags();
+      tags.value = Array.isArray(list) ? list : [];
     } catch (err) {
       error.value = toApiError(err).message;
       tags.value = [];

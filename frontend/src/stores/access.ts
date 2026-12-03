@@ -43,8 +43,9 @@ export const useAccessStore = defineStore("access", () => {
   async function refresh(): Promise<void> {
     loading.value = true;
     try {
-      info.value = await fetchAccess();
-      if (info.value.state === "expired") {
+      // 接口异常时 data 可能为 null：兜底为 null，下游 computed 已全部 ?. 防护。
+      info.value = (await fetchAccess()) ?? null;
+      if (info.value?.state === "expired") {
         // 刷新/重新进入主界面：重置收缩态，弹窗必现。
         collapsed.value = false;
         modalOpen.value = true;
