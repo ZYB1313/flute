@@ -168,7 +168,7 @@ onMounted(() => {
           <p>
             激活码是<strong>永久授权</strong>：阅读、全文搜索、知识图谱、命题测验、
             费曼讲解、「我的学习」看板，<strong>永久不限次、不再收费、不消耗 Credits</strong>。
-            Credits 只用于「上传 PDF 自动建库」这类需要真实 AI 算力的功能。
+            Credits 只用于「上传 PDF / PPT 自动建库」这类需要真实 AI 算力的功能。
             <strong>Credits 用尽也不影响任何已有功能</strong>，已建好的书永久可读可练。
           </p>
         </div>

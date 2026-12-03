@@ -87,7 +87,7 @@ function openSelfBuild(): void {
           <button
             class="space-card space-card--create"
             type="button"
-            aria-label="自建库：上传 PDF 生成我的知识库"
+            aria-label="自建库：上传 PDF / PPT 生成我的知识库"
             @click="openSelfBuild"
           >
             <span class="space-card__plus" aria-hidden="true">
@@ -107,7 +107,7 @@ function openSelfBuild(): void {
             </span>
             <span class="space-card__body">
               <span class="space-card__name">自建库</span>
-              <span class="space-card__desc">上传 PDF，自动解析成我的专属知识库</span>
+              <span class="space-card__desc">上传 PDF / PPT，自动解析成我的专属知识库</span>
               <span class="space-card__meta">
                 <span class="space-card__count">{{ access.isTrial ? "激活后可用" : "仅自己可见" }}</span>
               </span>

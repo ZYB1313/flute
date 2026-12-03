@@ -23,6 +23,7 @@ fixed-price licence becomes a loss.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import uuid
@@ -155,18 +156,20 @@ async def _parse_parts_for_file(
 
     pending = [i for i, item in enumerate(state) if not item.get("done")]
 
-    for index in pending:
+    async def _attempt_part(index: int) -> mineru_client.ParseErrorInfo | None:
+        """Run one part's upload→poll→download→charge chain once.
+
+        Returns None on success (state/zips mutated), else the explanation.
+        """
         pick = await pick_token(session)
         if pick is None:
-            first_error = mineru_client.PARSE_ERRORS["no_token"]
-            break
+            return mineru_client.PARSE_ERRORS["no_token"]
         token = await self_build_service.token_plaintext(session, pick.token_id)
         if not token:
             await record_token_result(
                 session, token_id=pick.token_id, ok=False, error="decrypt failed"
             )
-            first_error = mineru_client.PARSE_ERRORS["token_invalid"]
-            break
+            return mineru_client.PARSE_ERRORS["token_invalid"]
 
         part = parts[index]
         name = f"part-{index + 1}.pdf"
@@ -178,8 +181,7 @@ async def _parse_parts_for_file(
                 session, token_id=pick.token_id, ok=False, error=err.code
             )
             state[index]["error"] = err.code
-            first_error = first_error or err
-            continue
+            return err
 
         await reserve_token_pages(session, token_id=pick.token_id, pages=part.pages)
         upload_err = await mineru_client.upload_bytes(client, url=urls[0], data=part.data)
@@ -188,8 +190,7 @@ async def _parse_parts_for_file(
                 session, token_id=pick.token_id, ok=False, error=upload_err.code
             )
             state[index]["error"] = upload_err.code
-            first_error = first_error or upload_err
-            continue
+            return upload_err
 
         async def _progress(done: int, total_: int, *, _index: int = index) -> None:
             await _set_stage(
@@ -212,8 +213,7 @@ async def _parse_parts_for_file(
                 error=result.error.code if result.error else "unknown",
             )
             state[index]["error"] = result.error.code if result.error else "unknown"
-            first_error = first_error or result.error
-            continue
+            return result.error
 
         blob, dl_err = await mineru_client.download_zip(client, url=result.zip_url)
         if dl_err is not None or not blob:
@@ -221,8 +221,7 @@ async def _parse_parts_for_file(
                 session, token_id=pick.token_id, ok=False, error="download failed"
             )
             state[index]["error"] = "download"
-            first_error = first_error or dl_err
-            continue
+            return dl_err
 
         await record_token_result(session, token_id=pick.token_id, ok=True)
         state[index]["done"] = True
@@ -240,6 +239,20 @@ async def _parse_parts_for_file(
         await _set_stage(
             session, job, "parsing", done=progress_base + index + 1, total=total
         )
+        return None
+
+    part_retryable = {"network", "timeout", "upstream_error", "congested", "rate_limited"}
+    for index in pending:
+        err = await _attempt_part(index)
+        # 整片级瞬断重试：客户端内部重试之外，再给一次「换令牌重跑整片」的机会。
+        # 只对网络/超时/上游类错误重试；凭据、坏文件、额度类不重试（重试也无意义）。
+        if err is not None and err.code in part_retryable:
+            await asyncio.sleep(3.0)
+            err = await _attempt_part(index)
+        if err is not None:
+            first_error = first_error or err
+            if err.code in ("no_token", "token_invalid"):
+                break
 
     # Re-fetch parts finished on an earlier attempt so the merge sees everything.
     for index, item in enumerate(state):
@@ -647,7 +660,10 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
 
         duplicate_sources: list[dict[str, Any]] = []
         done_parts = 0
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        # trust_env=False: a host-level HTTP(S)_PROXY must not route MinerU /
+        # object-storage traffic through a proxy that resets long PUTs -- that
+        # produced intermittent "upload stage" failures on the live site.
+        async with httpx.AsyncClient(follow_redirects=True, trust_env=False) as client:
             merged_chunks: list[str] = []
             images: dict[str, bytes] = {}
             meta: list[dict[str, Any]] = []

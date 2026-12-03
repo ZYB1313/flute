@@ -67,6 +67,16 @@ _CALL_TIMEOUT: Final[float] = 120.0
 _UPLOAD_TIMEOUT: Final[float] = 600.0
 _DOWNLOAD_TIMEOUT: Final[float] = 600.0
 
+#: Transient-failure retry budget for ONE part's upload/poll/download chain.
+#: A single dropped TCP connection used to fail the whole job ("平台内部处理
+#: 异常" at the upload stage, reported repeatedly on the live site): the object
+#: storage PUT and the poll GET cross the public internet and occasionally reset.
+#: Retrying the *part* in place is safe -- nothing is charged until a part fully
+#: succeeds -- and turns most of those blips into invisible recoveries.
+_TRANSIENT_ATTEMPTS: Final[int] = 3
+_TRANSIENT_BACKOFF: Final[float] = 2.0
+_RETRYABLE_HTTP: Final[frozenset[int]] = frozenset({408, 429, 500, 502, 503, 504})
+
 
 @dataclass(frozen=True, slots=True)
 class ParseErrorInfo:
@@ -218,7 +228,10 @@ def explain_error(
     """
     if isinstance(exc, httpx.TimeoutException | asyncio.TimeoutError):
         return PARSE_ERRORS["timeout"]
-    if isinstance(exc, httpx.HTTPError):
+    if isinstance(exc, Exception):
+        # httpx.HTTPError plus anything a transport can raise (e.g. an invalid
+        # redirect Location from object storage). Must never escape as a raw
+        # crash: that path reads as "平台内部处理异常" and is not retried.
         return PARSE_ERRORS["network"]
 
     blob = f"{upstream_msg}".lower()
@@ -300,36 +313,46 @@ async def request_upload_urls(
         "enable_formula": True,
         "enable_table": True,
     }
-    try:
-        resp = await asyncio.wait_for(
-            client.post(
-                f"{MINERU_BASE}/file-urls/batch",
-                headers={"Authorization": f"Bearer {token}"},
-                json=body,
-                timeout=60.0,
-            ),
-            timeout=_CALL_TIMEOUT,
-        )
-    except (TimeoutError, httpx.HTTPError) as exc:
-        return "", [], explain_error(exc=exc)
-
-    try:
-        payload = resp.json()
-    except ValueError:
-        return "", [], explain_error(http_status=resp.status_code)
-
-    if resp.status_code != 200 or payload.get("code") not in (0, "0"):
-        return "", [], explain_error(
-            http_status=resp.status_code,
-            upstream_code=payload.get("code"),
-            upstream_msg=str(payload.get("msg") or ""),
-        )
-    data = payload.get("data") or {}
-    urls = data.get("file_urls") or []
-    batch_id = str(data.get("batch_id") or "")
-    if not batch_id or len(urls) != len(parts):
-        return "", [], PARSE_ERRORS["upstream_error"]
-    return batch_id, [str(u) for u in urls], None
+    last_err: ParseErrorInfo = PARSE_ERRORS["network"]
+    for attempt in range(_TRANSIENT_ATTEMPTS):
+        transient = False
+        try:
+            resp = await asyncio.wait_for(
+                client.post(
+                    f"{MINERU_BASE}/file-urls/batch",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json=body,
+                    timeout=60.0,
+                ),
+                timeout=_CALL_TIMEOUT,
+            )
+        except Exception as exc:  # classified below, never escapes
+            last_err = explain_error(exc=exc)
+            transient = True
+        else:
+            try:
+                payload = resp.json()
+            except ValueError:
+                payload = {}
+            if resp.status_code == 200 and payload.get("code") in (0, "0"):
+                data = payload.get("data") or {}
+                urls = data.get("file_urls") or []
+                batch_id = str(data.get("batch_id") or "")
+                if batch_id and len(urls) == len(parts):
+                    return batch_id, [str(u) for u in urls], None
+                last_err = PARSE_ERRORS["upstream_error"]
+            else:
+                last_err = explain_error(
+                    http_status=resp.status_code,
+                    upstream_code=payload.get("code"),
+                    upstream_msg=str(payload.get("msg") or ""),
+                )
+                transient = resp.status_code in _RETRYABLE_HTTP
+        if not transient:
+            return "", [], last_err
+        if attempt + 1 < _TRANSIENT_ATTEMPTS:
+            await asyncio.sleep(_TRANSIENT_BACKOFF * (attempt + 1))
+    return "", [], last_err
 
 
 async def upload_bytes(
@@ -345,16 +368,27 @@ async def upload_bytes(
     Returns:
         ParseErrorInfo | None: None on success.
     """
-    try:
-        resp = await asyncio.wait_for(
-            client.put(url, content=data, timeout=300.0),
-            timeout=_UPLOAD_TIMEOUT,
-        )
-    except (TimeoutError, httpx.HTTPError) as exc:
-        return explain_error(exc=exc)
-    if resp.status_code >= 300:
-        return explain_error(http_status=resp.status_code)
-    return None
+    last_err: ParseErrorInfo = PARSE_ERRORS["network"]
+    for attempt in range(_TRANSIENT_ATTEMPTS):
+        transient = False
+        try:
+            resp = await asyncio.wait_for(
+                client.put(url, content=data, timeout=300.0),
+                timeout=_UPLOAD_TIMEOUT,
+            )
+        except Exception as exc:  # classified below, never escapes
+            last_err = explain_error(exc=exc)
+            transient = True
+        else:
+            if resp.status_code < 300:
+                return None
+            last_err = explain_error(http_status=resp.status_code)
+            transient = resp.status_code in _RETRYABLE_HTTP
+        if not transient:
+            return last_err
+        if attempt + 1 < _TRANSIENT_ATTEMPTS:
+            await asyncio.sleep(_TRANSIENT_BACKOFF * (attempt + 1))
+    return last_err
 
 
 async def poll_batch(
@@ -391,15 +425,10 @@ async def poll_batch(
                 timeout=_CALL_TIMEOUT,
             )
             payload = resp.json()
-        except (TimeoutError, httpx.HTTPError, ValueError) as exc:
-            info = explain_error(exc=exc if isinstance(exc, Exception) else None)
-            # A transient poll failure is not a parse failure: keep waiting.
-            if info.code in ("network", "timeout"):
-                await asyncio.sleep(_POLL_INTERVAL)
-                continue
-            return [
-                PartResult(index=i, ok=False, error=info) for i in range(part_count)
-            ]
+        except Exception:  # a poll blip is not a parse failure
+            # Transient transport/timeout/shape failures: keep waiting.
+            await asyncio.sleep(_POLL_INTERVAL)
+            continue
 
         if resp.status_code != 200 or payload.get("code") not in (0, "0"):
             info = explain_error(
@@ -407,7 +436,7 @@ async def poll_batch(
                 upstream_code=payload.get("code"),
                 upstream_msg=str(payload.get("msg") or ""),
             )
-            if info.wait:
+            if info.wait or resp.status_code in _RETRYABLE_HTTP:
                 await asyncio.sleep(_POLL_INTERVAL)
                 continue
             return [
@@ -464,12 +493,23 @@ async def download_zip(
     """
     if not url:
         return b"", PARSE_ERRORS["upstream_error"]
-    try:
-        resp = await asyncio.wait_for(
-            client.get(url, timeout=300.0), timeout=_DOWNLOAD_TIMEOUT
-        )
-    except (TimeoutError, httpx.HTTPError) as exc:
-        return b"", explain_error(exc=exc)
-    if resp.status_code >= 300:
-        return b"", explain_error(http_status=resp.status_code)
-    return resp.content, None
+    last_err: ParseErrorInfo = PARSE_ERRORS["network"]
+    for attempt in range(_TRANSIENT_ATTEMPTS):
+        transient = False
+        try:
+            resp = await asyncio.wait_for(
+                client.get(url, timeout=300.0), timeout=_DOWNLOAD_TIMEOUT
+            )
+        except Exception as exc:  # classified below, never escapes
+            last_err = explain_error(exc=exc)
+            transient = True
+        else:
+            if resp.status_code < 300:
+                return resp.content, None
+            last_err = explain_error(http_status=resp.status_code)
+            transient = resp.status_code in _RETRYABLE_HTTP
+        if not transient:
+            return b"", last_err
+        if attempt + 1 < _TRANSIENT_ATTEMPTS:
+            await asyncio.sleep(_TRANSIENT_BACKOFF * (attempt + 1))
+    return b"", last_err
