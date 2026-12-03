@@ -152,17 +152,21 @@ REDIR=$(curl -sI --max-time 10 "http://$DOMAIN/" 2>/dev/null | grep -i '^locatio
 if echo "$REDIR" | grep -q "https://"; then ok "HTTP 域名访问自动跳 HTTPS"; else warn "HTTP 未跳转 HTTPS"; fi
 
 head2 "9. 前端真的在渲染（防白屏/旧缓存）"
-HTML=$(curl -sk --max-time 15 "https://$DOMAIN/" 2>/dev/null)
-if echo "$HTML" | grep -q '<div id="app">'; then ok "首页返回 SPA 壳（含 #app）"; else bad "首页没有 SPA 壳 -- 前端镜像或路由异常"; fi
+# 根路径 / 按设计是静态宣传页（edge 的 location = / 精确匹配 -> /home/index.html），
+# SPA 壳在 /app（SPA fallback）。拿 / 找 #app 必然误报，2026-12-03 实测踩过。
+LAND_CODE=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 "https://$DOMAIN/" 2>/dev/null)
+if [ "$LAND_CODE" = "200" ]; then ok "宣传首页 / -> 200"; else bad "宣传首页 / -> $LAND_CODE"; fi
+HTML=$(curl -sk --max-time 15 "https://$DOMAIN/app" 2>/dev/null)
+if echo "$HTML" | grep -q '<div id="app">'; then ok "/app 返回 SPA 壳（含 #app）"; else bad "/app 没有 SPA 壳 -- 前端镜像或路由异常"; fi
 ASSET=$(echo "$HTML" | grep -oE '/assets/index-[^"]+\.js' | head -1)
 if [ -n "$ASSET" ]; then
   ACODE=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 "https://$DOMAIN$ASSET" 2>/dev/null)
   if [ "$ACODE" = "200" ]; then ok "主 JS 资源 $ASSET -> 200"; else bad "主 JS 资源 -> $ACODE（旧壳引用了新哈希或资源丢失）"; fi
 else
-  warn "首页 HTML 里没找到主 JS 引用（可能是宣传首页，打开 /app 复核）"
+  warn "/app HTML 里没找到主 JS 引用（核对前端镜像是否本轮重建）"
 fi
-CC=$(curl -skI --max-time 10 "https://$DOMAIN/" 2>/dev/null | grep -i '^cache-control:' | tr -d '\r')
-if echo "$CC" | grep -qi 'no-cache\|no-store'; then ok "首页 no-cache（不会缓存旧壳）"; else warn "首页缓存头异常: $CC"; fi
+CC=$(curl -skI --max-time 10 "https://$DOMAIN/app" 2>/dev/null | grep -i '^cache-control:' | tr -d '\r')
+if echo "$CC" | grep -qi 'no-cache\|no-store'; then ok "/app no-cache（不会缓存旧壳）"; else warn "/app 缓存头异常: $CC"; fi
 
 head2 "10. 后端 API 与数据库"
 SITE_CODE=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 "https://$DOMAIN/api/v1/site/config" 2>/dev/null)

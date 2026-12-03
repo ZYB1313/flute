@@ -335,7 +335,7 @@ diff /opt/backups/rowcount_before.txt /opt/backups/rowcount_after.txt
 bash scripts/check_deploy.sh
 ```
 
-判读：末尾 `通过: N 失败: 0`，退出码 0。脚本覆盖：证书与两档挂载、容器内可见性、nginx -t、80→301、域名真实 HTTPS、**首页 SPA 壳与主 JS 资源 200（防白屏/旧缓存）**、公开 API 200（防 502/404）、users 表可查、**迁移版本=代码 head**。
+判读：末尾 `通过: N 失败: 0`，退出码 0。脚本覆盖：证书与两档挂载、容器内可见性、nginx -t、80→301、域名真实 HTTPS、**宣传首页 / 200 + /app SPA 壳与主 JS 资源 200（防白屏/旧缓存；根路径按设计是宣传页，SPA 壳在 /app）**、公开 API 200（防 502/404）、users 表可查、**迁移版本=代码 head**。
 
 有 `[FAIL]`：按第六节速查表对症处理，修完重跑本脚本。**不要凭感觉宣布成功。**
 
