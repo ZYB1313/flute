@@ -60,21 +60,28 @@ server {
         return 200 "ok\n";
     }
 
-    # ---- HTTP behaviour: force HTTPS (codified 2026-12-02) -------------
+    # ---- HTTP behaviour: force HTTPS (codified 2026-12-02, fixed 12-03) --
     # Production (flutekb.cn) serves TLS only: every plain-HTTP request is
     # 301-redirected to the same host+URI on https. servers/tls.conf carries
     # the :443 block and the certificate paths.
     #
-    # The ACME and health locations above are unaffected (a location match
-    # beats a server-level return), so certificate renewal and the compose
-    # healthcheck keep working over port 80.
+    # The redirect MUST live inside `location /`, NOT at server level.
+    # A server-level `return` runs in the SERVER-REWRITE phase, which executes
+    # BEFORE location selection -- it would swallow the ACME and /nginx-health
+    # locations above too. Symptom observed on the live host: the compose
+    # healthcheck's wget got 301 -> followed to https://127.0.0.1 -> cert name
+    # mismatch -> exit 1 -> nginx reported (unhealthy) forever while the site
+    # itself looked fine. A location-level return runs after location matching,
+    # so the exact/prefix locations above keep winning.
     #
     # WARNING: this redirect requires servers/tls.conf AND a valid certificate
-    # to be in place. On a fresh host without TLS, restore
+    # to be in place. On a fresh host without TLS, replace the location below
+    # with
     #     include /etc/nginx/snippets/kb-site.conf;
-    # instead of the return below, or you will 301 every request to a port
-    # that is not listening yet.
-    return 301 https://$host$request_uri;
+    # or you will 301 every request to a port that is not listening yet.
+    location / {
+        return 301 https://$host$request_uri;
+    }
 }
 
 # =====================================================================

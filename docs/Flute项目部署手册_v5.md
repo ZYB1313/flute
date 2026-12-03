@@ -243,13 +243,15 @@ grep -E '^\s*-\s*/etc/letsencrypt:/etc/letsencrypt:ro' deploy/docker-compose.yml
 判读：**两个文件各输出一行**不带 `#` 的挂载。少一个=仓库版本有问题，立刻走第五节回滚，不要往下走。
 
 ```bash
-grep -n 'return 301 https://\$host\$request_uri;' deploy/nginx/templates/app.conf.template
+grep -A1 'location / {' deploy/nginx/templates/app.conf.template
 test -f deploy/nginx/servers/tls.conf && echo "tls.conf OK"
 test -f .env && echo ".env OK"
 grep -E '^NGINX_SERVER_NAME=' .env
 ```
 
-判读：301 行存在、两个 OK、`NGINX_SERVER_NAME=flutekb.cn`（必须与证书目录名一致；若是 localhost 或 www 前缀，先改 `.env` 再继续）。
+判读：`location / {` 下一行是 `return 301 https://$host$request_uri;`（**301 必须在 location 内**；
+server 级 return 会连健康检查一起跳走，nginx 永远 unhealthy）、两个 OK、
+`NGINX_SERVER_NAME=flutekb.cn`（必须与证书目录名一致；若是 localhost 或 www 前缀，先改 `.env` 再继续）。
 
 ```bash
 ls deploy/nginx/templates/
@@ -421,6 +423,7 @@ bash scripts/check_deploy.sh
 | 容器反复 Restarting | 内存超限（没叠低内存档）或配置错 | `docker logs 容器名 --tail 30`；`docker inspect 容器名 --format '{{.HostConfig.Memory}}'` 应为非 0 | 确认两个 `-f` 都带了；配置错走 5.1 |
 | `conflicting server name` | 手改过模板加了重复 server 块 | `docker exec kbsite-nginx nginx -t` | 恢复仓库版模板（5.1），不要在服务器手改 |
 | nginx 崩溃循环 + `unknown "nginx_domain" variable` + 80/443 无监听 | templates/ 里未跟踪的 tls.conf.template（v4 第七节遗留）被渲染成坏 conf | `ls deploy/nginx/templates/`；`docker logs kbsite-nginx --tail 40` | 第 6 步的 mv 移走命令 + force-recreate nginx |
+| nginx `Up (unhealthy)` 但站点能开 | 301 写在 server 级，运行在 location 匹配之前，吞掉 /nginx-health；healthcheck wget 跟跳 https://127.0.0.1 证书不符失败 | `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1/nginx-health` 得 301 即中招 | 拉含 location 级 301 修复的仓库版（≥`5c1da19` 之后的提交）+ force-recreate nginx |
 
 ---
 

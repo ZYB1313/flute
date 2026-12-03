@@ -104,10 +104,10 @@ if [ -f deploy/nginx/servers/tls.conf ]; then
 else
   bad "tls.conf 不存在 -- HTTPS 无从谈起"
 fi
-if grep -q 'return 301 https://\$host\$request_uri;' deploy/nginx/templates/app.conf.template; then
-  ok ":80 模板含强制 HTTPS 跳转"
+if grep -A1 'location / {' deploy/nginx/templates/app.conf.template | grep -q 'return 301 https://\$host\$request_uri;'; then
+  ok ":80 模板在 location / 内强制 HTTPS 跳转（健康检查/ACME 不受影响）"
 else
-  warn ":80 模板未含 301 跳转（若刻意保留 HTTP 可忽略）"
+  warn ":80 模板的 301 不在 location / 内或缺失（server 级 return 会吞健康检查，见手册第六节）"
 fi
 if grep -q 'server frontend:8080' deploy/nginx/nginx.conf; then
   ok "前端上游指向 frontend:8080"
@@ -140,6 +140,8 @@ CODE80=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1/ 
 if [ "$CODE80" = "301" ]; then ok "HTTP / -> 301（强制 HTTPS 生效）"; elif [ "$CODE80" = "200" ]; then warn "HTTP / -> 200（未强制跳转）"; else bad "HTTP / -> $CODE80"; fi
 CODEH=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 https://127.0.0.1/nginx-health 2>/dev/null)
 if [ "$CODEH" = "200" ]; then ok "HTTPS 健康探测 200"; else bad "HTTPS /nginx-health -> $CODEH"; fi
+CODEH80=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1/nginx-health 2>/dev/null)
+if [ "$CODEH80" = "200" ]; then ok "HTTP 健康探测 200（与 compose healthcheck 同源）"; else bad "HTTP /nginx-health -> $CODEH80（若 301=跳转吞掉健康检查，nginx 会永远 unhealthy；301 必须写在 location / 内）"; fi
 
 head2 "8. 域名 HTTPS（真实证书链路）"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://$DOMAIN/" 2>/dev/null)
