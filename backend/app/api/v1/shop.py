@@ -206,6 +206,52 @@ async def create_topup(
     )
 
 
+@router.get("/my-orders", summary="我的最近加量包订单")
+async def my_topup_orders(session: DbSession, current: CurrentUser) -> dict[str, Any]:
+    """The reader's own recent top-up orders, newest first.
+
+    The subscription page uses this to resume polling after a refresh or a
+    return from the afdian author page, and to show the last purchase result
+    even when the dialog was closed. Owner-scoped: only this account's rows.
+
+    Args:
+        session: request-scoped database session.
+        current: the authenticated reader.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with up to 10 orders.
+    """
+    from sqlalchemy import select
+
+    from app.models.payment import PaymentOrder
+
+    stmt = (
+        select(PaymentOrder)
+        .where(
+            PaymentOrder.user_id == current.user_id,
+            PaymentOrder.credits_amount > 0,
+        )
+        .order_by(PaymentOrder.created_at.desc())
+        .limit(10)
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    return ok(
+        [
+            {
+                "out_trade_no": r.out_trade_no,
+                "status": r.status.value,
+                "credits": r.credits_amount,
+                "channel": r.channel.value,
+                "amount": str(r.amount),
+                "product_id": r.product_id,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "paid_at": r.paid_at.isoformat() if r.paid_at else None,
+            }
+            for r in rows
+        ]
+    )
+
+
 @router.get("/orders/{out_trade_no}", summary="查询加量包订单状态")
 async def topup_status(
     out_trade_no: str, session: DbSession, current: CurrentUser, request: Request
@@ -245,6 +291,22 @@ async def topup_status(
         and order.expire_at > _utcnow()
     ):
         await _fallback_query_topup(session, order, ip=request_ip(request))
+    elif (
+        order.channel is PaymentChannel.AFDIAN
+        and order.status is PaymentOrderStatus.PENDING
+    ):
+        # 爱发电回调丢失/延迟时的兜底：拉平台近期订单按邮箱+金额匹配结算，
+        # 让订阅页轮询能自己看到「已到账」，不依赖管理员手动 sync。
+        from app.services.afdian_service import poll_settle_topup
+
+        settled = await poll_settle_topup(
+            session,
+            user_id=current.user_id,
+            email=order.buyer_email or "",
+            amount=order.amount,
+        )
+        if settled:
+            await session.refresh(order)
 
     return ok(
         {

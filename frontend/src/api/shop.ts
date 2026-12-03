@@ -139,3 +139,20 @@ export function createTopupOrder(
 export function getTopupStatus(outTradeNo: string): Promise<TopupStatusOut> {
   return apiGet<TopupStatusOut>(`/shop/orders/${encodeURIComponent(outTradeNo)}`);
 }
+
+/** 本人最近一笔加量包订单（供刷新后恢复轮询 / 展示购买结果）。 */
+export interface MyTopupOrder {
+  out_trade_no: string;
+  status: string;
+  credits: number;
+  channel: string;
+  amount: string;
+  product_id: string;
+  created_at: string | null;
+  paid_at: string | null;
+}
+
+/** 我的最近加量包订单，新到旧，最多 10 条。 */
+export function fetchMyTopupOrders(): Promise<MyTopupOrder[]> {
+  return apiGet<MyTopupOrder[]>("/shop/my-orders");
+}

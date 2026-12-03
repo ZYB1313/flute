@@ -535,7 +535,7 @@ async def _cancel_stale_orders_async(
     Returns:
         dict[str, Any]: ``{"cancelled_count": int, "released_count": int}``.
     """
-    from app.models.enums import AuditAction, PaymentOrderStatus
+    from app.models.enums import AuditAction, PaymentChannel, PaymentOrderStatus
     from app.models.payment import PaymentOrder
     from app.services.audit import write_audit
     from app.services.code_pool_service import release_code
@@ -543,9 +543,12 @@ async def _cancel_stale_orders_async(
     async with task_session(session) as db:
         cutoff = datetime.now(UTC) - timedelta(hours=hours)
         now = datetime.now(UTC)
+        # 爱发电加量包靠邮箱+金额匹配入账，买家可能隔天付款；一刀切取消会掉单。
+        # 这类订单不占激活码池，留待匹配或人工处理，不参与过期清理。
         stmt = select(PaymentOrder).where(
             PaymentOrder.status == PaymentOrderStatus.PENDING,
             PaymentOrder.created_at < cutoff,
+            PaymentOrder.channel != PaymentChannel.AFDIAN,
         )
         stale = list((await db.execute(stmt)).scalars().all())
 

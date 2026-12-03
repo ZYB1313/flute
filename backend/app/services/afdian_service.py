@@ -86,6 +86,7 @@ __all__ = [
     "intake_order",
     "is_paid",
     "list_orders",
+    "poll_settle_topup",
     "verify_webhook_token",
 ]
 
@@ -1261,4 +1262,68 @@ async def handle_webhook(
 
     result = await intake_order(session, order, actor_id=actor_id)
     return WebhookOutcome(accepted=True, reason="processed", result=result)
+
+
+async def poll_settle_topup(
+    session: AsyncSession,
+    *,
+    user_id: Any,
+    email: str,
+    amount: Decimal,
+) -> bool:
+    """Settle a buyer's pending afdian top-up from the platform's order list.
+
+    The webhook is the primary path; this is the polling fallback for a lost
+    or delayed delivery, so the subscription page can show the purchase result
+    without an operator syncing by hand. Only orders the **signed-in buyer**
+    owns are considered (email + exact amount), and the money is confirmed by
+    the signed platform query, never by a client-supplied claim.
+
+    Args:
+        session: database session.
+        user_id: the signed-in account whose pending order may settle.
+        email: that account's address, as stored on the order.
+        amount: the frozen order amount to match.
+
+    Returns:
+        bool: True when a platform payment settled the pending order.
+    """
+    from app.services.afdian_client import AfdianClient, AfdianCredentials
+    from app.services.shop_service import match_afdian_topup
+
+    user_id_cfg = await config_service.get_config(session, "afdian_user_id", default="")
+    token = await config_service.get_secret(session, "afdian_token")
+    if not user_id_cfg or not token:
+        return False
+    client = AfdianClient(
+        AfdianCredentials(user_id=str(user_id_cfg), token=str(token))
+    )
+    email_field = await config_service.get_config(session, "afdian_email_field")
+    try:
+        data = await client.query_orders(page=1)
+    except Exception as exc:  # platform outage must not break the poll
+        logger.warning("afdian 轮询拉单失败: %s", exc.__class__.__name__)
+        return False
+    items = data.get("list")
+    if not isinstance(items, list):
+        return False
+    addr = (email or "").strip().lower()
+    for item in items:
+        if not isinstance(item, dict) or not is_paid(item.get("status")):
+            continue
+        buyer = extract_buyer_email(
+            item, email_field=str(email_field) if email_field else None
+        )
+        if buyer != addr or _to_decimal(item.get("total_amount")) != amount:
+            continue
+        matched = await match_afdian_topup(
+            session,
+            email=buyer,
+            amount=amount,
+            platform_order_no=str(item.get("out_trade_no") or ""),
+            actor_id=user_id,
+        )
+        if matched is not None and matched.user_id == user_id:
+            return True
+    return False
 

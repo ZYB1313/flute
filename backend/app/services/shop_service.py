@@ -288,10 +288,15 @@ async def create_topup_order(
     if not bool(await config_service.get_config(session, enabled_key, default=False)):
         raise Forbidden("支付渠道未开启", code=ErrorCode.FORBIDDEN)
 
-    ttl = int(
-        await config_service.get_config(session, "hupijiao_order_ttl_minutes", default=10)
-        or 10
-    )
+    if channel is PaymentChannel.AFDIAN:
+        # 爱发电是「跳转赞助 + 邮箱/金额匹配」，买家可能几小时后才付；
+        # 10 分钟虎皮椒 TTL 会让订单早早过期、匹配不上。给 24h，与清理窗口对齐。
+        ttl = 24 * 60
+    else:
+        ttl = int(
+            await config_service.get_config(session, "hupijiao_order_ttl_minutes", default=10)
+            or 10
+        )
     order = PaymentOrder(
         channel=channel,
         out_trade_no=_make_topup_trade_no(),

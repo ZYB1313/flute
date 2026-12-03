@@ -40,20 +40,22 @@ const emit = defineEmits<{
   settled: [];
 }>();
 
-// v1.6 需求16：爱发电暂不启用，弹窗只保留站内「去支付」（虎皮椒）。
-type Step = "choose" | "pay" | "done" | "error";
+// v1.2.2：爱发电加量包通道恢复入口——下单拿匹配邮箱/金额，跳转赞助后轮询到账。
+type Step = "choose" | "pay" | "afdian" | "done" | "error";
 const step = ref<Step>("choose");
-const channel = ref<"hupijiao">("hupijiao");
+const channel = ref<"hupijiao" | "afdian">("hupijiao");
 const creating = ref(false);
 const errText = ref("");
 const order = ref<TopupOrderOut | null>(null);
 const paid = ref(false);
+const pollStopped = ref(false);
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 const availableChannels = computed(() => {
-  const list: { key: "hupijiao"; label: string }[] = [];
+  const list: { key: "hupijiao" | "afdian"; label: string }[] = [];
   if (props.channels.hupijiao) list.push({ key: "hupijiao", label: "在线支付" });
+  if (props.channels.afdian) list.push({ key: "afdian", label: "爱发电" });
   return list;
 });
 
@@ -77,7 +79,8 @@ watch(
     errText.value = "";
     order.value = null;
     paid.value = false;
-    channel.value = "hupijiao";
+    pollStopped.value = false;
+    channel.value = props.channels.hupijiao ? "hupijiao" : "afdian";
   },
 );
 
@@ -90,8 +93,13 @@ async function startOrder(): Promise<void> {
   try {
     const out = await createTopupOrder(props.product.id, channel.value);
     order.value = out;
-    step.value = "pay";
-    startPolling(out.out_trade_no);
+    if (channel.value === "afdian") {
+      step.value = "afdian";
+      startPolling(out.out_trade_no, 1800);
+    } else {
+      step.value = "pay";
+      startPolling(out.out_trade_no, 600);
+    }
   } catch (err) {
     errText.value = toApiError(err).message;
     step.value = "error";
@@ -100,14 +108,16 @@ async function startOrder(): Promise<void> {
   }
 }
 
-function startPolling(outTradeNo: string): void {
+function startPolling(outTradeNo: string, capSeconds = 600): void {
   stopPolling();
+  pollStopped.value = false;
   let elapsed = 0;
   pollTimer = setInterval(async () => {
     elapsed += 3;
-    // 二维码约五分钟有效；十分钟后停止轮询，与虎皮椒指引一致。
-    if (elapsed > 600) {
+    // 虎皮椒二维码约五分钟有效，十分钟停轮；爱发电到账可能更慢，给三十分钟。
+    if (elapsed > capSeconds) {
       stopPolling();
+      pollStopped.value = true;
       return;
     }
     try {
@@ -122,6 +132,12 @@ function startPolling(outTradeNo: string): void {
       // 轮询失败不致命：回调可能仍会到达，下一次轮询重试。
     }
   }, 3000);
+}
+
+/** 跳转爱发电作者页；订单已建好，轮询在后台继续等匹配入账。 */
+function openAfdian(): void {
+  const url = order.value?.afdian_home_url;
+  if (url) window.open(url, "_blank", "noopener");
 }
 
 </script>
@@ -201,12 +217,38 @@ function startPolling(outTradeNo: string): void {
         </div>
       </section>
 
+      <!-- 爱发电：跳转赞助 + 邮箱/金额匹配 + 轮询到账 -->
+      <section v-else-if="step === 'afdian'" class="tp__step">
+        <p class="tp__hint">
+          订单已创建。请前往爱发电，用<strong>下面这个邮箱</strong>赞助<strong>精确金额</strong>，
+          付完回到本页会自动显示到账结果。
+        </p>
+        <div class="tp__match">
+          <span class="tp__match-row">赞助邮箱：{{ order?.match_email }}</span>
+          <span class="tp__match-row">赞助金额：¥{{ order?.match_amount }}</span>
+        </div>
+        <p class="tp__hint">
+          邮箱或金额不一致将无法自动入账；同一邮箱同一金额请只保留一笔待付订单。
+        </p>
+        <div class="tp__actions">
+          <n-button size="small" type="primary" @click="openAfdian">去爱发电支付</n-button>
+          <n-button size="small" secondary @click="close">稍后查看</n-button>
+        </div>
+        <p v-if="pollStopped" class="tp__hint" role="status">
+          暂未收到付款。支付完成后重新打开本弹窗或刷新订阅页即可看到结果；仍有问题联系站长。
+        </p>
+        <p v-else class="tp__hint" role="status">正在等待付款到账…（每 3 秒自动检查）</p>
+      </section>
+
       <!-- 到账成功 -->
       <section v-else-if="step === 'done'" class="tp__step">
         <div class="tp__done">
           <NTag type="success" size="large">已到账</NTag>
           <p class="tp__done-text">
-            {{ props.product.credits }} Credits 已加入你的账户，可立即用于 PDF 建库。
+            {{ props.product.credits }} Credits 已加入你的账户，可立即用于 PDF / PPT 建库。
+          </p>
+          <p class="tp__hint">
+            订单 {{ order?.out_trade_no }} · {{ order?.channel === "afdian" ? "爱发电" : "在线支付" }}
           </p>
         </div>
         <div class="tp__actions">

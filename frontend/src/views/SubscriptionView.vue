@@ -15,14 +15,17 @@
  * 数字。Credits 把「买什么」和「花在哪」分开，页数只是其中一种计价单位。
  */
 import { NButton, NSpin, NTag } from "naive-ui";
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import {
   TX_LABELS,
   fetchCreditTransactions,
+  fetchMyTopupOrders,
   fetchShopOverview,
+  getTopupStatus,
   type CreditTx,
+  type MyTopupOrder,
   type Product,
   type ShopOverview,
 } from "@/api/shop";
@@ -49,6 +52,7 @@ function openBuy(p: Product): void {
 /** 到账后刷新余额与流水。 */
 async function onSettled(): Promise<void> {
   await load();
+  await loadMyOrders();
   if (showHistory.value) {
     try {
       txs.value = await fetchCreditTransactions();
@@ -58,12 +62,68 @@ async function onSettled(): Promise<void> {
   }
 }
 
-/** v1.6 需求16：爱发电暂不启用，购买入口只认在线支付（虎皮椒）。 */
-const anyChannel = computed(() => !!data.value?.channels?.hupijiao);
+/** v1.2.2：最近一笔加量包订单——购买结果展示 + 刷新/跳转回来后的轮询恢复。 */
+const myOrders = ref<MyTopupOrder[]>([]);
+const lastOrder = computed(() => myOrders.value[0] ?? null);
+const pendingOrder = computed(
+  () => myOrders.value.find((o) => o.status === "pending") ?? null,
+);
+let resumeTimer: ReturnType<typeof setInterval> | null = null;
 
-/** 产品卡渠道展示过滤掉暂不启用的爱发电。 */
+function stopResume(): void {
+  if (resumeTimer) clearInterval(resumeTimer);
+  resumeTimer = null;
+}
+
+async function loadMyOrders(): Promise<void> {
+  try {
+    myOrders.value = await fetchMyTopupOrders();
+  } catch {
+    myOrders.value = [];
+  }
+  syncResume();
+}
+
+/** 有待付订单就后台轮询；付完自动刷余额并停轮。关窗/刷新后回来也能续上。 */
+function syncResume(): void {
+  const pending = pendingOrder.value;
+  if (!pending) {
+    stopResume();
+    return;
+  }
+  if (resumeTimer) return;
+  resumeTimer = setInterval(async () => {
+    const target = pendingOrder.value;
+    if (!target) {
+      stopResume();
+      return;
+    }
+    try {
+      const st = await getTopupStatus(target.out_trade_no);
+      if (st.status === "paid") {
+        stopResume();
+        await load();
+        await loadMyOrders();
+      } else if (st.status === "cancelled") {
+        stopResume();
+        await loadMyOrders();
+      }
+    } catch {
+      // 单次失败不致命，下一轮重试。
+    }
+  }, 4000);
+}
+
+onBeforeUnmount(stopResume);
+
+/** v1.2.2：爱发电加量包通道启用后同样放行购买入口。 */
+const anyChannel = computed(
+  () => !!data.value?.channels?.hupijiao || !!data.value?.channels?.afdian,
+);
+
+/** 产品卡渠道展示：只展示后端目录里真实支持的渠道。 */
 function visibleChannels(list: string[]): string[] {
-  return list.filter((c) => c !== "afdian");
+  return list.filter((c) => c === "hupijiao" || c === "afdian");
 }
 
 const channelNames: Record<string, string> = {
@@ -122,6 +182,7 @@ async function copyInvite(): Promise<void> {
 onMounted(() => {
   void load();
   void loadInvite();
+  void loadMyOrders();
 });
 </script>
 
@@ -255,6 +316,40 @@ onMounted(() => {
             自愿购买，未使用的加量包可退，已使用部分不退。
           </p>
           <p v-if="data.notice" class="sub__notice">{{ data.notice }}</p>
+
+          <!-- v1.2.2：最近一笔购买结果；待付订单自动轮询，付完这里变「已到账」。 -->
+          <div v-if="lastOrder" class="sub__last-order" role="status">
+            <template v-if="lastOrder.status === 'paid'">
+              <NTag type="success" size="small">已到账</NTag>
+              <span>
+                +{{ lastOrder.credits }} Credits · ¥{{ lastOrder.amount }} ·
+                {{ lastOrder.channel === "afdian" ? "爱发电" : "在线支付" }} ·
+                {{ (lastOrder.paid_at ?? "").slice(0, 16).replace("T", " ") }}
+              </span>
+            </template>
+            <template v-else-if="lastOrder.status === 'pending'">
+              <NTag type="warning" size="small">待付款</NTag>
+              <span>
+                ¥{{ lastOrder.amount }} · {{ lastOrder.credits }} Credits ·
+                {{ lastOrder.channel === "afdian" ? "爱发电" : "在线支付" }}
+              </span>
+              <NButton
+                v-if="lastOrder.channel === 'afdian' && data.afdian_home_url"
+                size="tiny"
+                secondary
+                tag="a"
+                :href="data.afdian_home_url"
+                target="_blank"
+              >
+                去爱发电支付
+              </NButton>
+              <span class="sub__hint">支付完成后本页自动更新，无需刷新。</span>
+            </template>
+            <template v-else>
+              <NTag size="small">已取消</NTag>
+              <span>订单 {{ lastOrder.out_trade_no }} 未付款已关闭。</span>
+            </template>
+          </div>
         </section>
 
         <!-- 流水 -->
@@ -491,6 +586,20 @@ onMounted(() => {
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
   line-height: 1.8;
+}
+
+.sub__last-order {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  margin-top: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-sm);
+  background: var(--c-bg-sunken);
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
 }
 
 .sub__error {

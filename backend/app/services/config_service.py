@@ -118,6 +118,58 @@ _MAX_LONG_TEXT_LENGTH: Final[int] = 20_000
 _MAX_VALUE_JSON_BYTES: Final[int] = 65_536
 
 
+#: Keys whose stored value must be a JSON object/array. The admin console edits
+#: them in plain textareas, so a submitted string is parsed here instead of being
+#: stored verbatim (a stored string is silently ignored by every reader -- the
+#: operator believes the setting saved while it never takes effect).
+_JSON_VALUE_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "trial_email_domain_blacklist",
+        "trial_mail_expiring_template",
+        "trial_mail_expired_template",
+        "shop_products",
+        "login_notice",
+        "footer_links",
+    }
+)
+
+
+def _coerce_json_value(key: str, value: Any) -> Any:
+    """Parse a string submission for a JSON-typed config key.
+
+    Args:
+        key: whitelisted config key.
+        value: submitted value; non-strings and non-JSON keys pass through.
+
+    Returns:
+        Any: the parsed object/array, or the original value.
+
+    Raises:
+        BadRequest: the string is not valid JSON, or parses to a scalar where
+            an object/array is required.
+    """
+    if key not in _JSON_VALUE_KEYS or not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except ValueError as exc:
+        raise BadRequest(
+            f"配置项 {key} 需要合法 JSON（对象或数组）",
+            code=ErrorCode.BAD_REQUEST,
+            detail={"key": key},
+        ) from exc
+    if not isinstance(parsed, dict | list):
+        raise BadRequest(
+            f"配置项 {key} 需要 JSON 对象或数组",
+            code=ErrorCode.BAD_REQUEST,
+            detail={"key": key},
+        )
+    return parsed
+
+
 def _validate_value(key: str, value: Any) -> None:
     """Reject a config value that is oversized or cannot be stored.
 
@@ -336,6 +388,7 @@ async def set_config(
     if row is not None and value == MASK:
         return row
 
+    value = _coerce_json_value(key, value)
     _validate_value(key, value)
 
     is_secret = key in SECRET_KEYS
@@ -385,13 +438,14 @@ async def set_many(
     # value in the middle of a batch cannot leave the earlier keys already
     # written -- that would break the all-or-nothing contract this function
     # promises above.
-    for key, value in values.items():
+    coerced = {key: _coerce_json_value(key, value) for key, value in values.items()}
+    for key, value in coerced.items():
         if key not in CONFIG_KEYS:
             raise BadRequest("未知配置项", code=ErrorCode.BAD_REQUEST, detail={"key": key})
         _validate_value(key, value)
 
     written: list[str] = []
-    for key, value in values.items():
+    for key, value in coerced.items():
         await set_config(session, key, value, actor_id=actor_id)
         written.append(key)
     return written
