@@ -91,6 +91,11 @@ PROJ=$(dc config 2>/dev/null | grep -m1 '^name:' | awk '{print $2}')
 if [ "$PROJ" = "kb-site" ]; then ok "compose 项目名 kb-site（数据卷按项目名归属，改名=丢数据）"; else warn "项目名是 '$PROJ' 而非 kb-site -- 确认数据卷归属，别换项目名启动"; fi
 
 head2 "3. nginx 配置文件"
+if [ -f deploy/nginx/templates/tls.conf.template ]; then
+  bad "templates/ 有游离 tls.conf.template（v4 第七节遗留；未跟踪文件 reset 删不掉）-- 会被渲染成引用未定义变量的 conf.d/tls.conf，nginx 启动即崩。移走: mkdir -p /opt/backups/stray && mv deploy/nginx/templates/tls.conf.template /opt/backups/stray/ 然后 force-recreate nginx"
+else
+  ok "templates/ 无游离 TLS 模板"
+fi
 if [ -f deploy/nginx/servers/tls.conf ]; then
   ok "tls.conf 存在"
   grep -q "ssl_certificate" deploy/nginx/servers/tls.conf && ok "含 ssl_certificate" || bad "tls.conf 缺 ssl_certificate"

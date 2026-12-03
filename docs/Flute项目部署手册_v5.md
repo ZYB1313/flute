@@ -21,6 +21,7 @@
 | 5 | 备份用 plain SQL 且不验证可还原性；`scripts/backup.sh` 默认指向 core 栈的卷名，在生产栈上静默跳过附件备份 | 真出事时备份救不回来 | 第 3 步用 custom 格式 + `pg_restore --list` 验证 + 显式指定生产卷名 |
 | 6 | v4「可选进阶」引用了不存在的 `snippets/lb-site.conf` | 照做必坏 | **整节作废，永远不要做** |
 | 7 | 管理员邮箱写错（`zhangyibo1820768@admin.com`） | 验收时误判登录坏了 | 正确邮箱见第 11 步 |
+| 8 | **reset 只覆盖被跟踪文件**：v4 第七节留在服务器的未跟踪 `tls.conf.template` 不被 reset 清除，每次启动被渲染成坏配置 | nginx 崩溃循环、全站打不开（2026-12-03 实测） | 第 6 步检查 templates/ 与 `git status --short deploy/`；发现即移走 |
 
 **一句话总纲：服务器上的任何手改都是临时的，只有推进 GitHub 的配置才是永久的。**
 
@@ -250,6 +251,24 @@ grep -E '^NGINX_SERVER_NAME=' .env
 
 判读：301 行存在、两个 OK、`NGINX_SERVER_NAME=flutekb.cn`（必须与证书目录名一致；若是 localhost 或 www 前缀，先改 `.env` 再继续）。
 
+```bash
+ls deploy/nginx/templates/
+git status --short deploy/
+```
+
+判读：templates/ 里**只能有 `app.conf.template`**；`git status --short deploy/` 应无输出。
+若出现 `tls.conf.template`：那是 v4 第七节「模板化进阶」的遗留物。**未跟踪文件 reset 删不掉**，
+镜像启动时会把它渲染成一份引用未定义变量的 `conf.d/tls.conf`，nginx 启动即崩
+（日志特征：`unknown "nginx_domain" variable`，80/443 无监听）。移走并重建：
+
+```bash
+mkdir -p /opt/backups/stray && mv deploy/nginx/templates/tls.conf.template /opt/backups/stray/
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.low-memory.yml --env-file .env up -d --force-recreate nginx
+```
+
+`git status` 里的其它 `??` 行同理：服务器上手改/遗留的未跟踪文件都是隐患，逐个核对来源，
+该固化的固化（第 0 部分）、该移走的移走，不要留着。
+
 ### 第 7 步：校验 compose 合并配置
 
 ```bash
@@ -401,6 +420,7 @@ bash scripts/check_deploy.sh
 | 前端白屏 / 旧页面 | 旧 bundle 缓存；或接口 data:null（旧代码缺陷） | 验收脚本第 9、10 节；浏览器 F12 看控制台 | Ctrl+F5；确认第 5 步提交号含首页修复；接口 500 按上一行治 |
 | 容器反复 Restarting | 内存超限（没叠低内存档）或配置错 | `docker logs 容器名 --tail 30`；`docker inspect 容器名 --format '{{.HostConfig.Memory}}'` 应为非 0 | 确认两个 `-f` 都带了；配置错走 5.1 |
 | `conflicting server name` | 手改过模板加了重复 server 块 | `docker exec kbsite-nginx nginx -t` | 恢复仓库版模板（5.1），不要在服务器手改 |
+| nginx 崩溃循环 + `unknown "nginx_domain" variable` + 80/443 无监听 | templates/ 里未跟踪的 tls.conf.template（v4 第七节遗留）被渲染成坏 conf | `ls deploy/nginx/templates/`；`docker logs kbsite-nginx --tail 40` | 第 6 步的 mv 移走命令 + force-recreate nginx |
 
 ---
 
