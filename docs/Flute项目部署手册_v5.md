@@ -122,8 +122,38 @@ cd /opt/mywebsite
 bash scripts/check_deploy.sh
 ```
 
-判读：末尾 `失败: 0` 才继续。有 `[FAIL]` 先按第九节修好再更新。
-（首次使用若提示脚本不存在：说明第 0 部分没推成功，回开发机补推。）
+判读：末尾 `失败: 0` 才继续。有 `[FAIL]` 先按第六节速查表修好再更新。
+
+**若报 `No such file or directory`**：正常现象，不是故障——验收脚本随新代码进仓库，
+服务器还停在旧提交上（首轮部署，或上一轮没走完第 5 步）就会这样。
+**不要卡在这里**，用下面 4 条替代体检，全过就直接进第 3 步（脚本会在第 5 步拉完代码后自动到位，第 12 步照常验收）：
+
+```bash
+docker ps --format '{{.Names}}: {{.Status}}'
+```
+
+判读：kbsite-app / kbsite-nginx / kbsite-frontend / kbsite-postgres / kbsite-redis 都在且 Up（healthy）。
+
+```bash
+docker exec kbsite-postgres psql -U kbsite -d kbsite -t -c "SELECT COUNT(*) FROM users;"
+```
+
+判读：输出一个数字（数据还在）。
+
+```bash
+curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/nginx-health
+```
+
+判读：输出 `200`（HTTPS 当前是通的）。
+
+```bash
+docker exec kbsite-nginx nginx -t
+```
+
+判读：`test is successful`。
+
+> 若替代体检发现站点当前就是坏的（容器没起 / HTTPS 不通）：备份仍照做（坏状态也要留底），
+> 然后继续走完全流程——新代码 + 迁移 + 重建往往正是修复本身；走完第 12 步仍红再按第六节对症处理。
 
 ### 第 3 步：备份数据库 + 附件 + 配置（三重，全部验证）
 
@@ -197,7 +227,9 @@ git reset --hard origin/main
 git log -1 --oneline
 ```
 
-判读：**与开发机第 0 部分最后看到的提交号一致**。不一致=拉错了，停下来核对。
+判读：**与开发机第 0 部分最后看到的提交号一致**（若之后开发机又推过新提交，
+以 `git log HEAD..origin/main --oneline` 预览里最新那条为准——关键是预览里
+**包含**你本轮那条提交）。对不上=拉错了，停下来核对，不要往下走。
 
 > 为什么敢 reset：数据库在命名卷、附件在命名卷、`.env` 被 gitignore、证书在宿主机 `/etc/letsencrypt`——这四样都不在 git 工作区里，reset 动不到它们。被覆盖的只有代码和仓库内配置，而这正是「覆盖全部旧代码」的目标。
 
@@ -207,7 +239,7 @@ git log -1 --oneline
 grep -E '^\s*-\s*/etc/letsencrypt:/etc/letsencrypt:ro' deploy/docker-compose.yml deploy/docker-compose.low-memory.yml
 ```
 
-判读：**两个文件各输出一行**不带 `#` 的挂载。少一个=仓库版本有问题，立刻走第九节回滚，不要往下走。
+判读：**两个文件各输出一行**不带 `#` 的挂载。少一个=仓库版本有问题，立刻走第五节回滚，不要往下走。
 
 ```bash
 grep -n 'return 301 https://\$host\$request_uri;' deploy/nginx/templates/app.conf.template
@@ -265,7 +297,7 @@ sleep 45
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.low-memory.yml --env-file .env ps
 ```
 
-判读：8 个容器全部 `Up`，app/nginx/frontend/postgres/redis 显示 `(healthy)`（worker/beat 无健康检查属正常）。有 `Restarting` 的容器看第九节。
+判读：8 个容器全部 `Up`，app/nginx/frontend/postgres/redis 显示 `(healthy)`（worker/beat 无健康检查属正常）。有 `Restarting` 的容器看第六节速查表。
 
 ### 第 11 步：数据对账（一条都不能少）
 
@@ -274,7 +306,7 @@ docker exec kbsite-postgres psql -U kbsite -d kbsite -At -c "SELECT relname || '
 diff /opt/backups/rowcount_before.txt /opt/backups/rowcount_after.txt
 ```
 
-判读：`users`、`nodes`、`spaces`、`licenses` 等核心表数字**与第 4 步一致**（新增表出现属正常；访问日志类小表波动属正常）。核心表数字变少=立刻停，走第九节。
+判读：`users`、`nodes`、`spaces`、`licenses` 等核心表数字**与第 4 步一致**（新增表出现属正常；访问日志类小表波动属正常）。核心表数字变少=立刻停，走第六节速查表。
 
 ### 第 12 步：验收（唯一判决）
 
@@ -284,7 +316,7 @@ bash scripts/check_deploy.sh
 
 判读：末尾 `通过: N 失败: 0`，退出码 0。脚本覆盖：证书与两档挂载、容器内可见性、nginx -t、80→301、域名真实 HTTPS、**首页 SPA 壳与主 JS 资源 200（防白屏/旧缓存）**、公开 API 200（防 502/404）、users 表可查、**迁移版本=代码 head**。
 
-有 `[FAIL]`：按第九节对症处理，修完重跑本脚本。**不要凭感觉宣布成功。**
+有 `[FAIL]`：按第六节速查表对症处理，修完重跑本脚本。**不要凭感觉宣布成功。**
 
 ### 第 13 步：浏览器最终确认
 
