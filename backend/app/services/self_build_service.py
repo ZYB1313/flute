@@ -2,9 +2,14 @@
 
 The shape of the whole feature
 ------------------------------
-upload PDF → count pages → split above 200 → MinerU per part → merge into ONE
+upload PDF → count pages → split above 200 → parse per part → merge into ONE
 markdown + ONE images folder → qwen3.8-flash transwrites a file set → pack a zip
 → the existing ``import_zip`` builds the user's **private** library.
+
+v1.2.3: parsing defaults to the SAME vision model that builds the library
+(``selfbuild_parse_engine=vision``): PDF pages are rendered locally and
+transcribed by the model; decks are extracted locally then polished by it.
+The legacy MinerU upstream stays reachable as a console-set fallback.
 
 Reusing ``import_zip`` is the load-bearing decision: folder hierarchy, asset
 nodes, wikilinks, the graph and full-text search all come for free, and the new
@@ -92,6 +97,40 @@ _MAX_OUTPUT_TOKENS: Final[int] = 16000
 #: Total wall-clock ceiling for one model call (see the call site for why httpx's
 #: own timeout is not enough). Fits several calls inside the task's soft limit.
 _MODEL_CALL_TIMEOUT: Final[float] = 420.0
+
+#: Pages per vision transcription call (v1.2.3). Small batches keep one failure
+#: cheap and the output JSON far below the token ceiling.
+_VISION_BATCH_PAGES: Final[int] = 4
+
+#: Render resolution: ~144 dpi, enough for small print without ballooning the
+#: base64 payload sent to the model.
+_RENDER_DPI: Final[int] = 144
+
+#: Hard cap on the longest rendered edge, bounding memory on the 2GB box.
+_RENDER_MAX_EDGE: Final[int] = 2200
+
+#: Output ceiling for one transcription batch (4 dense pages fit comfortably).
+_VISION_MAX_TOKENS: Final[int] = 8000
+
+_VISION_TRANSCRIBE_SYSTEM: Final[str] = (
+    "你是文档转写引擎。用户给你若干张按顺序编号的文档页面图片，请把每页内容"
+    "忠实转写为 Markdown：正文、标题层级、列表、表格（Markdown 表格语法）、"
+    "公式（LaTeX，行内 $...$，独立 $$...$$）都要保留；不要概括、不要评论、"
+    "不要遗漏正文；页眉页脚与页码可省略；看不清的内容标注 [无法辨认]。"
+    "只输出一个 JSON 对象，格式 {\"pages\":[{\"page\":页码数字,"
+    "\"markdown\":\"该页转写内容\"}]}，pages 数组必须覆盖每一张输入图片，"
+    "page 用图片前标注的序号。不要输出 JSON 以外的任何文字。"
+)
+
+_VISION_POLISH_SYSTEM: Final[str] = (
+    "你是讲义整理引擎。输入是从演示文稿逐页本地抽取的 Markdown 草稿"
+    "（可能含 ![[图片名]] 引用），以及其中部分图片。请把草稿整理成通顺、"
+    "结构清晰的 Markdown：修正抽取产生的断行、乱序与乱码；保留全部知识内容、"
+    "「## 第 N 页」页码结构、表格与图片引用（引用名必须原样保留，不得改名、"
+    "不得删除、不得新增）；演讲者备注折叠块保留。不要概括删减正文，不要添加"
+    "原文没有的知识。直接输出整理后的 Markdown 全文，不要代码围栏，"
+    "不要任何解释。"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -918,13 +957,222 @@ async def build_config(session: AsyncSession) -> dict[str, Any]:
         split_pages = max(20, int(split_at))
     except (TypeError, ValueError):
         split_pages = SPLIT_PAGES
+    engine = await get_config(session, "selfbuild_parse_engine", default="vision")
     return {
         "model": str(model),
         "base_url": str(base_url),
         "api_key": str(api_key),
         "vision": bool(vision),
         "split_pages": split_pages,
+        "engine": "mineru" if str(engine).strip().lower() == "mineru" else "vision",
     }
+
+
+# ---------------------------------------------------------------------------
+# Vision parsing (v1.2.3): the build model transcribes pages itself
+# ---------------------------------------------------------------------------
+
+
+def render_pdf_pages(data: bytes) -> list[bytes]:
+    """Render every PDF page to a PNG for the vision transcription pass.
+
+    PyMuPDF ships its own renderer (no poppler/system deps), which is what makes
+    this viable on the 2GB box. Resolution is ~144 dpi with a hard edge cap so a
+    poster-sized page cannot blow the worker's memory.
+
+    Args:
+        data: the PDF bytes (one split part).
+
+    Returns:
+        list[bytes]: one PNG per page, in order.
+
+    Raises:
+        ValueError: the PDF cannot be opened (corrupt or encrypted).
+    """
+    try:
+        import fitz  # type: ignore[import-untyped]
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise ValueError("renderer unavailable") from exc
+    pages: list[bytes] = []
+    try:
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            for page in doc:
+                rect = page.rect
+                longest = max(float(rect.width), float(rect.height), 1.0)
+                zoom = min(_RENDER_DPI / 72.0, _RENDER_MAX_EDGE / longest)
+                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+                pages.append(bytes(pix.tobytes("png")))
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("unreadable") from exc
+    return pages
+
+
+def _parse_transcription(text: str) -> dict[int, str] | None:
+    """Parse the model's transcription JSON into page-number → markdown.
+
+    Tolerates code fences around the JSON. Returns None when the contract is
+    broken (not an object, no usable pages) so the caller can fail the part.
+    """
+    import json
+
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```[a-zA-Z]*\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        obj = json.loads(cleaned)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    raw_pages = obj.get("pages")
+    if not isinstance(raw_pages, list):
+        return None
+    out: dict[int, str] = {}
+    for item in raw_pages:
+        if not isinstance(item, dict):
+            continue
+        try:
+            number = int(item.get("page", 0))
+        except (TypeError, ValueError):
+            continue
+        markdown = str(item.get("markdown") or "")
+        if number > 0 and markdown.strip():
+            out[number] = markdown
+    return out or None
+
+
+async def vision_transcribe_batch(
+    client: httpx.AsyncClient,
+    *,
+    config: dict[str, Any],
+    pages: list[bytes],
+    first_page: int,
+) -> tuple[list[str], int, mineru_client.ParseErrorInfo | None]:
+    """Transcribe one batch of rendered pages with the build model.
+
+    Args:
+        client: shared HTTP client.
+        config: build channel config (model/base_url/api_key).
+        pages: rendered PNG bytes, in document order.
+        first_page: 1-based number of the batch's first page in the document.
+
+    Returns:
+        tuple: ``(markdown_per_page, tokens, error)``. On success the list has
+        one entry per input page; a page the model skipped gets a plain marker
+        rather than silently vanishing.
+    """
+    import base64
+
+    content: list[dict[str, Any]] = []
+    for offset, png in enumerate(pages):
+        encoded = base64.b64encode(png).decode()
+        content.append({"type": "text", "text": f"第 {first_page + offset} 页："})
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/png;base64,{encoded}"},
+            }
+        )
+    content.append(
+        {
+            "type": "text",
+            "text": f"请转写以上 {len(pages)} 页，只输出约定 JSON。",
+        }
+    )
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": _VISION_TRANSCRIBE_SYSTEM},
+        {"role": "user", "content": content},
+    ]
+    text, tokens, err = await call_build_model(
+        client,
+        base_url=config["base_url"],
+        api_key=config["api_key"],
+        model=config["model"],
+        messages=messages,
+        max_tokens=_VISION_MAX_TOKENS,
+    )
+    if err is not None:
+        return [], tokens, err
+    parsed = _parse_transcription(text)
+    if parsed is None:
+        return [], tokens, mineru_client.PARSE_ERRORS["contract_failed"]
+    markdowns = [
+        parsed.get(first_page + offset, f"（第 {first_page + offset} 页转写缺失）")
+        for offset in range(len(pages))
+    ]
+    return markdowns, tokens, None
+
+
+async def vision_polish_markdown(
+    client: httpx.AsyncClient,
+    *,
+    config: dict[str, Any],
+    markdown: str,
+    images: dict[str, bytes],
+) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
+    """Polish one chunk of locally extracted deck markdown with the model.
+
+    The local extractor is the raw material; the model fixes broken lines and
+    ordering and describes the pictures it is shown. Picture references must
+    survive verbatim — a guard below keeps the original chunk when the model
+    drops or renames them, so the image funnel downstream never sees dead links.
+
+    Args:
+        client: shared HTTP client.
+        config: build channel config.
+        markdown: one chunk of extracted deck markdown.
+        images: picture bytes by name (only referenced ones are sent, capped).
+
+    Returns:
+        tuple: ``(polished_markdown, tokens, error)``.
+    """
+    import base64
+
+    content: list[dict[str, Any]] = [
+        {"type": "text", "text": f"待整理的讲义草稿：\n\n{markdown}"}
+    ]
+    sent = 0
+    for name in sorted(images):
+        if sent >= 12:  # cost control: a deck can carry hundreds of pictures
+            break
+        if name not in markdown:
+            continue
+        encoded = base64.b64encode(images[name]).decode()
+        content.append({"type": "text", "text": f"图片 {name}："})
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/png;base64,{encoded}"},
+            }
+        )
+        sent += 1
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": _VISION_POLISH_SYSTEM},
+        {"role": "user", "content": content},
+    ]
+    text, tokens, err = await call_build_model(
+        client,
+        base_url=config["base_url"],
+        api_key=config["api_key"],
+        model=config["model"],
+        messages=messages,
+        max_tokens=_MAX_OUTPUT_TOKENS,
+    )
+    if err is not None:
+        return "", tokens, err
+    polished = text.strip()
+    if polished.startswith("```"):
+        polished = re.sub(r"^```[a-zA-Z]*\s*", "", polished)
+        polished = re.sub(r"\s*```$", "", polished)
+    original_refs = set(re.findall(r"!\[\[([^\]|]+)", markdown))
+    if not polished.strip() or any(ref not in polished for ref in original_refs):
+        # The model broke the reference contract: keep the raw extraction rather
+        # than ship dead links. Not an error — the material is still usable.
+        return markdown, tokens, None
+    return polished, tokens, None
 
 
 async def token_plaintext(session: AsyncSession, token_id: uuid.UUID) -> str:

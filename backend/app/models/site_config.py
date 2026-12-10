@@ -153,6 +153,11 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # Visual pass for the image funnel. Off means rule-only filtering, which
         # is cheaper but keeps more decoration; the guide says so when it is off.
         "selfbuild_image_vision_enabled",
+        # v1.2.3: which engine parses PDF pages into markdown. "vision" (default)
+        # renders pages and asks the build model; "mineru" keeps the legacy
+        # upstream path as a console-reachable fallback. The operator moved to
+        # vision because the upstream kept failing on their files.
+        "selfbuild_parse_engine",
         # ---------- Credits: platform currency (v1.4) ----------
         # Pages were v1.3's unit; a second paid feature would have needed its own
         # counter. Credits separate "what you buy" from "what you spend it on",

@@ -48,6 +48,9 @@ qrcode[pil]>=8.0,<9.0
 # v1.3 self-built library: count pages and split >200-page PDFs before MinerU.
 # Pure Python (no system deps, no GPU) — fits the 2GB / 40GB box.
 pypdf>=5.1.0,<6.0.0
+# v1.2.3 vision parsing: render PDF pages to PNG for the build model. PyMuPDF
+# bundles its own renderer (no poppler/system deps); wheels only, fits the box.
+PyMuPDF>=1.24.0,<1.26.0
 # 1.2.1 task 5: local .pptx extraction (slides → markdown + images). MinerU has
 # no documented pptx support.
 python-pptx>=1.0.0,<1.1.0

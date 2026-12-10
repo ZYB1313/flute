@@ -2,9 +2,11 @@
 
 One task, six stages, resumable
 -------------------------------
-``run_self_build`` drives: split → MinerU parse → merge → model build → pack →
+``run_self_build`` drives: split → parse → merge → model build → pack →
 import. It writes ``stage``/``progress`` onto the job row as it goes, which is the
-entire progress contract the frontend polls.
+entire progress contract the frontend polls. Since v1.2.3 parsing defaults to the
+build vision model itself (rendered pages → transcription); the MinerU upstream
+remains a console-set fallback (``selfbuild_parse_engine=mineru``).
 
 Retry is **part-level**, not job-level. A 900-page book is five MinerU parts; if
 part 3 fails, re-running the whole job would re-parse (and re-pay for) parts 1, 2,
@@ -27,6 +29,7 @@ import asyncio
 import io
 import logging
 import uuid
+import zipfile
 from typing import Any
 
 import httpx
@@ -266,6 +269,185 @@ async def _parse_parts_for_file(
                 first_error = first_error or err
     await session.commit()
     return zips, first_error
+
+
+async def _vision_parse_parts_for_file(
+    session: AsyncSession,
+    job: ParseJob,
+    parts: list[self_build_service.PdfPart],
+    client: httpx.AsyncClient,
+    *,
+    state: list[dict[str, Any]],
+    ref_prefix: str,
+    config: dict[str, Any],
+    progress_base: int = 0,
+    progress_total: int = 0,
+) -> tuple[list[bytes], mineru_client.ParseErrorInfo | None]:
+    """Transcribe every unfinished part with the build model (v1.2.3).
+
+    Mirrors :func:`_parse_parts_for_file`'s contract — same per-part state shape,
+    same ``job:{id}:file:{fi}:part:{i}`` charging keys, same ``(zips, error)``
+    return — so merge/billing/retry downstream is reused unchanged. Each part's
+    result is a MinerU-shaped zip (one markdown) persisted in storage, so a retry
+    re-reads finished parts instead of paying the model again.
+    """
+    if len(state) != len(parts):
+        state[:] = [
+            {
+                "index": p.index,
+                "first_page": p.first_page,
+                "last_page": p.last_page,
+                "pages": p.pages,
+                "done": False,
+                "zip_key": "",
+            }
+            for p in parts
+        ]
+    total = progress_total or len(parts)
+    zips: list[bytes] = [b""] * len(parts)
+    first_error: mineru_client.ParseErrorInfo | None = None
+
+    from app.services.storage import get_storage
+
+    storage = get_storage()
+
+    async def _attempt_part(index: int) -> mineru_client.ParseErrorInfo | None:
+        """Render → transcribe → pack → charge one part once."""
+        part = parts[index]
+        try:
+            pages_png = self_build_service.render_pdf_pages(part.data)
+        except ValueError:
+            state[index]["error"] = "bad_file"
+            return mineru_client.PARSE_ERRORS["bad_file"]
+        if not pages_png:
+            state[index]["error"] = "bad_file"
+            return mineru_client.PARSE_ERRORS["bad_file"]
+        texts: list[str] = []
+        batch = 4
+        for start in range(0, len(pages_png), batch):
+            chunk = pages_png[start : start + batch]
+            markdowns, _used, err = await self_build_service.vision_transcribe_batch(
+                client,
+                config=config,
+                pages=chunk,
+                first_page=part.first_page + start,
+            )
+            if err is not None:
+                state[index]["error"] = err.code
+                return err
+            texts.extend(markdowns)
+            await _set_stage(
+                session,
+                job,
+                "parsing",
+                done=progress_base + index,
+                total=total,
+            )
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(
+                f"part-{index + 1}.md",
+                "\n\n".join(
+                    f"## 第 {part.first_page + offset} 页\n\n{text}"
+                    for offset, text in enumerate(texts)
+                ),
+            )
+        blob = buffer.getvalue()
+        key = f"selfbuild/{job.user_id}/{job.id}/vpart-{index}.zip"
+        await storage.put(key, io.BytesIO(blob))
+        state[index]["done"] = True
+        state[index]["zip_key"] = key
+        state[index]["error"] = ""
+        zips[index] = blob
+        # Charge ONLY this successfully finished part — retry stays free.
+        await commit_pages(
+            session,
+            user_id=job.user_id,
+            pages=part.pages,
+            ref_key=f"{ref_prefix}:part:{index}",
+        )
+        job.charged_pages += part.pages
+        await _set_stage(
+            session, job, "parsing", done=progress_base + index + 1, total=total
+        )
+        return None
+
+    retryable = {"network", "timeout", "model_error", "rate_limited", "contract_failed"}
+    for index in [i for i, item in enumerate(state) if not item.get("done")]:
+        err = await _attempt_part(index)
+        if err is not None and err.code in retryable:
+            await asyncio.sleep(3.0)
+            err = await _attempt_part(index)
+        if err is not None:
+            first_error = first_error or err
+            if err.code == "model_key":
+                break
+
+    # Re-read parts finished on an earlier attempt so the merge sees everything.
+    for index, item in enumerate(state):
+        if item.get("done") and not zips[index]:
+            try:
+                blob = await storage.get(str(item.get("zip_key") or ""))
+            except (FileNotFoundError, ValueError):
+                blob = b""
+            if blob:
+                zips[index] = blob
+            else:
+                item["done"] = False
+                first_error = first_error or mineru_client.PARSE_ERRORS["network"]
+    await session.commit()
+    return zips, first_error
+
+
+async def _vision_polish_deck(
+    session: AsyncSession,
+    job: ParseJob,
+    item: dict[str, Any],
+    client: httpx.AsyncClient,
+    *,
+    config: dict[str, Any],
+    storage_key: str,
+) -> tuple[str, mineru_client.ParseErrorInfo | None]:
+    """Polish a deck's locally extracted markdown with the build model (v1.2.3).
+
+    The extraction stays the raw material; the model fixes layout noise and
+    describes pictures. The polished result is cached in storage under the
+    entry's ``vision_md_key`` so a retry after a later-stage failure never pays
+    for the same polish twice.
+    """
+    md = str(item["markdown"])
+    cached_key = str(item.get("entry", {}).get("vision_md_key") or "")
+    if cached_key:
+        from app.services.storage import get_storage
+
+        try:
+            cached = await get_storage().get(cached_key)
+        except (FileNotFoundError, ValueError):
+            cached = b""
+        if cached:
+            return cached.decode("utf-8", errors="replace"), None
+    chunks = self_build_service.chunk_markdown(md)
+    polished: list[str] = []
+    for chunk in chunks:
+        text, _used, err = await self_build_service.vision_polish_markdown(
+            client, config=config, markdown=chunk, images=item["images"]
+        )
+        if err is not None:
+            if err.code in {"network", "timeout", "model_error", "rate_limited"}:
+                await asyncio.sleep(3.0)
+                text, _used, err = await self_build_service.vision_polish_markdown(
+                    client, config=config, markdown=chunk, images=item["images"]
+                )
+            if err is not None:
+                return "", err
+        polished.append(text)
+    result = "\n\n".join(polished)
+    from app.services.storage import get_storage
+
+    key = f"selfbuild/{job.user_id}/{job.id}/{storage_key}"
+    await get_storage().put(key, io.BytesIO(result.encode("utf-8")))
+    item.setdefault("entry", {})["vision_md_key"] = key
+    return result, None
 
 
 def _merge_images(
@@ -673,7 +855,23 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                 entry = item["entry"]
                 fname = str(entry.get("filename") or f"文件{fi + 1}")
                 if item["kind"] == "deck":
-                    # 本地抽取：成功即计费（ref_key 幂等，重试不重扣）。
+                    md, imgs, mt = item["markdown"], item["images"], item["meta"]
+                    if config["engine"] == "vision":
+                        # v1.2.3：本地抽取只是原料，视觉模型整理后才算计费成功。
+                        md, polish_err = await _vision_polish_deck(
+                            session,
+                            job,
+                            item,
+                            client,
+                            config=config,
+                            storage_key=f"deck-{fi}.md",
+                        )
+                        if polish_err is not None:
+                            job.files_json = file_entries
+                            await session.commit()
+                            await _fail(session, job, polish_err)
+                            return {"ok": False, "reason": polish_err.code}
+                    # 成功即计费（ref_key 幂等，重试不重扣）。
                     if not entry.get("done"):
                         await commit_pages(
                             session,
@@ -685,7 +883,6 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                         entry["done"] = True
                         job.files_json = file_entries
                         await session.commit()
-                    md, imgs, mt = item["markdown"], item["images"], item["meta"]
                     rename = _merge_images(
                         imgs, mt, images, meta, seen_image_digests, prefix=f"f{fi + 1}-"
                     )
@@ -703,16 +900,29 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                         legacy_parts_state if len(per_file) == 1 else []
                     )
                     entry["parts_state"] = sub_job_state
-                    zips, parse_err = await _parse_parts_for_file(
-                        session,
-                        job,
-                        parts,
-                        client,
-                        state=sub_job_state,
-                        ref_prefix=f"job:{job.id}:file:{fi}",
-                        progress_base=done_parts,
-                        progress_total=total_parts,
-                    )
+                    if config["engine"] == "vision":
+                        zips, parse_err = await _vision_parse_parts_for_file(
+                            session,
+                            job,
+                            parts,
+                            client,
+                            state=sub_job_state,
+                            ref_prefix=f"job:{job.id}:file:{fi}",
+                            config=config,
+                            progress_base=done_parts,
+                            progress_total=total_parts,
+                        )
+                    else:
+                        zips, parse_err = await _parse_parts_for_file(
+                            session,
+                            job,
+                            parts,
+                            client,
+                            state=sub_job_state,
+                            ref_prefix=f"job:{job.id}:file:{fi}",
+                            progress_base=done_parts,
+                            progress_total=total_parts,
+                        )
                     if parse_err is not None and not all(zips):
                         job.files_json = file_entries
                         await session.commit()
@@ -807,6 +1017,7 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             "tokens_used": tokens,
             "charged_pages": job.charged_pages,
             "vision_enabled": bool(config["vision"]),
+            "parse_engine": str(config["engine"]),
         }
         await _set_stage(session, job, "done")
         job.status = "success"

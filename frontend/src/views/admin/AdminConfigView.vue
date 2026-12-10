@@ -61,6 +61,12 @@ interface FieldSchema {
   /** Present for number controls: the inclusive bounds the backend enforces. */
   min?: number;
   max?: number;
+  /**
+   * Seed value when the key has no stored row yet. Must match the backend
+   * default: the form submits EVERY field, so seeding a backend-default-true
+   * switch with false would silently turn the feature off on first save.
+   */
+  default?: string | number | boolean;
 }
 
 interface GroupSchema {
@@ -201,6 +207,31 @@ const GROUPS: GroupSchema[] = [
     ],
   },
   {
+    title: "自建库（AI 解析与建库）",
+    description:
+      "用户上传 PDF/PPT 自建知识库时使用的 AI 模型。默认解析引擎为 vision：PDF 逐页渲染后由该视觉模型转写，PPT 本地抽取后由该模型整理，不再依赖 MinerU 上游；填 mineru 可回退旧解析通道。模型需支持图片输入（OpenAI 兼容接口）。接口地址与 Key 只入不出，留空提交保持不变。",
+    fields: [
+      {
+        key: "selfbuild_parse_engine",
+        label: "解析引擎",
+        control: "text",
+        default: "vision",
+        hint: "vision = 视觉模型直接解析（默认）；mineru = 回退旧解析通道",
+      },
+      { key: "selfbuild_model", label: "模型名称", control: "text", default: "qwen3.8-flash", hint: "需支持图片输入的视觉模型" },
+      { key: "selfbuild_base_url", label: "接口地址", control: "secret", hint: "OpenAI 兼容接口根地址；只入不出，留空保持不变" },
+      { key: "selfbuild_api_key", label: "API Key", control: "secret", hint: "模型服务密钥；只入不出，留空保持不变" },
+      {
+        key: "selfbuild_image_vision_enabled",
+        label: "图片视觉细判",
+        control: "switch",
+        default: true,
+        hint: "建库时用视觉模型细判图片去留；关闭则只按规则粗筛（更省额度）",
+      },
+      { key: "selfbuild_split_pages", label: "分片页数", control: "number", min: 20, max: 600, default: 200, hint: "超过该页数的 PDF 拆分后逐片解析，默认 200" },
+    ],
+  },
+  {
     title: "Git 同步",
     fields: [{ key: "git_sync_enabled", label: "启用 Git 同步", control: "switch" }],
   },
@@ -265,7 +296,14 @@ function applyItems(items: ConfigEntry[]): void {
   for (const key of allKeys.value) {
     const schema = FIELD_BY_KEY.get(key);
     if (!(key in form)) {
-      form[key] = schema?.control === "switch" ? false : schema?.control === "number" ? null : "";
+      form[key] =
+        schema?.default !== undefined
+          ? schema.default
+          : schema?.control === "switch"
+            ? false
+            : schema?.control === "number"
+              ? null
+              : "";
     }
   }
   for (const row of items) {
