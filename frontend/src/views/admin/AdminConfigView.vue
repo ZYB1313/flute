@@ -172,9 +172,9 @@ const GROUPS: GroupSchema[] = [
     ],
   },
   {
-    title: "爱发电赞助（暂不启用）",
+    title: "爱发电赞助",
     description:
-      "v1.6 审查：当前购买走站内「去支付」，爱发电渠道暂不启用。如需恢复：打开「启用爱发电售卖」与「显示爱发电入口」，买家在作者主页赞助并填注册邮箱后回调自动发码绑定；回调接口始终可用，历史订单不会掉单。",
+      "打开「启用爱发电售卖」与「显示爱发电入口」即可开放爱发电渠道（也可在「爱发电订单」页一键启用）；买家在作者主页赞助并填注册邮箱后回调自动发码绑定。请先配齐 user_id / token / 主页地址，回调接口始终可用，历史订单不会掉单。",
     fields: [
       { key: "afdian_entry_visible", label: "显示爱发电入口", control: "switch", hint: "关闭后登录页隐藏爱发电购买按钮与激活码查询面板" },
       { key: "afdian_enabled", label: "启用爱发电售卖", control: "switch" },
@@ -206,31 +206,8 @@ const GROUPS: GroupSchema[] = [
       { key: "ai_system_prompt", label: "系统提示词", control: "textarea" },
     ],
   },
-  {
-    title: "自建库（AI 解析与建库）",
-    description:
-      "用户上传 PDF/PPT 自建知识库时使用的 AI 模型。默认解析引擎为 vision：PDF 逐页渲染后由该视觉模型转写，PPT 本地抽取后由该模型整理，不再依赖 MinerU 上游；填 mineru 可回退旧解析通道。模型需支持图片输入（OpenAI 兼容接口）。接口地址与 Key 只入不出，留空提交保持不变。",
-    fields: [
-      {
-        key: "selfbuild_parse_engine",
-        label: "解析引擎",
-        control: "text",
-        default: "vision",
-        hint: "vision = 视觉模型直接解析（默认）；mineru = 回退旧解析通道",
-      },
-      { key: "selfbuild_model", label: "模型名称", control: "text", default: "qwen3.8-flash", hint: "需支持图片输入的视觉模型" },
-      { key: "selfbuild_base_url", label: "接口地址", control: "secret", hint: "OpenAI 兼容接口根地址；只入不出，留空保持不变" },
-      { key: "selfbuild_api_key", label: "API Key", control: "secret", hint: "模型服务密钥；只入不出，留空保持不变" },
-      {
-        key: "selfbuild_image_vision_enabled",
-        label: "图片视觉细判",
-        control: "switch",
-        default: true,
-        hint: "建库时用视觉模型细判图片去留；关闭则只按规则粗筛（更省额度）",
-      },
-      { key: "selfbuild_split_pages", label: "分片页数", control: "number", min: 20, max: 600, default: 200, hint: "超过该页数的 PDF 拆分后逐片解析，默认 200" },
-    ],
-  },
+  // v1.2.4：自建库（AI 解析与建库）配置已整体迁至「自建库」专栏
+  // （AdminSelfBuildView.vue），站点配置页不再重复展示，避免两处入口改花。
   {
     title: "Git 同步",
     fields: [{ key: "git_sync_enabled", label: "启用 Git 同步", control: "switch" }],

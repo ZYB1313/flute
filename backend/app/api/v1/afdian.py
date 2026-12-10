@@ -1,7 +1,7 @@
 """Afdian webhook receiver.
 
-暂不启用（渠道已由虎皮椒替代）—— 代码保留，可通过后台 ``afdian_entry_visible``
-重新开放前端入口。此 webhook 路由 **必须保持挂载**：历史订单的回调仍需被处理，
+v1.2.4 起渠道可由后台 ``afdian_enabled`` + ``afdian_entry_visible`` 启用。
+此 webhook 路由 **必须保持挂载**：无论开关状态，历史订单的回调仍需被处理，
 关闭它会导致已在途的爱发电订单掉单。前端入口的显隐由 ``afdian_entry_visible``
 控制，与本路由无关。
 

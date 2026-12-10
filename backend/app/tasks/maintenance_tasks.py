@@ -733,11 +733,12 @@ async def _reap_stale_parse_jobs_async(
 
 
 @app.task(name="app.tasks.maintenance_tasks.reap_stale_parse_jobs")
-def reap_stale_parse_jobs(minutes: int = 60) -> dict[str, Any]:
+def reap_stale_parse_jobs(minutes: int = 150) -> dict[str, Any]:
     """Free self-build jobs that stopped making progress.
 
     Args:
-        minutes: silence threshold; default 60 exceeds the 50-minute hard limit.
+        minutes: silence threshold; default 150 exceeds the 130-minute hard
+            limit (v1.2.4 large-book envelope).
 
     Returns:
         dict[str, Any]: how many jobs were freed.

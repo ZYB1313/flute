@@ -121,17 +121,6 @@ const anyChannel = computed(
   () => !!data.value?.channels?.hupijiao || !!data.value?.channels?.afdian,
 );
 
-/** 产品卡渠道展示：只展示后端目录里真实支持的渠道。 */
-function visibleChannels(list: string[]): string[] {
-  return list.filter((c) => c === "hupijiao" || c === "afdian");
-}
-
-const channelNames: Record<string, string> = {
-  hupijiao: "在线支付",
-  afdian: "爱发电",
-  manual: "扫码转账",
-};
-
 async function load(): Promise<void> {
   loading.value = true;
   errorMsg.value = null;
@@ -292,9 +281,6 @@ onMounted(() => {
               <span class="sub__product-unit">
                 每 100 页 ¥{{ p.price_per_100_pages }}
               </span>
-              <span class="sub__product-channels">
-                {{ visibleChannels(p.channels).map((c) => channelNames[c] ?? c).join(" · ") }}
-              </span>
               <NButton
                 size="small"
                 type="primary"
@@ -322,16 +308,16 @@ onMounted(() => {
             <template v-if="lastOrder.status === 'paid'">
               <NTag type="success" size="small">已到账</NTag>
               <span>
-                +{{ lastOrder.credits }} Credits · ¥{{ lastOrder.amount }} ·
-                {{ lastOrder.channel === "afdian" ? "爱发电" : "在线支付" }} ·
-                {{ (lastOrder.paid_at ?? "").slice(0, 16).replace("T", " ") }}
+                +{{ lastOrder.credits }} Credits · ¥{{ lastOrder.amount }}
+                <template v-if="lastOrder.channel === 'afdian'"> · 爱发电</template>
+                · {{ (lastOrder.paid_at ?? "").slice(0, 16).replace("T", " ") }}
               </span>
             </template>
             <template v-else-if="lastOrder.status === 'pending'">
               <NTag type="warning" size="small">待付款</NTag>
               <span>
-                ¥{{ lastOrder.amount }} · {{ lastOrder.credits }} Credits ·
-                {{ lastOrder.channel === "afdian" ? "爱发电" : "在线支付" }}
+                ¥{{ lastOrder.amount }} · {{ lastOrder.credits }} Credits
+                <template v-if="lastOrder.channel === 'afdian'"> · 爱发电</template>
               </span>
               <NButton
                 v-if="lastOrder.channel === 'afdian' && data.afdian_home_url"
@@ -674,8 +660,7 @@ onMounted(() => {
 }
 
 .sub__product-pages,
-.sub__product-unit,
-.sub__product-channels {
+.sub__product-unit {
   font-size: var(--fs-xs);
   color: var(--c-text-faint);
 }

@@ -61,8 +61,9 @@ api_router.include_router(public.router)
 # Afdian webhook. Public and UNSIGNED by the platform, so its own module
 # documents why it acknowledges every delivery with a 200.
 #
-# 暂不启用（渠道已由虎皮椒替代）—— 路由保留挂载：历史订单的回调仍须能被处理，
-# 否则关闭爱发电入口会导致已在途订单掉单。前端入口由 afdian_entry_visible 控制。
+# v1.2.4 起爱发电渠道可由后台启用，与虎皮椒并行。路由始终挂载：无论开关状态，
+# 历史订单的回调仍须能被处理，否则关闭入口会导致已在途订单掉单。
+# 前端入口由 afdian_entry_visible 控制。
 api_router.include_router(afdian.router)
 
 # Hupijiao payment channel: buyer ordering, status polling, and the gateway

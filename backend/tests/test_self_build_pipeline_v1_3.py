@@ -579,3 +579,55 @@ async def test_job_projection_never_leaks_storage_key(
     assert resp.status_code == 200
     assert "storage_key" not in resp.json()["data"]
     assert "secret/path" not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_admin_can_download_the_uploaded_source_file(
+    client: AsyncClient, session: AsyncSession, storage_root
+) -> None:
+    """图1回归：download_file 曾把未 await 的协程当路径传给 FileResponse → 500。
+
+    走完整链路：管理员签名 → 浏览器直连签名 URL → 字节与上传一致。
+    """
+    from app.services.auth import create_session_pair, get_user_by_email
+
+    session.add(
+        User(
+            email="sb-admin-dl@example.com",
+            role=UserRole.ADMIN,
+            status=UserStatus.ACTIVE,
+        )
+    )
+    await session.flush()
+    admin = await get_user_by_email(session, "sb-admin-dl@example.com")
+    assert admin is not None
+    pair = await create_session_pair(
+        session, user=admin, audience="kb-site-admin", request_ip="127.0.0.1"
+    )
+    headers = {"Authorization": f"Bearer {pair.access_token}"}
+
+    key = "selfbuild/u/j/source.pdf"
+    payload = _pdf(2)
+    target = storage_root / key
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(payload)
+    job = ParseJob(
+        user_id=admin.id,
+        title="下载",
+        filename="source.pdf",
+        storage_key=key,
+        error_code="",
+        error_detail="",
+    )
+    session.add(job)
+    await session.flush()
+
+    signed = await client.post(
+        f"{_PREFIX}/admin/self-build/jobs/{job.id}/files/0/sign", headers=headers
+    )
+    assert signed.status_code == 200, signed.text
+    url = signed.json()["data"]["url"]
+    got = await client.get(url)
+    assert got.status_code == 200, got.text
+    assert got.content == payload
+    assert "attachment" in got.headers["content-disposition"]

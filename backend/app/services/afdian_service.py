@@ -1,9 +1,9 @@
 """Afdian (爱发电) sales-channel integration.
 
-暂不启用（渠道已由虎皮椒替代）—— 代码完整保留。登录页入口由后台配置项
-``afdian_entry_visible`` 控制显隐（默认关闭）；本模块的路由与服务**必须保持
-可用**，否则历史订单的回调与查询会掉单。需要重新开放时，在后台把
-``afdian_entry_visible`` 打开即可，无需改动代码。当前售卖渠道见
+v1.2.4 起可由后台启用（``afdian_enabled`` + ``afdian_entry_visible``，默认关闭，
+可在「爱发电订单」页一键开启），与虎皮椒渠道并行。本模块的路由与服务**始终
+可用**，否则历史订单的回调与查询会掉单。开放售卖只需在后台打开两个开关并配齐
+user_id / token / 主页地址，无需改动代码。另一售卖渠道见
 :mod:`app.services.payment_service` 与 :mod:`app.services.hupijiao_service`。
 
 Turns a paid afdian order into a redeemable activation code, which is the one

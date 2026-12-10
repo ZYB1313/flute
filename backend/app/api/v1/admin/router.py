@@ -49,9 +49,9 @@ admin_router = APIRouter(prefix="/admin")
 # and the reserved AI integration settings (E8).
 admin_router.include_router(config.router)
 
-# Sales channel (afdian) — 暂不启用：渠道已由虎皮椒替代，前端入口由
-# afdian_entry_visible 隐藏。路由保持挂载：历史订单的回调与查询仍须可用，
-# 否则关闭爱发电入口会让已在途订单掉单。
+# Sales channel (afdian) — v1.2.4 起可由后台一键启用（afdian_enabled +
+# afdian_entry_visible），与虎皮椒并行。路由始终挂载：无论开关状态，
+# 历史订单的回调与查询都必须可用，否则关闭入口会让已在途订单掉单。
 admin_router.include_router(afdian.router)
 
 # Payment channel (hupijiao): order list and detail with its callback log, pool

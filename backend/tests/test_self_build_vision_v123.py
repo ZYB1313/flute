@@ -166,6 +166,39 @@ def test_parse_engine_key_is_whitelisted() -> None:
     assert "selfbuild_parse_engine" in CONFIG_KEYS
 
 
+@pytest.mark.asyncio
+async def test_engine_accepts_hybrid_mineru_vision(session: AsyncSession) -> None:
+    """v1.2.4: mineru_vision（及其 + 写法变体）是合法的第三态。"""
+    await config_service.set_config(session, "selfbuild_parse_engine", "mineru_vision")
+    assert (await self_build_service.build_config(session))["engine"] == "mineru_vision"
+    await config_service.set_config(session, "selfbuild_parse_engine", "mineru+vision")
+    assert (await self_build_service.build_config(session))["engine"] == "mineru_vision"
+    await config_service.set_config(session, "selfbuild_parse_engine", "MinerU_Vision ")
+    assert (await self_build_service.build_config(session))["engine"] == "mineru_vision"
+
+
+@pytest.mark.asyncio
+async def test_hybrid_falls_back_to_vision_when_mineru_has_no_token(
+    session: AsyncSession, storage_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """混合引擎：MinerU 通道失败（此处无令牌）必须自动改走视觉并成功建库。"""
+    await config_service.set_config(session, "selfbuild_parse_engine", "mineru_vision")
+    job = await _seed_job(session, storage_root, filename="书.pdf", data=_pdf(2), pages=2)
+    calls: list[str] = []
+    monkeypatch.setattr(self_build_service, "call_build_model", _pipeline_fake(calls))
+    monkeypatch.setattr(
+        self_build_tasks, "get_session_factory", lambda: (lambda: session)
+    )
+    result = await self_build_tasks._run(job.id)
+    assert result["ok"] is True, result
+    assert job.status == "success"
+    assert job.report_json["parse_engine"] == "mineru_vision"
+    assert job.charged_pages == 2
+    assert "transcribe" in calls and "build" in calls
+    # 回退痕迹留在文件条目上，运维可查。
+    assert job.files_json[0]["mineru_failed"] is True
+
+
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------
@@ -555,3 +588,208 @@ async def test_run_deck_end_to_end_charges_after_polish(
     assert entry["done"] is True
     assert entry["vision_md_key"] == f"selfbuild/{job.user_id}/{job.id}/deck-0.md"
     assert (storage_root / entry["vision_md_key"]).is_file()
+
+
+# ---------------------------------------------------------------------------
+# v1.2.4: truncation awareness, batch resume, chunk cache, line-boundary cuts
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_truncated_reply_maps_to_output_truncated() -> None:
+    """finish_reason=length is a length overflow, never "质量不达标"."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": '{"files":['}, "finish_reason": "length"}
+                ],
+                "usage": {"total_tokens": 10},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        text, tokens, err = await self_build_service.call_build_model(
+            client,
+            base_url="https://dashscope.example/compatible-mode/v1",
+            api_key="sk-test",
+            model="qwen3.8-flash",
+            messages=[{"role": "user", "content": "x"}],
+        )
+    assert err is not None and err.code == "output_truncated"
+    assert err.retryable is True
+    assert tokens == 10
+    assert text == '{"files":['
+
+
+@pytest.mark.asyncio
+async def test_vision_part_resumes_from_finished_batches(
+    session: AsyncSession, storage_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed batch must not re-transcribe (re-pay for) finished batches."""
+    user = await _user(session, "resume")
+    job = _job(user, filename="书.pdf", key="selfbuild/x/book.pdf", pages=5)
+    session.add(job)
+    await session.flush()
+
+    calls: list[list[int]] = []
+    base_fake = _transcription_fake([])
+    failures_left = [1]  # the [3,4] batch dies exactly once, transiently
+
+    async def flaky(client: Any, **kwargs: Any) -> tuple[str, int, Any]:
+        messages = kwargs["messages"]
+        numbers = [
+            int(m.group(1))
+            for item in messages[1]["content"]
+            if item.get("type") == "text"
+            for m in [re.match(r"第 (\d+) 页：", str(item.get("text") or ""))]
+            if m
+        ]
+        calls.append(numbers)
+        if numbers == [3, 4] and failures_left[0] > 0:
+            failures_left[0] -= 1
+            from app.services import mineru_client
+
+            return "", 0, mineru_client.PARSE_ERRORS["network"]
+        return await base_fake(client, **kwargs)
+
+    monkeypatch.setattr(self_build_service, "call_build_model", flaky)
+    monkeypatch.setattr(self_build_service, "_VISION_BATCH_PAGES", 2)
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(self_build_tasks.asyncio, "sleep", no_sleep)
+
+    parts = self_build_service.split_pdf(_pdf(5))
+    state: list[dict[str, Any]] = []
+    async with httpx.AsyncClient() as client:
+        _zips, err = await self_build_tasks._vision_parse_parts_for_file(
+            session,
+            job,
+            parts,
+            client,
+            state=state,
+            ref_prefix=f"job:{job.id}:file:0",
+            config=_config(),
+        )
+    assert err is None
+    # batches [1,2] [3,4] (dies) [3,4] (retry) [5] — page 1/2 never re-paid.
+    assert calls == [[1, 2], [3, 4], [3, 4], [5]]
+    assert state[0]["done"] is True
+    assert len(state[0]["texts"]) == 5
+
+    # Cross-job resume: a fresh attempt with the persisted state skips the
+    # finished batches entirely and only re-pays the unfinished tail.
+    state[0]["done"] = False
+    state[0]["texts"] = state[0]["texts"][:2]
+    calls.clear()
+    async with httpx.AsyncClient() as client:
+        zips2, err2 = await self_build_tasks._vision_parse_parts_for_file(
+            session,
+            job,
+            parts,
+            client,
+            state=state,
+            ref_prefix=f"job:{job.id}:file:0",
+            config=_config(),
+        )
+    assert err2 is None
+    assert calls == [[3, 4], [5]]
+    with zipfile.ZipFile(io.BytesIO(zips2[0])) as archive:
+        text = archive.read("part-1.md").decode("utf-8")
+    for n in range(1, 6):
+        assert f"## 第 {n} 页" in text
+
+
+@pytest.mark.asyncio
+async def test_build_chunk_cache_makes_retry_free(
+    session: AsyncSession, storage_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = await _user(session, "cache")
+    job = _job(user, filename="书.pdf", key="selfbuild/x/book.pdf", pages=2)
+    session.add(job)
+    await session.flush()
+
+    calls: list[int] = []
+
+    async def fake(
+        client: Any,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        messages: list[dict[str, Any]],
+        max_tokens: int = 16000,
+    ) -> tuple[str, int, None]:
+        calls.append(1)
+        return _build_payload_json(), 10, None
+
+    monkeypatch.setattr(self_build_service, "call_build_model", fake)
+    material = "# 极限\n\nepsilon 语言是极限的严格定义。\n"
+    async with httpx.AsyncClient() as client:
+        payload, findings, tokens, err = await self_build_tasks._build_files(
+            session, job, markdown=material, image_meta=[], config=_config(), client=client
+        )
+    assert err is None and payload is not None
+    assert len(calls) == 1
+    assert tokens == 10
+    # Second pass (a job retry) hits the storage cache: zero model calls.
+    async with httpx.AsyncClient() as client:
+        payload2, _f2, tokens2, err2 = await self_build_tasks._build_files(
+            session, job, markdown=material, image_meta=[], config=_config(), client=client
+        )
+    assert err2 is None and payload2 is not None
+    assert len(calls) == 1
+    assert tokens2 == 0
+    assert [f.path for f in payload2.files] == [f.path for f in payload.files]
+
+
+@pytest.mark.asyncio
+async def test_truncated_build_halves_the_chunk_instead_of_failing(
+    session: AsyncSession, storage_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = await _user(session, "halve")
+    job = _job(user, filename="书.pdf", key="selfbuild/x/book.pdf", pages=2)
+    session.add(job)
+    await session.flush()
+
+    from app.services import mineru_client
+
+    calls: list[int] = []
+
+    async def fake(
+        client: Any,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        messages: list[dict[str, Any]],
+        max_tokens: int = 16000,
+    ) -> tuple[str, int, Any]:
+        calls.append(len(str(messages[1]["content"])))
+        if len(calls) == 1:  # the full chunk overflows the output ceiling
+            return '{"files":[', 10, mineru_client.PARSE_ERRORS["output_truncated"]
+        return _build_payload_json(), 10, None
+
+    monkeypatch.setattr(self_build_service, "call_build_model", fake)
+    material = "# 极限\n" + ("epsilon 语言是极限的严格定义。\n" * 400)
+    async with httpx.AsyncClient() as client:
+        payload, _findings, _tokens, err = await self_build_tasks._build_files(
+            session, job, markdown=material, image_meta=[], config=_config(), client=client
+        )
+    assert err is None and payload is not None
+    assert len(calls) == 3  # one truncated + two halves
+    assert calls[1] < calls[0] and calls[2] < calls[0]
+    # Both halves contributed files; same-path collisions were suffixed.
+    assert len(payload.files) >= 2
+    assert len({f.path for f in payload.files}) == len(payload.files)
+
+
+def test_hard_cuts_end_on_line_boundaries_without_losing_content() -> None:
+    text = "无标题长文\n" + ("第一行内容。\n第二行内容。\n" * 2000)
+    chunks = self_build_service.chunk_markdown(text, max_chars=500)
+    assert "".join(chunks) == text
+    assert all(c.endswith("\n") for c in chunks[:-1])

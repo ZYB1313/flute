@@ -8,10 +8,10 @@
  * 加量包绑定**已登录账号**，由会话鉴权，付完直接给这个账号加 Credits，不铸码、
  * 不填注册框。因此这里没有验证码步骤，也没有「码回填」。
  *
- * 付法（v1.6 需求16：爱发电暂不启用，只留站内「去支付」）
+ * 付法（v1.2.4：站内支付与爱发电双渠道均可用，入口由后台开关控制）
  * ------------------------------------------------------
  * 虎皮椒：下单拿二维码，轮询订单状态，付完自动到账。
- * 爱发电渠道的匹配入账能力保留在后端（历史订单不丢），但弹窗不再展示入口。
+ * 爱发电：下单拿匹配邮箱/金额，跳转创作者页赞助，轮询匹配入账（历史订单同样保留）。
  *
  * 成本护栏
  * --------
@@ -54,7 +54,7 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 const availableChannels = computed(() => {
   const list: { key: "hupijiao" | "afdian"; label: string }[] = [];
-  if (props.channels.hupijiao) list.push({ key: "hupijiao", label: "在线支付" });
+  if (props.channels.hupijiao) list.push({ key: "hupijiao", label: "去支付" });
   if (props.channels.afdian) list.push({ key: "afdian", label: "爱发电" });
   return list;
 });
@@ -248,7 +248,7 @@ function openAfdian(): void {
             {{ props.product.credits }} Credits 已加入你的账户，可立即用于 PDF / PPT 建库。
           </p>
           <p class="tp__hint">
-            订单 {{ order?.out_trade_no }} · {{ order?.channel === "afdian" ? "爱发电" : "在线支付" }}
+            订单 {{ order?.out_trade_no }}<template v-if="order?.channel === 'afdian'"> · 爱发电</template>
           </p>
         </div>
         <div class="tp__actions">

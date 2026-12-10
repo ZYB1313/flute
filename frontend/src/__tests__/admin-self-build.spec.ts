@@ -24,6 +24,13 @@ vi.mock("@/api/adminSelfBuild", () => ({
   signSelfBuildFile: vi.fn(),
 }));
 
+// v1.2.4：控制台新增「解析引擎与 AI 模型」卡片，挂载时并行拉后台配置。
+// 不模拟的话 refresh() 的 Promise.all 会因真实 HTTP 失败而整页报错。
+vi.mock("@/api/adminApi", () => ({
+  getAllConfig: vi.fn(),
+  putConfig: vi.fn(),
+}));
+
 vi.mock("naive-ui", () => ({
   NButton: {
     name: "NButton",
@@ -45,6 +52,13 @@ vi.mock("naive-ui", () => ({
     template:
       '<input class="stub-number" type="number" :value="value" @input="$emit(\'update:value\', Number($event.target.value))" />',
   },
+  NSelect: {
+    name: "NSelect",
+    props: ["value", "options", "size"],
+    emits: ["update:value"],
+    template:
+      '<select class="stub-select" :value="value" @change="$emit(\'update:value\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>',
+  },
   NSpin: { name: "NSpin", template: '<div class="stub-spin" />' },
   NSwitch: {
     name: "NSwitch",
@@ -63,6 +77,7 @@ vi.mock("naive-ui", () => ({
 
 import AdminSelfBuildView from "@/views/admin/AdminSelfBuildView.vue";
 import * as api from "@/api/adminSelfBuild";
+import * as adminApi from "@/api/adminApi";
 
 const SECRET = "sk-super-secret-mineru-token";
 
@@ -126,6 +141,17 @@ const SUMMARY = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(adminApi.getAllConfig).mockResolvedValue({
+    items: [
+      { key: "selfbuild_parse_engine", value: "vision" },
+      { key: "selfbuild_model", value: "qwen3.8-flash" },
+      { key: "selfbuild_base_url", value: "" },
+      { key: "selfbuild_api_key", value: "***set***" },
+      { key: "selfbuild_image_vision_enabled", value: true },
+      { key: "selfbuild_split_pages", value: 200 },
+    ],
+  } as never);
+  vi.mocked(adminApi.putConfig).mockResolvedValue({ ok: true } as never);
   vi.mocked(api.listMineruTokens).mockResolvedValue({
     tokens: [tokenRow()],
     groups: [
@@ -228,14 +254,17 @@ describe("自建库控制台", () => {
     await addBtn!.trigger("click");
     await flushPromises();
 
-    const inputs = wrapper.findAll(".stub-input");
+    // v1.2.4：页面上方新增了 AI 配置卡片（也含输入框与密码框），必须把选择器
+    // 限定在「新增令牌」表单内，否则会选错元素。
+    const form = wrapper.find("[data-test='token-add-form']");
+    const inputs = form.findAll(".stub-input");
     const secretInput = inputs.find((i) => i.attributes("type") === "password");
     expect(secretInput).toBeDefined();
 
     const nameInput = inputs[0]!;
     await nameInput.setValue("mineru-2");
     await secretInput!.setValue(SECRET);
-    const save = wrapper.findAll(".stub-button").find((b) => b.text() === "保存");
+    const save = form.findAll(".stub-button").find((b) => b.text() === "保存");
     await save!.trigger("click");
     await flushPromises();
 

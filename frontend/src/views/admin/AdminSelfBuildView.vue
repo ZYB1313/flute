@@ -18,9 +18,10 @@
  * 模板里没有任何一处渲染令牌明文或密文；只显示「已配置/未配置」。轮换输入框用
  * type=password，提交后立即清空。
  */
-import { NButton, NInput, NInputNumber, NSpin, NSwitch, NTag, useMessage } from "naive-ui";
+import { NButton, NInput, NInputNumber, NSelect, NSpin, NSwitch, NTag, useMessage } from "naive-ui";
 import { onMounted, ref } from "vue";
 
+import { getAllConfig, putConfig } from "@/api/adminApi";
 import {
   createMineruToken,
   deleteMineruToken,
@@ -39,6 +40,86 @@ import { adminHttp } from "@/api/adminClient";
 import { toApiError } from "@/api/client";
 
 const message = useMessage();
+
+// ---------------------------------------------------------------------------
+// v1.2.4：自建库 AI 配置（从「站点配置」页整体迁来）。复用 /admin/config 读写，
+// 只提交 selfbuild_* 子集；secret 掩码原样回传＝保持不变（后端语义）。
+// ---------------------------------------------------------------------------
+interface SelfBuildAiConfig {
+  selfbuild_parse_engine: string;
+  selfbuild_model: string;
+  selfbuild_base_url: string;
+  selfbuild_api_key: string;
+  selfbuild_image_vision_enabled: boolean;
+  selfbuild_split_pages: number | null;
+}
+const ENGINE_OPTIONS = [
+  { label: "全视觉模型（推荐）：PDF/PPT 解析与建库全部由视觉模型完成", value: "vision" },
+  { label: "MinerU 优先 + 视觉回退：先走 MinerU，失败自动改视觉", value: "mineru_vision" },
+  { label: "仅 MinerU（旧通道）：需配置有效令牌", value: "mineru" },
+];
+function emptyAiConfig(): SelfBuildAiConfig {
+  return {
+    selfbuild_parse_engine: "vision",
+    selfbuild_model: "qwen3.8-flash",
+    selfbuild_base_url: "",
+    selfbuild_api_key: "",
+    selfbuild_image_vision_enabled: true,
+    selfbuild_split_pages: 200,
+  };
+}
+const aiCfg = ref<SelfBuildAiConfig>(emptyAiConfig());
+const aiSaving = ref(false);
+
+function applySelfBuildConfig(items: { key: string; value: unknown }[]): void {
+  const next = emptyAiConfig();
+  for (const item of items) {
+    switch (item.key) {
+      case "selfbuild_parse_engine":
+      case "selfbuild_model":
+      case "selfbuild_base_url":
+      case "selfbuild_api_key":
+        if (typeof item.value === "string") next[item.key] = item.value;
+        break;
+      case "selfbuild_image_vision_enabled":
+        next.selfbuild_image_vision_enabled = Boolean(item.value);
+        break;
+      case "selfbuild_split_pages":
+        if (typeof item.value === "number") next.selfbuild_split_pages = item.value;
+        break;
+    }
+  }
+  aiCfg.value = next;
+}
+
+async function saveAiConfig(): Promise<void> {
+  const cfg = aiCfg.value;
+  if (!cfg.selfbuild_model.trim()) {
+    message.warning("请填写模型名称");
+    return;
+  }
+  if (cfg.selfbuild_parse_engine === "vision" && !cfg.selfbuild_api_key.trim()) {
+    message.warning("全视觉模式需要配置 API Key");
+    return;
+  }
+  aiSaving.value = true;
+  try {
+    await putConfig({
+      selfbuild_parse_engine: cfg.selfbuild_parse_engine,
+      selfbuild_model: cfg.selfbuild_model.trim(),
+      selfbuild_base_url: cfg.selfbuild_base_url.trim(),
+      selfbuild_api_key: cfg.selfbuild_api_key.trim(),
+      selfbuild_image_vision_enabled: cfg.selfbuild_image_vision_enabled,
+      selfbuild_split_pages: cfg.selfbuild_split_pages ?? 200,
+    });
+    message.success("已保存自建库 AI 配置");
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    aiSaving.value = false;
+  }
+}
 
 const tokens = ref<MineruTokenRow[]>([]);
 const groups = ref<MineruGroupRow[]>([]);
@@ -69,15 +150,17 @@ async function refresh(): Promise<void> {
   loading.value = true;
   errorMsg.value = null;
   try {
-    const [t, j, q] = await Promise.all([
+    const [t, j, q, cfg] = await Promise.all([
       listMineruTokens(),
       listSelfBuildJobs(),
       listSelfBuildQuotas(),
+      getAllConfig(),
     ]);
     tokens.value = t.tokens;
     groups.value = t.groups;
     summary.value = j;
     quotas.value = q;
+    applySelfBuildConfig(cfg.items);
   } catch (err) {
     errorMsg.value = toApiError(err).message;
   } finally {
@@ -192,7 +275,7 @@ onMounted(refresh);
       <div>
         <h1 class="asb__title">自建库</h1>
         <p class="asb__subtitle">
-          MinerU 令牌与拥堵、解析任务、用户额度与用量估算
+          解析引擎与 AI 模型、MinerU 令牌与拥堵、解析任务、用户额度与用量估算
         </p>
       </div>
       <NButton size="small" secondary @click="refresh">刷新</NButton>
@@ -202,6 +285,69 @@ onMounted(refresh);
     <NSpin v-if="loading" />
 
     <template v-else>
+      <!-- v1.2.4：自建库 AI 配置（原「站点配置」页的自建库组迁来） -->
+      <section class="asb__block">
+        <h2 class="asb__block-title">解析引擎与 AI 模型</h2>
+        <p class="asb__hint">
+          一键切换解析引擎：全视觉＝PDF 逐页渲染后由视觉模型转写、PPT 本地抽取后由该模型整理；
+          MinerU 优先＋视觉回退＝先走 MinerU，失败自动改视觉兜底。模型需支持图片输入（OpenAI
+          兼容接口）。接口地址与 Key 只入不出：显示 ***set*** 表示已配置，保持原样提交即不变。
+        </p>
+        <div class="asb__form">
+          <label class="asb__field asb__field--wide">
+            <span>解析引擎</span>
+            <NSelect
+              v-model:value="aiCfg.selfbuild_parse_engine"
+              :options="ENGINE_OPTIONS"
+            />
+          </label>
+          <label class="asb__field">
+            <span>模型名称</span>
+            <NInput
+              v-model:value="aiCfg.selfbuild_model"
+              placeholder="需支持图片输入的视觉模型"
+            />
+          </label>
+          <label class="asb__field">
+            <span>接口地址（留空用默认）</span>
+            <NInput
+              v-model:value="aiCfg.selfbuild_base_url"
+              type="password"
+              show-password-on="click"
+              placeholder="OpenAI 兼容接口根地址"
+            />
+          </label>
+          <label class="asb__field">
+            <span>API Key</span>
+            <NInput
+              v-model:value="aiCfg.selfbuild_api_key"
+              type="password"
+              show-password-on="click"
+              placeholder="模型服务密钥"
+            />
+          </label>
+          <label class="asb__field">
+            <span>分片页数（20–600）</span>
+            <NInputNumber
+              v-model:value="aiCfg.selfbuild_split_pages"
+              :min="20"
+              :max="600"
+            />
+          </label>
+          <label class="asb__field">
+            <span>图片视觉细判（关闭更省额度）</span>
+            <NSwitch v-model:value="aiCfg.selfbuild_image_vision_enabled" />
+          </label>
+          <NButton size="small" type="primary" :loading="aiSaving" @click="saveAiConfig">
+            保存配置
+          </NButton>
+        </div>
+        <p v-if="summary" class="asb__hint">
+          用量：累计 {{ summary.total_pages }} 页 / {{ summary.total_tokens }} tokens，
+          估算费用 ≈{{ summary.estimated_cost_cny }} 元（估算口径，实际账单以模型服务商控制台为准）。
+        </p>
+      </section>
+
       <!-- 账号组拥堵：同账号共享一份额度 -->
       <section class="asb__block">
         <h2 class="asb__block-title">今日解析额度（按账号共享）</h2>
@@ -231,7 +377,7 @@ onMounted(refresh);
           </NButton>
         </div>
 
-        <div v-if="adding" class="asb__form">
+        <div v-if="adding" class="asb__form" data-test="token-add-form">
           <label class="asb__field">
             <span>名称</span>
             <NInput v-model:value="draft.name" placeholder="例如 mineru-1" />
@@ -546,6 +692,12 @@ onMounted(refresh);
   min-width: 12rem;
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
+}
+
+/* v1.2.4：引擎选择项文案较长，独占一行更宽。 */
+.asb__field--wide {
+  min-width: 26rem;
+  flex: 1 1 100%;
 }
 
 .asb__table {

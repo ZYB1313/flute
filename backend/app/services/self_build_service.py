@@ -89,7 +89,10 @@ STAGE_WEIGHTS: Final[dict[str, tuple[int, int]]] = {
 
 #: Material chunk ceiling in characters. qwen3.8-flash has a 1M window, but a
 #: whole book in one call produces shallow notes and one failure loses everything.
-_CHUNK_CHARS: Final[int] = 24000
+#: v1.2.4: 24000 chars of dense material routinely overflowed the 16000-token
+#: output ceiling; the truncated JSON then failed the contract for the WHOLE job.
+#: 12000 keeps a chapter's notes + practice comfortably inside the ceiling.
+_CHUNK_CHARS: Final[int] = 12000
 
 #: Output ceiling per build call. Generous enough for a chapter's notes + practice.
 _MAX_OUTPUT_TOKENS: Final[int] = 16000
@@ -827,8 +830,18 @@ def chunk_markdown(markdown: str, *, max_chars: int = _CHUNK_CHARS) -> list[str]
             if current:
                 chunks.append(current)
                 current = ""
-            for start in range(0, len(section), max_chars):
-                chunks.append(section[start : start + max_chars])
+            start = 0
+            while start < len(section):
+                piece = section[start : start + max_chars]
+                if start + max_chars < len(section):
+                    # v1.2.4: end hard cuts on a line boundary so a cut never
+                    # lands inside frontmatter or a table row (which used to
+                    # break the build JSON contract for heading-less books).
+                    cut = piece.rfind("\n")
+                    if cut > max_chars // 2:
+                        piece = piece[: cut + 1]
+                chunks.append(piece)
+                start += len(piece)
             continue
         if len(current) + len(section) > max_chars:
             chunks.append(current)
@@ -908,12 +921,19 @@ async def call_build_model(
 
     choices = payload.get("choices") or []
     text = ""
+    finish_reason = ""
     if choices:
         text = str((choices[0].get("message") or {}).get("content") or "")
+        finish_reason = str(choices[0].get("finish_reason") or "")
     usage = payload.get("usage") or {}
     tokens = int(usage.get("total_tokens") or 0)
     if not text.strip():
         return "", tokens, mineru_client.PARSE_ERRORS["model_error"]
+    if finish_reason == "length":
+        # v1.2.4: a truncated reply is NOT a quality problem — the JSON is simply
+        # cut off. Callers shrink the chunk (build) or the batch (transcription)
+        # instead of reporting "笔记质量不达标" for what is a length overflow.
+        return text, tokens, mineru_client.PARSE_ERRORS["output_truncated"]
     return text, tokens, None
 
 
@@ -958,13 +978,24 @@ async def build_config(session: AsyncSession) -> dict[str, Any]:
     except (TypeError, ValueError):
         split_pages = SPLIT_PAGES
     engine = await get_config(session, "selfbuild_parse_engine", default="vision")
+    # v1.2.4: three console-selectable engines. "mineru_vision" tries the MinerU
+    # upstream first and falls back to the vision model per file when it fails;
+    # anything unrecognised stays on the default vision path (a typo must not
+    # silently re-enable the failing upstream).
+    engine_raw = str(engine).strip().lower()
+    if engine_raw == "mineru":
+        engine_norm = "mineru"
+    elif engine_raw in {"mineru_vision", "mineru+vision"}:
+        engine_norm = "mineru_vision"
+    else:
+        engine_norm = "vision"
     return {
         "model": str(model),
         "base_url": str(base_url),
         "api_key": str(api_key),
         "vision": bool(vision),
         "split_pages": split_pages,
-        "engine": "mineru" if str(engine).strip().lower() == "mineru" else "vision",
+        "engine": engine_norm,
     }
 
 

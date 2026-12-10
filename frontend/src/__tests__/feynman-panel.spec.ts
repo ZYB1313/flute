@@ -192,20 +192,59 @@ describe("FeynmanPanel：setup 态参数控件（D3）", () => {
     expect(store.questionCount).toBe(8);
   });
 
-  it("章节为空时开始按钮禁用（参数不全不开轮）", async () => {
+  it("v1.2.4：章节为空时点开始不发流，提示「请选择章节」且选择框红框", async () => {
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        { type: "delta", text: "第 1 题" },
+        { type: "done", turn_index: 0 },
+      ]),
+    );
     const store = useFeynmanStore();
     store.open("book-a", "");
     const wrapper = mount(FeynmanPanel);
 
     const start = wrapper.find(".feynman__start");
-    expect((start.element as HTMLButtonElement).disabled).toBe(true);
+    // 按钮不再静默禁用：可点击，但点击被拦截。
+    expect((start.element as HTMLButtonElement).disabled).toBe(false);
+    await start.trigger("click");
+    await flushPromises();
+
+    expect(mockedStream).not.toHaveBeenCalled();
+    const alert = wrapper.find("[data-test='feynman-chapter-error']");
+    expect(alert.exists()).toBe(true);
+    expect(alert.text()).toContain("请选择章节");
+    expect(wrapper.find(".feynman__chapter").classes()).toContain("feynman__chapter--error");
 
     // 章节控件已从自由输入框改为下拉（选项来自当前书的真实文档）。本用例的挂载
     // 环境没有文档树，下拉里没有任何 option 可选，所以直接驱动 store —— 这正是
     // 用户在下拉里选中一项后发生的事，断言意图（参数齐备才可开轮）不变。
     store.setChapter("导数");
     await flushPromises();
-    expect((wrapper.find(".feynman__start").element as HTMLButtonElement).disabled).toBe(false);
+    await wrapper.find(".feynman__start").trigger("click");
+    await flushPromises();
+    expect(mockedStream).toHaveBeenCalledTimes(1);
+    expect(wrapper.find("[data-test='feynman-chapter-error']").exists()).toBe(false);
+    // 开轮成功后 setup 配置区整体卸载（进入答题态），章节选择框不复存在；
+    // 红框类自然随之消失。若配置区仍在（异常路径），则断言红框已清除。
+    const chapterAfter = wrapper.find(".feynman__chapter");
+    if (chapterAfter.exists()) {
+      expect(chapterAfter.classes()).not.toContain("feynman__chapter--error");
+    }
+  });
+
+  it("v1.2.4：综合模式不足 2 章时点开始给出对应提示且不发流", async () => {
+    const store = useFeynmanStore();
+    store.open("book-a", "");
+    store.setMode("comprehensive", ["极限与连续"]);
+    const wrapper = mount(FeynmanPanel);
+
+    await wrapper.find(".feynman__start").trigger("click");
+    await flushPromises();
+
+    expect(mockedStream).not.toHaveBeenCalled();
+    const alert = wrapper.find("[data-test='feynman-chapter-error']");
+    expect(alert.exists()).toBe(true);
+    expect(alert.text()).toContain("至少选择 2 个章节");
   });
 
   it("点开始真的调 store.start（发出第一条流）", async () => {

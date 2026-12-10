@@ -135,7 +135,13 @@ def test_chat_assembler_shape_is_unchanged() -> None:
 
 def test_feynman_prompt_carries_the_new_closing_constraints() -> None:
     """The 1.2 prompt binds the list to the round record and adds passed."""
-    assert FEYNMAN_PROMPT_VERSION == "feynman-1.5.0"
+    assert FEYNMAN_PROMPT_VERSION == "feynman-1.6.0"
+    # v1.2.4 需求9：简洁表达 + 口误宽容进入提示词。
+    assert "【表达】" in FEYNMAN_SYSTEM_PROMPT
+    assert "讲解最多三四句" in FEYNMAN_SYSTEM_PROMPT
+    assert "【口误宽容】" in FEYNMAN_SYSTEM_PROMPT
+    assert "不判错不批评" in FEYNMAN_SYSTEM_PROMPT
+    assert "不计薄弱点" in FEYNMAN_SYSTEM_PROMPT
     # 1.2.1 任务三：章节边界硬约束进入提示词（防漂移）。
     assert "严格限定注入章节" in FEYNMAN_SYSTEM_PROMPT
     assert "禁越界它章" in FEYNMAN_SYSTEM_PROMPT
@@ -177,9 +183,26 @@ def test_frozen_v1_4_prompt_matches_historical_seed() -> None:
     assert hashlib.sha256(FEYNMAN_SYSTEM_PROMPT_V1_4.encode("utf-8")).hexdigest() == (
         "6106bccf60c3ab42a11859a874f4bbe6a00b9251e10040b727db809f02448f3f"
     )
-    # 1.4.0 不含 1.5.0 的章节边界条款；1.5.0 活常量含。
+    # 1.4.0 不含 1.5.0 的章节边界条款；活常量含。
     assert "禁越界它章" not in FEYNMAN_SYSTEM_PROMPT_V1_4
     assert "禁越界它章" in FEYNMAN_SYSTEM_PROMPT
+
+
+def test_frozen_v1_5_prompt_matches_historical_seed() -> None:
+    """0032 必须播冻结的 1.5.0 原文（v1.2.4 冻结纪律）。"""
+    import hashlib
+
+    from app.services.feynman_prompt_v1_5 import FEYNMAN_SYSTEM_PROMPT_V1_5
+
+    # 冻结原文哈希与升级前生产常量逐字一致（升级时实测记录）。
+    assert hashlib.sha256(FEYNMAN_SYSTEM_PROMPT_V1_5.encode("utf-8")).hexdigest() == (
+        "9cbc6bba08ede6bfa5495e221a42b72334119246f93cd462076af4396e4d3ab5"
+    )
+    # 1.5.0 不含 1.6.0 的简洁/口误条款；活常量含。
+    assert "【口误宽容】" not in FEYNMAN_SYSTEM_PROMPT_V1_5
+    assert "【表达】" not in FEYNMAN_SYSTEM_PROMPT_V1_5
+    assert "【口误宽容】" in FEYNMAN_SYSTEM_PROMPT
+    assert "【表达】" in FEYNMAN_SYSTEM_PROMPT
 
 
 async def _user(session: AsyncSession, email: str) -> User:

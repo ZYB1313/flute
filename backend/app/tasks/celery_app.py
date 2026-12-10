@@ -138,10 +138,13 @@ app.conf.update(
 #: (per-part poll ceiling) are tightened to fit inside this envelope.
 app.conf.task_annotations = {
     "app.tasks.self_build_tasks.run_self_build": {
-        # 45 min soft / 50 min hard: enough for a 200-page part plus the build
-        # stage, while still guaranteeing the child is eventually recycled.
-        "soft_time_limit": 2700,
-        "time_limit": 3000,
+        # v1.2.4: 120 min soft / 130 min hard. A 1000-page book needs ~50 min of
+        # transcription plus ~80 min of chunked building; the old 45/50 envelope
+        # killed large books mid-flight. Batch/chunk-level resume makes a soft
+        # limit restart cheap, and the watchdog silence ceiling (150 min) stays
+        # above this hard limit so live builds are never reaped.
+        "soft_time_limit": 7200,
+        "time_limit": 7800,
     },
 }
 

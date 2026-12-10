@@ -230,11 +230,17 @@ async def test_watchdog_spares_a_job_still_making_progress(session: AsyncSession
 @pytest.mark.asyncio
 async def test_watchdog_threshold_exceeds_the_hard_time_limit() -> None:
     """Otherwise the watchdog would kill tasks the scheduler still considers alive."""
+    import inspect
+
     from app.tasks.celery_app import app as celery
+    from app.tasks.maintenance_tasks import reap_stale_parse_jobs
 
     ann = celery.conf.task_annotations["app.tasks.self_build_tasks.run_self_build"]
     hard_minutes = ann["time_limit"] / 60
-    assert 60 > hard_minutes
+    default_minutes = inspect.signature(reap_stale_parse_jobs).parameters[
+        "minutes"
+    ].default
+    assert default_minutes > hard_minutes
 
 
 @pytest.mark.asyncio

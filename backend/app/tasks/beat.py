@@ -95,8 +95,8 @@ beat_schedule = {
     # OOM kill or container restart does the same -- in those cases no Python
     # handler runs, so the job row stays "running" forever: the UI polls a frozen
     # progress bar and the retry endpoint refuses because the job "is running".
-    # Ten minutes keeps that exposure short; the 60-minute silence threshold is
-    # above the task's 50-minute hard limit so a live build is never reaped.
+    # Ten minutes keeps that exposure short; the 150-minute silence threshold is
+    # above the task's 130-minute hard limit so a live build is never reaped.
     "reap-stale-parse-jobs": {
         "task": "app.tasks.maintenance_tasks.reap_stale_parse_jobs",
         "schedule": crontab(minute="*/10"),

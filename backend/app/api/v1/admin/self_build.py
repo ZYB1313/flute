@@ -890,7 +890,7 @@ async def download_file(
     # ASCII filename for Content-Disposition safety; the real name is in the audit.
     safe_name = f"selfbuild_{job_id.hex[:8]}_f{idx}"
     ext = key.rsplit(".", 1)[-1] if "." in key else "bin"
-    local = storage.local_path(key)
+    local = await storage.local_path(key)
     if local:
         return FileResponse(
             local,

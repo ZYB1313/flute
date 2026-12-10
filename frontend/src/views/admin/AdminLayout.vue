@@ -45,9 +45,8 @@ const menuOptions: MenuOption[] = [
   { label: "上传知识库", key: "admin-imports" },
   { label: "支付订单", key: "admin-payments" },
   { label: "账号安全", key: "admin-security" },
-  // Kept reachable, not removed: an operator must still be able to open a
-  // historical afdian order to answer a buyer's question. The label says so.
-  { label: "爱发电订单（暂不启用）", key: "admin-orders" },
+  // v1.2.4：爱发电售卖恢复启用口径；订单页横幅按实际配置显示状态并可一键开启。
+  { label: "爱发电订单", key: "admin-orders" },
 ];
 
 /** The highlighted menu item, derived from the live route so it can't drift. */

@@ -67,12 +67,13 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "afdian_code_length",
         "afdian_code_expire_days",
         # Whether the afdian *frontend entry points* are shown. The sales
-        # channel itself is not deleted -- its webhook keeps working for orders
-        # already in flight -- but the buyer-facing purchase button and the
-        # "look up my code" panel are hidden when this is false, and the admin
-        # menu item is labelled "暂不启用". Default false: hupijiao is the live
-        # channel now. Flipping this back to true re-opens afdian without a
-        # deploy.
+        # channel itself is never deleted -- its webhook keeps working for
+        # orders already in flight -- but the buyer-facing purchase button and
+        # the "look up my code" panel are hidden when this is false. Default
+        # false so a fresh install without credentials does not advertise a
+        # dead button; v1.2.4 adds a one-click enable in the admin orders page
+        # (sets this and afdian_enabled together). Flipping to true re-opens
+        # afdian without a deploy.
         #
         # Deliberately NOT checked by the afdian webhook route: gating delivery
         # on a visibility flag would silently drop callbacks for historical

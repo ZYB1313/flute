@@ -201,6 +201,13 @@ PARSE_ERRORS: Final[dict[str, ParseErrorInfo]] = {
         True,
         False,
     ),
+    "output_truncated": ParseErrorInfo(
+        "output_truncated",
+        "模型输出达到长度上限被截断，平台会自动缩小分段重试；若仍失败请重试任务，"
+        "已完成的分片不会重复计费。",
+        True,
+        False,
+    ),
     "cancelled": ParseErrorInfo(
         "cancelled", "任务已取消。", False, False
     ),

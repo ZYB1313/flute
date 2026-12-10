@@ -532,10 +532,13 @@ class Settings(BaseSettings):
     # 同一 IP 24 小时内新注册试用账号上限（D4 轻量档，默认 3）。
     trial_ip_register_limit: int = Field(default=3, ge=1, le=100)
     # 临时邮箱域名黑名单（D4），CSV；后台 JSON 数组配置优先。
+    # v1.2.4 需求14：补入本次刷号滥用实证域名 euploading.com 与常见一次性域。
     trial_email_domain_blacklist: str = (
         "mailinator.com,guerrillamail.com,10minutemail.com,tempmail.com,"
         "temp-mail.org,yopmail.com,throwawaymail.com,getnada.com,dispostable.com,"
-        "sharklasers.com,trashmail.com,fakeinbox.com"
+        "sharklasers.com,trashmail.com,fakeinbox.com,"
+        "euploading.com,tempmail.plus,maildrop.cc,mintemail.com,spamgourmet.com,"
+        "mytemp.email,emailondeck.com,moakt.com,tmpmail.org"
     )
     # 「已赞助，查询激活码」凭据类型（D6）：order_no | email，后台可改。
     sponsor_lookup_credential_type: str = "order_no"

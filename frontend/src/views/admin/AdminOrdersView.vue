@@ -41,8 +41,10 @@ import { computed, h, onMounted, ref } from "vue";
 import {
   bindOrderEmail,
   createManualOrder,
+  getAllConfig,
   getOrder,
   listOrders,
+  putConfig,
   syncOrders,
   testConnection,
 } from "@/api/adminApi";
@@ -282,14 +284,82 @@ const columns = computed<DataTableColumns<AfdianOrder>>(() => [
   },
 ]);
 
-onMounted(load);
+// v1.2.4：爱发电售卖状态可见 + 一键启用（不再静态标注「暂不启用」）。
+const afdianEnabled = ref(false);
+const afdianEntryVisible = ref(false);
+/** 凭据是否齐备：user_id / token / 作者主页链接三者都有值。 */
+const afdianReady = ref(false);
+const cfgLoading = ref(false);
+const enabling = ref(false);
+
+async function loadAfdianState(): Promise<void> {
+  cfgLoading.value = true;
+  try {
+    const cfg = await getAllConfig();
+    const map = new Map(cfg.items.map((i) => [i.key, i.value]));
+    const truthy = (v: unknown): boolean => v === true || v === "true" || v === 1 || v === "1";
+    const nonEmpty = (v: unknown): boolean => typeof v === "string" && v.trim() !== "" && v !== "***set***";
+    afdianEnabled.value = truthy(map.get("afdian_enabled"));
+    afdianEntryVisible.value = truthy(map.get("afdian_entry_visible"));
+    // 密钥类字段返回掩码即视为已配置。
+    const tokenSet = map.get("afdian_token") === "***set***" || nonEmpty(map.get("afdian_token"));
+    afdianReady.value =
+      nonEmpty(map.get("afdian_user_id")) && tokenSet && nonEmpty(map.get("afdian_home_url"));
+  } catch {
+    // 配置读取失败不阻塞订单列表；横幅保持未知态。
+  } finally {
+    cfgLoading.value = false;
+  }
+}
+
+async function enableAfdian(): Promise<void> {
+  if (enabling.value) return;
+  enabling.value = true;
+  try {
+    await putConfig({ afdian_enabled: true, afdian_entry_visible: true });
+    message.success("爱发电售卖已启用，登录页入口与购买渠道同步开放。");
+    if (!afdianReady.value) {
+      message.warning("尚未配置爱发电 user_id / token / 作者主页，回调自动发码暂不可用，请到「站点配置 → 爱发电赞助」补齐。");
+    }
+    await loadAfdianState();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    enabling.value = false;
+  }
+}
+
+onMounted(() => {
+  void load();
+  void loadAfdianState();
+});
 </script>
 
 <template>
   <div class="orders">
-    <n-alert type="warning" :bordered="false" class="orders__notice">
-      爱发电渠道暂不启用（v1.6 审查）：当前购买走站内「去支付」。本页保留历史订单查询与补绑能力；
-      如需重新启用，到「站点配置 → 爱发电赞助」打开开关，回调发码与入口显隐随之恢复。
+    <n-alert
+      v-if="afdianEnabled"
+      type="success"
+      :bordered="false"
+      class="orders__notice"
+    >
+      爱发电售卖已启用{{ afdianEntryVisible ? "，登录页入口已显示" : "（入口开关未打开，买家看不到入口）" }}。
+      本页可查询订单、补绑邮箱发码、手动登记与从平台拉单。
+      <template v-if="!afdianReady">
+        凭据尚未配齐（user_id / token / 作者主页），自动发码暂不可用，请到「站点配置 → 爱发电赞助」补齐。
+      </template>
+    </n-alert>
+    <n-alert v-else type="info" :bordered="false" class="orders__notice">
+      爱发电售卖当前未开启，购买走站内「去支付」。历史订单查询与补绑能力不受影响。
+      <n-button
+        size="small"
+        type="primary"
+        :loading="enabling || cfgLoading"
+        class="orders__enable"
+        @click="enableAfdian"
+      >
+        一键启用爱发电售卖
+      </n-button>
     </n-alert>
     <div class="orders__toolbar">
       <n-space align="center" :size="12" wrap>
@@ -407,6 +477,10 @@ onMounted(load);
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
+}
+
+.orders__enable {
+  margin-left: var(--sp-3);
 }
 
 .orders__toolbar {

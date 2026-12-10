@@ -9,6 +9,9 @@ Create Date: 2026-12-02
 （0031 改读它），本迁移只播新版行。双档引导段与重读校准块是运行时拼接的
 独立常量，不进本表（基础提示词才是版本化对象）。
 
+v1.2.4：本迁移改读冻结模块 ``feynman_prompt_v1_5``（1.5.0 原文逐字冻结），
+活常量升级到 1.6.0 后本迁移播种内容不再随之漂移（0034 播 1.6.0 新行）。
+
 Per the versioning discipline established in 0013, a prompt edit adds NEW seed
 rows in a later revision rather than overwriting history. The version label
 below is a LITERAL so a future bump cannot change what this revision inserts.
@@ -36,7 +39,9 @@ _FEYNMAN_VERSION: str = "feynman-1.5.0"
 def upgrade() -> None:
     """Insert the feynman-1.5.0 row, preserving prior versions."""
     from app.models.prompt_template import prompt_fingerprint
-    from app.services.feynman_service import FEYNMAN_SYSTEM_PROMPT
+    from app.services.feynman_prompt_v1_5 import (
+        FEYNMAN_SYSTEM_PROMPT_V1_5 as FEYNMAN_SYSTEM_PROMPT,
+    )
 
     table = sa.table(
         "prompt_templates",

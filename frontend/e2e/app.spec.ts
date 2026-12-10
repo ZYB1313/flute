@@ -191,7 +191,7 @@ test.describe("admin console", () => {
     // elements with role=heading (`.n-card-header` wrapping `.n-card-header__main`),
     // so even an exact heading-role match is ambiguous. `getByText(..., {exact})`
     // targets the leaf, which is unique.
-    // 标题自 P1-2 起带「（暂不启用）」后缀（渠道已由虎皮椒替代，配置保留可查）。
+    // v1.2.4：标题已去掉「（暂不启用）」后缀（渠道可由后台一键启用）。
     // 用前缀匹配而不是 exact：后缀是运营说明，可能再调整，
     // 而这条用例要证明的是「schema 驱动的表单真的渲染出了配置分组」。
     await expect(page.getByText(/^爱发电赞助/).first()).toBeVisible();

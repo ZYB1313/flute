@@ -68,10 +68,16 @@ const chapterOptions = computed(() =>
     }),
 );
 
+/** v1.2.4：未选章节点「开始」时的红框+提示态（选中即清除）。 */
+const chapterError = ref(false);
+
 /** 章节控件的绑定代理。 */
 const chapterModel = computed<string>({
   get: () => store.chapter,
-  set: (value) => store.setChapter(value ?? ""),
+  set: (value) => {
+    store.setChapter(value ?? "");
+    if ((value ?? "").trim() !== "") chapterError.value = false;
+  },
 });
 
 /** v1.7 需求6：切换测试模式。 */
@@ -82,13 +88,11 @@ function onMode(m: "single" | "comprehensive"): void {
 /** 多选章节绑定代理。 */
 const chaptersModel = computed<string[]>({
   get: () => store.chapters,
-  set: (value) => store.setMode("comprehensive", value),
+  set: (value) => {
+    store.setMode("comprehensive", value);
+    if (value.length >= 2) chapterError.value = false;
+  },
 });
-
-/** 综合模式需 >=2 章才可开始。 */
-const compReady = computed(
-  () => store.mode !== "comprehensive" || store.chapters.length >= 2,
-);
 
 /** 用户本轮的讲述草稿（组件本地态：它不是会话上下文，切模式无需保留）。 */
 const draft = ref<string>("");
@@ -146,8 +150,15 @@ const personaModel = computed<FeynmanPersona>({
   set: (value) => store.setPersona(value),
 });
 
-/** 开轮：参数齐备才发第一条流。 */
+/** 开轮：参数齐备才发第一条流。
+ * v1.2.4：未选章节不再静默禁用按钮 —— 点击时给出「请选择章节」提示并红框高亮，
+ * 综合模式不足 2 章同理；选中后提示自动消失。 */
 function onStart(): void {
+  if (store.mode === "comprehensive" ? store.chapters.length < 2 : store.chapter.trim() === "") {
+    chapterError.value = true;
+    return;
+  }
+  chapterError.value = false;
   void store.start();
 }
 
@@ -193,9 +204,11 @@ function onKeydown(event: KeyboardEvent): void {
         <span class="feynman__label">章节</span>
         <NSelect
           class="feynman__chapter"
+          :class="{ 'feynman__chapter--error': chapterError && store.mode === 'single' }"
           v-model:value="chapterModel"
           :options="chapterOptions"
           :consistent-menu-width="false"
+          :status="chapterError && store.mode === 'single' ? 'error' : undefined"
           filterable
           tag
           placeholder="选择要检验的章节"
@@ -281,10 +294,17 @@ function onKeydown(event: KeyboardEvent): void {
       <p v-if="store.error" class="feynman__setup-error" role="alert" data-test="feynman-setup-error">
         {{ store.error }}
       </p>
+      <p
+        v-if="chapterError"
+        class="feynman__chapter-error"
+        role="alert"
+        data-test="feynman-chapter-error"
+      >
+        {{ store.mode === "comprehensive" ? "综合测试请至少选择 2 个章节" : "请选择章节" }}
+      </p>
       <NButton
         class="feynman__start"
         type="primary"
-        :disabled="store.chapter.trim() === '' || !compReady"
         @click="onStart"
       >
         开始
@@ -573,6 +593,21 @@ function onKeydown(event: KeyboardEvent): void {
   padding: 8px 10px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--c-danger, #d4380d) 10%, transparent);
+  color: var(--c-danger, #d4380d);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* v1.2.4：未选章节点「开始」→ 选择框红框高亮 + 内联提示。 */
+.feynman__chapter--error :deep(.n-base-selection) {
+  --n-border: 1px solid var(--c-danger, #d4380d) !important;
+  --n-border-active: 1px solid var(--c-danger, #d4380d) !important;
+  --n-border-focus: 1px solid var(--c-danger, #d4380d) !important;
+  --n-box-shadow-focus: 0 0 0 2px color-mix(in srgb, var(--c-danger, #d4380d) 20%, transparent) !important;
+}
+
+.feynman__chapter-error {
+  margin: 0;
   color: var(--c-danger, #d4380d);
   font-size: 12px;
   line-height: 1.5;

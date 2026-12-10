@@ -174,7 +174,7 @@ const routes = [
         path: "orders",
         name: "admin-orders",
         component: () => import("@/views/admin/AdminOrdersView.vue"),
-        meta: { admin: true, title: "爱发电订单（暂不启用）" },
+        meta: { admin: true, title: "爱发电订单" },
       },
       {
         path: "imports",

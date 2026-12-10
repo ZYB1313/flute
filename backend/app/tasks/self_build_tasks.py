@@ -17,8 +17,8 @@ retry never double-charges.
 Why the model stage is chunked
 ------------------------------
 One call per chapter-sized chunk. A whole book in a single call produces shallow
-notes, and one failure would lose everything. Each chunk gets at most ONE repair
-retry (the machine checks tell the model exactly what to fix), then its findings
+notes, and one failure would lose everything. Each chunk gets at most TWO repair
+retries (the machine checks tell the model exactly what to fix), then its findings
 are recorded rather than looped — an unbounded retry loop on a paid API is how a
 fixed-price licence becomes a loss.
 """
@@ -61,8 +61,10 @@ logger = logging.getLogger("kbsite.tasks.selfbuild")
 
 __all__ = ["run_self_build"]
 
-#: At most one repair retry per chunk (see module docstring).
-_MAX_REPAIR = 1
+#: At most two repair retries per chunk (v1.2.4; was one). The extra attempt is
+#: bounded and paid only on failure, and chunk-level caching keeps a retry of an
+#: already-finished chunk free.
+_MAX_REPAIR = 2
 
 #: 阶段中文名（失败详情里告诉用户/运维死在哪一步；与前端 STAGE_LABELS 同口径）。
 _STAGE_LABELS: dict[str, str] = {
@@ -141,7 +143,10 @@ async def _parse_parts_for_file(
         not finish; the zips list still holds whatever succeeded, so a retry can
         reuse them.
     """
-    if len(state) != len(parts):
+    if len(state) != len(parts) or any("zip_key" in item for item in state):
+        # v1.2.4: a state list carrying vision keys came from the fallback
+        # engine's earlier pass; its zip_key entries are not MinerU URLs, so
+        # rebuild rather than re-fetch garbage.
         state[:] = [
             {
                 "index": p.index,
@@ -300,6 +305,7 @@ async def _vision_parse_parts_for_file(
                 "pages": p.pages,
                 "done": False,
                 "zip_key": "",
+                "texts": [],
             }
             for p in parts
         ]
@@ -313,6 +319,8 @@ async def _vision_parse_parts_for_file(
 
     async def _attempt_part(index: int) -> mineru_client.ParseErrorInfo | None:
         """Render → transcribe → pack → charge one part once."""
+        from sqlalchemy.orm.attributes import flag_modified
+
         part = parts[index]
         try:
             pages_png = self_build_service.render_pdf_pages(part.data)
@@ -322,9 +330,12 @@ async def _vision_parse_parts_for_file(
         if not pages_png:
             state[index]["error"] = "bad_file"
             return mineru_client.PARSE_ERRORS["bad_file"]
-        texts: list[str] = []
-        batch = 4
-        for start in range(0, len(pages_png), batch):
+        # v1.2.4: batch-level resume. Transcribed pages live in state["texts"],
+        # so a retry (or a soft-limit restart) re-pays only for the batches that
+        # never finished instead of re-transcribing the whole part.
+        texts: list[str] = list(state[index].get("texts") or [])
+        batch = self_build_service._VISION_BATCH_PAGES
+        for start in range(len(texts), len(pages_png), batch):
             chunk = pages_png[start : start + batch]
             markdowns, _used, err = await self_build_service.vision_transcribe_batch(
                 client,
@@ -334,8 +345,15 @@ async def _vision_parse_parts_for_file(
             )
             if err is not None:
                 state[index]["error"] = err.code
+                state[index]["texts"] = texts
+                flag_modified(job, "parts_json")
+                flag_modified(job, "files_json")
+                await session.commit()
                 return err
             texts.extend(markdowns)
+            state[index]["texts"] = texts
+            flag_modified(job, "parts_json")
+            flag_modified(job, "files_json")
             await _set_stage(
                 session,
                 job,
@@ -372,7 +390,16 @@ async def _vision_parse_parts_for_file(
         )
         return None
 
-    retryable = {"network", "timeout", "model_error", "rate_limited", "contract_failed"}
+    retryable = {
+        "network",
+        "timeout",
+        "model_error",
+        "rate_limited",
+        "contract_failed",
+        # v1.2.4: an output-truncated transcription is usually transient
+        # (a dense page pushed past max_tokens); one bounded retry is cheap.
+        "output_truncated",
+    }
     for index in [i for i, item in enumerate(state) if not item.get("done")]:
         err = await _attempt_part(index)
         if err is not None and err.code in retryable:
@@ -552,16 +579,51 @@ async def _build_files(
     tokens = visual_tokens
     source_map: list[dict[str, str]] = []
 
-    for index, chunk in enumerate(chunks):
-        await _set_stage(session, job, "building", done=index, total=len(chunks))
+    import hashlib
+    import json as _json
+
+    from app.services.storage import get_storage
+
+    storage = get_storage()
+
+    async def _build_chunk(
+        chunk: str, *, index: int, tags_hint: list[str], depth: int
+    ) -> tuple[BuildPayload | None, int]:
+        """Build one chunk with bounded repair; returns (payload, tokens).
+
+        v1.2.4: successful chunks are cached in storage keyed by their content
+        hash, so a job retry never re-pays for finished work. A reply truncated
+        at the output ceiling halves the chunk and recurses (depth-bounded)
+        instead of failing the whole book.
+        """
+        nonlocal findings
+        digest = hashlib.sha256(chunk.encode("utf-8")).hexdigest()[:16]
+        cache_key = f"selfbuild/{job.user_id}/{job.id}/build-{digest}.json"
+        try:
+            cached = _json.loads(await storage.get(cache_key))
+            return (
+                BuildPayload(
+                    files=tuple(
+                        BuildFile(path=f["path"], content=f["content"])
+                        for f in cached["files"]
+                    ),
+                    tags=tuple(cached.get("tags") or ()),
+                    source_map=tuple(cached.get("source_map") or ()),
+                ),
+                0,
+            )
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            pass
+
         names = sorted(n for n in keep if n in chunk) or sorted(keep)[:40]
         messages = assemble_setup_messages(
             book_title=job.title,
             material=chunk,
             image_names=names,
-            tags_hint=sorted(all_tags),
+            tags_hint=tags_hint,
             page_range=f"chunk {index + 1}/{len(chunks)}",
         )
+        used_tokens = 0
         payload: BuildPayload | None = None
         for attempt in range(_MAX_REPAIR + 1):
             text, used, err = await self_build_service.call_build_model(
@@ -571,9 +633,34 @@ async def _build_files(
                 model=config["model"],
                 messages=messages,
             )
-            tokens += used
+            used_tokens += used
             if err is not None:
-                return None, findings, tokens, err
+                if err.code == "output_truncated" and depth < 2 and len(chunk) > 2000:
+                    half = len(chunk) // 2
+                    cut = chunk.rfind("\n", 0, half)
+                    if cut < half // 2:
+                        cut = half
+                    left, used_l = await _build_chunk(
+                        chunk[:cut], index=index, tags_hint=tags_hint, depth=depth + 1
+                    )
+                    used_tokens += used_l
+                    if left is None:
+                        return None, used_tokens
+                    right, used_r = await _build_chunk(
+                        chunk[cut:], index=index, tags_hint=tags_hint, depth=depth + 1
+                    )
+                    used_tokens += used_r
+                    if right is None:
+                        return None, used_tokens
+                    return (
+                        BuildPayload(
+                            files=left.files + right.files,
+                            tags=tuple(sorted(set(left.tags) | set(right.tags))),
+                            source_map=left.source_map + right.source_map,
+                        ),
+                        used_tokens,
+                    )
+                return None, used_tokens
             parsed, reason = parse_build_payload(text)
             if parsed is None:
                 if attempt < _MAX_REPAIR:
@@ -581,13 +668,13 @@ async def _build_files(
                         book_title=job.title,
                         material=chunk,
                         image_names=names,
-                        tags_hint=sorted(all_tags),
+                        tags_hint=tags_hint,
                         extra_instruction=(
-                        f"上次输出不符合契约（{reason}）。请只重新输出一个 JSON 对象。"
-                    ),
+                            f"上次输出不符合契约（{reason}）。请只重新输出一个 JSON 对象。"
+                        ),
                     )
                     continue
-                return None, findings, tokens, mineru_client.PARSE_ERRORS["contract_failed"]
+                return None, used_tokens
             issues = validate_build_payload(parsed)
             if issues and attempt < _MAX_REPAIR:
                 summary = "；".join(f"{i['detail']}（{i['path']}）" for i in issues[:6])
@@ -595,13 +682,38 @@ async def _build_files(
                     book_title=job.title,
                     material=chunk,
                     image_names=names,
-                    tags_hint=sorted(all_tags),
+                    tags_hint=tags_hint,
                     extra_instruction=f"上次产物未通过校验：{summary}。请修正后重新输出完整 JSON。",
                 )
                 continue
             findings.extend(issues)
             payload = parsed
             break
+        if payload is not None:
+            await storage.put(
+                cache_key,
+                io.BytesIO(
+                    _json.dumps(
+                        {
+                            "files": [
+                                {"path": f.path, "content": f.content}
+                                for f in payload.files
+                            ],
+                            "tags": list(payload.tags),
+                            "source_map": list(payload.source_map),
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                ),
+            )
+        return payload, used_tokens
+
+    for index, chunk in enumerate(chunks):
+        await _set_stage(session, job, "building", done=index, total=len(chunks))
+        payload, used = await _build_chunk(
+            chunk, index=index, tags_hint=sorted(all_tags), depth=0
+        )
+        tokens += used
         if payload is None:
             return None, findings, tokens, mineru_client.PARSE_ERRORS["contract_failed"]
 
@@ -856,8 +968,9 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                 fname = str(entry.get("filename") or f"文件{fi + 1}")
                 if item["kind"] == "deck":
                     md, imgs, mt = item["markdown"], item["images"], item["meta"]
-                    if config["engine"] == "vision":
+                    if config["engine"] != "mineru":
                         # v1.2.3：本地抽取只是原料，视觉模型整理后才算计费成功。
+                        # v1.2.4：混合模式（mineru_vision）的 PPT 同样走视觉整理。
                         md, polish_err = await _vision_polish_deck(
                             session,
                             job,
@@ -900,7 +1013,41 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                         legacy_parts_state if len(per_file) == 1 else []
                     )
                     entry["parts_state"] = sub_job_state
-                    if config["engine"] == "vision":
+                    fell_back = False
+                    zips: list[bytes] = []
+                    parse_err: mineru_client.ParseErrorInfo | None = None
+                    if config["engine"] in ("mineru", "mineru_vision"):
+                        zips, parse_err = await _parse_parts_for_file(
+                            session,
+                            job,
+                            parts,
+                            client,
+                            state=sub_job_state,
+                            ref_prefix=f"job:{job.id}:file:{fi}",
+                            progress_base=done_parts,
+                            progress_total=total_parts,
+                        )
+                    if config["engine"] == "mineru_vision" and (
+                        parse_err is not None and not all(zips)
+                    ):
+                        # v1.2.4 混合引擎：MinerU 通道失败（无令牌、上游超时、
+                        # 解析报错等）时重置该文件的分片状态，改走视觉转写兜底。
+                        # MinerU 已成功的分片已计费且 ref_key 幂等，视觉重跑
+                        # 不会重复扣页费。
+                        logger.warning(
+                            "selfbuild job=%s file=%s mineru failed (%s), "
+                            "falling back to vision",
+                            job.id,
+                            fi,
+                            parse_err.code if parse_err else "incomplete",
+                        )
+                        sub_job_state.clear()
+                        entry["mineru_failed"] = True
+                        job.files_json = file_entries
+                        await session.commit()
+                        fell_back = True
+                        parse_err = None
+                    if config["engine"] == "vision" or fell_back:
                         zips, parse_err = await _vision_parse_parts_for_file(
                             session,
                             job,
@@ -909,17 +1056,6 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                             state=sub_job_state,
                             ref_prefix=f"job:{job.id}:file:{fi}",
                             config=config,
-                            progress_base=done_parts,
-                            progress_total=total_parts,
-                        )
-                    else:
-                        zips, parse_err = await _parse_parts_for_file(
-                            session,
-                            job,
-                            parts,
-                            client,
-                            state=sub_job_state,
-                            ref_prefix=f"job:{job.id}:file:{fi}",
                             progress_base=done_parts,
                             progress_total=total_parts,
                         )

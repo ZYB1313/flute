@@ -494,7 +494,8 @@ def validate_build_payload(payload: BuildPayload) -> list[dict[str, str]]:
             findings.append(
                 _Finding(
                     "practice_too_few",
-                    f"练习 {len(questions)} 题，少于 {PRACTICE_MIN_QUESTIONS} 题",
+                    f"练习 {len(questions)} 题，少于 {PRACTICE_MIN_QUESTIONS} 题；"
+                    f"请补齐到至少 {PRACTICE_MIN_QUESTIONS} 题并保持题型配比",
                     f.path,
                 )
             )
@@ -562,7 +563,13 @@ def validate_build_payload(payload: BuildPayload) -> list[dict[str, str]]:
             for f in dashboard_files
         )
         if not has_page:
-            findings.append(_Finding("dashboard_missing", f"看板缺少「{label}」", "00-Dashboard"))
+            findings.append(
+                _Finding(
+                    "dashboard_missing",
+                    f"看板缺少「{label}」；请在 00-Dashboard 下补齐该独立页面",
+                    "00-Dashboard",
+                )
+            )
 
     # Image rules: embeds resolve, no wikilink to a picture, no dropped residue.
     for f in payload.files:
