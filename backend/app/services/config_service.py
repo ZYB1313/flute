@@ -108,6 +108,10 @@ _LONG_TEXT_KEYS: Final[frozenset[str]] = frozenset(
         # It is inert until an AI feature ships, but the limit has to be right
         # when it is not.
         "ai_system_prompt",
+        # v1.2.6 需求4：费曼/命题/问答三模式提示词同为多段长文。
+        "ai_feynman_system_prompt",
+        "ai_quiz_system_prompt",
+        "ai_chat_system_prompt",
     }
 )
 _MAX_LONG_TEXT_LENGTH: Final[int] = 20_000

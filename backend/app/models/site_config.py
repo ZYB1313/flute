@@ -115,6 +115,13 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # 变更，不需要迁移。日限按北京时间自然日计数，超限降级为书内拒答。
         "ai_web_search_enabled",
         "ai_web_search_daily_limit",
+        # ---------- v1.2.6 需求4：三模式系统提示词后台可配 ----------
+        # 运行时 get_config 读它们，缺行/空值回退代码常量；收尾 JSON 契约、
+        # 命题输出契约与问答安全底线由代码恒追加（受保护后缀），管理员
+        # 改正文删不掉契约。迁移 0038 预填现行常量全文，上线打开即见。
+        "ai_feynman_system_prompt",
+        "ai_quiz_system_prompt",
+        "ai_chat_system_prompt",
         # ---------- Activation-code pool watchdog ----------
         # The owner asked for "top up automatically when stock drops below 100".
         # Stored as config rather than env so the threshold can be tuned from the

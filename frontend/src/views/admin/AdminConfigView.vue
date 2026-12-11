@@ -210,6 +210,21 @@ const GROUPS: GroupSchema[] = [
       { key: "ai_web_search_daily_limit", label: "每人每日联网次数", control: "number", min: 0, max: 1000, default: 10, hint: "超限降级为书内拒答，默认 10" },
     ],
   },
+  // v1.2.6 需求4：费曼/命题/问答的系统提示词后台可配。迁移已预填现行全文，
+  // 打开即见；收尾 JSON 契约、命题输出契约、问答安全底线由代码恒追加，
+  // 改正文删不掉；整段清空则回退代码内置版本。
+  {
+    title: "AI 模式提示词（v1.2.6）",
+    description:
+      "费曼 / 命题 / 问答三种模式的系统提示词，已预填当前版本全文，可直接改。" +
+      "输出格式契约与问答安全底线由系统自动追加在末尾，改正文不会破坏它们；" +
+      "整段清空保存则回退到代码内置版本。",
+    fields: [
+      { key: "ai_feynman_system_prompt", label: "费曼模式提示词", control: "textarea", hint: "「好奇的学生」人设与判定/收尾规则；档位段与收尾契约系统自动追加" },
+      { key: "ai_quiz_system_prompt", label: "命题模式提示词", control: "textarea", hint: "命题人角色与出题规则；JSON 输出契约系统自动追加" },
+      { key: "ai_chat_system_prompt", label: "问答模式提示词", control: "textarea", hint: "书内问答角色与引用规则；安全底线（B1-B5）系统自动追加" },
+    ],
+  },
   // v1.2.4：自建库（AI 解析与建库）配置已整体迁至「自建库」专栏
   // （AdminSelfBuildView.vue），站点配置页不再重复展示，避免两处入口改花。
   {

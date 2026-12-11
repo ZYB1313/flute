@@ -40,7 +40,9 @@ from app.core.deps import DbSession
 from app.core.errors import FieldValidationError
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
+from app.services.config_service import get_config
 from app.services.feynman_service import (
+    CLOSING_CONTRACT_GUARD,
     FEYNMAN_SYSTEM_PROMPT,
     FORMAT_RETRY_INSTRUCTION,
     GUIDE_BLOCKS,
@@ -163,7 +165,7 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
         return (
             f"本轮 {body.question_count} 题已全部走完。请逐题核对上下文中的本轮问答记录，"
             "把非正确档（部分正确/错误/含糊/未作答/讲后仍未通过）整理成 weaknesses，"
-            "把判正确且复测/唱反调守住的概念列入 passed，只输出收尾 JSON 对象，"
+            "把判正确且复测守住的概念列入 passed，只输出收尾 JSON 对象，"
             "不要输出任何其它文字。"
         )
     if body.turn_index == 1 and not body.user_text.strip():
@@ -196,7 +198,8 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
         f"我的回答是：{body.user_text.strip()}\n"
         f"请以「{persona_label}」性格按四档判定；非正确档按性格讲解并讲完换角度复测，"
         "复测通过才提下一问，复测不过记「讲后仍未通过」进下一问；"
-        "若我答对就简短肯定并随机唱一次反调，守住再提下一问。"
+        "若我答对就简短肯定直接提下一问，不质疑不复问。"
+        "一题只问一个问题；同一概念最多追问一次，仍不清就讲解后换下一概念。"
         "提问不得越出上述章节范围。提完即停。"
     )
 
@@ -326,7 +329,17 @@ async def feynman_turn(
     # then saw no answer evidence and probabilistically emitted an empty list
     # ("本章无薄弱点"). The window covers the whole round (question_count turns).
     # 1.2.1 任务四：档位段拼入 system（基础常量不动，4000 字节门禁只钉基础）。
-    system_prompt = FEYNMAN_SYSTEM_PROMPT + "\n" + GUIDE_BLOCKS[body.guide]
+    # v1.2.6 需求4：正文后台可配（ai_feynman_system_prompt），缺行/空值回退
+    # 代码常量；收尾 JSON 契约守卫恒追加，管理员改正文删不掉契约。
+    configured = await get_config(session, "ai_feynman_system_prompt", default="")
+    base_prompt = (
+        configured.strip()
+        if isinstance(configured, str) and configured.strip()
+        else FEYNMAN_SYSTEM_PROMPT
+    )
+    system_prompt = (
+        base_prompt + "\n" + GUIDE_BLOCKS[body.guide] + "\n" + CLOSING_CONTRACT_GUARD
+    )
     # 1.2.1 任务三：每 N 轮重读校准（默认 3，环境变量可调）。校准块拼在 system
     # 末尾——靠近生成端重申语气与章节边界；收尾轮同样校准（语气不跑偏）。
     settings = get_settings()

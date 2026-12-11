@@ -55,17 +55,15 @@ const reader = useReaderStore();
  */
 const chapterOptions = computed(() =>
   reader.flatNodes
-    // 1.2.1 任务二：元信息页不展示；习题章节展示但禁选（灰化+标注），
-    // 让用户知道它存在却不可讲解，而不是凭空消失。
-    .filter((n) => n.kind === "md" && !isMetaPage(n.title, n.path ?? ""))
-    .map((n) => {
-      const exercise = isExercisePage(n.title, n.path ?? "");
-      return {
-        label: exercise ? `${n.title}（习题章节，不可讲解）` : n.title,
-        value: n.title,
-        disabled: exercise,
-      };
-    }),
+    // v1.2.6 需求4：习题篇目压根不出现（原 1.2.1 是灰化禁选，用户要求隐藏）；
+    // 元信息页同样不展示。后端 400 强拦仍在，手输习题名也会被拒。
+    .filter(
+      (n) =>
+        n.kind === "md" &&
+        !isMetaPage(n.title, n.path ?? "") &&
+        !isExercisePage(n.title, n.path ?? ""),
+    )
+    .map((n) => ({ label: n.title, value: n.title })),
 );
 
 /** v1.2.4：未选章节点「开始」时的红框+提示态（选中即清除）。 */

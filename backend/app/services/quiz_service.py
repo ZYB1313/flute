@@ -38,6 +38,7 @@ from app.services.rag_context import estimate_tokens
 
 __all__ = [
     "COMPREHENSIVE_RULES",
+    "QUIZ_CONTRACT_GUARD",
     "QUIZ_PROMPT_VERSION",
     "SESSION_TYPES",
     "SESSION_TYPE_LABELS",
@@ -100,6 +101,18 @@ COMPREHENSIVE_RULES: Final[str] = (
     "【综合测试模式】本轮跨多个章节命题：每题必须带 chapter 字段，取值限于【综合章节】列表；"
     "4 题须覆盖至少 min(4, 章节数) 个不同章节；优先跨章联系概念（前置/后继/对比），"
     "不得全部集中同一章。"
+)
+
+#: v1.2.6 需求4：输出契约的受保护后缀。提示词正文后台可配
+#: （ai_quiz_system_prompt），但 JSON 契约是校验器的硬依赖，代码恒追加
+#: 在 system 末尾——管理员把正文改成什么都删不掉它。
+QUIZ_CONTRACT_GUARD: Final[str] = (
+    "【系统保护·输出契约，不可删除】"
+    "只输出一个 JSON 对象，无其他文字。结构："
+    '{"questions":[{"stem":"题干","options":["A","B","C","D"],'
+    '"correct_index":0,"explain":"解析","concept_name":"考察的概念",'
+    '"difficulty":"easy|medium|hard"}]}；'
+    "questions 恰好 4 项，每题 4 个选项，correct_index 是 0 到 3 的整数。"
 )
 
 #: 一道已通过校验的题。

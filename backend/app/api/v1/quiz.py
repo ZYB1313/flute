@@ -59,8 +59,11 @@ from app.models.enums import NodeKind, PublishStatus
 from app.models.node import Node, NodeContent
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
+from app.services.config_service import get_config
 from app.services.mastery_weights import build_concept_weights, format_weight_block
 from app.services.quiz_service import (
+    _SYSTEM_PROMPT_QUIZ,
+    QUIZ_CONTRACT_GUARD,
     QuizParseFailure,
     QuizQuestion,
     _QuizStreamValidator,
@@ -538,6 +541,19 @@ async def start_quiz(
 
     await bump_ai_usage(session, current.user)
 
+    # v1.2.6 需求4：正文后台可配（ai_quiz_system_prompt），缺行/空值回退
+    # 代码常量；JSON 输出契约守卫恒追加，管理员改正文删不掉契约。
+    configured = await get_config(session, "ai_quiz_system_prompt", default="")
+    quiz_base = (
+        configured.strip()
+        if isinstance(configured, str) and configured.strip()
+        else _SYSTEM_PROMPT_QUIZ
+    )
+    # 正文自带契约（默认常量就带）时不重复追加，守住 900 token 出题预算；
+    # 管理员把契约删了才补上受保护后缀。
+    quiz_system = (
+        quiz_base if "correct_index" in quiz_base else quiz_base + "\n" + QUIZ_CONTRACT_GUARD
+    )
     messages = assemble_quiz_messages(
         session_type=body.session_type,
         material=[(p.title, p.text) for p in material],
@@ -546,6 +562,7 @@ async def start_quiz(
         profile=profile,
         weight_block=weight_block,
         budget=get_settings().ai_quiz_context_budget_tokens,
+        system_prompt=quiz_system,
         comprehensive=body.mode == "comprehensive",
         chapters=body.chapters,
     )

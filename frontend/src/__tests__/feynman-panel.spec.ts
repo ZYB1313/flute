@@ -181,6 +181,27 @@ describe("FeynmanPanel：setup 态参数控件（D3）", () => {
     expect(store.guide).toBe("exam");
   });
 
+  it("v1.2.6：习题篇目在章节下拉里完全不出现（不是灰化禁选）", async () => {
+    const { useReaderStore } = await import("@/stores/reader");
+    const reader = useReaderStore();
+    reader.flatNodes = [
+      { id: "n1", kind: "md", title: "05-不定积分", path: "concepts/05-不定积分.md" },
+      { id: "n2", kind: "md", title: "05-不定积分练习", path: "concepts/05-不定积分练习.md" },
+      { id: "n3", kind: "md", title: "习题册", path: "exercises/习题册.md" },
+      { id: "n4", kind: "md", title: "学习地图", path: "00-Dashboard/学习地图.md" },
+    ] as never;
+    const store = useFeynmanStore();
+    store.open("book-a", "");
+    const wrapper = mount(FeynmanPanel);
+
+    const labels = wrapper.find(".feynman__chapter").findAll("option").map((o) => o.text());
+    expect(labels).toEqual(["05-不定积分"]);
+    const html = wrapper.find(".feynman__chapter").html();
+    expect(html).not.toContain("练习");
+    expect(html).not.toContain("习题");
+    expect(html).not.toContain("不可讲解");
+  });
+
   it("改题数控件真的写回 store（不是只改了 DOM）", async () => {
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
