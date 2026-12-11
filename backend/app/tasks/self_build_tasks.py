@@ -750,6 +750,9 @@ async def _build_files(
         )
         used_tokens = 0
         payload: BuildPayload | None = None
+        # v1.2.4: quality gate mode (lenient default / strict / off). Style
+        # findings only repair in strict mode; broken JSON repairs in every mode.
+        quality_mode = str(config.get("quality_mode") or "lenient")
         for attempt in range(_MAX_REPAIR + 1):
             text, used, err = await _call_build_transient(
                 client, config=config, messages=messages
@@ -797,8 +800,10 @@ async def _build_files(
                     )
                     continue
                 return None, used_tokens
-            issues = validate_build_payload(parsed)
-            if issues and attempt < _MAX_REPAIR:
+            issues = (
+                [] if quality_mode == "off" else validate_build_payload(parsed)
+            )
+            if issues and quality_mode == "strict" and attempt < _MAX_REPAIR:
                 summary = "；".join(f"{i['detail']}（{i['path']}）" for i in issues[:6])
                 messages = assemble_setup_messages(
                     book_title=job.title,

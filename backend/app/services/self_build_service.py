@@ -1198,6 +1198,14 @@ async def build_config(session: AsyncSession) -> dict[str, Any]:
         max_concurrency = max(1, min(_MAX_CONCURRENCY_CEILING, int(conc_raw)))
     except (TypeError, ValueError):
         max_concurrency = 1
+    # v1.2.4: quality gate mode. "lenient" (default) records style findings but
+    # never blocks the import; "strict" keeps the old repair loop; "off" skips
+    # validation. Anything unrecognised falls back to lenient — a typo must not
+    # resurrect the gate that kept failing whole books.
+    quality_raw = await get_config(session, "selfbuild_quality_mode", default="lenient")
+    quality_norm = str(quality_raw).strip().lower()
+    if quality_norm not in {"strict", "off"}:
+        quality_norm = "lenient"
     return {
         "model": str(model),
         "base_url": str(base_url),
@@ -1207,6 +1215,7 @@ async def build_config(session: AsyncSession) -> dict[str, Any]:
         "engine": engine_norm,
         "pool": pool,
         "max_concurrency": max_concurrency,
+        "quality_mode": quality_norm,
     }
 
 

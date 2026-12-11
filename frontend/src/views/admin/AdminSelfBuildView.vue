@@ -59,7 +59,13 @@ interface SelfBuildAiConfig {
   selfbuild_split_pages: number | null;
   selfbuild_model_pool: PoolEntry[];
   selfbuild_max_concurrency: number | null;
+  selfbuild_quality_mode: string;
 }
+const QUALITY_OPTIONS = [
+  { label: "宽松（默认，推荐）：风格问题只记录，不拦建库、不花修复钱", value: "lenient" },
+  { label: "严格：风格问题自动修复两轮（旧行为）", value: "strict" },
+  { label: "关闭：完全跳过质量检查", value: "off" },
+];
 const ENGINE_OPTIONS = [
   { label: "全视觉模型（推荐）：PDF/PPT 解析与建库全部由视觉模型完成", value: "vision" },
   { label: "MinerU 优先 + 视觉回退：先走 MinerU，失败自动改视觉", value: "mineru_vision" },
@@ -75,6 +81,7 @@ function emptyAiConfig(): SelfBuildAiConfig {
     selfbuild_split_pages: 200,
     selfbuild_model_pool: [],
     selfbuild_max_concurrency: 1,
+    selfbuild_quality_mode: "lenient",
   };
 }
 const aiCfg = ref<SelfBuildAiConfig>(emptyAiConfig());
@@ -88,6 +95,7 @@ function applySelfBuildConfig(items: { key: string; value: unknown }[]): void {
       case "selfbuild_model":
       case "selfbuild_base_url":
       case "selfbuild_api_key":
+      case "selfbuild_quality_mode":
         if (typeof item.value === "string") next[item.key] = item.value;
         break;
       case "selfbuild_image_vision_enabled":
@@ -157,6 +165,7 @@ async function saveAiConfig(): Promise<void> {
         .filter((e) => e.model.trim())
         .map((e) => ({ model: e.model.trim(), weight: Math.max(1, e.weight ?? 1) })),
       selfbuild_max_concurrency: Math.max(1, Math.min(8, cfg.selfbuild_max_concurrency ?? 1)),
+      selfbuild_quality_mode: cfg.selfbuild_quality_mode,
     });
     message.success("已保存自建库 AI 配置");
     await refresh();
@@ -415,6 +424,17 @@ onMounted(refresh);
               :max="8"
             />
           </label>
+          <label class="asb__field asb__field--wide" data-test="sb-quality-mode">
+            <span>建库质量校验</span>
+            <NSelect
+              v-model:value="aiCfg.selfbuild_quality_mode"
+              :options="QUALITY_OPTIONS"
+            />
+          </label>
+          <p class="asb__hint">
+            宽松（默认）：笔记行数、练习题量等风格问题只记入报告，不再拦下整本书、不额外花修复费用；
+            严格：保留旧的自动修复两轮；关闭：完全跳过检查。任何档位下，无法解析的输出仍会修复或报错。
+          </p>
           <NButton size="small" type="primary" :loading="aiSaving" @click="saveAiConfig">
             保存配置
           </NButton>

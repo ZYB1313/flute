@@ -151,6 +151,7 @@ beforeEach(() => {
       { key: "selfbuild_split_pages", value: 200 },
       { key: "selfbuild_model_pool", value: [] },
       { key: "selfbuild_max_concurrency", value: 1 },
+      { key: "selfbuild_quality_mode", value: "lenient" },
     ],
   } as never);
   vi.mocked(adminApi.putConfig).mockResolvedValue({ ok: true } as never);
@@ -356,6 +357,7 @@ describe("自建库控制台：模型池与并发（v1.2.4 J）", () => {
           ],
         },
         { key: "selfbuild_max_concurrency", value: 3 },
+        { key: "selfbuild_quality_mode", value: "lenient" },
       ],
     } as never);
   }
@@ -454,6 +456,31 @@ describe("自建库控制台：模型池与并发（v1.2.4 J）", () => {
     await flushPromises();
     const payload = vi.mocked(adminApi.putConfig).mock.calls[0]![0] as Record<string, unknown>;
     expect(payload.selfbuild_parse_engine).toBe("vision");
+    wrapper.unmount();
+  });
+});
+
+describe("自建库控制台：建库质量校验档位（v1.2.4）", () => {
+  it("质量校验档位按后台配置上屏，缺省为宽松", async () => {
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const select = wrapper.find("[data-test='sb-quality-mode'] .stub-select");
+    expect((select.element as HTMLSelectElement).value).toBe("lenient");
+    wrapper.unmount();
+  });
+
+  it("改为关闭后保存，载荷携带质量档位", async () => {
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const select = wrapper.find("[data-test='sb-quality-mode'] .stub-select");
+    await select.setValue("off");
+    const save = wrapper
+      .findAll(".stub-button")
+      .find((b) => b.text() === "保存配置");
+    await save!.trigger("click");
+    await flushPromises();
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0]![0] as Record<string, unknown>;
+    expect(payload.selfbuild_quality_mode).toBe("off");
     wrapper.unmount();
   });
 });

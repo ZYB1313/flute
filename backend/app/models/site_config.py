@@ -173,6 +173,11 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # Operator-set ceiling on SIMULTANEOUS vision/build model calls across
         # jobs (Redis-counted). 1 = today's serial behaviour; clamped to 1-8.
         "selfbuild_max_concurrency",
+        # v1.2.4: how strict the post-build quality gate is. "lenient" (default)
+        # records style findings but never blocks the import or pays for repair
+        # rounds; "strict" keeps the old repair-or-fail gate; "off" skips the
+        # checks entirely. Broken JSON still repairs/fails in every mode.
+        "selfbuild_quality_mode",
         # ---------- Credits: platform currency (v1.4) ----------
         # Pages were v1.3's unit; a second paid feature would have needed its own
         # counter. Credits separate "what you buy" from "what you spend it on",
