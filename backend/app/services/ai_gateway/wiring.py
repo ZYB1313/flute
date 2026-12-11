@@ -66,6 +66,7 @@ from app.services.ai_gateway.routing import RoutingMode
 from app.services.ai_gateway.stream import TimeoutPolicy, UpstreamClient
 
 __all__ = [
+    "ZHIPU_BASE_URL",
     "SessionFactory",
     "build_channel_loader",
     "build_gateway",
@@ -74,6 +75,10 @@ __all__ = [
 ]
 
 logger = logging.getLogger("kbsite.ai.gateway")
+
+#: 智谱开放平台的官方 API 根地址（公开文档值，非密钥）。zhipu 通道地址为空时
+#: 的兜底来源；与迁移 0036 补进库里的值保持一致。
+ZHIPU_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 
 #: 会话工厂的类型。``async_sessionmaker`` 实例满足它：调用返回 ``AsyncSession``，
 #: 而后者本身是异步上下文管理器，用完 ``async with`` 自动关。
@@ -118,8 +123,20 @@ def build_channel_loader(session_factory: SessionFactory) -> ChannelLoader:
             if not (channel.base_url or "").strip():
                 # 没有地址无从请求。httpx 会拿空 base_url 拼出相对地址并抛错，
                 # 同样计入 fail_count、同样熔断自己。
-                logger.warning("通道 %s 尚未配置接口地址，已跳过", channel.name)
-                continue
+                #
+                # 例外（v1.2.4 费曼 503 根治）：zhipu 的官方地址是公开常量，
+                # 空地址多半是 0010 种子遗留（后台没有补地址的入口，运营填了
+                # Key 也永远被跳过 → 单通道扛全量 → 一冷却就 503）。按官方
+                # 地址兜底装载；迁移 0036 已把存量补齐，这里防其它写入路径。
+                if channel.provider == "zhipu":
+                    channel.base_url = ZHIPU_BASE_URL
+                    logger.warning(
+                        "通道 %s 接口地址为空，已按智谱官方地址兜底（请到后台核实）",
+                        channel.name,
+                    )
+                else:
+                    logger.warning("通道 %s 尚未配置接口地址，已跳过", channel.name)
+                    continue
             try:
                 plaintext = decrypt_secret(ciphertext, fernet_key)
             except (InvalidToken, ValueError) as exc:
