@@ -90,16 +90,60 @@ export interface DashboardWeakness extends WeaknessItem {
   created_at: string | null;
 }
 
+/**
+ * v1.8：对话树节点（后端 node 帧与收尾 tree 数组共用契约）。
+ * 缺字段一律宽容兜底——旧后端/旧数据无轨迹不报错（硬红线）。
+ */
+export interface TreeNodeData {
+  index: number;
+  concept: string;
+  verdict: string | null;
+  is_followup: boolean;
+  parent_index: number | null;
+  /** 跨章关联的**节点序号**（后端 TreeNode.related list[int]，asdict 原样下发）。 */
+  related: number[];
+  drift: boolean;
+}
+
+/**
+ * 宽容解析一个树节点；非法输入返回 null（调用方过滤）。
+ *
+ * 导出仅为单测钉死 related 的序号契约；运行时消费方走 SSE 事件，不直接调用。
+ */
+export function parseTreeNode(raw: unknown): TreeNodeData | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  if (typeof r.index !== "number") {
+    return null;
+  }
+  return {
+    index: r.index,
+    concept: typeof r.concept === "string" ? r.concept : "",
+    verdict: typeof r.verdict === "string" ? r.verdict : null,
+    is_followup: r.is_followup === true,
+    parent_index: typeof r.parent_index === "number" ? r.parent_index : null,
+    related: Array.isArray(r.related)
+      ? (r.related as unknown[]).filter((x): x is number => typeof x === "number")
+      : [],
+    drift: r.drift === true,
+  };
+}
+
 /** 费曼一轮的 SSE 事件。 */
 export type FeynmanStreamEvent =
   | { type: "delta"; text: string }
   | { type: "queued"; position: number | null }
+  | ({ type: "node"; turn_index: number } & TreeNodeData)
   | {
       type: "weaknesses";
       round_id: string;
       weaknesses: WeaknessItem[];
       /** 1.2（F73）：本轮判正确且复测守住的概念名。 */
       passed: string[];
+      /** v1.8：收尾轨迹树。旧后端/旧事件缺此键→按空树处理，不判失败（硬红线）。 */
+      tree?: TreeNodeData[];
     }
   | { type: "closing_failed"; round_id: string; text: string }
   | { type: "error"; text: string }
@@ -124,7 +168,20 @@ export interface FeynmanTurnParams {
   mode?: "single" | "comprehensive";
   /** v1.7 需求6：综合测试多选章节（>=2）。 */
   chapters?: string[];
+  /** v1.8（§4.3）：分叉追问概念。非空即追问轮——不占主题额度，后端走专用指令分支。 */
+  followupConcept?: string;
   signal?: AbortSignal;
+}
+
+/** v1.8：探究轨迹的一轮（后端 _feynman_tree_blocks 输出，最新在前）。 */
+export interface FeynmanTrack {
+  round_id: string;
+  chapter: string | null;
+  created_at: string | null;
+  tree: TreeNodeData[];
+  /** false=旧数据无轨迹，看板显示「该轮无轨迹记录」不报错（硬红线）。 */
+  has_trace: boolean;
+  passed?: string[];
 }
 
 /** 看板汇总（C8）。 */
@@ -143,6 +200,8 @@ export interface Dashboard {
     correct: number;
     status: string;
     last_activity_at: string | null;
+    /** v1.8 探究深度：一次通过/追问后通过/讲解后通过/仍未通过；无轨迹 null。 */
+    depth?: string | null;
   }[];
   stats: {
     total_attempts: number;
@@ -159,6 +218,19 @@ export interface Dashboard {
   };
   weaknesses: DashboardWeakness[];
   review_queue: { concept_name: string; chapter: string | null }[];
+  /** v1.8 四新板块：旧后端可能整体缺键，渲染处一律 ?? 兜底（硬红线）。 */
+  feynman_tracks?: FeynmanTrack[];
+  followup_hotspots?: { concept: string; count: number }[];
+  drift_stats?: {
+    total_drifts: number;
+    top_concepts: { concept: string; count: number }[];
+    per_round: { round_id: string; drift_count: number }[];
+    mainline_completion_pct: number;
+  };
+  concept_network?: {
+    nodes: { concept: string; chapter: string | null }[];
+    edges: { from: string; to: string }[];
+  };
 }
 
 /** 「今日待复习」卡片数据（C8）。 */
@@ -229,6 +301,7 @@ export async function* streamFeynmanTurn(
         guide: params.guide ?? "exam",
         mode: params.mode ?? "single",
         chapters: params.chapters ?? [],
+        followup_concept: params.followupConcept ?? "",
       }),
     },
   );
@@ -318,6 +391,17 @@ function parseFrame(frame: string): FeynmanStreamEvent | null {
         type: "queued",
         position: typeof record.position === "number" ? record.position : null,
       };
+    case "node": {
+      const treeNode = parseTreeNode(record);
+      if (treeNode === null) {
+        return null;
+      }
+      return {
+        type: "node",
+        turn_index: typeof record.turn_index === "number" ? record.turn_index : treeNode.index,
+        ...treeNode,
+      };
+    }
     case "weaknesses":
       return {
         type: "weaknesses",
@@ -327,6 +411,11 @@ function parseFrame(frame: string): FeynmanStreamEvent | null {
           : [],
         passed: Array.isArray(record.passed)
           ? (record.passed as unknown[]).filter((p): p is string => typeof p === "string")
+          : [],
+        tree: Array.isArray(record.tree)
+          ? (record.tree as unknown[])
+              .map(parseTreeNode)
+              .filter((n): n is TreeNodeData => n !== null)
           : [],
       };
     case "closing_failed":

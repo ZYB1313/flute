@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import asdict
 from typing import Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends
@@ -46,10 +47,14 @@ from app.services.feynman_service import (
     FEYNMAN_SYSTEM_PROMPT,
     FORMAT_RETRY_INSTRUCTION,
     GUIDE_BLOCKS,
+    NODE_MARKER,
+    NODE_PROTOCOL_BLOCK,
     PERSONA_LABELS,
     RECALIBRATION_BLOCK,
     ClosingResult,
+    detect_drift_by_lexical,
     parse_closing_payload,
+    parse_node_frame,
     persist_weaknesses,
     question_mix,
     record_parse_failure,
@@ -121,6 +126,10 @@ class FeynmanTurnRequest(BaseModel):
     #: v1.7 需求6：综合测试模式（多选章节，跨章联系概念）。默认 single 保持旧契约。
     mode: Literal["single", "comprehensive"] = "single"
     chapters: list[str] = Field(default_factory=list, max_length=20)
+    #: 1.8.0 对话树：用户从树上主动发起的分叉追问所点概念。非空即追问轮——
+    #: 不占题数额度、不受模型追问次数限制；node 帧强制 is_followup=true。
+    #: 旧客户端不传该字段，行为与从前完全一致。
+    followup_concept: str = Field(default="", max_length=200)
 
     @model_validator(mode="after")
     def _check_mode(self) -> FeynmanTurnRequest:
@@ -165,8 +174,21 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
         return (
             f"本轮 {body.question_count} 题已全部走完。请逐题核对上下文中的本轮问答记录，"
             "把非正确档（部分正确/错误/含糊/未作答/讲后仍未通过）整理成 weaknesses，"
-            "把判正确且复测守住的概念列入 passed，只输出收尾 JSON 对象，"
+            "把判正确且复测守住的概念列入 passed，"
+            "并按【系统保护·收尾契约】输出 tree 轨迹（逐节点 index/concept/verdict/"
+            "is_followup/parent_index/related/drift），只输出收尾 JSON 对象，"
             "不要输出任何其它文字。"
+        )
+    if body.followup_concept.strip():
+        # 1.8.0 分叉追问：用户从树上点 ★ 主动发起，服务端无状态（A10），
+        # 语境由前端快照 history 全量重放，这里只点名概念与额度纪律。
+        return (
+            f"章节限定：{body.chapter}。"
+            f"我主动从对话树发起追问，想继续弄清「{body.followup_concept.strip()}」。"
+            f"我的补充是：{body.user_text.strip()}\n"
+            f"请以「{persona_label}」性格只围绕这一个概念讲解或追问，"
+            "不要切换到其它主题目；这次追问不占题数额度，不受追问次数限制。"
+            "讲解或提问后提完即停等我回应。"
         )
     if body.turn_index == 1 and not body.user_text.strip():
         comprehensive_note = (
@@ -200,6 +222,7 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
         "复测通过才提下一问，复测不过记「讲后仍未通过」进下一问；"
         "若我答对就简短肯定直接提下一问，不质疑不复问。"
         "一题只问一个问题；同一概念最多追问一次，仍不清就讲解后换下一概念。"
+        "追问不占题数额度，我主动发起的追问不受次数限制。"
         "提问不得越出上述章节范围。提完即停。"
     )
 
@@ -247,9 +270,7 @@ async def feynman_turn(
     )
     # v1.7 需求5：全量学习记录量化权重注入费曼（弱点加权提问、过关降权、
     # 擅长降权），画像保底 80 token 防被历史整块裁掉。
-    weights = await build_concept_weights(
-        session, user_id=current.user.id, space_id=space.space_id
-    )
+    weights = await build_concept_weights(session, user_id=current.user.id, space_id=space.space_id)
     weight_block = format_weight_block(weights)
     if weight_block:
         profile = f"{profile}\n{weight_block}" if profile else weight_block
@@ -338,8 +359,17 @@ async def feynman_turn(
         else FEYNMAN_SYSTEM_PROMPT
     )
     system_prompt = (
-        base_prompt + "\n" + GUIDE_BLOCKS[body.guide] + "\n" + CLOSING_CONTRACT_GUARD
+        base_prompt
+        + "\n"
+        + GUIDE_BLOCKS[body.guide]
+        + "\n"
+        + CLOSING_CONTRACT_GUARD
+        + "\n"
+        + NODE_PROTOCOL_BLOCK
     )
+    # 1.8.0 偏航词面兜底的比对范围：章节标题 + 注入资料正文（不含画像/历史，
+    # 防止用户自己扯远的词反过来给越界概念「洗白」）。
+    drift_scope = "\n".join([*targets, *(hit.text for hit in passages)])
     # 1.2.1 任务三：每 N 轮重读校准（默认 3，环境变量可调）。校准块拼在 system
     # 末尾——靠近生成端重申语气与章节边界；收尾轮同样校准（语气不跑偏）。
     settings = get_settings()
@@ -359,24 +389,64 @@ async def feynman_turn(
     async def _body() -> AsyncIterator[str]:
         """Stream this turn; on the closing turn, parse → retry once → persist."""
         if not body.closing:
-            # A normal turn is pure passthrough: deltas go straight out and the
-            # stream ends, which is what releases the slot (A10).
-            reply_parts: list[str] = []
+            # 1.8.0：普通轮不再是纯透传——正文照常流式下发，但尾部的
+            # @@NODE@@ 标记要剥离成独立 node 帧。只保留「可能构成标记前缀」
+            # 的尾字符（≤len(NODE_MARKER)-1），其余立即下发，流式体感不变；
+            # 无标记时全文原样（旧提示词兼容，缺 node 不判失败）。
+            pending = ""
+            marker_at = -1
+            visible_parts: list[str] = []
             async for event in gateway.stream(
                 mode=RoutingMode.FEYNMAN, messages=messages, request_id=request_id
             ):
                 if event.kind is GatewayEventKind.QUEUED:
                     yield _frame({"type": "queued", "position": event.position})
                 elif event.kind is GatewayEventKind.DELTA:
-                    reply_parts.append(event.text)
-                    yield _frame({"type": "delta", "text": event.text})
+                    pending += event.text
+                    if marker_at < 0:
+                        found = pending.find(NODE_MARKER)
+                        if found >= 0:
+                            marker_at = found
+                    if marker_at >= 0:
+                        head, pending = pending[:marker_at], pending[marker_at:]
+                        if head:
+                            visible_parts.append(head)
+                            yield _frame({"type": "delta", "text": head})
+                        continue
+                    keep = 0
+                    for size in range(min(len(pending), len(NODE_MARKER) - 1), 0, -1):
+                        if NODE_MARKER.startswith(pending[-size:]):
+                            keep = size
+                            break
+                    head, pending = pending[: len(pending) - keep], pending[len(pending) - keep :]
+                    if head:
+                        visible_parts.append(head)
+                        yield _frame({"type": "delta", "text": head})
                 elif event.kind is GatewayEventKind.ERROR:
                     yield _frame({"type": "error", "text": "回答中断，点击重试"})
                     break
                 elif event.kind is GatewayEventKind.DONE:
                     break
-            # v1.2.4：AI 点评落台账（独立会话，请求会话此时已关闭）。
-            if message_id is not None and reply_parts:
+            visible_text = "".join(visible_parts)
+            node_frame: dict[str, Any] | None = None
+            if marker_at >= 0 and pending.startswith(NODE_MARKER):
+                node_frame = parse_node_frame(pending[len(NODE_MARKER) :])
+                if node_frame is not None:
+                    # 偏航双重判定：模型自报 OR 后端词面兜底，任一命中即偏航。
+                    node_frame["drift"] = bool(node_frame["drift"]) or detect_drift_by_lexical(
+                        node_frame["concept"], drift_scope
+                    )
+                    if body.followup_concept.strip():
+                        node_frame["is_followup"] = True
+            elif pending:
+                # 半个标记前缀悬在流尾（上游截断）：不当正文泄漏，也不判失败。
+                if not NODE_MARKER.startswith(pending):
+                    visible_parts.append(pending)
+                    visible_text += pending
+                    yield _frame({"type": "delta", "text": pending})
+            # v1.2.4：AI 点评落台账（独立会话，请求会话此时已关闭）；
+            # 1.8.0：落剥离标记后的正文，管理端导出不带协议噪声。
+            if message_id is not None and visible_text:
                 try:
                     from app.db.session import get_session_factory
 
@@ -385,7 +455,7 @@ async def feynman_turn(
                         await record_ai_reply(
                             ledger_session,
                             message_id=message_id,
-                            reply="".join(reply_parts),
+                            reply=visible_text,
                         )
                         await ledger_session.commit()
                 except Exception:
@@ -395,6 +465,8 @@ async def feynman_turn(
                         request_id,
                         exc_info=True,
                     )
+            if node_frame is not None:
+                yield _frame({"type": "node", "turn_index": body.turn_index, **node_frame})
             yield _frame({"type": "done", "turn_index": body.turn_index})
             return
 
@@ -472,6 +544,9 @@ async def feynman_turn(
                 tokens_used=tokens,
                 passed=closing.passed,
                 persona=body.persona,
+                # 1.8.0（步5）：探究轨迹随收尾统一落库；缺 tree 时为空列表，
+                # persist 侧不写 tree 行（缺字段不判失败是硬红线）。
+                tree=closing.tree,
             )
             await session.commit()
             # v1.2.4：收尾报文（薄弱点帧同源）落台账，独立会话。
@@ -481,9 +556,7 @@ async def feynman_turn(
 
                     factory = get_session_factory()
                     async with factory() as ledger_session:
-                        await record_ai_reply(
-                            ledger_session, message_id=message_id, reply=raw
-                        )
+                        await record_ai_reply(ledger_session, message_id=message_id, reply=raw)
                         await ledger_session.commit()
                 except Exception:
                     logger.warning(
@@ -498,6 +571,9 @@ async def feynman_turn(
                     "round_id": round_id,
                     "weaknesses": [item.as_contract() for item in closing.weaknesses],
                     "passed": closing.passed,
+                    # 1.8.0：轨迹随收尾帧下发；旧提示词无 tree 时为空数组，
+                    # 前端向后兼容（缺字段不判失败是硬红线）。
+                    "tree": [asdict(node) for node in closing.tree],
                 }
             )
             yield _frame({"type": "done", "turn_index": body.turn_index})
@@ -521,8 +597,7 @@ async def feynman_turn(
                 "type": "closing_failed",
                 "round_id": round_id,
                 "text": (
-                    "本轮薄弱点清单没有整理成功，已记录以便排查。"
-                    "你仍可去「我的学习」查看此前记录。"
+                    "本轮薄弱点清单没有整理成功，已记录以便排查。你仍可去「我的学习」查看此前记录。"
                 ),
             }
         )

@@ -111,6 +111,7 @@ vi.mock("naive-ui", () => ({
   NInputNumber: { name: "NInputNumber", props: ["value", "min", "max"], emits: ["update:value"], template: '<input type="number" :value="value" />' },
   NSelect: { name: "NSelect", props: ["value", "options", "placeholder", "filterable", "tag", "consistentMenuWidth", "maxTagCount"], emits: ["update:value"], template: '<select :value="value"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>' },
   NSpin: { name: "NSpin", props: ["size", "show"], template: '<div class="stub-spin" />' },
+  NPopconfirm: { name: "NPopconfirm", props: ["positiveText", "negativeText"], emits: ["positive-click", "negative-click"], template: '<span class="stub-popconfirm"><slot name="trigger" /><slot /></span>' },
 }));
 
 describe("边栏加宽与让位（1.2.1 任务七）", () => {

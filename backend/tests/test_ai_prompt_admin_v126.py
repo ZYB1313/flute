@@ -183,8 +183,10 @@ async def test_migration_prefills_prompts_and_audit_row(
     """0038 预填三键全文 == 现行常量；feynman-1.7.0 审计行在场。"""
     async with session_factory() as session:
         rows = (
-            await session.execute(select(SiteConfig).where(SiteConfig.key.in_(_SEEDS)))
-        ).scalars().all()
+            (await session.execute(select(SiteConfig).where(SiteConfig.key.in_(_SEEDS))))
+            .scalars()
+            .all()
+        )
         by_key = {row.key: row.value for row in rows}
         for key, text in _SEEDS.items():
             assert key in by_key, f"迁移未预填 {key}"
@@ -192,15 +194,22 @@ async def test_migration_prefills_prompts_and_audit_row(
         from app.models.prompt_template import PromptTemplate
 
         audit = (
-            await session.execute(
-                select(PromptTemplate).where(
-                    PromptTemplate.name == "feynman",
-                    PromptTemplate.version == "feynman-1.7.0",
+            (
+                await session.execute(
+                    select(PromptTemplate).where(
+                        PromptTemplate.name == "feynman",
+                        PromptTemplate.version == "feynman-1.7.0",
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert len(audit) == 1, "缺 feynman-1.7.0 审计行"
-        assert audit[0].content == FEYNMAN_SYSTEM_PROMPT
+        from app.services.feynman_prompt_v1_7 import FEYNMAN_SYSTEM_PROMPT_V1_7
+
+        # 0038 已改读冻结模块：1.7.0 历史行不随活常量升版漂移。
+        assert audit[0].content == FEYNMAN_SYSTEM_PROMPT_V1_7
 
 
 # ---------------------------------------------------------------------------
@@ -274,9 +283,7 @@ async def test_quiz_configured_prompt_with_contract_guard(
     """自定义正文开头 + JSON 输出契约守卫恒追加（哪怕正文只有一句话）。"""
     await set_config(db, "ai_quiz_system_prompt", "你是助手。")
     await db.commit()
-    client, gateway = await _setup(
-        db, session_factory, scripts=[_delta_events(_quiz_json())]
-    )
+    client, gateway = await _setup(db, session_factory, scripts=[_delta_events(_quiz_json())])
     async with client:
         resp = await client.post(
             _QUIZ.format(slug="book-a"),
@@ -296,9 +303,7 @@ async def test_quiz_falls_back_when_row_missing(
     """无配置行：回退代码常量。"""
     await db.execute(delete(SiteConfig).where(SiteConfig.key == "ai_quiz_system_prompt"))
     await db.commit()
-    client, gateway = await _setup(
-        db, session_factory, scripts=[_delta_events(_quiz_json())]
-    )
+    client, gateway = await _setup(db, session_factory, scripts=[_delta_events(_quiz_json())])
     async with client:
         resp = await client.post(
             _QUIZ.format(slug="book-a"),
@@ -318,12 +323,14 @@ class _ChatGateway(_ScriptedGateway):
     """问答分支多传 enable_search，这里吞掉后复用脚本播放与 (mode, messages) 记录。"""
 
     async def stream(  # type: ignore[override]
-        self, *, mode: object, messages: object, request_id: str | None = None,
+        self,
+        *,
+        mode: object,
+        messages: object,
+        request_id: str | None = None,
         enable_search: bool = False,
     ) -> AsyncIterator[object]:
-        async for event in super().stream(
-            mode=mode, messages=messages, request_id=request_id
-        ):
+        async for event in super().stream(mode=mode, messages=messages, request_id=request_id):
             yield event
 
 

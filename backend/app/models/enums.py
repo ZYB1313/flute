@@ -129,6 +129,10 @@ class EntryType(StrEnum):
     #: 「无论有无薄弱点都写看板」，全对轮次也是有效巩固。与 weakness 一样只追加，
     #: 聚合时按「最新一次事件定状态」把对应概念翻 🟢 并计一次答对。
     FEYNMAN_PASS = "feynman_pass"
+    #: 1.8.0 对话树：整轮探究轨迹（主干+分叉+偏航+关联）一行落库，round_id 幂等。
+    #: 独立类型避免污染看板 feynman_rounds（只数 FEYNMAN 快照行）；聚合掌握度
+    #: 不读它，仅供看板探究轨迹/追问热点/偏航统计/概念网络四板块。
+    FEYNMAN_TREE = "feynman_tree"
 
 
 class HighlightStatus(StrEnum):

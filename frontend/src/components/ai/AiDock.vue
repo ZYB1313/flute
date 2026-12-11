@@ -25,6 +25,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import AiPanel from "@/components/ai/AiPanel.vue";
 import FeynmanPanel from "@/components/ai/FeynmanPanel.vue";
+import FeynmanTree, { type FeynmanTreeNodeData } from "@/components/ai/FeynmanTree.vue";
 import QuizModal from "@/components/ai/QuizModal.vue";
 import BottomSheet from "@/components/common/BottomSheet.vue";
 import { useViewport } from "@/composables/useViewport";
@@ -40,7 +41,7 @@ const props = defineProps<{
   chapter?: string;
 }>();
 
-const { isCompact } = useViewport();
+const { isCompact, isNarrow } = useViewport();
 const ai = useAiStore();
 const feynman = useFeynmanStore();
 const quiz = useQuizStore();
@@ -112,6 +113,32 @@ watch(
     feynman.close();
   },
 );
+
+/**
+ * v1.8：对话树浮窗是否该出现——费曼标签开着且本轮已开跑（setup/idle 无轨迹）。
+ * 宽屏悬浮笔记区上方（FeynmanTree 自带 fixed 液态玻璃）；≤900 抽屉内全屏覆盖。
+ */
+const treeActive = computed(
+  () =>
+    open.value &&
+    tab.value === "feynman" &&
+    feynman.status !== "idle" &&
+    feynman.status !== "setup",
+);
+
+// ≤640 默认收起为角标（44px 命中区），点开才展开全屏树。
+watch(
+  isNarrow,
+  (narrow) => {
+    if (narrow) feynman.toggleTree(false);
+  },
+  { immediate: true },
+);
+
+/** 点 ★ 分叉（v1.8 §4.3）：恢复分叉时刻语境进入追问态，不占主题额度。 */
+function onTreeFork(node: FeynmanTreeNodeData): void {
+  feynman.startFollowup(node);
+}
 
 defineExpose({ openTab, openQuiz, open });
 </script>
@@ -185,6 +212,25 @@ defineExpose({ openTab, openQuiz, open });
       <div class="ai-dock__pane">
         <AiPanel v-if="tab === 'chat'" />
         <FeynmanPanel v-else />
+        <!-- v1.8：≤900 抽屉内全屏树覆盖层；收起留角标入口。 -->
+        <FeynmanTree
+          v-if="treeActive && feynman.treeVisible"
+          :nodes="feynman.treeNodes"
+          :chapter="feynman.chapter"
+          expanded
+          @toggle="feynman.toggleTree"
+          @fork="onTreeFork"
+        />
+        <button
+          v-else-if="treeActive"
+          type="button"
+          class="ai-dock__tree-launch ai-dock__tree-launch--sheet"
+          data-test="tree-launch"
+          aria-label="展开对话树"
+          @click="feynman.toggleTree(true)"
+        >
+          🌳<span v-if="feynman.forkCount > 0" class="ai-dock__tree-badge">★{{ feynman.forkCount }}</span>
+        </button>
       </div>
     </BottomSheet>
 
@@ -233,6 +279,28 @@ defineExpose({ openTab, openQuiz, open });
       </div>
       </aside>
     </Transition>
+
+    <!-- v1.8：宽屏树浮窗——悬浮笔记区上方（组件 fixed 液态玻璃），不挤压布局。
+         收起后留明显角标入口（带 ★ 分叉数徽标）。 -->
+    <template v-if="!isCompact && treeActive">
+      <FeynmanTree
+        v-if="feynman.treeVisible"
+        :nodes="feynman.treeNodes"
+        :chapter="feynman.chapter"
+        @toggle="feynman.toggleTree"
+        @fork="onTreeFork"
+      />
+      <button
+        v-else
+        type="button"
+        class="ai-dock__tree-launch"
+        data-test="tree-launch"
+        aria-label="展开对话树"
+        @click="feynman.toggleTree(true)"
+      >
+        🌳 对话树<span v-if="feynman.forkCount > 0" class="ai-dock__tree-badge">★{{ feynman.forkCount }}</span>
+      </button>
+    </template>
 
     <!-- 命题：小屏全屏抽屉，宽屏保持 E1 要求的居中 modal（组件自带样式）。 -->
     <BottomSheet
@@ -370,8 +438,10 @@ defineExpose({ openTab, openQuiz, open });
   font-weight: 600;
 }
 
-/* 面板自己负责内滚，这里只给它一个有界高度。 */
+/* 面板自己负责内滚，这里只给它一个有界高度。
+   v1.8：relative 作为抽屉内全屏树覆盖层的定位上下文。 */
 .ai-dock__pane {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -454,5 +524,42 @@ defineExpose({ openTab, openQuiz, open });
   .dock-rail-leave-active {
     transition: none;
   }
+}
+
+/* v1.8：树收起态的明显入口（宽屏浮角标；≤640 保证 44px 命中区）。 */
+.ai-dock__tree-launch {
+  position: fixed;
+  top: 84px;
+  right: calc(var(--w-ai-rail, 480px) + 12px);
+  z-index: var(--z-drawer, 40);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--c-text, #e8ecf6);
+  cursor: pointer;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 14px;
+  background: rgb(15 19 33 / 55%);
+  backdrop-filter: blur(28px) saturate(1.6);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 30%);
+}
+
+/* 抽屉内角标：贴 pane 右上，不遮正文。 */
+.ai-dock__tree-launch--sheet {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+.ai-dock__tree-badge {
+  padding: 1px 7px;
+  font-size: 11px;
+  color: #ffd76a;
+  border: 1px solid rgb(255 215 106 / 45%);
+  border-radius: 999px;
 }
 </style>

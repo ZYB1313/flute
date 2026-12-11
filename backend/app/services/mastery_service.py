@@ -126,8 +126,7 @@ async def record_quiz_submission(
                     select(LearningEntry.id, LearningEntry.payload).where(
                         LearningEntry.space_id == space_id,
                         LearningEntry.entry_type == EntryType.QUIZ,
-                        LearningEntry.payload["submission_id"].as_string()
-                        == submission_id,
+                        LearningEntry.payload["submission_id"].as_string() == submission_id,
                     )
                 )
             )
@@ -234,61 +233,52 @@ async def compute_mastery(
     repo = UserScopedRepository(session, LearningEntry, user_id=user_id)
 
     quiz_rows = (
-        (
-            await session.execute(
-                repo.scope_select(
-                    select(
-                        LearningEntry.concept_name,
-                        LearningEntry.chapter,
-                        LearningEntry.payload,
-                        LearningEntry.created_at,
-                    )
-                    .where(LearningEntry.space_id == space_id)
-                    .where(LearningEntry.entry_type == EntryType.QUIZ)
-                    .order_by(LearningEntry.created_at.asc())
+        await session.execute(
+            repo.scope_select(
+                select(
+                    LearningEntry.concept_name,
+                    LearningEntry.chapter,
+                    LearningEntry.payload,
+                    LearningEntry.created_at,
                 )
+                .where(LearningEntry.space_id == space_id)
+                .where(LearningEntry.entry_type == EntryType.QUIZ)
+                .order_by(LearningEntry.created_at.asc())
             )
         )
-        .all()
-    )
+    ).all()
     weakness_rows = (
-        (
-            await session.execute(
-                repo.scope_select(
-                    select(
-                        LearningEntry.concept_name,
-                        LearningEntry.chapter,
-                        LearningEntry.severity,
-                        LearningEntry.created_at,
-                    )
-                    .where(LearningEntry.space_id == space_id)
-                    .where(LearningEntry.entry_type == EntryType.WEAKNESS)
-                    .order_by(LearningEntry.created_at.asc())
+        await session.execute(
+            repo.scope_select(
+                select(
+                    LearningEntry.concept_name,
+                    LearningEntry.chapter,
+                    LearningEntry.severity,
+                    LearningEntry.created_at,
                 )
+                .where(LearningEntry.space_id == space_id)
+                .where(LearningEntry.entry_type == EntryType.WEAKNESS)
+                .order_by(LearningEntry.created_at.asc())
             )
         )
-        .all()
-    )
+    ).all()
     # 1.2 (F73): feynman concepts judged correct and held under re-test. They
     # count as one correct attempt and flip the concept to 🟢, so an all-correct
     # feynman round writes the board just like a quiz round does.
     pass_rows = (
-        (
-            await session.execute(
-                repo.scope_select(
-                    select(
-                        LearningEntry.concept_name,
-                        LearningEntry.chapter,
-                        LearningEntry.created_at,
-                    )
-                    .where(LearningEntry.space_id == space_id)
-                    .where(LearningEntry.entry_type == EntryType.FEYNMAN_PASS)
-                    .order_by(LearningEntry.created_at.asc())
+        await session.execute(
+            repo.scope_select(
+                select(
+                    LearningEntry.concept_name,
+                    LearningEntry.chapter,
+                    LearningEntry.created_at,
                 )
+                .where(LearningEntry.space_id == space_id)
+                .where(LearningEntry.entry_type == EntryType.FEYNMAN_PASS)
+                .order_by(LearningEntry.created_at.asc())
             )
         )
-        .all()
-    )
+    ).all()
 
     # ---- 概念级聚合（T33：最新一次事件定状态） ----
     # 每个概念维护 attempts/correct/half 三个计数与「最新一次判定」。判定来源有
@@ -318,9 +308,7 @@ async def compute_mastery(
             {"attempts": 0, "correct": 0, "half": 0},
         )
 
-    def _record(
-        name: str, chapter: str | None, created_at: datetime, *, outcome: str
-    ) -> None:
+    def _record(name: str, chapter: str | None, created_at: datetime, *, outcome: str) -> None:
         """Record one judgement. outcome: correct / half / wrong."""
         b = _bucket(name, chapter)
         ch = _chapter(chapter)
@@ -433,9 +421,7 @@ async def compute_mastery(
         "weak_concept_count": sum(1 for c in concept_items if c["status"] == _CONCEPT_WEAK),
         # 1.2（T47）：半掌握概念数（🟡），与 🔴/🟢 并列展示。
         "half_concept_count": sum(1 for c in concept_items if c["status"] == _CONCEPT_HALF),
-        "mastered_concept_count": sum(
-            1 for c in concept_items if c["status"] == _CONCEPT_MASTERED
-        ),
+        "mastered_concept_count": sum(1 for c in concept_items if c["status"] == _CONCEPT_MASTERED),
         "weakest_chapter": ranked[0]["chapter"] if ranked else None,
         "strongest_chapter": ranked[-1]["chapter"] if ranked else None,
     }
@@ -465,6 +451,159 @@ async def compute_mastery(
 # 四个函数都**不落文件**（C2 / C8 / D6 / J1）。看板每次调用重新聚合，导出分块
 # 产出交给 StreamingResponse，清空是用户主动行使删除权。
 # ---------------------------------------------------------------------------
+
+
+async def _feynman_tree_blocks(
+    session: AsyncSession,
+    *,
+    repo: UserScopedRepository,
+    space_id: uuid.UUID,
+) -> dict[str, Any]:
+    """1.8.0 步5：从 append-only 行实时聚合费曼树四板块（C8，不新增表）。
+
+    数据源只有两类行：``feynman``（轮次快照，定轮次清单与顺序）与
+    ``feynman_tree``（轨迹节点）。旧轮次没有 tree 行 → ``has_trace=False``、
+    ``tree=[]``，前端显示「该轮无轨迹记录」，绝不报错（硬红线）。
+
+    Args:
+        session: database session。
+        repo: 已按 user_id 钉死双键第一半的仓储（C3）。
+        space_id: 归属书（双键第二半）。
+
+    Returns:
+        dict[str, Any]: ``feynman_tracks`` / ``followup_hotspots`` /
+        ``drift_stats`` / ``concept_network`` 四键。
+    """
+    snapshot_rows = (
+        await session.execute(
+            repo.scope_select(
+                select(LearningEntry.chapter, LearningEntry.payload, LearningEntry.created_at)
+                .where(LearningEntry.space_id == space_id)
+                .where(LearningEntry.entry_type == EntryType.FEYNMAN)
+                .order_by(LearningEntry.created_at.desc())
+            )
+        )
+    ).all()
+    tree_rows = (
+        await session.execute(
+            repo.scope_select(
+                select(LearningEntry.chapter, LearningEntry.payload, LearningEntry.created_at)
+                .where(LearningEntry.space_id == space_id)
+                .where(LearningEntry.entry_type == EntryType.FEYNMAN_TREE)
+                .order_by(LearningEntry.created_at.asc())
+            )
+        )
+    ).all()
+
+    # round_id → (nodes, chapter, created_at)。同轮多行（理论上被幂等挡住）取最新。
+    trees_by_round: dict[str, tuple[list[dict[str, Any]], str | None, Any]] = {}
+    for chapter, payload, created_at in tree_rows:
+        data = payload if isinstance(payload, dict) else {}
+        round_id = data.get("round_id")
+        nodes = data.get("tree")
+        if not isinstance(round_id, str) or not isinstance(nodes, list):
+            continue
+        clean = [node for node in nodes if isinstance(node, dict) and node.get("concept")]
+        trees_by_round[round_id] = (clean, chapter, created_at)
+
+    # ---- 探究轨迹：按快照轮列（最新在前，上限 20）；解析失败轮不算探究 ----
+    tracks: list[dict[str, Any]] = []
+    for chapter, payload, created_at in snapshot_rows:
+        data = payload if isinstance(payload, dict) else {}
+        if data.get("parse_failed"):
+            continue
+        round_id = data.get("round_id")
+        if not isinstance(round_id, str):
+            continue
+        entry = trees_by_round.get(round_id)
+        raw_passed = data.get("passed")
+        tracks.append(
+            {
+                "round_id": round_id,
+                "chapter": chapter,
+                "created_at": created_at.isoformat() if created_at else None,
+                "tree": entry[0] if entry else [],
+                "has_trace": entry is not None,
+                # 该轮最终通过清单：探究深度维度（一次/追问后/讲解后通过）要用。
+                "passed": [name for name in raw_passed if isinstance(name, str)]
+                if isinstance(raw_passed, list)
+                else [],
+            }
+        )
+        if len(tracks) >= 20:
+            break
+
+    # ---- 跨轮聚合：热点 / 偏航 / 概念网络（时间升序，最新章覆盖节点章） ----
+    followup_counts: dict[str, int] = {}
+    drift_counts: dict[str, int] = {}
+    total_drifts = 0
+    mainline_total = 0
+    mainline_judged = 0
+    net_nodes: dict[str, str | None] = {}
+    edge_pairs: set[frozenset[str]] = set()
+    drift_per_round: list[dict[str, Any]] = []
+    for round_id, (nodes, chapter, _created) in trees_by_round.items():
+        per_round_drift = 0
+        index_to_concept: dict[int, str] = {}
+        for node in nodes:
+            concept = str(node["concept"])
+            index = node.get("index")
+            if isinstance(index, int) and not isinstance(index, bool):
+                index_to_concept[index] = concept
+            net_nodes[concept] = chapter
+            if node.get("is_followup") is True:
+                followup_counts[concept] = followup_counts.get(concept, 0) + 1
+            else:
+                mainline_total += 1
+                if node.get("verdict") is not None:
+                    mainline_judged += 1
+            if node.get("drift") is True:
+                total_drifts += 1
+                per_round_drift += 1
+                drift_counts[concept] = drift_counts.get(concept, 0) + 1
+        for node in nodes:
+            related = node.get("related")
+            if not isinstance(related, list):
+                continue
+            source = str(node["concept"])
+            for target_index in related:
+                if isinstance(target_index, bool) or not isinstance(target_index, int):
+                    continue
+                target = index_to_concept.get(target_index)
+                if target is None or target == source:
+                    continue  # 悬空引用与自环跳过
+                edge_pairs.add(frozenset((source, target)))
+        if per_round_drift:
+            drift_per_round.append({"round_id": round_id, "drift_count": per_round_drift})
+
+    def _ranked(counts: dict[str, int], limit: int) -> list[dict[str, Any]]:
+        return [
+            {"concept": concept, "count": count}
+            for concept, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+        ]
+
+    return {
+        "feynman_tracks": tracks,
+        "followup_hotspots": _ranked(followup_counts, 10),
+        "drift_stats": {
+            "total_drifts": total_drifts,
+            "top_concepts": _ranked(drift_counts, 5),
+            "per_round": drift_per_round,
+            # 主线完成率口径：全部主线节点中已判定（verdict 非空）的占比。
+            "mainline_completion_pct": (
+                round(mainline_judged / mainline_total * 100, 1) if mainline_total else 0.0
+            ),
+        },
+        "concept_network": {
+            "nodes": [
+                {"concept": concept, "chapter": chapter} for concept, chapter in net_nodes.items()
+            ],
+            "edges": [
+                {"from": pair[0], "to": pair[1]}
+                for pair in sorted(tuple(sorted(p)) for p in edge_pairs)
+            ],
+        },
+    }
 
 
 async def compute_dashboard(
@@ -560,9 +699,34 @@ async def compute_dashboard(
             }
         )
     # F56 ordering; unknown severities sort last rather than crashing the page.
-    weaknesses.sort(
-        key=lambda w: (rank.get(w["severity"], len(rank)), w["concept_name"])
-    )
+    weaknesses.sort(key=lambda w: (rank.get(w["severity"], len(rank)), w["concept_name"]))
+
+    # 1.8.0（步5）：费曼树四板块，实时聚合、只读（C8）。
+    tree_blocks = await _feynman_tree_blocks(session, repo=repo, space_id=space_id)
+
+    # 掌握度叠加「探究深度」：取最新一条含该概念的轨迹轮判定。仍在薄弱清单 →
+    # 仍未通过；该轮 passed 且无追问、全判对 → 一次通过；有追问且追问判对 →
+    # 追问后通过；其余 passed → 讲解后通过；无轨迹 → None（不猜，硬红线）。
+    weak_names = {w["concept_name"] for w in weaknesses}
+    for concept in base["concepts"]:
+        name = concept["concept_name"]
+        depth: str | None = None
+        if name in weak_names:
+            depth = "仍未通过"
+        else:
+            for track in tree_blocks["feynman_tracks"]:
+                nodes = [n for n in track["tree"] if n.get("concept") == name]
+                if not nodes or name not in track["passed"]:
+                    continue
+                followups = [n for n in nodes if n.get("is_followup") is True]
+                if not followups and all(n.get("verdict") == "correct" for n in nodes):
+                    depth = "一次通过"
+                elif any(n.get("verdict") == "correct" for n in followups):
+                    depth = "追问后通过"
+                else:
+                    depth = "讲解后通过"
+                break
+        concept["depth"] = depth
 
     stats = {
         **base["stats"],
@@ -576,6 +740,7 @@ async def compute_dashboard(
         "stats": stats,
         "weaknesses": weaknesses,
         "review_queue": base["review_queue"],
+        **tree_blocks,
     }
 
 
@@ -638,14 +803,18 @@ async def export_learning_data(
     yield '{"version":1,"learning_entries":['
 
     entries = (
-        await session.execute(
-            repo.scope_select(
-                select(LearningEntry)
-                .where(LearningEntry.space_id == space_id)
-                .order_by(LearningEntry.created_at.asc())
+        (
+            await session.execute(
+                repo.scope_select(
+                    select(LearningEntry)
+                    .where(LearningEntry.space_id == space_id)
+                    .order_by(LearningEntry.created_at.asc())
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     for index, row in enumerate(entries):
         record = {
             "id": str(row.id),
@@ -663,14 +832,18 @@ async def export_learning_data(
     yield '],"highlights":['
     highlight_repo = UserScopedRepository(session, Highlight, user_id=user_id)
     highlights = (
-        await session.execute(
-            highlight_repo.scope_select(
-                select(Highlight)
-                .where(Highlight.space_id == space_id)
-                .order_by(Highlight.created_at.asc())
+        (
+            await session.execute(
+                highlight_repo.scope_select(
+                    select(Highlight)
+                    .where(Highlight.space_id == space_id)
+                    .order_by(Highlight.created_at.asc())
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     for index, row in enumerate(highlights):
         record = {
             "id": str(row.id),
@@ -744,7 +917,5 @@ async def purge_learning_data(
         "learning_entries": int(entry_result.rowcount or 0),
         "highlights": int(highlight_result.rowcount or 0),
     }
-    logger.info(
-        "用户主动清空学习数据 user=%s space=%s removed=%s", user_id, space_id, removed
-    )
+    logger.info("用户主动清空学习数据 user=%s space=%s removed=%s", user_id, space_id, removed)
     return removed

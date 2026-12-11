@@ -33,11 +33,20 @@ import {
   purgeLearningData,
   type AnswerHistoryItem,
   type Dashboard,
+  type FeynmanTrack,
   type OverallStats,
   type ReviewDue,
 } from "@/api/feynman";
 import EmptyState from "@/components/common/EmptyState.vue";
 import { useReaderStore } from "@/stores/reader";
+import {
+  isForkNode,
+  layoutTree,
+  verdictLabel,
+  type LaidOutEdge,
+  type TreeLayout,
+} from "@/utils/feynmanTree";
+import { zhLevel, zhStatus } from "@/utils/zhLabels";
 
 const store = useReaderStore();
 
@@ -125,6 +134,107 @@ function closeHistory(): void {
   historyOpen.value = false;
 }
 
+/**
+ * v1.8 四新板块 + 概念掌握：全部来自后端聚合，前端不重算。
+ * 旧后端可能整体缺这些键 → ?? 兜底空态，不报错（硬红线）。
+ */
+const tracks = computed<FeynmanTrack[]>(() => dashboard.value?.feynman_tracks ?? []);
+const hotspots = computed(() => dashboard.value?.followup_hotspots ?? []);
+const driftStats = computed(
+  () =>
+    dashboard.value?.drift_stats ?? {
+      total_drifts: 0,
+      top_concepts: [],
+      per_round: [],
+      mainline_completion_pct: 0,
+    },
+);
+const network = computed(
+  () => dashboard.value?.concept_network ?? { nodes: [], edges: [] },
+);
+
+/** 探究轨迹：点某轮入口展开该轮全树（确定性布局，与实时树同一套几何）。 */
+const selectedTrack = ref<FeynmanTrack | null>(null);
+const trackLayout = computed<TreeLayout>(() => layoutTree(selectedTrack.value?.tree ?? []));
+
+function selectTrack(track: FeynmanTrack): void {
+  selectedTrack.value = track;
+}
+
+function trackDate(track: FeynmanTrack): string {
+  return track.created_at ? track.created_at.slice(0, 10) : "日期未知";
+}
+
+/** 轨迹树节点配色：判定→霓虹色（蓝=正确、紫=部分正确、偏航橙描边、★金）。 */
+const TRACK_COLORS: Record<string, string> = {
+  correct: "#5b8cff",
+  partial: "#9b6bff",
+  wrong: "#ff6b6b",
+  vague: "#ffa94d",
+  unanswered: "#8a93a6",
+};
+
+function trackNodeColor(verdict: string | null): string {
+  if (verdict === null) {
+    return "#5a6272";
+  }
+  return TRACK_COLORS[verdict] ?? "#5a6272";
+}
+
+const trackPoints = computed(() => {
+  const map = new Map<number, { x: number; y: number }>();
+  for (const p of trackLayout.value.nodes) {
+    map.set(p.data.index, { x: p.x, y: p.y });
+  }
+  return map;
+});
+
+function trackEdgeCoords(edge: LaidOutEdge): { x1: number; y1: number; x2: number; y2: number } {
+  const from = trackPoints.value.get(edge.from) ?? { x: 0, y: 0 };
+  const to = trackPoints.value.get(edge.to) ?? { x: 0, y: 0 };
+  return { x1: from.x, y1: from.y, x2: to.x, y2: to.y };
+}
+
+/** 概念网络：确定性网格（每行 4 个节点），不用力导，同数据同布局。 */
+const NETWORK_COLS = 4;
+const NETWORK_DX = 120;
+const NETWORK_DY = 80;
+
+function networkPos(i: number): { x: number; y: number } {
+  return {
+    x: 60 + (i % NETWORK_COLS) * NETWORK_DX,
+    y: 40 + Math.floor(i / NETWORK_COLS) * NETWORK_DY,
+  };
+}
+
+const networkIndex = computed(() => {
+  const map = new Map<string, number>();
+  network.value.nodes.forEach((n, i) => map.set(n.concept, i));
+  return map;
+});
+
+const networkWidth = computed(
+  () => Math.min(Math.max(network.value.nodes.length, 1), NETWORK_COLS) * NETWORK_DX + 40,
+);
+const networkHeight = computed(
+  () => Math.max(Math.ceil(network.value.nodes.length / NETWORK_COLS), 1) * NETWORK_DY + 20,
+);
+
+const networkEdges = computed(() => {
+  const out: { x1: number; y1: number; x2: number; y2: number; key: string }[] = [];
+  for (const e of network.value.edges) {
+    const a = networkIndex.value.get(e.from);
+    const b = networkIndex.value.get(e.to);
+    if (a === undefined || b === undefined) {
+      continue;
+    }
+    const p = networkPos(a);
+    const q = networkPos(b);
+    out.push({ x1: p.x, y1: p.y, x2: q.x, y2: q.y, key: `${e.from}-${e.to}` });
+  }
+  return out;
+});
+
 /** 书籍下拉选项。 */
 const spaceOptions = computed(() =>
   store.spaces.map((space) => ({ value: space.slug, label: space.name })),
@@ -154,6 +264,7 @@ async function load(): Promise<void> {
   loading.value = true;
   errorMsg.value = null;
   purgeNotice.value = null;
+  selectedTrack.value = null;
   try {
     const [board, due] = await Promise.all([
       fetchDashboard(current),
@@ -464,7 +575,7 @@ onMounted(async () => {
               <td>{{ row.attempts }}</td>
               <td>{{ row.correct }}</td>
               <td>{{ row.accuracy }}%</td>
-              <td>{{ row.level }}</td>
+              <td>{{ zhLevel(row.level) }}</td>
             </tr>
           </tbody>
         </table>
@@ -498,6 +609,190 @@ onMounted(async () => {
             </p>
           </li>
         </ol>
+      </section>
+
+      <!-- v1.8 概念掌握：状态中文映射 + 探究深度维度（后端判定，前端只展示）。 -->
+      <section class="learning__block" data-test="board-concepts">
+        <h2 class="learning__block-title">概念掌握</h2>
+        <EmptyState v-if="dashboard.concepts.length === 0" description="暂无概念掌握记录。" />
+        <table v-else class="learning__table">
+          <thead>
+            <tr>
+              <th>概念</th>
+              <th>章节</th>
+              <th>作答</th>
+              <th>状态</th>
+              <th>探究深度</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="row in dashboard.concepts"
+              :key="row.concept_name"
+              class="learning__concept-row"
+            >
+              <td>{{ row.concept_name }}</td>
+              <td>{{ row.chapter ?? "—" }}</td>
+              <td>{{ row.attempts }}</td>
+              <td>{{ zhStatus(row.status) }}</td>
+              <td>{{ row.depth ?? "—" }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- v1.8 探究轨迹：每轮一个入口，点开看该轮全树；旧数据无轨迹给逐字文案。 -->
+      <section class="learning__block" data-test="board-trails">
+        <h2 class="learning__block-title">探究轨迹</h2>
+        <EmptyState v-if="tracks.length === 0" description="还没有费曼探究记录。" />
+        <template v-else>
+          <ul class="learning__track-list">
+            <li v-for="track in tracks" :key="track.round_id">
+              <button
+                type="button"
+                class="learning__track-item"
+                :data-active="selectedTrack?.round_id === track.round_id ? 'true' : 'false'"
+                @click="selectTrack(track)"
+              >
+                <span class="learning__track-chapter">{{ track.chapter ?? "综合" }}</span>
+                <span class="learning__track-date">{{ trackDate(track) }}</span>
+                <span class="learning__track-count">{{ track.tree.length }} 个节点</span>
+              </button>
+            </li>
+          </ul>
+          <p v-if="selectedTrack && !selectedTrack.has_trace" class="learning__track-empty">
+            该轮无轨迹记录
+          </p>
+          <svg
+            v-else-if="selectedTrack"
+            class="learning__track-tree"
+            :width="trackLayout.width"
+            :height="trackLayout.height"
+            role="img"
+            aria-label="该轮费曼探究轨迹树"
+          >
+            <line
+              v-for="edge in trackLayout.edges"
+              :key="`${edge.from}-${edge.to}-${edge.kind}`"
+              :class="`learning__track-edge learning__track-edge--${edge.kind}`"
+              v-bind="trackEdgeCoords(edge)"
+            />
+            <g v-for="p in trackLayout.nodes" :key="p.data.index">
+              <circle
+                :cx="p.x"
+                :cy="p.y"
+                r="14"
+                :fill="trackNodeColor(p.data.verdict)"
+                :stroke="p.data.drift ? '#ff9f43' : 'transparent'"
+                stroke-width="2"
+              />
+              <text :x="p.x + 22" :y="p.y - 2" class="learning__track-label">
+                {{ p.data.concept }}
+              </text>
+              <text :x="p.x + 22" :y="p.y + 14" class="learning__track-verdict">
+                {{ verdictLabel(p.data.verdict) }}
+              </text>
+              <text
+                v-if="isForkNode(p.data)"
+                :x="p.x"
+                :y="p.y + 5"
+                text-anchor="middle"
+                class="learning__track-fork"
+              >
+                ★
+              </text>
+            </g>
+          </svg>
+        </template>
+      </section>
+
+      <!-- v1.8 追问热点：被追问最多的概念排行（后端聚合，前 10）。 -->
+      <section class="learning__block" data-test="board-hotspots">
+        <h2 class="learning__block-title">追问热点</h2>
+        <EmptyState v-if="hotspots.length === 0" description="还没有分叉追问记录。" />
+        <ol v-else class="learning__hotspot-list">
+          <li v-for="item in hotspots" :key="item.concept" class="learning__hotspot">
+            <span class="learning__concept">{{ item.concept }}</span>
+            <span class="learning__hotspot-count">追问 {{ item.count }} 次</span>
+          </li>
+        </ol>
+      </section>
+
+      <!-- v1.8 偏航统计：总次数、主线完成率（已判定主线节点占比）、Top 与逐轮明细。 -->
+      <section class="learning__block" data-test="board-drift">
+        <h2 class="learning__block-title">偏航统计</h2>
+        <div class="learning__drift-summary">
+          <div class="learning__drift-stat">
+            <span class="learning__drift-value">{{ driftStats.total_drifts }}</span>
+            <span class="learning__drift-label">偏航总次数</span>
+          </div>
+          <div class="learning__drift-stat">
+            <span class="learning__drift-value">{{ driftStats.mainline_completion_pct }}%</span>
+            <span class="learning__drift-label">主线完成率</span>
+          </div>
+        </div>
+        <EmptyState v-if="driftStats.total_drifts === 0" description="还没有偏航记录，主线走得很稳。" />
+        <template v-else>
+          <ul class="learning__list">
+            <li v-for="item in driftStats.top_concepts" :key="item.concept" class="learning__row">
+              <span class="learning__concept">{{ item.concept }}</span>
+              <span class="learning__chapter">偏航 {{ item.count }} 次</span>
+            </li>
+          </ul>
+          <ul class="learning__drift-rounds">
+            <li
+              v-for="item in driftStats.per_round"
+              :key="item.round_id"
+              class="learning__drift-round"
+            >
+              轮次 {{ item.round_id }}：偏航 {{ item.drift_count }} 次
+            </li>
+          </ul>
+        </template>
+      </section>
+
+      <!-- v1.8 概念网络：跨章关联小图谱，确定性网格布局（每行 4 节点），虚线为关联边。 -->
+      <section class="learning__block" data-test="board-network">
+        <h2 class="learning__block-title">概念网络</h2>
+        <EmptyState v-if="network.nodes.length === 0" description="还没有跨章概念关联。" />
+        <svg
+          v-else
+          class="learning__network"
+          :width="networkWidth"
+          :height="networkHeight"
+          role="img"
+          aria-label="跨章概念关联网络"
+        >
+          <line
+            v-for="edge in networkEdges"
+            :key="edge.key"
+            class="learning__network-edge"
+            :x1="edge.x1"
+            :y1="edge.y1"
+            :x2="edge.x2"
+            :y2="edge.y2"
+          />
+          <g
+            v-for="(node, i) in network.nodes"
+            :key="node.concept"
+            class="learning__network-node"
+          >
+            <circle
+              :cx="networkPos(i).x"
+              :cy="networkPos(i).y"
+              r="10"
+              class="learning__network-dot"
+            />
+            <text
+              :x="networkPos(i).x"
+              :y="networkPos(i).y + 26"
+              text-anchor="middle"
+              class="learning__network-label"
+            >
+              {{ node.concept }}
+            </text>
+          </g>
+        </svg>
       </section>
     </template>
 
@@ -845,5 +1140,178 @@ onMounted(async () => {
 .learning__history-page {
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
+}
+
+/* v1.8 探究轨迹：轮次入口按钮 + 内联全树 SVG（确定性布局，与实时树同一套几何）。 */
+.learning__track-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.learning__track-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-2);
+  background: var(--c-bg-elev);
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.learning__track-item:hover,
+.learning__track-item[data-active="true"] {
+  border-color: var(--c-accent);
+}
+
+.learning__track-chapter {
+  font-weight: 600;
+  font-size: var(--fs-sm);
+}
+
+.learning__track-date,
+.learning__track-count {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.learning__track-count {
+  margin-left: auto;
+}
+
+.learning__track-empty {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.learning__track-tree {
+  max-width: 100%;
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-3);
+  background: var(--c-bg-elev);
+}
+
+.learning__track-edge {
+  stroke: rgba(91, 140, 255, 0.55);
+  stroke-width: 2;
+}
+
+.learning__track-edge--followup {
+  stroke: rgba(155, 107, 255, 0.65);
+}
+
+.learning__track-edge--drift {
+  stroke: rgba(255, 159, 67, 0.8);
+}
+
+.learning__track-edge--related {
+  stroke: rgba(155, 107, 255, 0.45);
+  stroke-dasharray: 4 4;
+}
+
+.learning__track-label {
+  font-size: 12px;
+  fill: var(--c-text);
+}
+
+.learning__track-verdict {
+  font-size: 10px;
+  fill: var(--c-text-muted);
+}
+
+.learning__track-fork {
+  font-size: 12px;
+  fill: #ffd76a;
+}
+
+/* v1.8 追问热点 / 偏航统计。 */
+.learning__hotspot-list {
+  margin: 0;
+  padding-left: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.learning__hotspot {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.learning__hotspot-count {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.learning__drift-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--sp-3);
+}
+
+.learning__drift-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-3);
+}
+
+.learning__drift-value {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+
+.learning__drift-label {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.learning__drift-rounds {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.learning__drift-round {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+/* v1.8 概念网络：确定性网格小图谱，虚线为跨章关联边。 */
+.learning__network {
+  max-width: 100%;
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-3);
+  background: var(--c-bg-elev);
+}
+
+.learning__network-edge {
+  stroke: rgba(155, 107, 255, 0.5);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+
+.learning__network-dot {
+  fill: rgba(91, 140, 255, 0.85);
+}
+
+.learning__network-label {
+  font-size: 11px;
+  fill: var(--c-text);
 }
 </style>

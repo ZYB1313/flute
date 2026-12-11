@@ -17,9 +17,9 @@ from app.services.feynman_service import (
 )
 
 
-def test_prompt_version_bumped_to_1_7_0() -> None:
+def test_prompt_version_bumped_to_1_8_0() -> None:
     """提示词改版必须 bump 版本号（冻结纪律）。"""
-    assert FEYNMAN_PROMPT_VERSION == "feynman-1.7.0"
+    assert FEYNMAN_PROMPT_VERSION == "feynman-1.8.0"
 
 
 def test_prompt_requires_qualitative_understanding_not_recitation() -> None:
@@ -38,7 +38,7 @@ def test_prompt_keeps_student_tone_without_interrogation() -> None:
 def test_prompt_caps_followups_and_bans_filler_questions() -> None:
     """需求2/3：单问句、追问限深、禁水问题。"""
     assert "一题只含一个问句" in FEYNMAN_SYSTEM_PROMPT
-    assert "同一概念追问最多一次" in FEYNMAN_SYSTEM_PROMPT
+    assert "模型主动追问最多一次" in FEYNMAN_SYSTEM_PROMPT
     assert "空泛" in FEYNMAN_SYSTEM_PROMPT
 
 

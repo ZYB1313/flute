@@ -48,8 +48,7 @@ def _round_history(turns: int) -> list[dict[str, str]]:
             {
                 "role": "assistant",
                 "content": (
-                    f"第 {i} 题：请用自己的话讲讲这个概念的核心前提，"
-                    "以及它在什么情况下会失效。"
+                    f"第 {i} 题：请用自己的话讲讲这个概念的核心前提，以及它在什么情况下会失效。"
                 ),
             }
         )
@@ -135,7 +134,7 @@ def test_chat_assembler_shape_is_unchanged() -> None:
 
 def test_feynman_prompt_carries_the_new_closing_constraints() -> None:
     """The 1.2 prompt binds the list to the round record and adds passed."""
-    assert FEYNMAN_PROMPT_VERSION == "feynman-1.7.0"
+    assert FEYNMAN_PROMPT_VERSION == "feynman-1.8.0"
     # v1.2.4 需求9：简洁表达 + 口误宽容进入提示词。
     assert "【表达】" in FEYNMAN_SYSTEM_PROMPT
     assert "讲解最多三四句" in FEYNMAN_SYSTEM_PROMPT
@@ -305,12 +304,16 @@ async def test_weakness_rows_are_visible_to_the_quiz_retest_source(
     await session.flush()
 
     rows = (
-        await session.execute(
-            select(LearningEntry).where(
-                LearningEntry.user_id == user.id,
-                LearningEntry.entry_type == EntryType.WEAKNESS,
+        (
+            await session.execute(
+                select(LearningEntry).where(
+                    LearningEntry.user_id == user.id,
+                    LearningEntry.entry_type == EntryType.WEAKNESS,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     assert len(rows) == 1
     assert rows[0].payload["source"] == "feynman"

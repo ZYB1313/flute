@@ -17,7 +17,7 @@
  *    （D7 禁止静默丢弃 —— 绝不能悄悄显示成「本轮没有薄弱点」）。
  */
 import { computed, ref } from "vue";
-import { NButton, NInput, NInputNumber, NSelect } from "naive-ui";
+import { NButton, NInput, NInputNumber, NPopconfirm, NSelect } from "naive-ui";
 
 import {
   GUIDE_HINT,
@@ -170,11 +170,14 @@ function onSubmit(): void {
   void store.submitAnswer(text);
 }
 
-/** 生成收尾清单（最后一题讲完后由用户主动触发）。 */
-function onClosing(): void {
-  draft.value = "";
-  void store.requestClosing();
-}
+/**
+ * v1.8：主干最后一题判定完自动收尾（手动按钮已删）。
+ * 判定依据：流在跑 + 已到最后一题 + 不是开轮首题（turnIndex>0）。
+ * 收尾失败仍有 closing_failed 态的手动重试兜底。
+ */
+const autoClosing = computed(
+  () => store.status === "streaming" && store.isLastTurn && store.turnIndex > 0,
+);
 
 /**
  * 回车提交、Shift+回车换行。
@@ -369,12 +372,56 @@ function onKeydown(event: KeyboardEvent): void {
       <header class="feynman__head">
         <span class="feynman__progress">{{ store.progressLabel }}</span>
         <span class="feynman__level">{{ LEVEL_LABELS[store.level] }}</span>
+        <!-- v1.8（§4.4）：任意进行态可停；轻确认防误触，已答数据照常落库。 -->
+        <NPopconfirm
+          v-if="store.canStopRound"
+          positive-text="停止"
+          negative-text="继续"
+          @positive-click="store.stopRound()"
+        >
+          <template #trigger>
+            <NButton class="feynman__stop-round" size="tiny" quaternary data-test="stop-round">
+              停止本轮费曼
+            </NButton>
+          </template>
+          停止本轮费曼？已答数据会照常保存。
+        </NPopconfirm>
         <NButton class="feynman__close" size="tiny" quaternary @click="store.close()">
           关闭
         </NButton>
       </header>
 
       <div class="feynman__log" role="log" aria-live="polite">
+        <!-- v1.8（§4.3）：偏航胶囊——文案照设计文档原文，可手动关闭，主线继续。 -->
+        <div
+          v-if="store.driftHintVisible"
+          class="feynman__drift-pill"
+          data-test="drift-pill"
+          role="status"
+        >
+          ⚠ 这个问题有点偏离主线了——先走完原定主线，结束后点树上的 ★ 分叉继续追问它
+          <button
+            type="button"
+            class="feynman__drift-pill-close"
+            data-test="drift-pill-close"
+            aria-label="关闭提示"
+            @click="store.dismissDriftHint()"
+          >
+            ✕
+          </button>
+        </div>
+
+        <!-- v1.8（§4.4）：追问态横幅——停止追问回主线，该分叉标已探究。 -->
+        <div
+          v-if="store.followupActive"
+          class="feynman__followup"
+          data-test="followup-banner"
+        >
+          正在追问：{{ store.followupConcept }}
+          <NButton size="tiny" quaternary data-test="stop-followup" @click="store.stopFollowup()">
+            停止追问
+          </NButton>
+        </div>
         <!-- 助手本轮的提问或讲解。 -->
         <div v-if="store.assistantText" class="feynman__turn">
           <!-- v1.7 需求4：提问/讲解走 markdown/数学渲染（**加粗**、$公式$）。 -->
@@ -389,7 +436,10 @@ function onKeydown(event: KeyboardEvent): void {
         <!-- 首字到达前的占位（K2）：出字后即让位给正文，不叠加显示。 -->
         <div v-if="busy && !store.assistantText" class="feynman__queue">
           <span class="feynman__spinner" aria-hidden="true" />
-          <span>{{ queueText }}</span>
+          <span v-if="autoClosing" class="feynman__auto-closing" data-test="auto-closing">
+            正在生成本轮收尾清单…
+          </span>
+          <span v-else>{{ queueText }}</span>
         </div>
 
         <!-- 思考期提示：明确告诉用户此刻没有请求在跑（A10 的用户可见语义）。 -->
@@ -465,18 +515,7 @@ function onKeydown(event: KeyboardEvent): void {
           @keydown="onKeydown"
         />
         <div class="feynman__actions">
-          <!-- 1.1（N09）：收尾只在最后一题讲述提交后可点。中途收尾时模型只看到
-               部分问答，清单会失真；按钮禁用并给出原因，而不是静默产出空清单。 -->
-          <NButton
-            class="feynman__closing-btn"
-            size="small"
-            secondary
-            :disabled="!store.isLastTurn"
-            :title="store.isLastTurn ? '' : '走完全部题目后才能生成收尾清单'"
-            @click="onClosing"
-          >
-            生成收尾清单
-          </NButton>
+          <!-- v1.8：收尾自动化——最后一题判定完自动出清单，手动按钮已删。 -->
           <NButton
             class="feynman__submit"
             size="small"
@@ -500,6 +539,55 @@ function onKeydown(event: KeyboardEvent): void {
   min-height: 0;
   background: var(--c-bg);
   border-left: 1px solid var(--c-border);
+}
+
+/* v1.8（§4.3）：偏航胶囊——橙色警示、圆角胶囊、可手动关闭。 */
+.feynman__drift-pill {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 159, 67, 0.55);
+  border-radius: 999px;
+  background: rgba(255, 159, 67, 0.12);
+  color: rgba(255, 159, 67, 0.95);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.feynman__drift-pill-close {
+  flex: none;
+  min-width: 24px;
+  min-height: 24px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+.feynman__drift-pill-close:hover {
+  background: rgba(255, 159, 67, 0.2);
+}
+
+/* v1.8（§4.4）：追问态横幅——紫调（与树追问连线同色系）。 */
+.feynman__followup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 6px 12px;
+  border: 1px solid rgba(155, 107, 255, 0.5);
+  border-radius: 10px;
+  background: rgba(155, 107, 255, 0.1);
+  color: rgba(155, 107, 255, 0.95);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* v1.8：停止本轮费曼——红字轻按钮（轻确认在 NPopconfirm）。 */
+.feynman__stop-round {
+  color: var(--c-danger, #d4380d);
 }
 
 /* 1.2.1 任务六：上一轮折叠抽屉（边栏下方，仅最近一轮）。 */

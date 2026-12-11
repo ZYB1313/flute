@@ -34,7 +34,7 @@ import hashlib
 import json
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Final
 
 from sqlalchemy import select
@@ -51,19 +51,26 @@ __all__ = [
     "GUIDE_BLOCKS",
     "GUIDE_LABELS",
     "GUIDE_VALUES",
+    "NODE_MARKER",
+    "NODE_PROTOCOL_BLOCK",
     "PERSONA_LABELS",
     "PERSONA_VALUES",
     "RECALIBRATION_BLOCK",
     "SEVERITY_ORDER",
     "SEVERITY_VALUES",
+    "TREE_VERDICTS",
     "ClosingResult",
+    "TreeNode",
     "WeaknessItem",
+    "detect_drift_by_lexical",
     "feynman_prompt_hash",
     "parse_closing_payload",
+    "parse_node_frame",
     "parse_weakness_payload",
     "persist_weaknesses",
     "question_mix",
     "record_parse_failure",
+    "split_node_marker",
 ]
 
 logger = logging.getLogger("kbsite.feynman")
@@ -92,7 +99,14 @@ logger = logging.getLogger("kbsite.feynman")
 #: questions are banned. Equivalent compressions keep the text under the
 #: 4000-byte gate; closing and mix contracts unchanged. 1.6.0 frozen in
 #: feynman_prompt_v1_6.
-FEYNMAN_PROMPT_VERSION: Final[str] = "feynman-1.7.0"
+#: 1.8.0: dialogue-tree quota rules (费曼霓虹对话树) -- main questions must
+#: cover the WHOLE selected chapter (no single-concept fixation); follow-ups
+#: never consume the question quota and user-initiated follow-ups are
+#: unlimited; the one-follow-up cap is narrowed to MODEL-initiated follow-ups.
+#: Equivalent compressions keep the text under the 4000-byte gate; judgement,
+#: closing and mix contracts unchanged (tree contract lives in the guard).
+#: 1.7.0 frozen in feynman_prompt_v1_7.
+FEYNMAN_PROMPT_VERSION: Final[str] = "feynman-1.8.0"
 
 #: Severity set. Order matters -- see :data:`SEVERITY_ORDER`.
 #: 1.2 (冲突④, ratified): the replaced skill adds 「讲后仍未通过」 (explained but
@@ -153,7 +167,7 @@ GUIDE_BLOCKS: Final[dict[str, str]] = {
 RECALIBRATION_BLOCK: Final[str] = (
     "【重读校准】重新对照上述费曼规则：保持注入性格的语气不跑偏；"
     "提问严格限定注入章节，禁越界它章；一次一题、一题一问，提完即停；"
-    "不审视不质问，同一概念追问不过一次。"
+    "不审视不质问，同一概念模型主动追问不过一次。"
 )
 
 #: The four question types (F33). Also the value domain of the skill's 「类型」
@@ -217,18 +231,19 @@ FEYNMAN_SYSTEM_PROMPT: Final[str] = (
     "不会或反复卡住才完整讲解。\n"
     "\n"
     "【表达】回复短：提问一句、点评一两句、讲解最多三四句；"
-    "不复述原话全文，不堆小标题清单。\n"
+    "不复述原话，不堆小标题清单。\n"
     "\n"
     "【节奏】一次只提一题，一题只含一个问句，提完即停，"
     "禁自问自答、禁一次多题。"
     "内部规划 N 题逐题呈现；题号/类型/概念/判定要点不展示，"
-    "题目不含答案暗示。禁问「概念引入意义」类空泛水题。\n"
+    "题目不含答案暗示。禁问「概念引入意义」类空泛题。\n"
     "\n"
     "【出题】四类：概念理解（含义/直观图像/相邻边界）、原理推导（为什么/关键步骤/成立前提）、"
     "易错辨析（常见误解/相似混淆/适用与失效边界）、实际应用（真实场景怎么用/如何判断估计）。"
     "按熟练度配比（6 题基准按比例缩放）："
     "入门 概念理解/原理推导/易错辨析/实际应用 = 3/1/1/1；进阶 = 2/2/1/1；精通 = 1/2/1/2。"
     "由浅入深最难题放最后，同类不扎堆。用自己的话答，不背书不只丢结论。"
+    "主题目须覆盖章节全范围知识点，禁只盯单一概念。"
     "按【量化权重】：高权重多问换情境，过关降权，擅长最多一问。\n"
     "\n"
     "【口误宽容】语音转文字/同音字/笔误不判错不批评，按最可能本意理解；"
@@ -247,7 +262,8 @@ FEYNMAN_SYSTEM_PROMPT: Final[str] = (
     "抽象概念才配类比并说失效边界，代码/公式直描；"
     "④ 换角度复测一次，通过才过关；"
     "不过记「讲后仍未通过」进下一题。"
-    "同一概念追问最多一次，仍不清就讲解后换下一概念，禁连环追问。\n"
+    "同一概念模型主动追问最多一次，仍不清讲解换下一概念，禁连环追问；"
+    "追问不占题数额度，用户主动追问不限。\n"
     "\n"
     "【资料】章节/熟练度/题数/性格/进度注入不得追问。"
     "提问讲解严格限定注入章节，禁越界它章；扯远一句话拉回。"
@@ -276,10 +292,126 @@ CLOSING_CONTRACT_GUARD: Final[str] = (
     "【系统保护·收尾契约，不可删除】本轮收尾只输出一个 JSON 对象，外无文字或代码围栏："
     '{"weaknesses":[{"concept_name":"概念名","severity":"错误",'
     '"evidence":"第 N 题：用户的具体表现","suggestion":"可执行复习动作"}],'
-    '"passed":["判正确的概念名"]}。'
+    '"passed":["判正确的概念名"],'
+    '"tree":[{"index":1,"concept":"概念名","verdict":"correct","is_followup":false,'
+    '"parent_index":null,"related":[],"drift":false}]}。'
     "severity 只取 错误/未作答/讲后仍未通过/含糊/部分正确；"
     "非正确档各留一条 weaknesses，判正确入 passed；全部正确则 weaknesses 为空。"
+    "tree 按本轮问答先后逐节点记录：index 从 1 递增；concept 为该问所考概念；"
+    "verdict 取 correct/partial/wrong/vague/unanswered，提问未判定时为 null；"
+    "追问节点 is_followup=true 且 parent_index 指向所追问的主干节点 index，"
+    "主干节点 is_followup=false、parent_index=null；related 填跨章关联节点的 index；"
+    "drift=true 标记偏航（所问概念越出注入章节）。tree 缺失或个别条目残缺不判失败，"
+    "但须尽力输出完整轨迹。"
 )
+
+
+#: 1.8.0 对话树：每轮节点标记。模型在非收尾轮正文尾部输出单行
+#: ``@@NODE@@{json}``，后端流式剥离后发独立 node 帧。协议放受保护后缀
+#: （与收尾守卫同理：管理员改正文删不掉它），不占基础常量 4000 字节门禁。
+NODE_MARKER: Final[str] = "@@NODE@@"
+
+NODE_PROTOCOL_BLOCK: Final[str] = (
+    "【系统保护·节点标记，不可删除】非收尾轮每次回复的最后，另起一行输出一个节点标记："
+    "@@NODE@@ 后紧跟一个 JSON 对象（同一行，无代码围栏），形如 "
+    '{"concept":"本次所考概念","verdict":"correct","is_followup":false,'
+    '"parent_index":null,"related":[],"drift":false}。'
+    "verdict 取 correct/partial/wrong/vague/unanswered；本次只提问未判定时为 null。"
+    "追问节点 is_followup=true 且 parent_index 指向所追问主干节点的序号（从 1 计）；"
+    "related 填跨章关联节点序号；所问概念越出注入章节时 drift=true。"
+    "标记行由系统剥离展示，正文不要提及它；收尾轮只输出收尾 JSON，不输出节点标记。"
+)
+
+
+def split_node_marker(text: str) -> tuple[str, str | None]:
+    """Split an accumulated reply into visible text and the raw node payload.
+
+    Args:
+        text: the full reply text (marker included, if any).
+
+    Returns:
+        tuple: ``(visible_text, payload)``. Without a marker the text is
+        returned unchanged and payload is None -- absence is never a failure.
+    """
+    position = text.find(NODE_MARKER)
+    if position < 0:
+        return text, None
+    return text[:position], text[position + len(NODE_MARKER) :]
+
+
+def parse_node_frame(payload: str) -> dict[str, Any] | None:
+    """Parse one ``@@NODE@@`` payload leniently into a node-frame dict.
+
+    缺字段不判失败：坏 JSON / 缺概念返回 None（端点不发 node 帧，前端推断
+    兜底）；verdict 越域宽容置 None；is_followup/drift 用严格布尔。
+
+    Args:
+        payload: raw JSON text following the marker.
+
+    Returns:
+        dict | None: the node frame body, or None when unusable.
+    """
+    try:
+        raw: object = json.loads(payload.strip())
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    concept, err = _clean_text(raw.get("concept"), "concept", _CONCEPT_MAX)
+    if err is not None or concept is None:
+        return None
+    verdict = raw.get("verdict")
+    if verdict is not None and (not isinstance(verdict, str) or verdict not in TREE_VERDICTS):
+        verdict = None
+    parent = raw.get("parent_index")
+    if parent is not None and (isinstance(parent, bool) or not isinstance(parent, int)):
+        parent = None
+    related_raw = raw.get("related")
+    related: list[int] = []
+    if isinstance(related_raw, list):
+        for value in related_raw:
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+                related.append(value)
+    return {
+        "concept": concept,
+        "verdict": verdict,
+        "is_followup": raw.get("is_followup") is True,
+        "parent_index": parent,
+        "related": related,
+        "drift": raw.get("drift") is True,
+    }
+
+
+def detect_drift_by_lexical(concept: str, scope_text: str) -> bool:
+    """Lexical drift fallback: is the concept absent from the injected scope?
+
+    偏航双重判定的后端兜底（模型自报 OR 词面命中任一即偏航）。风格照
+    ``quiz_service.is_exercise_page``：纯词面包含比对，不做语义猜测。
+    无资料/无概念时不妄判（冲突③：空检索不中止本轮）。
+
+    Args:
+        concept: the concept the model says it examined.
+        scope_text: chapter title(s) + injected passage bodies.
+
+    Returns:
+        bool: True only when there IS scope evidence and the concept's
+        surface form is wholly absent from it.
+    """
+    name = concept.strip()
+    scope = scope_text.strip()
+    if not name or not scope:
+        return False
+    if name in scope:
+        return False
+    # 中文概念取 2 字以上滑窗：任一词面片段命中即视为在范围内（「换元法」→「换元」）。
+    # 纯 ASCII 概念不做子串滑窗——两字母片段几乎必然误命中，只做整词包含。
+    if name.isascii():
+        return True
+    for size in range(len(name) - 1, 1, -1):
+        for start in range(len(name) - size + 1):
+            if name[start : start + size] in scope:
+                return False
+    return True
 
 
 def feynman_prompt_hash() -> str:
@@ -506,19 +638,99 @@ def _validate_item(raw: object, position: int) -> WeaknessItem | str:
     )
 
 
+#: 1.8.0 对话树：verdict 值域（英文线上枚举；展示层中文映射在前端）。
+TREE_VERDICTS: Final[tuple[str, ...]] = (
+    "correct",
+    "partial",
+    "wrong",
+    "vague",
+    "unanswered",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TreeNode:
+    """One validated node of the round's dialogue tree (1.8.0).
+
+    Attributes:
+        index: 1-based position in the round's Q&A order.
+        concept: the concept this question examined.
+        verdict: one of :data:`TREE_VERDICTS`, or None when unjudged.
+        is_followup: True for a follow-up branch off a main-trunk node.
+        parent_index: the trunk node's index a follow-up hangs off; None on trunk.
+        related: indexes of cross-chapter related nodes (dashed edges).
+        drift: True when the question strayed outside the injected chapter(s).
+    """
+
+    index: int
+    concept: str
+    verdict: str | None
+    is_followup: bool
+    parent_index: int | None
+    related: list[int]
+    drift: bool
+
+
+def _validate_tree_node(raw: object) -> TreeNode | None:
+    """Validate one tree entry; bad entries are skipped, never fatal.
+
+    缺 tree/node 字段不判失败是硬红线：旧提示词与旧客户端的收尾输出没有
+    tree，解析必须照常成功。坏条目（非对象/缺概念/index 非法/verdict 越域）
+    静默跳过，绝不把整轮收尾拖进格式重试。
+
+    Args:
+        raw: one element of the ``tree`` array.
+
+    Returns:
+        TreeNode | None: the node, or None when the entry is unusable.
+    """
+    if not isinstance(raw, dict):
+        return None
+    concept, err = _clean_text(raw.get("concept"), "concept", _CONCEPT_MAX)
+    if err is not None or concept is None:
+        return None
+    index = raw.get("index")
+    if isinstance(index, bool) or not isinstance(index, int) or index < 1:
+        return None
+    verdict = raw.get("verdict")
+    if verdict is not None and (not isinstance(verdict, str) or verdict not in TREE_VERDICTS):
+        return None
+    parent = raw.get("parent_index")
+    if parent is not None and (isinstance(parent, bool) or not isinstance(parent, int)):
+        parent = None
+    related_raw = raw.get("related")
+    related: list[int] = []
+    if isinstance(related_raw, list):
+        for value in related_raw:
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+                related.append(value)
+    return TreeNode(
+        index=index,
+        concept=concept,
+        verdict=verdict,
+        is_followup=raw.get("is_followup") is True,
+        parent_index=parent,
+        related=related,
+        drift=raw.get("drift") is True,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ClosingResult:
-    """The parsed closing turn: weaknesses plus the concepts that passed (1.2).
+    """The parsed closing turn: weaknesses, passed concepts and the tree (1.8.0).
 
     Attributes:
         weaknesses: validated non-correct judgements (D7 four-field contract).
         passed: concept names judged correct AND held under re-test / devil's
             advocate (F73 / 冲突⑤). An all-correct round has empty weaknesses
             and a full passed list -- still a valid round that writes the board.
+        tree: validated dialogue-tree nodes; EMPTY when the reply carries no
+            tree (older prompts) -- absence is never a failure.
     """
 
     weaknesses: list[WeaknessItem]
     passed: list[str]
+    tree: list[TreeNode]
 
 
 def parse_weakness_payload(text: str) -> tuple[list[WeaknessItem], None] | tuple[None, str]:
@@ -581,7 +793,16 @@ def parse_closing_payload(text: str) -> tuple[ClosingResult, None] | tuple[None,
             if name and name not in seen:
                 seen.add(name)
                 passed.append(name)
-    return ClosingResult(weaknesses=items, passed=passed), None
+
+    # 1.8.0 对话树：宽容解析——缺失/非数组/坏条目都不判失败（硬红线）。
+    tree: list[TreeNode] = []
+    raw_tree = payload.get("tree")
+    if isinstance(raw_tree, list):
+        for raw in raw_tree:
+            node = _validate_tree_node(raw)
+            if node is not None:
+                tree.append(node)
+    return ClosingResult(weaknesses=items, passed=passed, tree=tree), None
 
 
 # ---------------------------------------------------------------------------
@@ -635,6 +856,7 @@ async def persist_weaknesses(
     tokens_used: int | None = None,
     passed: list[str] | None = None,
     persona: str | None = None,
+    tree: list[TreeNode] | None = None,
 ) -> bool:
     """Write the closing list: snapshot + one row per weakness + one per pass.
 
@@ -658,15 +880,17 @@ async def persist_weaknesses(
             callers pass nothing and no pass rows are written.
         persona: the AI persona used this round (student/teacher), recorded in
             the snapshot for traceability.
+        tree: validated dialogue-tree nodes (1.8.0). Optional: when absent or
+            empty no tree row is written -- older prompts / callers stay
+            byte-compatible. One ``entry_type=feynman_tree`` row per round,
+            deduplicated by the same ``_round_exists`` guard as the snapshot.
 
     Returns:
         bool: True when rows were written, False when the round was already
         present (an A9 retry, not an error).
     """
     if await _round_exists(session, user_id=user_id, space_id=space_id, round_id=round_id):
-        logger.info(
-            "费曼收尾重复落库被去重 user=%s space=%s round=%s", user_id, space_id, round_id
-        )
+        logger.info("费曼收尾重复落库被去重 user=%s space=%s round=%s", user_id, space_id, round_id)
         return False
 
     passed = passed or []
@@ -730,6 +954,26 @@ async def persist_weaknesses(
                 concept_name=name,
                 severity=None,
                 payload={"round_id": round_id, "source": "feynman"},
+                tokens_used=None,
+            )
+        )
+    # 1.8.0（步5）：探究轨迹行。仅收尾统一落库（追问轮 node 帧不单独落行），
+    # 幂等由上面的整轮 _round_exists 守卫保证；tree 缺/空不写行（硬红线：
+    # 既有三类行与旧调用方行为一字不动）。
+    if tree:
+        session.add(
+            LearningEntry(
+                user_id=user_id,
+                space_id=space_id,
+                chapter=chapter,
+                entry_type=EntryType.FEYNMAN_TREE,
+                concept_name=None,
+                severity=None,
+                payload={
+                    "round_id": round_id,
+                    "source": "feynman",
+                    "tree": [asdict(node) for node in tree],
+                },
                 tokens_used=None,
             )
         )

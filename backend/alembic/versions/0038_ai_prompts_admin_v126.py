@@ -43,7 +43,7 @@ def upgrade() -> None:
     """Prefill the three prompt rows and seed the feynman-1.7.0 audit row."""
     from app.api.v1.ai import _SYSTEM_PROMPT_CHAT
     from app.models.prompt_template import prompt_fingerprint
-    from app.services.feynman_service import FEYNMAN_SYSTEM_PROMPT
+    from app.services.feynman_prompt_v1_7 import FEYNMAN_SYSTEM_PROMPT_V1_7 as FEYNMAN_SYSTEM_PROMPT
     from app.services.quiz_service import _SYSTEM_PROMPT_QUIZ
 
     seeds = {
@@ -88,12 +88,10 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Remove the three seeded rows and the v1.2.6 audit row only."""
     op.execute(
-        sa.text("DELETE FROM site_config WHERE key = ANY(:keys)").bindparams(
-            keys=list(_KEYS)
-        )
+        sa.text("DELETE FROM site_config WHERE key = ANY(:keys)").bindparams(keys=list(_KEYS))
     )
     op.execute(
-        sa.text(
-            "DELETE FROM prompt_templates WHERE name = 'feynman' AND version = :v"
-        ).bindparams(v="feynman-1.7.0")
+        sa.text("DELETE FROM prompt_templates WHERE name = 'feynman' AND version = :v").bindparams(
+            v="feynman-1.7.0"
+        )
     )

@@ -29,6 +29,7 @@ import { computed, ref } from "vue";
 
 import { ApiError } from "@/api/client";
 import { isWeakNetwork } from "@/composables/useNetworkQuality";
+import { isForkNode, type FeynmanTreeNodeData } from "@/utils/feynmanTree";
 import { isExercisePage } from "@/utils/metaPage";
 import {
   DEFAULT_GUIDE,
@@ -75,6 +76,8 @@ export interface FeynmanRoundSnapshot {
   passed: string[];
   turnIndex: number;
   questionCount: number;
+  /** v1.8：本轮对话树轨迹。旧快照无此键→按空树处理，不报错（硬红线）。 */
+  tree?: FeynmanTreeNodeData[];
 }
 
 /** 讲解草稿的存储键（K1）。与 ai store 的草稿分开，两种模式的输入互不覆盖。 */
@@ -141,6 +144,72 @@ export const useFeynmanStore = defineStore("feynman", () => {
 
   /** 1.2.1 任务六：最近一轮快照（关闭边栏不丢对话，仅留最近一轮）。 */
   const lastRound = ref<FeynmanRoundSnapshot | null>(null);
+
+  /** v1.8：本轮对话树轨迹（node 帧逐轮长出，收尾 tree 数组权威覆盖）。 */
+  const treeNodes = ref<FeynmanTreeNodeData[]>([]);
+  /** v1.8：树浮窗展开态（常驻可折叠；收起入口在 AiDock 角标）。 */
+  const treeVisible = ref<boolean>(true);
+
+  /**
+   * v1.8（§4.3/§4.4）：分叉快照——每个主线 node 帧到达时，把**分叉时刻**的
+   * 完整重放语境存档。点 ★ 回溯=用快照重建 history；服务端无状态，零新表。
+   * 非响应式：只在 startFollowup 时读取，不需要驱动视图。
+   */
+  const forkSnapshots = new Map<
+    number,
+    { history: FeynmanMessage[]; turnIndex: number; roundId: string }
+  >();
+  /** v1.8：追问态（收尾完成/等答时点 ★ 进入；不占主题额度）。 */
+  const followupActive = ref<boolean>(false);
+  /** v1.8：当前追问的概念名（随请求发 followup_concept）。 */
+  const followupConcept = ref<string>("");
+  /** v1.8：追问分叉的父节点下标（追问轮 node 帧挂树用）。 */
+  const followupParentIndex = ref<number | null>(null);
+  /** v1.8：主线偏航胶囊可见性（可手动关闭；追问态偏航不弹）。 */
+  const driftHintVisible = ref<boolean>(false);
+  /** v1.8：进入追问前的主线语境备份（停止追问时恢复）。 */
+  let mainlineBackup: {
+    history: FeynmanMessage[];
+    turnIndex: number;
+    status: FeynmanStatus;
+    assistantText: string;
+  } | null = null;
+
+  /** v1.8：任意进行态都可「停止本轮费曼」（setup/idle 无轮可停）。 */
+  const canStopRound = computed(
+    () => status.value !== "idle" && status.value !== "setup",
+  );
+
+  /** 可点 ★ 分叉数（AiDock 收起态角标徽标）。 */
+  const forkCount = computed(() => treeNodes.value.filter(isForkNode).length);
+
+  /** 一键收起/展开树浮窗。 */
+  function toggleTree(next?: boolean): void {
+    treeVisible.value = next ?? !treeVisible.value;
+  }
+
+  /** 取重放历史里最近一条助手正文的首行（node 帧的问句上下文）。 */
+  function lastAssistantQuestion(messages: FeynmanMessage[]): string | undefined {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === "assistant") {
+        const firstLine = messages[i].content.trim().split("\n")[0] ?? "";
+        return firstLine.slice(0, 80) || undefined;
+      }
+    }
+    return undefined;
+  }
+
+  /** upsert 一个树节点（按 index 去重，保留已有问答上下文）。 */
+  function upsertTreeNode(node: FeynmanTreeNodeData): void {
+    const idx = treeNodes.value.findIndex((n) => n.index === node.index);
+    if (idx === -1) {
+      treeNodes.value = [...treeNodes.value, node];
+    } else {
+      const prev = treeNodes.value[idx];
+      const merged = { ...prev, ...node };
+      treeNodes.value = treeNodes.value.map((n, i) => (i === idx ? merged : n));
+    }
+  }
 
   let activeController: AbortController | null = null;
 
@@ -298,10 +367,21 @@ export const useFeynmanStore = defineStore("feynman", () => {
    *   text: 用户用自己的话给出的回答。
    */
   async function submitAnswer(text: string): Promise<void> {
+    // v1.8：closed（含停止本轮）拒绝提交——防收尾后误推进；awaiting 之外的
+    // 状态本就被这道闸挡住。
     if (status.value !== "awaiting" || text.trim() === "") {
       return;
     }
     history.value = [...history.value, { role: "user", content: text }];
+    // v1.8（§4.3）：追问态的讲述不占主题额度——turnIndex 不推进、不触发
+    // 自动收尾；用户主动追问可无限次。
+    if (followupActive.value && followupParentIndex.value !== null) {
+      await runTurn(text, false, {
+        concept: followupConcept.value,
+        parentIndex: followupParentIndex.value,
+      });
+      return;
+    }
     turnIndex.value += 1;
     await runTurn(text, false);
   }
@@ -341,8 +421,13 @@ export const useFeynmanStore = defineStore("feynman", () => {
    * Args:
    *   userText: 本轮用户输入（开轮与收尾为空串）。
    *   closing: 是否请求收尾清单。
+   *   followup: v1.8 分叉追问轮参数（概念+父节点）；不占额度、不自动收尾。
    */
-  async function runTurn(userText: string, closing: boolean): Promise<void> {
+  async function runTurn(
+    userText: string,
+    closing: boolean,
+    followup?: { concept: string; parentIndex: number },
+  ): Promise<void> {
     const slug = spaceSlug.value;
     if (!slug) {
       return;
@@ -367,6 +452,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     let gotClosing = false;
     let closingBad = false;
     let sawAnyText = false;
+    let sawNodeFrame = false;
     const controller = new AbortController();
     activeController = controller;
     const sentHistory = [...history.value];
@@ -391,6 +477,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
           guide: guide.value,
           mode: mode.value,
           chapters: chapters.value,
+          followupConcept: followup?.concept ?? "",
           signal: controller.signal,
         })) {
           if (controller.signal.aborted) {
@@ -408,9 +495,49 @@ export const useFeynmanStore = defineStore("feynman", () => {
             queuePosition.value = event.position;
             continue;
           }
+          if (event.type === "node") {
+            // v1.8：逐轮长树。附上当轮问答上下文供悬停提示与分叉回溯。
+            sawNodeFrame = true;
+            // v1.8（§4.3）：主线 node 帧到达即存分叉快照——语境截到分叉时刻
+            // （本轮判定前 history + 本轮助手正文），点 ★ 可原样回溯。
+            if (!followup) {
+              forkSnapshots.set(event.index, {
+                history: [
+                  ...sentHistory,
+                  ...(assistantText.value.trim() !== ""
+                    ? [{ role: "assistant", content: assistantText.value }]
+                    : []),
+                ],
+                turnIndex: sentTurn,
+                roundId: roundId.value,
+              });
+              // 偏航胶囊：只在主线弹（追问态的偏航是用户主动行为，不打扰）。
+              if (event.drift) {
+                driftHintVisible.value = true;
+              }
+            }
+            upsertTreeNode({
+              index: event.index,
+              concept: event.concept,
+              verdict: event.verdict,
+              is_followup: followup ? true : event.is_followup,
+              parent_index: followup
+                ? (event.parent_index ?? followup.parentIndex)
+                : event.parent_index,
+              related: event.related,
+              drift: event.drift,
+              question: lastAssistantQuestion(sentHistory),
+              answer: userText.trim() !== "" ? userText : undefined,
+            });
+            continue;
+          }
           if (event.type === "weaknesses") {
             weaknesses.value = event.weaknesses;
             passed.value = event.passed;
+            // v1.8：收尾轨迹树权威覆盖同 index（缺字段→[]，不判失败）。
+            for (const treeNode of event.tree ?? []) {
+              upsertTreeNode(treeNode);
+            }
             gotClosing = true;
             continue;
           }
@@ -502,6 +629,131 @@ export const useFeynmanStore = defineStore("feynman", () => {
     // 文字发愣，也违反「草稿是未提交内容」的语义。
     setDraft("");
     status.value = "awaiting";
+    // v1.8：旧后端/模型漏发 node 帧时兜底长树（不判失败，硬红线）。
+    if (!closing && !sawNodeFrame) {
+      if (followup) {
+        // 追问轮兜底节点挂在父分叉下，index 取全树最大值+1（不撞主线下标）。
+        upsertTreeNode({
+          index: Math.max(...treeNodes.value.map((n) => n.index), 0) + 1,
+          concept: followup.concept,
+          verdict: null,
+          is_followup: true,
+          parent_index: followup.parentIndex,
+          related: [],
+          drift: false,
+          question: lastAssistantQuestion(sentHistory),
+          answer: userText.trim() !== "" ? userText : undefined,
+        });
+      } else {
+        upsertTreeNode({
+          index: sentTurn + 1,
+          concept: assistantText.value.trim().split("\n")[0]?.slice(0, 24) || `第 ${sentTurn + 1} 轮`,
+          verdict: null,
+          is_followup: false,
+          parent_index: sentTurn > 0 ? sentTurn : null,
+          related: [],
+          drift: false,
+          question: lastAssistantQuestion(sentHistory),
+          answer: userText.trim() !== "" ? userText : undefined,
+        });
+      }
+    }
+    // v1.8：主干最后一题判定完自动收尾（手动按钮已删；失败走 closing_failed
+    // 的重试兜底）。closing=true 防递归；追问轮永不触发自动收尾。
+    if (!closing && !followup && isLastTurn.value) {
+      await runTurn("", true);
+    }
+  }
+
+  /**
+   * v1.8（§4.3/§4.4）：点 ★ 分叉——恢复分叉时刻语境，进入追问态。
+   *
+   * 快照命中用快照 history 回溯；未命中（旧数据/兜底节点）用当前 history。
+   * 追问不占主题额度：turnIndex 不动；主线语境先备份，停止追问时原样恢复。
+   *
+   * Args:
+   *   node: 被点击的分叉节点。
+   */
+  async function startFollowup(node: FeynmanTreeNodeData): Promise<void> {
+    if (
+      inFlight.value ||
+      status.value === "idle" ||
+      status.value === "setup" ||
+      followupActive.value
+    ) {
+      return;
+    }
+    mainlineBackup = {
+      history: [...history.value],
+      turnIndex: turnIndex.value,
+      status: status.value,
+      assistantText: assistantText.value,
+    };
+    const snapshot = forkSnapshots.get(node.index);
+    history.value = snapshot ? [...snapshot.history] : [...history.value];
+    followupActive.value = true;
+    followupConcept.value = node.concept;
+    followupParentIndex.value = node.index;
+    driftHintVisible.value = false;
+    await runTurn("", false, { concept: node.concept, parentIndex: node.index });
+  }
+
+  /**
+   * v1.8（§4.4）：停止追问——回主线语境，该分叉标「已探究」。
+   *
+   * 树与薄弱点保留；用户可再点下一个 ★（收线后再点属主动行为，不受限）。
+   */
+  function stopFollowup(): void {
+    if (!followupActive.value) {
+      return;
+    }
+    const parentIndex = followupParentIndex.value;
+    followupActive.value = false;
+    followupConcept.value = "";
+    followupParentIndex.value = null;
+    if (mainlineBackup) {
+      history.value = [...mainlineBackup.history];
+      turnIndex.value = mainlineBackup.turnIndex;
+      status.value = mainlineBackup.status;
+      assistantText.value = mainlineBackup.assistantText;
+      mainlineBackup = null;
+    }
+    if (parentIndex !== null) {
+      const parentNode = treeNodes.value.find((n) => n.index === parentIndex);
+      if (parentNode) {
+        upsertTreeNode({ ...parentNode, explored: true });
+      }
+    }
+  }
+
+  /**
+   * v1.8（§4.4）：停止本轮费曼（轻确认由面板 NPopconfirm 把门）。
+   *
+   * 终态 closed：已答数据每轮已在服务端台账落库，前端只中止在途流并保留
+   * 已产出的判定/薄弱点/树；不清空、不补发收尾流。
+   */
+  function stopRound(): void {
+    activeController?.abort();
+    activeController = null;
+    inFlight.value = false;
+    queuePosition.value = null;
+    if (followupActive.value) {
+      followupActive.value = false;
+      followupConcept.value = "";
+      followupParentIndex.value = null;
+      if (mainlineBackup) {
+        history.value = [...mainlineBackup.history];
+        turnIndex.value = mainlineBackup.turnIndex;
+        assistantText.value = mainlineBackup.assistantText;
+        mainlineBackup = null;
+      }
+    }
+    status.value = "closed";
+  }
+
+  /** v1.8：手动关闭偏航胶囊（主线继续，不打断）。 */
+  function dismissDriftHint(): void {
+    driftHintVisible.value = false;
   }
 
   /** 关闭面板：真中止在途请求 + 清空本轮（不动 ai store 的输入草稿）。 */
@@ -522,6 +774,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
         passed: [...passed.value],
         turnIndex: turnIndex.value,
         questionCount: questionCount.value,
+        tree: [...treeNodes.value],
       };
     }
     activeController?.abort();
@@ -543,6 +796,14 @@ export const useFeynmanStore = defineStore("feynman", () => {
     queuePosition.value = null;
     error.value = null;
     degradedRender.value = false;
+    treeNodes.value = [];
+    // v1.8：追问态/快照/胶囊随轮次一起清。
+    followupActive.value = false;
+    followupConcept.value = "";
+    followupParentIndex.value = null;
+    driftHintVisible.value = false;
+    forkSnapshots.clear();
+    mainlineBackup = null;
   }
 
   /**
@@ -564,6 +825,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     mode.value = "single";
     chapters.value = [];
     questionCount.value = DEFAULT_QUESTIONS;
+    treeVisible.value = true;
     status.value = "idle";
   }
 
@@ -593,6 +855,18 @@ export const useFeynmanStore = defineStore("feynman", () => {
     draft,
     setDraft,
     lastRound,
+    treeNodes,
+    treeVisible,
+    forkCount,
+    toggleTree,
+    followupActive,
+    followupConcept,
+    driftHintVisible,
+    canStopRound,
+    startFollowup,
+    stopFollowup,
+    stopRound,
+    dismissDriftHint,
     closingFailed,
     progressLabel,
     isLastTurn,

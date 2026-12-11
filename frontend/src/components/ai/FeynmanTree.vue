@@ -1,0 +1,550 @@
+<script setup lang="ts">
+/**
+ * 费曼霓虹对话树（v1.8）。
+ *
+ * 形态（站主批复）：电脑/平板常驻可折叠、一键收起（收起入口在 AiDock 的
+ * tree-launch 角标）、悬浮笔记区上方不挤压布局、液态玻璃底圆角矩形浮窗。
+ * ≤900 抽屉内全屏覆盖（expanded）；≤640 角标 + 44px 命中区。
+ *
+ * 视觉：确定性树形布局（utils/feynmanTree），双层描边霓虹——主线实线蓝、
+ * 追问枝紫、偏航橙、跨概念关联虚线；悬停/点选 active、其余 dim（图谱同款）；
+ * ★ 分叉金色脉冲，prefers-reduced-motion 降级为静态。
+ *
+ * 本组件是纯展示 + 交互 emit：不接 store，数据由父层（AiDock/FeynmanPanel）注入，
+ * 点 ★ emit fork(node) 由父层驱动分叉快照回溯（步4）。
+ */
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+
+import { useViewport } from "@/composables/useViewport";
+import {
+  isForkNode,
+  layoutTree,
+  verdictLabel,
+  type FeynmanTreeNodeData,
+  type LaidOutEdge,
+  type LaidOutNode,
+} from "@/utils/feynmanTree";
+
+export type { FeynmanTreeNodeData };
+
+const props = withDefaults(
+  defineProps<{
+    nodes: FeynmanTreeNodeData[];
+    chapter: string;
+    /** ≤900 抽屉内全屏覆盖态。 */
+    expanded?: boolean;
+  }>(),
+  { expanded: false },
+);
+
+const emit = defineEmits<{
+  (e: "fork", node: FeynmanTreeNodeData): void;
+  (e: "toggle", next: boolean): void;
+}>();
+
+const { isCompact, isNarrow } = useViewport();
+
+const layout = computed(() => layoutTree(props.nodes));
+
+const hovered = ref<number | null>(null);
+const selected = ref<number | null>(null);
+
+/** 高亮焦点：悬停优先于点选。 */
+const focusIndex = computed(() => hovered.value ?? selected.value);
+
+const tipNode = computed<FeynmanTreeNodeData | null>(() => {
+  if (hovered.value === null) {
+    return null;
+  }
+  return props.nodes.find((n) => n.index === hovered.value) ?? null;
+});
+
+function nodeClass(p: LaidOutNode): Record<string, boolean> {
+  const fork = isForkNode(p.data);
+  const focus = focusIndex.value;
+  return {
+    "feynman-tree__node--fork": fork,
+    "feynman-tree__node--drift": p.data.drift,
+    "feynman-tree__node--active": focus !== null && p.data.index === focus,
+    "feynman-tree__node--dim": focus !== null && p.data.index !== focus,
+  };
+}
+
+function edgeClass(edge: LaidOutEdge): Record<string, boolean> {
+  const focus = focusIndex.value;
+  const connected = focus !== null && (edge.from === focus || edge.to === focus);
+  return {
+    [`feynman-tree__edge--${edge.kind}`]: true,
+    "feynman-tree__edge--active": connected,
+    "feynman-tree__edge--dim": focus !== null && !connected,
+  };
+}
+
+const VERDICT_GLYPHS: Record<string, string> = {
+  correct: "✔",
+  partial: "◐",
+  wrong: "✘",
+  vague: "…",
+  unanswered: "—",
+};
+
+function verdictGlyph(verdict: string | null): string {
+  if (verdict === null) {
+    return "·";
+  }
+  return VERDICT_GLYPHS[verdict] ?? "·";
+}
+
+/** 边路径：结构边走缓弯，关联边走上拱弧避免与主干重叠。 */
+function edgePath(edge: LaidOutEdge): string {
+  const from = layout.value.nodes.find((p) => p.data.index === edge.from);
+  const to = layout.value.nodes.find((p) => p.data.index === edge.to);
+  if (from === undefined || to === undefined) {
+    return "";
+  }
+  if (edge.kind === "related") {
+    const midX = (from.x + to.x) / 2;
+    const midY = Math.min(from.y, to.y) - 40;
+    return `M ${from.x} ${from.y} Q ${midX} ${midY} ${to.x} ${to.y}`;
+  }
+  const midY = (from.y + to.y) / 2;
+  return `M ${from.x} ${from.y} C ${from.x} ${midY} ${to.x} ${midY} ${to.x} ${to.y}`;
+}
+
+function onNodeClick(node: FeynmanTreeNodeData): void {
+  selected.value = node.index;
+  if (isForkNode(node)) {
+    emit("fork", node);
+  }
+}
+
+// ---- 缩放/平移（GraphView 同款交互，确定性布局下仅作视图变换） ----
+const svgRef = ref<SVGSVGElement | null>(null);
+const zoom = ref(1);
+const pan = ref({ x: 0, y: 0 });
+let dragging = false;
+let dragStart = { x: 0, y: 0, panX: 0, panY: 0 };
+
+function onWheel(event: WheelEvent): void {
+  event.preventDefault();
+  const svg = svgRef.value;
+  if (svg === null) {
+    return;
+  }
+  const rect = svg.getBoundingClientRect();
+  const vb = svg.viewBox.baseVal;
+  const px = ((event.clientX - rect.left) / Math.max(rect.width, 1)) * vb.width;
+  const py = ((event.clientY - rect.top) / Math.max(rect.height, 1)) * vb.height;
+  const old = zoom.value;
+  const next = Math.min(2.5, Math.max(0.5, old * (event.deltaY < 0 ? 1.12 : 0.89)));
+  // 锚点公式：t' = p - (s'/s)(p - t)，鼠标下的图内容不动。
+  pan.value = {
+    x: px - (next / old) * (px - pan.value.x),
+    y: py - (next / old) * (py - pan.value.y),
+  };
+  zoom.value = next;
+}
+
+function onPanStart(event: PointerEvent): void {
+  dragging = true;
+  dragStart = { x: event.clientX, y: event.clientY, panX: pan.value.x, panY: pan.value.y };
+  const svg = svgRef.value;
+  if (svg !== null && typeof svg.setPointerCapture === "function") {
+    svg.setPointerCapture(event.pointerId);
+  }
+}
+
+function onPanMove(event: PointerEvent): void {
+  if (!dragging) {
+    return;
+  }
+  const svg = svgRef.value;
+  if (svg === null) {
+    return;
+  }
+  const rect = svg.getBoundingClientRect();
+  const vb = svg.viewBox.baseVal;
+  const sx = vb.width / Math.max(rect.width, 1);
+  const sy = vb.height / Math.max(rect.height, 1);
+  pan.value = {
+    x: dragStart.panX + (event.clientX - dragStart.x) * sx,
+    y: dragStart.panY + (event.clientY - dragStart.y) * sy,
+  };
+}
+
+function onPanEnd(): void {
+  dragging = false;
+}
+
+onMounted(() => {
+  svgRef.value?.addEventListener("wheel", onWheel, { passive: false });
+});
+
+onBeforeUnmount(() => {
+  svgRef.value?.removeEventListener("wheel", onWheel);
+});
+
+const viewWidth = computed(() => Math.max(layout.value.width, 260));
+const viewHeight = computed(() => Math.max(layout.value.height, 180));
+</script>
+
+<template>
+  <section
+    class="feynman-tree"
+    :class="{
+      'feynman-tree--expanded': expanded || isCompact,
+      'feynman-tree--narrow': isNarrow,
+    }"
+    role="complementary"
+    aria-label="费曼对话树"
+  >
+    <header class="feynman-tree__head">
+      <span class="feynman-tree__title">对话树 · {{ chapter }}</span>
+      <button
+        type="button"
+        class="feynman-tree__collapse"
+        data-test="tree-collapse"
+        aria-label="收起对话树"
+        @click="emit('toggle', false)"
+      >
+        收起 ✕
+      </button>
+    </header>
+    <p class="feynman-tree__hint">点 ★ 分叉继续追问 · 悬停看当时问答 · 滚轮缩放</p>
+    <div class="feynman-tree__stage">
+      <p v-if="layout.nodes.length === 0" class="feynman-tree__empty">
+        本轮还没有轨迹，答题后这里会长出对话树。
+      </p>
+      <svg
+        v-else
+        ref="svgRef"
+        class="feynman-tree__svg"
+        :viewBox="`0 0 ${viewWidth} ${viewHeight}`"
+        @pointerdown="onPanStart"
+        @pointermove="onPanMove"
+        @pointerup="onPanEnd"
+        @pointercancel="onPanEnd"
+      >
+        <g :transform="`translate(${pan.x} ${pan.y}) scale(${zoom})`">
+          <g v-for="edge in layout.edges" :key="`${edge.from}-${edge.to}-${edge.kind}`">
+            <path
+              class="feynman-tree__edge-halo"
+              :class="edgeClass(edge)"
+              :d="edgePath(edge)"
+              fill="none"
+            />
+            <path
+              class="feynman-tree__edge"
+              :class="edgeClass(edge)"
+              :d="edgePath(edge)"
+              fill="none"
+            />
+          </g>
+          <g
+            v-for="p in layout.nodes"
+            :key="p.data.index"
+            class="feynman-tree__node"
+            :class="nodeClass(p)"
+            :data-test="`tree-node-${p.data.index}`"
+            :transform="`translate(${p.x} ${p.y})`"
+            tabindex="0"
+            role="button"
+            :aria-label="`${p.data.concept}（${verdictLabel(p.data.verdict)}）`"
+            @click.stop="onNodeClick(p.data)"
+            @keydown.enter.stop="onNodeClick(p.data)"
+            @mouseenter="hovered = p.data.index"
+            @mouseleave="hovered = null"
+          >
+            <circle class="feynman-tree__hit" r="22" />
+            <circle class="feynman-tree__disc" r="18" />
+            <text class="feynman-tree__glyph" text-anchor="middle" dy="5">
+              {{ verdictGlyph(p.data.verdict) }}
+            </text>
+            <text class="feynman-tree__label" text-anchor="middle" y="36">
+              {{ p.data.concept }}
+            </text>
+            <text
+              v-if="isForkNode(p.data)"
+              class="feynman-tree__fork feynman-tree__fork--pulse"
+              x="16"
+              y="-14"
+            >
+              ★
+            </text>
+            <!-- v1.8（§4.4）：停止追问后该分叉标「已探究」，仍可再点继续。 -->
+            <text
+              v-if="p.data.explored"
+              class="feynman-tree__explored"
+              text-anchor="middle"
+              y="-24"
+            >
+              已探究
+            </text>
+          </g>
+        </g>
+      </svg>
+      <div v-if="tipNode !== null" class="feynman-tree__tip" role="tooltip">
+        <p class="feynman-tree__tip-concept">
+          {{ tipNode.concept }} · {{ verdictLabel(tipNode.verdict) }}
+        </p>
+        <p v-if="tipNode.question" class="feynman-tree__tip-q">问：{{ tipNode.question }}</p>
+        <p v-if="tipNode.answer" class="feynman-tree__tip-a">答：{{ tipNode.answer }}</p>
+        <p v-if="tipNode.drift" class="feynman-tree__tip-drift">这一问偏出了本章范围</p>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+/* 液态玻璃底圆角矩形浮窗：悬浮笔记区上方，不挤压布局（站主批复）。 */
+.feynman-tree {
+  position: fixed;
+  top: 84px;
+  right: calc(var(--w-ai-rail, 480px) + 12px);
+  z-index: var(--z-drawer, 40);
+  width: min(400px, 34vw);
+  max-height: 62vh;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 19, 33, 0.55);
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  color: var(--c-text, #e8ecf6);
+}
+
+/* ≤900：抽屉内全屏覆盖层（父层 AiDock 传入 expanded）。 */
+.feynman-tree--expanded {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  max-height: none;
+  border-radius: 0;
+  z-index: calc(var(--z-drawer, 40) + 1);
+}
+
+.feynman-tree__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.feynman-tree__title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.feynman-tree__collapse {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  border-radius: 10px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.feynman-tree__hint {
+  margin: 6px 0 4px;
+  font-size: 11px;
+  opacity: 0.65;
+}
+
+.feynman-tree__stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.feynman-tree__empty {
+  font-size: 12px;
+  opacity: 0.6;
+  padding: 16px 4px;
+}
+
+.feynman-tree__svg {
+  width: 100%;
+  height: 100%;
+  min-height: 220px;
+  touch-action: none;
+  cursor: grab;
+}
+
+/* ---- 霓虹连线：双层描边（halo 宽晕 + 细亮线），站内冷色先例 ---- */
+.feynman-tree__edge-halo {
+  stroke-width: 7;
+  opacity: 0.28;
+  filter: blur(3px);
+}
+
+.feynman-tree__edge {
+  stroke-width: 1.8;
+  opacity: 0.9;
+}
+
+.feynman-tree__edge--main {
+  stroke: rgba(91, 140, 255, 0.9);
+}
+
+.feynman-tree__edge--followup {
+  stroke: rgba(155, 107, 255, 0.9);
+}
+
+.feynman-tree__edge--drift {
+  stroke: rgba(255, 159, 67, 0.95);
+}
+
+.feynman-tree__edge--related {
+  stroke: rgba(155, 107, 255, 0.6);
+  stroke-dasharray: 5 5;
+}
+
+.feynman-tree__edge--active {
+  opacity: 1;
+  stroke-width: 2.6;
+}
+
+.feynman-tree__edge-halo.feynman-tree__edge--active {
+  stroke-width: 9;
+}
+
+.feynman-tree__edge--dim {
+  opacity: 0.15;
+}
+
+/* ---- 节点 ---- */
+.feynman-tree__node {
+  cursor: pointer;
+  transition: opacity 0.18s ease;
+}
+
+.feynman-tree__hit {
+  fill: transparent;
+}
+
+.feynman-tree__disc {
+  fill: rgba(20, 26, 44, 0.92);
+  stroke: rgba(91, 140, 255, 0.85);
+  stroke-width: 1.6;
+}
+
+.feynman-tree__node--fork .feynman-tree__disc {
+  stroke: rgba(155, 107, 255, 0.95);
+}
+
+.feynman-tree__node--drift .feynman-tree__disc {
+  stroke: rgba(255, 159, 67, 0.95);
+}
+
+.feynman-tree__node--active .feynman-tree__disc {
+  stroke-width: 2.6;
+  filter: drop-shadow(0 0 6px rgba(91, 140, 255, 0.8));
+}
+
+.feynman-tree__node--dim {
+  opacity: 0.2;
+}
+
+.feynman-tree__glyph {
+  font-size: 13px;
+  fill: currentColor;
+  pointer-events: none;
+}
+
+.feynman-tree__label {
+  font-size: 11px;
+  fill: currentColor;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+/* ★ 分叉金色脉冲 */
+.feynman-tree__fork {
+  font-size: 14px;
+  fill: #ffd76a;
+  pointer-events: none;
+}
+
+.feynman-tree__fork--pulse {
+  animation: feynman-fork-pulse 1.6s ease-in-out infinite;
+  transform-origin: center;
+}
+
+/* 已探究分叉：金色小字标记（停止追问后仍可再点）。 */
+.feynman-tree__explored {
+  font-size: 9px;
+  fill: #ffd76a;
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+@keyframes feynman-fork-pulse {
+  0%,
+  100% {
+    opacity: 0.75;
+    filter: drop-shadow(0 0 2px rgba(255, 215, 106, 0.5));
+  }
+  50% {
+    opacity: 1;
+    filter: drop-shadow(0 0 8px rgba(255, 215, 106, 0.95));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .feynman-tree__fork--pulse {
+    animation: none;
+    opacity: 1;
+  }
+  .feynman-tree__node {
+    transition: none;
+  }
+}
+
+/* ---- 悬停问答提示 ---- */
+.feynman-tree__tip {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  max-width: calc(100% - 16px);
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(12, 15, 27, 0.88);
+  backdrop-filter: blur(12px);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.feynman-tree__tip p {
+  margin: 2px 0;
+}
+
+.feynman-tree__tip-concept {
+  font-weight: 600;
+}
+
+.feynman-tree__tip-drift {
+  color: rgba(255, 159, 67, 0.95);
+}
+
+/* ≤640：角标态由父层控制，这里保证 44px 命中区（触控可达性）。 */
+.feynman-tree--narrow .feynman-tree__collapse {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.feynman-tree--narrow .feynman-tree__hit {
+  r: 22;
+}
+
+.feynman-tree--narrow .feynman-tree__node {
+  min-width: 44px;
+  min-height: 44px;
+}
+</style>
