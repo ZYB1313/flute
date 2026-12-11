@@ -208,10 +208,21 @@ def _app(gateway: object) -> FastAPI:
     async def _override_user() -> AuthContext:
         return _auth_context()
 
+    class _StubSession:
+        """只支持 commit 的占位会话。
+
+        v1.2.4 起 chat 端点在落提问台账后**显式 commit**（流式响应体运行时
+        请求会话已被 FastAPI 关闭，见 ai.py 注释），None 占位会在 commit 处炸
+        NoneType。检索/画像/台账函数都已打桩不碰会话，给个 no-op commit 即可。
+        """
+
+        async def commit(self) -> None:
+            return None
+
     async def _override_db() -> AsyncIterator[Any]:
         # 端点用会话查检索与画像，但本文件把两者都打桩了（见 ``_stub_rag``），
-        # 所以这个会话永远不被真正使用 —— 给一个 None 占位即可，建真会话反而要建库。
-        yield None
+        # 会话只剩显式 commit 一个用途 —— 占位对象带 no-op commit 即可，建真会话反而要建库。
+        yield _StubSession()
 
     async def _override_scope() -> Any:
         # scope_from_context 要读 user.entitlement（一次真查询）。打桩掉的检索不读它，
