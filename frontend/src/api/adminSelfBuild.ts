@@ -74,6 +74,9 @@ export interface AdminJobRow {
   charged_pages: number;
   tokens_used: number;
   created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  duration_seconds: number | null;
 }
 
 /** 任务总览与成本估算。 */
@@ -141,6 +144,11 @@ export function deleteMineruToken(id: string): Promise<{ id: string }> {
 /** 解析任务监控。 */
 export function listSelfBuildJobs(status = "all", limit = 50): Promise<AdminJobSummary> {
   return adminGet("/admin/self-build/jobs", { status, limit });
+}
+
+/** 管理员取消一个解析任务（v1.2.5；已完成页数不退回，终态幂等）。 */
+export function cancelSelfBuildJob(jobId: string): Promise<{ id: string; status: string }> {
+  return adminPost(`/admin/self-build/jobs/${jobId}/cancel`, {});
 }
 
 /** 用户额度一览。 */

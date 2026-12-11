@@ -23,6 +23,7 @@ import { onMounted, ref } from "vue";
 
 import { getAllConfig, putConfig } from "@/api/adminApi";
 import {
+  cancelSelfBuildJob,
   createMineruToken,
   deleteMineruToken,
   listMineruTokens,
@@ -45,10 +46,14 @@ const message = useMessage();
 // v1.2.4：自建库 AI 配置（从「站点配置」页整体迁来）。复用 /admin/config 读写，
 // 只提交 selfbuild_* 子集；secret 掩码原样回传＝保持不变（后端语义）。
 // ---------------------------------------------------------------------------
-/** v1.2.4 J：池条目。密钥统一走主通道 Key，池里不存凭据。 */
+/** v1.2.5：池条目＝名称＋模型＋独立 Key（可选）＋接口地址（可选）＋权重。
+ * Key 留空共用主通道 Key；已配置的 Key 只回显掩码，原样提交＝保持不变。 */
 interface PoolEntry {
   model: string;
   weight: number | null;
+  label: string;
+  api_key: string;
+  base_url: string;
 }
 interface SelfBuildAiConfig {
   selfbuild_parse_engine: string;
@@ -108,12 +113,21 @@ function applySelfBuildConfig(items: { key: string; value: unknown }[]): void {
         if (Array.isArray(item.value)) {
           next.selfbuild_model_pool = item.value
             .filter(
-              (e): e is { model: string; weight?: number } =>
+              (e): e is {
+                model: string;
+                weight?: number;
+                label?: string;
+                api_key?: string;
+                base_url?: string;
+              } =>
                 typeof e === "object" && e !== null && typeof (e as { model?: unknown }).model === "string",
             )
             .map((e) => ({
               model: e.model,
               weight: typeof e.weight === "number" ? e.weight : 1,
+              label: typeof e.label === "string" ? e.label : "",
+              api_key: typeof e.api_key === "string" ? e.api_key : "",
+              base_url: typeof e.base_url === "string" ? e.base_url : "",
             }));
         }
         break;
@@ -127,7 +141,13 @@ function applySelfBuildConfig(items: { key: string; value: unknown }[]): void {
 
 /** v1.2.4 J：池编辑行操作。空行保存时过滤，不阻塞保存。 */
 function addPoolRow(): void {
-  aiCfg.value.selfbuild_model_pool.push({ model: "", weight: 1 });
+  aiCfg.value.selfbuild_model_pool.push({
+    model: "",
+    weight: 1,
+    label: "",
+    api_key: "",
+    base_url: "",
+  });
 }
 function removePoolRow(index: number): void {
   aiCfg.value.selfbuild_model_pool.splice(index, 1);
@@ -148,8 +168,9 @@ async function saveAiConfig(): Promise<void> {
     message.warning("请填写模型名称");
     return;
   }
-  if (cfg.selfbuild_parse_engine === "vision" && !cfg.selfbuild_api_key.trim()) {
-    message.warning("全视觉模式需要配置 API Key");
+  const poolHasKey = cfg.selfbuild_model_pool.some((e) => e.model.trim() && e.api_key.trim());
+  if (cfg.selfbuild_parse_engine === "vision" && !cfg.selfbuild_api_key.trim() && !poolHasKey) {
+    message.warning("全视觉模式需要配置 API Key（主通道或模型池条目）");
     return;
   }
   aiSaving.value = true;
@@ -163,7 +184,17 @@ async function saveAiConfig(): Promise<void> {
       selfbuild_split_pages: cfg.selfbuild_split_pages ?? 200,
       selfbuild_model_pool: cfg.selfbuild_model_pool
         .filter((e) => e.model.trim())
-        .map((e) => ({ model: e.model.trim(), weight: Math.max(1, e.weight ?? 1) })),
+        .map((e) => {
+          const row: Record<string, unknown> = {
+            model: e.model.trim(),
+            weight: Math.max(1, e.weight ?? 1),
+          };
+          if (e.label.trim()) row.label = e.label.trim();
+          // 掩码原样回传＝保留旧 Key（后端按索引还原）；空＝共用主 Key。
+          if (e.api_key.trim()) row.api_key = e.api_key.trim();
+          if (e.base_url.trim()) row.base_url = e.base_url.trim();
+          return row;
+        }),
       selfbuild_max_concurrency: Math.max(1, Math.min(8, cfg.selfbuild_max_concurrency ?? 1)),
       selfbuild_quality_mode: cfg.selfbuild_quality_mode,
     });
@@ -302,6 +333,30 @@ function statusLabel(status: string): string {
     cancelled: "已取消",
   };
   return map[status] ?? status;
+}
+
+/** v1.2.5：耗时展示（秒→「X分Y秒」/「X秒」）；未开始显示占位。 */
+function formatDuration(seconds: number | null): string {
+  if (seconds === null || seconds === undefined || seconds < 0) return "—";
+  if (seconds < 60) return `${Math.round(seconds)}秒`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  return s ? `${m}分${s}秒` : `${m}分`;
+}
+
+/** v1.2.5：管理员取消任务。终态幂等；取消后刷新列表。 */
+const cancellingId = ref("");
+async function onCancelJob(jobId: string): Promise<void> {
+  cancellingId.value = jobId;
+  try {
+    await cancelSelfBuildJob(jobId);
+    message.success("已取消该任务");
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    cancellingId.value = "";
+  }
 }
 
 /** 1.2.1 任务A：下载用户上传的原始文件（先签名再浏览器直连）。 */
@@ -450,7 +505,8 @@ onMounted(refresh);
           <p class="asb__hint">
             配置多个模型后，任务按繁忙程度自动分配：在途调用少、权重高的模型优先承接；
             被限流的模型短暂冷却，期间自动换用其他模型。池为空＝只用上方主模型。
-            所有池模型共用上方 API Key，需支持图片输入。
+            每条可配独立 API Key（留空共用上方主 Key）；已配置的 Key 显示 ***set***，
+            原样提交即保持不变。同名模型配多条时请用不同条目名称区分。需支持图片输入。
           </p>
           <div
             v-for="(entry, i) in aiCfg.selfbuild_model_pool"
@@ -458,7 +514,15 @@ onMounted(refresh);
             class="asb__pool-row"
             data-test="pool-row"
           >
+            <NInput v-model:value="entry.label" placeholder="条目名称，如 千问A（区分同名模型）" />
             <NInput v-model:value="entry.model" placeholder="模型名称，如 qwen3.8-flash" />
+            <NInput
+              v-model:value="entry.api_key"
+              type="password"
+              show-password-on="click"
+              placeholder="API Key（留空共用主 Key）"
+            />
+            <NInput v-model:value="entry.base_url" placeholder="接口地址（留空用默认）" />
             <NInputNumber v-model:value="entry.weight" :min="1" :max="100" />
             <NButton size="tiny" quaternary @click="removePoolRow(i)">移除</NButton>
           </div>
@@ -627,9 +691,11 @@ onMounted(refresh);
               <th>页数/分片</th>
               <th>阶段</th>
               <th>状态</th>
+              <th>耗时</th>
               <th>重试</th>
               <th>扣页</th>
               <th>错误</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -658,9 +724,23 @@ onMounted(refresh);
               <td>{{ job.page_count }} / {{ job.part_count }}</td>
               <td>{{ job.stage }}（{{ job.progress }}%）</td>
               <td>{{ statusLabel(job.status) }}</td>
+              <td>{{ formatDuration(job.duration_seconds) }}</td>
               <td>{{ job.retry_count }}</td>
               <td>{{ job.charged_pages }}</td>
               <td class="asb__err-cell">{{ job.error_code }}</td>
+              <td>
+                <NButton
+                  v-if="job.status === 'pending' || job.status === 'running'"
+                  size="tiny"
+                  secondary
+                  type="warning"
+                  :data-test="`job-cancel-${job.id}`"
+                  :loading="cancellingId === job.id"
+                  @click="onCancelJob(job.id)"
+                >
+                  取消任务
+                </NButton>
+              </td>
             </tr>
           </tbody>
         </table>

@@ -19,6 +19,7 @@ vi.mock("@/api/adminSelfBuild", () => ({
   updateMineruToken: vi.fn(),
   deleteMineruToken: vi.fn(),
   listSelfBuildJobs: vi.fn(),
+  cancelSelfBuildJob: vi.fn(),
   listSelfBuildQuotas: vi.fn(),
   patchSelfBuildQuota: vi.fn(),
   signSelfBuildFile: vi.fn(),
@@ -43,7 +44,7 @@ vi.mock("naive-ui", () => ({
     props: ["value", "type", "placeholder", "showPasswordOn"],
     emits: ["update:value"],
     template:
-      '<input class="stub-input" :type="type" :value="value" @input="$emit(\'update:value\', $event.target.value)" />',
+      '<input class="stub-input" :type="type" :value="value" :placeholder="placeholder" @input="$emit(\'update:value\', $event.target.value)" />',
   },
   NInputNumber: {
     name: "NInputNumber",
@@ -129,6 +130,9 @@ const SUMMARY = {
       charged_pages: 200,
       tokens_used: 120000,
       created_at: null,
+      started_at: "2026-12-11T00:00:00+00:00",
+      finished_at: null,
+      duration_seconds: 125,
     },
   ],
   counters: { running: 1, failed: 2 },
@@ -352,8 +356,8 @@ describe("自建库控制台：模型池与并发（v1.2.4 J）", () => {
         {
           key: "selfbuild_model_pool",
           value: [
-            { model: "qwen3.8-flash", weight: 2 },
-            { model: "qwen-vl-max", weight: 1 },
+            { model: "qwen3.8-flash", weight: 2, label: "千问A", api_key: "***set***" },
+            { model: "qwen-vl-max", weight: 1, label: "千问B" },
           ],
         },
         { key: "selfbuild_max_concurrency", value: 3 },
@@ -368,8 +372,20 @@ describe("自建库控制台：模型池与并发（v1.2.4 J）", () => {
     await flushPromises();
     const rows = wrapper.findAll("[data-test='pool-row']");
     expect(rows.length).toBe(2);
-    const modelInputs = rows.map((r) => r.find(".stub-input").element as HTMLInputElement);
-    expect(modelInputs.map((i) => i.value)).toEqual(["qwen3.8-flash", "qwen-vl-max"]);
+    const inputByPlaceholder = (row: (typeof rows)[number], ph: string) =>
+      row.findAll(".stub-input").find((i) => i.attributes("placeholder")?.includes(ph))!
+        .element as HTMLInputElement;
+    expect(rows.map((r) => inputByPlaceholder(r, "模型名称").value)).toEqual([
+      "qwen3.8-flash",
+      "qwen-vl-max",
+    ]);
+    expect(rows.map((r) => inputByPlaceholder(r, "条目名称").value)).toEqual(["千问A", "千问B"]);
+    // 已配置的条目 Key 只回显掩码，输入框必须是密码框。
+    const keyA = rows[0]!
+      .findAll(".stub-input")
+      .find((i) => i.attributes("placeholder")?.includes("API Key"))!;
+    expect((keyA.element as HTMLInputElement).value).toBe("***set***");
+    expect(keyA.attributes("type")).toBe("password");
     const weightInputs = rows.map((r) => r.find(".stub-number").element as HTMLInputElement);
     expect(weightInputs.map((i) => Number(i.value))).toEqual([2, 1]);
     const conc = wrapper.find("[data-test='sb-concurrency'] .stub-number");
@@ -386,7 +402,10 @@ describe("自建库控制台：模型池与并发（v1.2.4 J）", () => {
     await add.trigger("click");
     await flushPromises();
     let rows = wrapper.findAll("[data-test='pool-row']");
-    await rows[2]!.find(".stub-input").setValue("qwen-plus");
+    await rows[2]!
+      .findAll(".stub-input")
+      .find((i) => i.attributes("placeholder")?.includes("模型名称"))!
+      .setValue("qwen-plus");
     await add.trigger("click");
     await flushPromises();
     const save = wrapper
@@ -397,8 +416,8 @@ describe("自建库控制台：模型池与并发（v1.2.4 J）", () => {
     expect(adminApi.putConfig).toHaveBeenCalled();
     const payload = vi.mocked(adminApi.putConfig).mock.calls[0]![0] as Record<string, unknown>;
     expect(payload.selfbuild_model_pool).toEqual([
-      { model: "qwen3.8-flash", weight: 2 },
-      { model: "qwen-vl-max", weight: 1 },
+      { model: "qwen3.8-flash", weight: 2, label: "千问A", api_key: "***set***" },
+      { model: "qwen-vl-max", weight: 1, label: "千问B" },
       { model: "qwen-plus", weight: 1 },
     ]);
     expect(payload.selfbuild_max_concurrency).toBe(3);
@@ -456,6 +475,67 @@ describe("自建库控制台：模型池与并发（v1.2.4 J）", () => {
     await flushPromises();
     const payload = vi.mocked(adminApi.putConfig).mock.calls[0]![0] as Record<string, unknown>;
     expect(payload.selfbuild_parse_engine).toBe("vision");
+    wrapper.unmount();
+  });
+});
+
+describe("自建库控制台：逐条 Key 与任务耗时/取消（v1.2.5）", () => {
+  it("新池行可录入名称与独立 Key，保存载荷携带明文新 Key", async () => {
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    await wrapper.find("[data-test='pool-add']").trigger("click");
+    await flushPromises();
+    const row = wrapper.findAll("[data-test='pool-row']")[0]!;
+    const byPh = (ph: string) =>
+      row.findAll(".stub-input").find((i) => i.attributes("placeholder")?.includes(ph))!;
+    await byPh("模型名称").setValue("qwen3.8-flash");
+    await byPh("条目名称").setValue("千问A");
+    await byPh("API Key").setValue("sk-new-key-1");
+    const save = wrapper.findAll(".stub-button").find((b) => b.text() === "保存配置");
+    await save!.trigger("click");
+    await flushPromises();
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0]![0] as Record<string, unknown>;
+    expect(payload.selfbuild_model_pool).toEqual([
+      { model: "qwen3.8-flash", weight: 1, label: "千问A", api_key: "sk-new-key-1" },
+    ]);
+    wrapper.unmount();
+  });
+
+  it("任务表显示耗时，进行中任务可取消并刷新", async () => {
+    vi.mocked(api.cancelSelfBuildJob).mockResolvedValue({
+      id: "j1",
+      status: "cancelled",
+    } as never);
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    expect(wrapper.text()).toContain("耗时");
+    expect(wrapper.text()).toContain("2分5秒");
+    const btn = wrapper.find("[data-test='job-cancel-j1']");
+    expect(btn.exists()).toBe(true);
+    await btn.trigger("click");
+    await flushPromises();
+    expect(api.cancelSelfBuildJob).toHaveBeenCalledWith("j1");
+    // 取消后刷新任务列表（首次挂载 + 取消后各一次）。
+    expect(api.listSelfBuildJobs).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
+  it("终态任务不显示取消按钮，耗时为空显示占位", async () => {
+    vi.mocked(api.listSelfBuildJobs).mockResolvedValue({
+      ...SUMMARY,
+      jobs: [
+        {
+          ...SUMMARY.jobs[0]!,
+          status: "success",
+          duration_seconds: null,
+          finished_at: "2026-12-11T00:02:00+00:00",
+        },
+      ],
+    } as never);
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    expect(wrapper.find("[data-test='job-cancel-j1']").exists()).toBe(false);
+    expect(wrapper.text()).toContain("—");
     wrapper.unmount();
   });
 });

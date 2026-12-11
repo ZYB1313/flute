@@ -61,6 +61,23 @@ def _mask(tail: str) -> str:
     return "已配置" if tail else "未配置"
 
 
+def _duration_seconds(job: ParseJob) -> int | None:
+    """Elapsed seconds for the admin job table (v1.2.5).
+
+    Running jobs are measured against now; terminal jobs without finished_at
+    (legacy rows from before timing existed) fall back to updated_at. Jobs that
+    never started return None — the UI shows a dash, not a fabricated number.
+    """
+    if job.started_at is None:
+        return None
+    end = job.finished_at
+    if end is None:
+        end = datetime.now(UTC) if job.status == "running" else job.updated_at
+    if end is None:
+        return None
+    return max(0, int((end - job.started_at).total_seconds()))
+
+
 def _token_out(row: MinerUToken, *, plaintext_len: int) -> dict[str, Any]:
     """Explicit allow-list projection of a token row."""
     now = datetime.now(UTC)
@@ -367,6 +384,9 @@ async def list_jobs(
                     "charged_pages": j.charged_pages,
                     "tokens_used": j.tokens_used,
                     "created_at": j.created_at.isoformat() if j.created_at else None,
+                    "started_at": j.started_at.isoformat() if j.started_at else None,
+                    "finished_at": j.finished_at.isoformat() if j.finished_at else None,
+                    "duration_seconds": _duration_seconds(j),
                 }
                 for j in rows
             ],
@@ -383,6 +403,48 @@ async def list_jobs(
             ),
         }
     )
+
+
+@router.post("/jobs/{job_id}/cancel", summary="取消解析任务")
+async def cancel_job(
+    job_id: uuid.UUID, request: Request, session: DbSession, current: CurrentAdmin
+) -> dict[str, Any]:
+    """Cancel a pending/running job on the operator's behalf (v1.2.5).
+
+    Mirrors the reader-side cancel semantics: terminal jobs are returned
+    unchanged (idempotent), pages already parsed are not refunded, and the
+    worker observes the status at its next checkpoint (part/chunk boundary).
+    Audited like other operator interventions.
+
+    Args:
+        job_id: the job to cancel.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the job id and status.
+    """
+    job = await session.get(ParseJob, job_id)
+    if job is None:
+        raise NotFound("任务不存在", code=ErrorCode.NOT_FOUND)
+    if job.status in ("success", "cancelled"):
+        return ok({"id": str(job.id), "status": job.status})
+    job.status = "cancelled"
+    job.error_code = "cancelled"
+    job.error_detail = "管理员已取消该任务。已完成的解析页数不会退回。"
+    job.finished_at = datetime.now(UTC)
+    await write_audit(
+        session,
+        action=AuditAction.CHANNEL_TOGGLE,
+        actor_user_id=current.user_id,
+        target_type="parse_job",
+        target_id=str(job.id),
+        ip=request_ip(request),
+        detail={"cancelled": True},
+    )
+    await session.commit()
+    return ok({"id": str(job.id), "status": job.status})
 
 
 @router.get("/quotas", summary="用户额度一览")

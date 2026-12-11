@@ -25,6 +25,7 @@ from __future__ import annotations
 import io
 import logging
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, UploadFile
@@ -577,6 +578,7 @@ async def cancel_job(
     job.status = "cancelled"
     job.error_code = "cancelled"
     job.error_detail = "任务已取消。已完成的解析页数不会退回。"
+    job.finished_at = datetime.now(UTC)
     await session.commit()
     slugs = await _slugs_for(session, [job])
     return ok(_job_out(job, space_slug=slugs.get(job.space_id)))
