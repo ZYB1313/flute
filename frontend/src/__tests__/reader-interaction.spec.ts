@@ -121,6 +121,13 @@ vi.mock("@/api/content", () => ({
   getGraph: vi.fn(),
 }));
 
+// 顶栏的积分余额徽标在 auth.user 存在时立刻拉商店概览（AppHeader 的
+// immediate watch）。不 mock 就会打真实 HTTP，在测试进程里留下
+// ECONNREFUSED 的 unhandled rejection——与上面 highlights 同理。
+vi.mock("@/api/shop", () => ({
+  fetchShopOverview: vi.fn().mockResolvedValue({ wallet: { balance: 0 } }),
+}));
+
 /** Two libraries, so "uses its own slug" is distinguishable from "uses the open one". */
 const SPACES: SpaceOut[] = [
   {
@@ -187,11 +194,70 @@ function makeRouter(): Router {
   });
 }
 
+/**
+ * happy-dom 的 history.go() 是空操作：既不恢复目标条目的 state，也不派发
+ * popstate（探针实测），于是 vue-router 的 back() 在测试里退不动。这是平台
+ * 缺口而非产品缺陷——真实浏览器里 go() 会触发 popstate，vue-router 靠它完成
+ * 后退导航。
+ *
+ * 按 FakeIntersectionObserver 的先例补一个最小历史栈：pushState/replaceState
+ * 记录每个条目的 state 与 URL，go(delta) 恢复目标条目并派发真实 popstate，
+ * 让 vue-router 自己走完后退流程。返回恢复函数，afterEach 里调用。
+ */
+function installHistoryStack(): () => void {
+  const originalPush = window.history.pushState.bind(window.history);
+  const originalReplace = window.history.replaceState.bind(window.history);
+  const originalGo = window.history.go.bind(window.history);
+  const entries: { state: unknown; url: string }[] = [];
+  let index = -1;
+
+  const hrefOf = (url?: string | URL | null): string =>
+    url == null ? window.location.pathname + window.location.search : String(url);
+
+  window.history.pushState = (state: unknown, _unused: string, url?: string | URL | null): void => {
+    entries.splice(index + 1);
+    entries.push({ state, url: hrefOf(url) });
+    index = entries.length - 1;
+    originalPush(state, "", url);
+  };
+  window.history.replaceState = (state: unknown, _unused: string, url?: string | URL | null): void => {
+    // vue-router 初始化时用 replaceState 写第一条记录，把它记为栈底。
+    if (index < 0) {
+      entries.push({ state, url: hrefOf(url) });
+      index = 0;
+    } else {
+      entries[index] = { state, url: hrefOf(url) };
+    }
+    originalReplace(state, "", url);
+  };
+  window.history.go = (delta?: number): void => {
+    const step = delta ?? 0;
+    if (step === 0) return;
+    const target = index + step;
+    if (target < 0 || target >= entries.length) return;
+    index = target;
+    const entry = entries[index]!;
+    originalReplace(entry.state, "", entry.url);
+    window.dispatchEvent(new PopStateEvent("popstate", { state: entry.state }));
+  };
+
+  return () => {
+    window.history.pushState = originalPush;
+    window.history.replaceState = originalReplace;
+    window.history.go = originalGo;
+  };
+}
+
 let pinia: Pinia;
 let router: Router;
+let restoreHistory: (() => void) | null = null;
 
 beforeEach(async () => {
   localStorage.clear();
+  // web history 用例会在 window.history.state 留下 back!=null 的脏状态，
+  // 让下一个用例的 goBack 误判「有上一页」。先清干净，再补历史栈。
+  window.history.replaceState(null, "", "/");
+  restoreHistory = installHistoryStack();
   pinia = createPinia();
   setActivePinia(pinia);
   router = makeRouter();
@@ -222,6 +288,8 @@ afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
   localStorage.clear();
+  restoreHistory?.();
+  restoreHistory = null;
 });
 
 // ---------------------------------------------------------------------------
@@ -390,7 +458,7 @@ describe("收藏夹（Bug 8）", () => {
     wrapper.unmount();
   });
 
-  it("v1.6 需求5：首页左侧返回按钮——文档回该书目录、目录回首页、首页置灰", async () => {
+  it("返回按钮严格返回上一页（router.back）：标签页进的文档回到标签页，首页置灰", async () => {
     const { useAuthStore } = await import("@/stores/auth");
     const auth = useAuthStore();
     auth.user = {
@@ -414,17 +482,58 @@ describe("收藏夹（Bug 8）", () => {
     const nav = wrapper.find(".app-header__nav");
     expect(back.element.compareDocumentPosition(nav.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    await router.push({ name: "doc", params: { slug: "math", nodeId: "n1" } });
+    // 真实浏览路径：首页 → 标签页 → 文档。返回应回到**标签页**（上一页），
+    // 而不是按路由名硬跳该书目录。
+    // goBack 读 window.history.state.back，这只有 web history 会维护；
+    // memory history 不写浏览器历史，测不出「严格上一页」语义。
+    const vr = await import("vue-router");
+    const webRouter = vr.createRouter({
+      history: vr.createWebHistory(),
+      routes: [
+        { path: "/", name: "home", component: { template: "<div />" } },
+        { path: "/tags", name: "tags", component: { template: "<div />" } },
+        { path: "/s/:slug/n/:nodeId", name: "doc", component: { template: "<div />" } },
+      ],
+    });
+    await webRouter.push("/");
+    await webRouter.isReady();
+    await webRouter.push({ name: "tags" });
+    await webRouter.push({ name: "doc", params: { slug: "math", nodeId: "n1" } });
+    const webWrapper = mount(AppHeader, {
+      global: { plugins: [pinia, webRouter] },
+      stubs: { NAvatar: true, NTag: true, NDropdown: true },
+    });
     await nextTick();
+    const webBack = webWrapper.find("[data-test='header-back']");
+    expect((webBack.element as HTMLButtonElement).disabled).toBe(false);
+    await webBack.trigger("click");
+    await vi.waitFor(() => expect(webRouter.currentRoute.value.name).toBe("tags"));
+
+    await webBack.trigger("click");
+    await vi.waitFor(() => expect(webRouter.currentRoute.value.name).toBe("home"));
+    await nextTick();
+    expect((webBack.element as HTMLButtonElement).disabled).toBe(true);
+    webWrapper.unmount();
+    wrapper.unmount();
+  });
+
+  it("返回按钮无浏览历史（直链进入）时兜底回首页", async () => {
+    // 全新 router：第一条历史记录就是文档页，没有“上一页”可退。
+    const fresh = makeRouter();
+    await fresh.push({ name: "doc", params: { slug: "math", nodeId: "n1" } });
+    await fresh.isReady();
+
+    const AppHeader = (await import("@/components/layout/AppHeader.vue")).default;
+    const wrapper: VueWrapper = mount(AppHeader, {
+      global: { plugins: [pinia, fresh] },
+      stubs: { NAvatar: true, NTag: true, NDropdown: true },
+    });
+    await nextTick();
+
+    const back = wrapper.find("[data-test='header-back']");
     expect((back.element as HTMLButtonElement).disabled).toBe(false);
     await back.trigger("click");
-    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("space"));
-    expect(router.currentRoute.value.params.slug).toBe("math");
-
-    await back.trigger("click");
-    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("home"));
-    await nextTick();
-    expect((back.element as HTMLButtonElement).disabled).toBe(true);
+    await vi.waitFor(() => expect(fresh.currentRoute.value.name).toBe("home"));
     wrapper.unmount();
   });
 

@@ -51,6 +51,7 @@ __all__ = [
     "compute_trial_end",
     "get_access",
     "trial_config",
+    "try_consume_web_search",
 ]
 
 #: D3：到期未激活账号的学习数据保留天数（固定口径）。
@@ -501,6 +502,42 @@ async def bump_ai_usage(
         row.updated_at = instant
     await session.flush()
     return used
+
+
+async def try_consume_web_search(
+    user: User,
+    *,
+    limit: int,
+    cache: Cache | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Count one web-search attempt against the per-user daily cap (v1.2.4).
+
+    与 :func:`bump_ai_usage` 同款的北京时间自然日口径，但**对所有用户计数**
+    （搜索按次计费，激活用户也不能无限烧），且没有 DB 副本：Redis 故障时
+    直接 fail-closed 返回 False（宁可不联网，也不放行无限次搜索）。超限不抛
+    429 —— 调用方降级为书内拒答模板，用户体验是「本书未收录」而不是报错。
+
+    Args:
+        user: the account.
+        limit: 当日联网次数上限（来自站点配置）。
+        cache: optional Redis wrapper.
+        now: optional clock override.
+
+    Returns:
+        bool: True 表示本次放行（计数已 +1）；False 表示超限或 Redis 故障。
+    """
+    store = cache or get_cache()
+    instant = now or datetime.now(UTC)
+    today = beijing_date(instant)
+    key = store.key("websearch", str(user.id), today.isoformat())
+    # 次日北京时间 00:00 过期（自然日重置），与试用日限同一口径。
+    tomorrow = datetime.combine(today + timedelta(days=1), datetime.min.time(), tzinfo=_BEIJING)
+    ttl = max(60, int((tomorrow.astimezone(UTC) - instant).total_seconds()))
+    used = await store.incr(key, ttl=ttl)
+    if used < 0:
+        return False
+    return used <= limit
 
 
 def trial_config_fallback_limit(cfg: Settings) -> int:

@@ -2,9 +2,9 @@
 /**
  * 管理端「用户发给 AI 的内容」（1.2.1 任务B，站主改约 I20）。
  *
- * 站主明确要求能看到不同模式下用户发给 AI 的内容并下载为 .md。本页只读用户
- * 原话（不含模型回复），按用户/模式/时间过滤；导出走「先签名再浏览器直连」
- * （<a download> 带不了 Bearer 头）。每次查看/导出后端都写审计。
+ * 站主明确要求能看到不同模式下用户发给 AI 的内容并下载为 .md；v1.2.4 再次
+ * 改约：AI 回复也同屏展示、随导出下载。按用户/模式/时间过滤；导出走「先签名
+ * 再浏览器直连」（<a download> 带不了 Bearer 头）。每次查看/导出后端都写审计。
  */
 import { NButton, NInput, NSelect, NSpin, useMessage } from "naive-ui";
 import { onMounted, ref } from "vue";
@@ -120,8 +120,8 @@ onMounted(refresh);
       <div>
         <h1 class="aic__title">用户发给 AI 的内容</h1>
         <p class="aic__sub">
-          三种模式（AI 问答 / 费曼讲解 / 命题测验）下用户发送的原话，不含模型回复。
-          每次查看与导出都会记录审计。
+          三种模式（AI 问答 / 费曼讲解 / 命题测验）下用户发送的原话与 AI 回复，
+          同屏可查、可导出。每次查看与导出都会记录审计。
         </p>
       </div>
       <NButton type="primary" :loading="exporting" data-test="aic-export" @click="onExport">
@@ -155,6 +155,10 @@ onMounted(refresh);
             <span class="aic__time">{{ fmtTime(row.created_at) }}</span>
           </div>
           <pre class="aic__content">{{ row.content }}</pre>
+          <div v-if="row.reply_content" class="aic__reply" data-test="aic-reply">
+            <span class="aic__reply-label">AI 回复</span>
+            <pre class="aic__reply-body">{{ row.reply_content }}</pre>
+          </div>
         </li>
       </ul>
       <div class="aic__pager">
@@ -196,6 +200,17 @@ onMounted(refresh);
 .aic__time { margin-left: auto; color: var(--c-text-faint); }
 .aic__content {
   margin: var(--sp-2) 0 0; white-space: pre-wrap; word-break: break-word;
+  font-family: inherit; font-size: var(--fs-sm); line-height: 1.6; color: var(--c-text);
+}
+.aic__reply {
+  margin-top: var(--sp-2); padding: var(--sp-2) var(--sp-3);
+  border-left: 3px solid var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 6%, transparent);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+.aic__reply-label { font-size: var(--fs-xs); font-weight: 600; color: var(--c-accent); }
+.aic__reply-body {
+  margin: 4px 0 0; white-space: pre-wrap; word-break: break-word;
   font-family: inherit; font-size: var(--fs-sm); line-height: 1.6; color: var(--c-text);
 }
 .aic__pager { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-sm); }

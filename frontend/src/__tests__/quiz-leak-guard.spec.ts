@@ -179,6 +179,45 @@ describe("门禁二：提交前的 DOM 不含 correct_index 与 explain（E3 第
   });
 });
 
+describe("逐题上屏：收到第 1 题即渲染，不等收齐（边收边答）", () => {
+  it("第 1 题帧到达后题干立即可见，DOM 仍无金丝雀，且提示后续命制中", async () => {
+    const store = useQuizStore();
+    const questions = canaryQuestions();
+    // 受控假流：先吐第 1 题，然后停在门后，模拟「其余题目还在命制」。
+    const gate: { release: () => void } = { release: () => {} };
+    const opened = new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+    mockedStreamQuiz.mockImplementation(() =>
+      (async function* () {
+        yield { type: "question", index: 1, question: questions[0] } as QuizStreamEvent;
+        await opened;
+        yield { type: "questions", questions } as QuizStreamEvent;
+        yield { type: "done" } as QuizStreamEvent;
+      })(),
+    );
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+
+    const wrapper = mount(QuizModal);
+    // 第 1 题已上屏、可点选（不再等 4 题收齐才进入作答态）。
+    expect(wrapper.text()).toContain("第 1 题：数列极限的定义要求什么？");
+    expect(wrapper.findAll("button.quiz-modal__option").length).toBe(4);
+    assertDomClean(wrapper);
+    // 仍在命制其余题目：给出真实进度提示而不是假装出完。
+    expect(wrapper.find("[data-test='quiz-more-coming']").text()).toContain("1/4");
+
+    gate.release();
+    await running;
+    await flushPromises();
+    expect(wrapper.find("[data-test='quiz-more-coming']").exists()).toBe(false);
+    assertDomClean(wrapper);
+    wrapper.unmount();
+  });
+});
+
 describe("门禁二对照面：提交后讲解/正确答案才渲染（E3 第三层）", () => {
   it("submit 后金丝雀出现在 DOM（证明断言有检测力），错题有复习队列按钮（E5）", async () => {
     const store = await reachActive();

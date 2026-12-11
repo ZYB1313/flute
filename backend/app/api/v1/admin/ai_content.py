@@ -12,7 +12,8 @@
 * ``GET /admin/ai-content/export``：凭签名流式下载 .md（独立会话，防请求会话
   在流开始前被关）。
 
-只读用户原话，不含模型回复。导出上限与审计导出同口径（5 万行）。
+用户原话与 AI 回复同屏可查、可导出（v1.2.4 站主再次改约）。导出上限与
+审计导出同口径（5 万行）。
 """
 
 from __future__ import annotations
@@ -165,6 +166,7 @@ async def list_ai_content(
                     "turn_index": r.turn_index,
                     "round_id": r.round_id,
                     "content": r.content,
+                    "reply_content": r.reply_content,
                     "created_at": r.created_at.isoformat() if r.created_at else None,
                 }
                 for r in rows
@@ -331,7 +333,7 @@ async def export_ai_content(
         )
 
     async def _body() -> AsyncIterator[str]:
-        yield "# 用户发给 AI 的内容导出\n\n"
+        yield "# 用户 AI 内容导出（提问与 AI 回复）\n\n"
         yield f"> 过滤：用户={user_id or '全部'} 模式={mode or '全部'}"
         yield f" 起={start_ts or '不限'} 止={end_ts or '不限'}\n\n"
         async with factory() as stream_session:
@@ -363,7 +365,10 @@ async def export_ai_content(
                 if row.mode == "feynman" and row.turn_index:
                     meta += f"\n- 轮次：第 {row.turn_index} 题"
                 yield meta + "\n\n"
-                yield row.content + "\n\n---\n\n"
+                yield "**用户：**\n\n" + row.content + "\n\n"
+                if row.reply_content:
+                    yield "**AI：**\n\n" + row.reply_content + "\n\n"
+                yield "---\n\n"
 
     return StreamingResponse(
         _body(),

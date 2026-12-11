@@ -41,6 +41,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 __all__ = [
+    "CHAT_CONTEXT_BUDGET_TOKENS",
     "CONTEXT_BUDGET_TOKENS",
     "MAX_HISTORY_TURNS",
     "REFUSAL_TEMPLATE",
@@ -53,6 +54,11 @@ __all__ = [
 
 #: C5：system 压缩提示 + 检索段 + 最近 6 轮历史 + 学习画像的**总**预算。
 CONTEXT_BUDGET_TOKENS: int = 400
+
+#: v1.2.4：问答端点的独立预算。B1-B5 安全条款 + 适度联网指引把 system 提示扩到
+#: 约 300 token，沿用 400 会把检索段与历史整块挤光（费曼 1.1 踩过的同款根因）。
+#: 通用组装器的默认值仍是 C5 的 400（纯函数门禁不动），只有问答端点显式传 900。
+CHAT_CONTEXT_BUDGET_TOKENS: int = 900
 
 #: C5：只带最近 6 轮历史。一轮 = 一问一答（user + assistant）两条消息。
 MAX_HISTORY_TURNS: int = 6
@@ -141,6 +147,7 @@ def assemble_messages(
     history: Sequence[dict[str, str]],
     profile: str,
     system_prompt: str,
+    budget: int = CONTEXT_BUDGET_TOKENS,
 ) -> list[dict[str, str]]:
     """Assemble one request's messages, trimmed to the C5 budget.
 
@@ -150,10 +157,12 @@ def assemble_messages(
         history: 前端传来的历史，oldest first，可能远超 6 轮。
         profile: 学习画像文本（薄弱概念 + 最近错因），可为空串。
         system_prompt: 压缩版 system 提示（D1），**永远保留**，不裁。
+        budget: 总 token 预算。默认 C5 的 400；v1.2.4 问答端点因安全条款扩写
+            显式传 :data:`CHAT_CONTEXT_BUDGET_TOKENS`（900）。
 
     Returns:
         list[dict[str, str]]: ``[system, *最近6轮, user(query)]``，总 token ≤
-        :data:`CONTEXT_BUDGET_TOKENS`。裁剪优先级（保留优先级从高到低）：检索段 →
+        ``budget``。裁剪优先级（保留优先级从高到低）：检索段 →
         历史 → 画像；system 与当前 query 永不裁。
     """
     return _assemble(
@@ -162,7 +171,7 @@ def assemble_messages(
         history=history,
         profile=profile,
         system_prompt=system_prompt,
-        budget=CONTEXT_BUDGET_TOKENS,
+        budget=budget,
         history_turns=MAX_HISTORY_TURNS,
         history_first=False,
     )

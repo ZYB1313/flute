@@ -197,12 +197,15 @@ async function doRefresh(): Promise<RefreshOutcome> {
 /**
  * Refresh the access token, coalescing concurrent callers onto one request.
  *
+ * 导出给 SSE 通道（aiStream/quiz/feynman 的原生 fetch）复用：它们绕过 axios
+ * 拦截器，但 401 时必须走同一条静默刷新链路，而不是直接判「登录失效」。
+ *
  * Returns:
  *   Promise<RefreshOutcome>: "ok" when a fresh access token is now stored,
  *   "failed" when the server refused the session, "transient" when the attempt
  *   could not reach a verdict.
  */
-function tryRefresh(): Promise<RefreshOutcome> {
+export function tryRefresh(): Promise<RefreshOutcome> {
   if (refreshInFlight === null) {
     refreshInFlight = doRefresh().finally(() => {
       refreshInFlight = null;

@@ -26,10 +26,14 @@ import { computed, onMounted, ref } from "vue";
 import { toApiError } from "@/api/client";
 import {
   signedExportUrl,
+  fetchAnswerHistory,
   fetchDashboard,
+  fetchOverallStats,
   fetchReviewDue,
   purgeLearningData,
+  type AnswerHistoryItem,
   type Dashboard,
+  type OverallStats,
   type ReviewDue,
 } from "@/api/feynman";
 import EmptyState from "@/components/common/EmptyState.vue";
@@ -48,6 +52,78 @@ const purging = ref(false);
 const purgeNotice = ref<string | null>(null);
 /** 二次确认框的显隐。 */
 const confirming = ref(false);
+
+/**
+ * 跨书总统计（v1.2.4）：与选哪本书无关，挂载时拉一次；清空成功后刷新。
+ * 失败静默隐藏统计条——它是增强信息，不该把按书看板一起拖进错误态。
+ */
+const overall = ref<OverallStats | null>(null);
+async function loadOverall(): Promise<void> {
+  try {
+    overall.value = await fetchOverallStats();
+  } catch {
+    overall.value = null;
+  }
+}
+
+/** 历史弹层：点「累计作答/答对/答错」打开，分页看过去答过的题与自己的答案。 */
+const historyOpen = ref(false);
+const historyLoading = ref(false);
+const historyItems = ref<AnswerHistoryItem[]>([]);
+const historyTotal = ref(0);
+const historyPage = ref(1);
+/** 与 api 层 fetchAnswerHistory 的默认页大小一致（后端默认 20）。 */
+const HISTORY_PAGE_SIZE = 20;
+/** 弹层过滤口径：all=全部；correct/wrong 只过滤**当前页**（后端无 filter 参数）。 */
+const historyFilter = ref<"all" | "correct" | "wrong">("all");
+const historyError = ref<string | null>(null);
+
+const historyShown = computed(() => {
+  if (historyFilter.value === "all") return historyItems.value;
+  const want = historyFilter.value === "correct";
+  return historyItems.value.filter((item) => item.correct === want);
+});
+const historyHasPrev = computed(() => historyPage.value > 1);
+const historyHasNext = computed(
+  () => historyPage.value * HISTORY_PAGE_SIZE < historyTotal.value,
+);
+
+async function loadHistoryPage(): Promise<void> {
+  historyLoading.value = true;
+  historyError.value = null;
+  try {
+    const out = await fetchAnswerHistory(historyPage.value);
+    historyItems.value = out.items;
+    historyTotal.value = out.total;
+  } catch (err) {
+    historyError.value = toApiError(err).message;
+  } finally {
+    historyLoading.value = false;
+  }
+}
+
+function openHistory(filter: "all" | "correct" | "wrong"): void {
+  historyFilter.value = filter;
+  historyPage.value = 1;
+  historyOpen.value = true;
+  void loadHistoryPage();
+}
+
+function historyPrev(): void {
+  if (!historyHasPrev.value || historyLoading.value) return;
+  historyPage.value -= 1;
+  void loadHistoryPage();
+}
+
+function historyNext(): void {
+  if (!historyHasNext.value || historyLoading.value) return;
+  historyPage.value += 1;
+  void loadHistoryPage();
+}
+
+function closeHistory(): void {
+  historyOpen.value = false;
+}
 
 /** 书籍下拉选项。 */
 const spaceOptions = computed(() =>
@@ -158,6 +234,8 @@ async function doPurge(): Promise<void> {
     // 旧提示），所以反过来写会让这条成功提示在同一个 tick 内被自己抹掉 ——
     // 用户点了不可逆的清空却看不到任何反馈。顺序由 learning-view.spec.ts 钉住。
     await load();
+    // 跨书总数也要跟着归零，否则用户清完还看着旧数字（v1.2.4）。
+    await loadOverall();
     purgeNotice.value = notice;
   } catch (err) {
     errorMsg.value = toApiError(err).message;
@@ -172,6 +250,8 @@ onMounted(async () => {
   }
   // 默认选当前正在读的书；没有就选第一本，避免页面空着。
   slug.value = store.currentSpaceSlug ?? store.spaces[0]?.slug ?? null;
+  // 跨书统计与书无关：和按书看板并发拉，切书时不重拉。
+  void loadOverall();
   await load();
 });
 </script>
@@ -210,6 +290,93 @@ onMounted(async () => {
         </NButton>
       </div>
     </header>
+
+    <!-- 跨书总统计（v1.2.4）：与选书无关；点前三个数字弹历史层。
+         独立类名 learning__overall-*，不复用按书统计的 .learning__stat-value。 -->
+    <div v-if="overall" class="learning__overall" aria-label="跨书总统计">
+      <button
+        type="button"
+        class="learning__overall-stat"
+        @click="openHistory('all')"
+      >
+        <span class="learning__overall-value">{{ overall.answered }}</span>
+        <span class="learning__overall-label">累计作答</span>
+      </button>
+      <button
+        type="button"
+        class="learning__overall-stat"
+        @click="openHistory('correct')"
+      >
+        <span class="learning__overall-value">{{ overall.correct }}</span>
+        <span class="learning__overall-label">累计答对</span>
+      </button>
+      <button
+        type="button"
+        class="learning__overall-stat"
+        @click="openHistory('wrong')"
+      >
+        <span class="learning__overall-value">{{ overall.wrong }}</span>
+        <span class="learning__overall-label">累计答错</span>
+      </button>
+      <div class="learning__overall-stat learning__overall-stat--static">
+        <span class="learning__overall-value">{{ overall.accuracy }}%</span>
+        <span class="learning__overall-label">总正确率</span>
+      </div>
+    </div>
+
+    <!-- 答题历史弹层：过去答过的题、自己的答案、对错与来源书名，分页可翻。 -->
+    <div v-if="historyOpen" class="learning__history" role="dialog" aria-label="答题历史">
+      <div class="learning__history-head">
+        <h2 class="learning__history-title">答题历史（全部书籍）</h2>
+        <NButton size="small" secondary class="learning__history-close" @click="closeHistory">
+          关闭
+        </NButton>
+      </div>
+      <p v-if="historyFilter !== 'all'" class="learning__history-filter-note">
+        仅显示当前页中{{ historyFilter === "correct" ? "答对" : "答错" }}的记录（翻页可查看更多）。
+      </p>
+      <NSpin v-if="historyLoading" class="learning__spin" />
+      <p v-else-if="historyError" class="learning__error" role="alert">{{ historyError }}</p>
+      <template v-else>
+        <EmptyState v-if="historyShown.length === 0" description="这一页没有符合条件的作答记录。" />
+        <ul v-else class="learning__history-list">
+          <li v-for="item in historyShown" :key="item.id" class="learning__history-item">
+            <div class="learning__history-meta">
+              <span class="learning__history-book">{{ item.space_name }}</span>
+              <span
+                class="learning__history-verdict"
+                :data-correct="item.correct ? 'true' : 'false'"
+              >
+                {{ item.correct ? "答对" : "答错" }}
+              </span>
+            </div>
+            <p class="learning__history-question">{{ item.question }}</p>
+            <p class="learning__history-answer">我的答案：{{ item.user_answer }}</p>
+          </li>
+        </ul>
+        <div class="learning__history-pager">
+          <NButton
+            size="small"
+            secondary
+            class="learning__history-prev"
+            :disabled="!historyHasPrev || historyLoading"
+            @click="historyPrev"
+          >
+            上一页
+          </NButton>
+          <span class="learning__history-page">第 {{ historyPage }} 页 · 共 {{ historyTotal }} 条</span>
+          <NButton
+            size="small"
+            secondary
+            class="learning__history-next"
+            :disabled="!historyHasNext || historyLoading"
+            @click="historyNext"
+          >
+            下一页
+          </NButton>
+        </div>
+      </template>
+    </div>
 
     <!-- 二次确认：说清删什么、不删什么（假设⑧）。 -->
     <div v-if="confirming" class="learning__confirm" role="alertdialog">
@@ -539,5 +706,144 @@ onMounted(async () => {
 
 .learning__spin {
   align-self: center;
+}
+
+/* 跨书总统计条（v1.2.4）：前三个数字是按钮（点开历史层），正确率是静态格。 */
+.learning__overall {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--sp-3);
+}
+
+.learning__overall-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-3);
+  background: var(--c-bg-elev);
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.learning__overall-stat:not(.learning__overall-stat--static):hover {
+  border-color: var(--c-accent);
+}
+
+.learning__overall-stat--static {
+  cursor: default;
+}
+
+.learning__overall-value {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+
+.learning__overall-label {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+/* 答题历史弹层：页内卡片式，随外层滚动，不另起 fixed 遮罩。 */
+.learning__history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-3);
+  background: var(--c-bg-elev);
+}
+
+.learning__history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.learning__history-title {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+
+.learning__history-filter-note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.learning__history-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.learning__history-item {
+  padding: var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.learning__history-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.learning__history-book {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.learning__history-verdict {
+  padding: 0 var(--sp-2);
+  border-radius: var(--sp-2);
+  font-size: var(--fs-xs);
+}
+
+.learning__history-verdict[data-correct="true"] {
+  background: var(--c-accent-soft);
+  color: var(--c-success);
+}
+
+.learning__history-verdict[data-correct="false"] {
+  background: var(--c-bg-elev);
+  color: var(--c-danger);
+}
+
+.learning__history-question {
+  margin: 0;
+  font-weight: 600;
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+}
+
+.learning__history-answer {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  line-height: 1.7;
+}
+
+.learning__history-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+}
+
+.learning__history-page {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
 }
 </style>

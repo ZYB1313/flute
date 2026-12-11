@@ -31,6 +31,8 @@ export interface SelfBuildQuota {
   credits_balance?: number;
   credits_per_page?: number;
   credits_month_remaining?: number;
+  /** v1.2.4 J：当前解析模式（vision / mineru_vision / mineru），旧后端可能缺省。 */
+  parse_engine?: string;
 }
 
 /** 一个分片的状态。 */

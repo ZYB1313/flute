@@ -26,8 +26,58 @@
  * 三者的处置不同，所以必须在类型上可区分，不能都变成「抛异常」。
  */
 
-import { ApiError, BASE_URL, friendlyHttpMessage, toApiError } from "./client";
+import { ApiError, BASE_URL, friendlyHttpMessage, toApiError, tryRefresh } from "./client";
 import { getAccessToken } from "./token";
+
+/**
+ * 带「401 静默刷新 + 重放一次」的 SSE fetch（三个 AI 通道共用）。
+ *
+ * SSE 用原生 fetch 绕过了 axios 拦截器，但登录态的处理必须与 client.ts 同一
+ * 纪律：访问令牌过期（401）时先走同一条静默刷新（tryRefresh，并发合并），
+ * 成功后用新令牌把该请求重放**一次**；刷新失败（或重放仍 401）才把 401 交给
+ * 调用方走现有失效流程。瞬时无结论（超时/5xx）不重放也不登出，原样上抛，
+ * store 按连接层失败处置。
+ *
+ * Args:
+ *   url: 完整的 SSE 端点 URL。
+ *   init: fetch 初始化参数（不含 Authorization 头，由本函数按当前令牌注入）。
+ *
+ * Returns:
+ *   Promise<Response>: 首个非 401 响应，或重放后的响应。
+ *
+ * Throws:
+ *   ApiError: 网络层失败（code=-1）。
+ */
+export async function fetchSseWithRefresh(url: string, init: RequestInit): Promise<Response> {
+  const send = (): Promise<Response> =>
+    fetch(url, {
+      ...init,
+      headers: {
+        ...(init.headers as Record<string, string> | undefined),
+        ...bearerHeader(),
+      },
+    });
+  let response: Response;
+  try {
+    response = await send();
+  } catch (err) {
+    throw toApiError(err);
+  }
+  if (response.status !== 401) {
+    return response;
+  }
+  const outcome = await tryRefresh();
+  if (outcome !== "ok") {
+    // failed：会话被拒，交回 401 走现有失效流程；
+    // transient：无结论，同样上抛（store 按连接问题处置，不误登出）。
+    return response;
+  }
+  try {
+    return await send(); // 只重放一次；仍 401 则如实交回。
+  } catch (err) {
+    throw toApiError(err);
+  }
+}
 
 /** 路由模式，与后端 `RoutingMode` 的 wire 值一致（A11）。 */
 export type AiMode = "chat" | "feynman" | "quiz";
@@ -93,23 +143,18 @@ const FRAME_DELIMITER = "\n\n";
 export async function* streamChat(
   params: StreamChatParams,
 ): AsyncGenerator<AiStreamEvent> {
-  let response: Response;
-  try {
-    response = await fetch(`${BASE_URL}/ai/spaces/${encodeURIComponent(params.slug)}/chat`, {
+  // 401 时先静默刷新并重放一次（fetchSseWithRefresh）；网络层失败在其中归一成
+  // ApiError（code=-1），store 据此识别「连接问题」并决定是否静默重试（K5）。
+  const response = await fetchSseWithRefresh(
+    `${BASE_URL}/ai/spaces/${encodeURIComponent(params.slug)}/chat`,
+    {
       method: "POST",
       credentials: "include",
       signal: params.signal,
-      headers: {
-        "Content-Type": "application/json",
-        ...(bearerHeader()),
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: params.mode, messages: params.messages }),
-    });
-  } catch (err) {
-    // 网络层失败（连接被重置、离线）。归一成 ApiError，code = -1，让 store 能识别
-    // 「这是连接问题」而非「服务器拒答」，从而决定是否静默重试（K5 / 门禁 6）。
-    throw toApiError(err);
-  }
+    },
+  );
 
   if (!response.ok) {
     // A11 拒答等非流式错误：此时 body 是 JSON `{code,msg,trace_id}`，不是 SSE。

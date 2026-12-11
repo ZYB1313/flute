@@ -33,6 +33,8 @@ vi.mock("@/api/feynman", () => ({
   fetchReviewDue: vi.fn(),
   signedExportUrl: vi.fn(async (slug: string) => `/api/v1/learning/spaces/${slug}/export?e=1&u=x&n=y&s=z`),
   purgeLearningData: vi.fn(),
+  fetchOverallStats: vi.fn(),
+  fetchAnswerHistory: vi.fn(),
 }));
 
 vi.mock("naive-ui", () => ({
@@ -56,7 +58,9 @@ vi.mock("naive-ui", () => ({
 }));
 
 import {
+  fetchAnswerHistory,
   fetchDashboard,
+  fetchOverallStats,
   fetchReviewDue,
   purgeLearningData,
   type Dashboard,
@@ -68,6 +72,8 @@ import LearningView from "@/views/LearningView.vue";
 const mockedDashboard = vi.mocked(fetchDashboard);
 const mockedDue = vi.mocked(fetchReviewDue);
 const mockedPurge = vi.mocked(purgeLearningData);
+const mockedOverall = vi.mocked(fetchOverallStats);
+const mockedHistory = vi.mocked(fetchAnswerHistory);
 
 /** 一份可信的看板数据（非空，便于断言真的渲染了内容）。 */
 function board(): Dashboard {
@@ -114,6 +120,8 @@ beforeEach(() => {
   mockedDashboard.mockResolvedValue(board());
   mockedDue.mockResolvedValue(DUE);
   mockedPurge.mockResolvedValue({ learning_entries: 9, highlights: 4 });
+  mockedOverall.mockResolvedValue({ answered: 30, correct: 24, wrong: 6, accuracy: 80 });
+  mockedHistory.mockResolvedValue({ items: [], total: 0 });
   const reader = useReaderStore();
   reader.spaces = [
     { id: "s1", slug: "book-a", name: "数学分析" },
@@ -296,5 +304,147 @@ describe("LearningView：1.1 来源标注与滚动结构", () => {
     // 统计条、清单等内容都在内层里。
     expect(inner.find(".learning__stats").exists()).toBe(true);
     expect(inner.find(".learning__weak-list").exists()).toBe(true);
+  });
+});
+
+describe("LearningView：跨书统计与答题历史（v1.2.4）", () => {
+  /** 两本书各一条作答记录：历史层必须能看出跨书来源。 */
+  function historyPage(page: number) {
+    if (page === 1) {
+      return {
+        // 总数须超过一页（20 条），否则「下一页」按产品逻辑就该禁用。
+        total: 21,
+        items: [
+          {
+            id: "h1",
+            space_name: "数学分析",
+            question: "极限的定义是什么？",
+            user_answer: "ε-δ 语言",
+            correct: true,
+            created_at: "2026-12-10T10:00:00Z",
+          },
+          {
+            id: "h2",
+            space_name: "线性代数",
+            question: "矩阵的秩怎么求？",
+            user_answer: "不知道",
+            correct: false,
+            created_at: "2026-12-09T09:00:00Z",
+          },
+        ],
+      };
+    }
+    return {
+      total: 21,
+      items: [
+        {
+          id: "h3",
+          space_name: "数学分析",
+          question: "第二页题目",
+          user_answer: "第二页答案",
+          correct: true,
+          created_at: "2026-12-08T08:00:00Z",
+        },
+      ],
+    };
+  }
+
+  it("跨书统计条来自 overall 端点：累计作答/答对/答错/正确率，且与按书统计互不串位", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    expect(mockedOverall).toHaveBeenCalled();
+    const overall = wrapper.findAll(".learning__overall-value");
+    expect(overall.length).toBe(4);
+    expect(overall[0].text()).toBe("30");
+    expect(overall[1].text()).toBe("24");
+    expect(overall[2].text()).toBe("6");
+    expect(overall[3].text()).toBe("80%");
+    // 按书统计仍按原索引断言（新条不得复用 .learning__stat-value）。
+    const stats = wrapper.findAll(".learning__stat-value");
+    expect(stats[0].text()).toBe("8");
+    expect(stats[1].text()).toBe("63%");
+    expect(stats[2].text()).toBe("1");
+  });
+
+  it("切书不改变跨书统计（overall 与书无关）", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+    mockedOverall.mockClear();
+
+    await wrapper.find(".learning__space").setValue("book-b");
+    await flushPromises();
+
+    expect(mockedOverall).not.toHaveBeenCalled();
+    expect(wrapper.findAll(".learning__overall-value")[0].text()).toBe("30");
+  });
+
+  it("点击「累计作答」弹出历史层：题目、用户答案、对错、书名都上屏", async () => {
+    mockedHistory.mockImplementation(async (page: number) => historyPage(page));
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    await wrapper.findAll(".learning__overall-stat")[0].trigger("click");
+    await flushPromises();
+
+    expect(mockedHistory).toHaveBeenCalledWith(1);
+    const layer = wrapper.find(".learning__history");
+    expect(layer.exists()).toBe(true);
+    const rows = layer.findAll(".learning__history-item");
+    expect(rows.length).toBe(2);
+    expect(rows[0].text()).toContain("极限的定义是什么？");
+    expect(rows[0].text()).toContain("ε-δ 语言");
+    expect(rows[0].text()).toContain("数学分析");
+    expect(rows[0].find(".learning__history-verdict").text()).toContain("答对");
+    expect(rows[1].text()).toContain("线性代数");
+    expect(rows[1].find(".learning__history-verdict").text()).toContain("答错");
+  });
+
+  it("点击「累计答错」只展示答错记录，并注明按当前页过滤的口径", async () => {
+    mockedHistory.mockImplementation(async (page: number) => historyPage(page));
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    await wrapper.findAll(".learning__overall-stat")[2].trigger("click");
+    await flushPromises();
+
+    const rows = wrapper.findAll(".learning__history-item");
+    expect(rows.length).toBe(1);
+    expect(rows[0].text()).toContain("矩阵的秩怎么求？");
+    expect(wrapper.find(".learning__history-filter-note").text()).toContain("当前页");
+  });
+
+  it("历史层翻页调 page=2；关闭后层消失", async () => {
+    mockedHistory.mockImplementation(async (page: number) => historyPage(page));
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    await wrapper.findAll(".learning__overall-stat")[0].trigger("click");
+    await flushPromises();
+    await wrapper.find(".learning__history-next").trigger("click");
+    await flushPromises();
+
+    expect(mockedHistory).toHaveBeenCalledWith(2);
+    const rows = wrapper.findAll(".learning__history-item");
+    expect(rows.length).toBe(1);
+    expect(rows[0].text()).toContain("第二页题目");
+
+    await wrapper.find(".learning__history-close").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".learning__history").exists()).toBe(false);
+  });
+
+  it("清空成功后同时刷新跨书统计（否则用户还看着旧总数）", async () => {
+    const wrapper = mount(LearningView);
+    await flushPromises();
+    mockedOverall.mockClear();
+
+    await wrapper.find(".learning__purge").trigger("click");
+    await flushPromises();
+    const buttons = wrapper.find(".learning__confirm-actions").findAll(".stub-button");
+    await buttons[1].trigger("click"); // 确认清空
+    await flushPromises();
+
+    expect(mockedOverall).toHaveBeenCalled();
   });
 });

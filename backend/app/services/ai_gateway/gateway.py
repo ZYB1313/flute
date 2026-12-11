@@ -391,6 +391,7 @@ class AIGateway:
         mode: RoutingMode,
         messages: Sequence[dict[str, str]],
         request_id: str | None = None,
+        enable_search: bool = False,
     ) -> AsyncIterator[GatewayEvent]:
         """跑一个用户请求，产出事件流（A1）。
 
@@ -398,6 +399,8 @@ class AIGateway:
             mode: 哪个功能在要通道（A11 的路由依据 + A2 的超时依据）。
             messages: 对话消息，oldest first。
             request_id: 请求标识，贯穿日志与准入闸。
+            enable_search: v1.2.4 适度联网：True 时透传给上游客户端，在请求体
+                注入智谱官方 web_search 工具。默认 False，既有路径零变化。
 
         Yields:
             AsyncIterator[GatewayEvent]: DELTA / USAGE / QUEUED / DONE / ERROR。
@@ -467,7 +470,8 @@ class AIGateway:
                 attempts += 1
                 client = self._upstream_factory(channel, policy)
                 async for event in self._relay(
-                    client, channel, breaker, keys[channel.id], messages, rid
+                    client, channel, breaker, keys[channel.id], messages, rid,
+                    enable_search=enable_search,
                 ):
                     yield event
                 return
@@ -493,6 +497,8 @@ class AIGateway:
         api_key: str,
         messages: Sequence[dict[str, str]],
         request_id: str,
+        *,
+        enable_search: bool = False,
     ) -> AsyncIterator[GatewayEvent]:
         """对一条已获准入的通道发流式请求并转成网关事件（A1/A2/C7）。
 
@@ -503,6 +509,8 @@ class AIGateway:
             api_key: 明文 Key。
             messages: 对话消息。
             request_id: 请求标识。
+            enable_search: 联网开关。仅 True 时才向客户端传该参数 —— 既有
+                严格签名的测试替身不认识它，False 路径保持原调用形状。
 
         Yields:
             AsyncIterator[GatewayEvent]: 事件流。
@@ -513,9 +521,16 @@ class AIGateway:
         started = _now()
         first_token_at: float | None = None
         usage: TokenUsage | None = None
-        async for event in client.stream(
-            channel, messages=messages, api_key=api_key, request_id=request_id
-        ):
+        if enable_search:
+            stream = client.stream(
+                channel, messages=messages, api_key=api_key, request_id=request_id,
+                enable_search=True,
+            )
+        else:
+            stream = client.stream(
+                channel, messages=messages, api_key=api_key, request_id=request_id
+            )
+        async for event in stream:
             if event.kind is EventKind.DELTA:
                 if first_token_at is None:
                     first_token_at = _now()

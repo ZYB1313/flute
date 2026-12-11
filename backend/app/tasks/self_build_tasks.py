@@ -66,6 +66,16 @@ __all__ = ["run_self_build"]
 #: already-finished chunk free.
 _MAX_REPAIR = 2
 
+#: Bounded transient retry for ONE build call (v1.2.4). Network resets, 429/5xx
+#: and empty replies used to return None and surface as "笔记质量不达标" with zero
+#: retry. Now they get a few backoff retries; permanent credential/quota failures
+#: and genuine contract failures are NOT retried here.
+_BUILD_TRANSIENT_ATTEMPTS = 3
+_BUILD_TRANSIENT_BACKOFF = 2.0
+_BUILD_TRANSIENT_CODES = frozenset(
+    {"network", "timeout", "rate_limited", "upstream_error", "model_error"}
+)
+
 #: 阶段中文名（失败详情里告诉用户/运维死在哪一步；与前端 STAGE_LABELS 同口径）。
 _STAGE_LABELS: dict[str, str] = {
     "uploaded": "上传",
@@ -92,17 +102,33 @@ async def _set_stage(
     await session.commit()
 
 
+async def _refund_on_failure(session: AsyncSession, job: ParseJob) -> bool:
+    """Refund this job's parse charges on failure (v1.2.4 "失败不扣" promise).
+
+    Idempotent at the ledger level, so the task failure path, the watchdog and the
+    crash handler can all call it without double-refunding. Returns True only when
+    money actually moved (i.e. some pages had been charged before the failure).
+    """
+    from app.services.credit_service import refund_job_parse
+
+    return await refund_job_parse(session, user_id=job.user_id, job_id=job.id)
+
+
 async def _fail(
     session: AsyncSession,
     job: ParseJob,
     info: mineru_client.ParseErrorInfo,
 ) -> None:
     """Record a terminal failure with a plain-language explanation (K4)."""
+    refunded = await _refund_on_failure(session, job)
     job.status = "failed"
     job.error_code = info.code
-    job.error_detail = _with_stage(job, info.message)
+    detail = _with_stage(job, info.message)
+    if refunded:
+        detail += "已退还本次解析扣除的 Credits。"
+    job.error_detail = detail
     await session.commit()
-    logger.info("selfbuild job=%s failed code=%s", job.id, info.code)
+    logger.info("selfbuild job=%s failed code=%s refunded=%s", job.id, info.code, refunded)
 
 
 def _with_stage(job: ParseJob, message: str) -> str:
@@ -317,50 +343,102 @@ async def _vision_parse_parts_for_file(
 
     storage = get_storage()
 
-    async def _attempt_part(index: int) -> mineru_client.ParseErrorInfo | None:
-        """Render → transcribe → pack → charge one part once."""
+    async def _transcribe_halving(
+        pngs: list[bytes], first_page: int
+    ) -> tuple[list[str] | None, mineru_client.ParseErrorInfo | None]:
+        """Transcribe a batch; on length overflow halve the pages and recurse.
+
+        v1.2.4: a truncated batch re-run with the SAME pages/tokens is doomed.
+        Mirroring the build step's chunk-halving, split the batch in half and
+        recurse; only a single page that still truncates fails. Non-truncation
+        errors propagate unchanged so the part-level transient retry handles them.
+        """
+        markdowns, _used, err = await self_build_service.vision_transcribe_batch(
+            client, config=config, pages=pngs, first_page=first_page
+        )
+        if err is None:
+            return markdowns, None
+        if err.code == "output_truncated" and len(pngs) > 1:
+            mid = len(pngs) // 2
+            left, lerr = await _transcribe_halving(pngs[:mid], first_page)
+            if lerr is not None:
+                return None, lerr
+            right, rerr = await _transcribe_halving(pngs[mid:], first_page + mid)
+            if rerr is not None:
+                return None, rerr
+            return (left or []) + (right or []), None
+        return None, err
+
+    async def _flush_batch(
+        pngs: list[bytes],
+        start: int,
+        *,
+        index: int,
+        part: self_build_service.PdfPart,
+        texts: list[str],
+    ) -> mineru_client.ParseErrorInfo | None:
+        """Transcribe one pending batch (halving on truncation) and persist it."""
         from sqlalchemy.orm.attributes import flag_modified
 
+        markdowns, err = await _transcribe_halving(pngs, part.first_page + start)
+        if err is not None:
+            state[index]["error"] = err.code
+            state[index]["texts"] = texts
+            flag_modified(job, "parts_json")
+            flag_modified(job, "files_json")
+            await session.commit()
+            return err
+        texts.extend(markdowns or [])
+        state[index]["texts"] = texts
+        flag_modified(job, "parts_json")
+        flag_modified(job, "files_json")
+        await _set_stage(
+            session, job, "parsing", done=progress_base + index, total=total
+        )
+        return None
+
+    async def _attempt_part(index: int) -> mineru_client.ParseErrorInfo | None:
+        """Render → transcribe → pack → charge one part once."""
         part = parts[index]
-        try:
-            pages_png = self_build_service.render_pdf_pages(part.data)
-        except ValueError:
-            state[index]["error"] = "bad_file"
-            return mineru_client.PARSE_ERRORS["bad_file"]
-        if not pages_png:
-            state[index]["error"] = "bad_file"
-            return mineru_client.PARSE_ERRORS["bad_file"]
         # v1.2.4: batch-level resume. Transcribed pages live in state["texts"],
         # so a retry (or a soft-limit restart) re-pays only for the batches that
         # never finished instead of re-transcribing the whole part.
         texts: list[str] = list(state[index].get("texts") or [])
+        start_offset = len(texts)
         batch = self_build_service._VISION_BATCH_PAGES
-        for start in range(len(texts), len(pages_png), batch):
-            chunk = pages_png[start : start + batch]
-            markdowns, _used, err = await self_build_service.vision_transcribe_batch(
-                client,
-                config=config,
-                pages=chunk,
-                first_page=part.first_page + start,
-            )
-            if err is not None:
-                state[index]["error"] = err.code
-                state[index]["texts"] = texts
-                flag_modified(job, "parts_json")
-                flag_modified(job, "files_json")
-                await session.commit()
-                return err
-            texts.extend(markdowns)
-            state[index]["texts"] = texts
-            flag_modified(job, "parts_json")
-            flag_modified(job, "files_json")
-            await _set_stage(
-                session,
-                job,
-                "parsing",
-                done=progress_base + index,
-                total=total,
-            )
+        # Render lazily in bounded batches (OOM fix): only one batch of PNGs is
+        # alive at a time. Already-transcribed pages are skipped without rendering.
+        rendered = 0
+        pending: list[bytes] = []
+        pending_start = start_offset
+        try:
+            for png_batch in self_build_service.iter_pdf_page_batches(part.data):
+                for png in png_batch:
+                    if rendered >= start_offset:
+                        if not pending:
+                            pending_start = rendered
+                        pending.append(png)
+                        if len(pending) >= batch:
+                            err = await _flush_batch(
+                                pending, pending_start,
+                                index=index, part=part, texts=texts,
+                            )
+                            if err is not None:
+                                return err
+                            pending = []
+                    rendered += 1
+            if pending:
+                err = await _flush_batch(
+                    pending, pending_start, index=index, part=part, texts=texts
+                )
+                if err is not None:
+                    return err
+        except ValueError:
+            state[index]["error"] = "bad_file"
+            return mineru_client.PARSE_ERRORS["bad_file"]
+        if rendered == 0:
+            state[index]["error"] = "bad_file"
+            return mineru_client.PARSE_ERRORS["bad_file"]
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(
@@ -396,9 +474,9 @@ async def _vision_parse_parts_for_file(
         "model_error",
         "rate_limited",
         "contract_failed",
-        # v1.2.4: an output-truncated transcription is usually transient
-        # (a dense page pushed past max_tokens); one bounded retry is cheap.
-        "output_truncated",
+        # v1.2.4: output_truncated is NOT retried here with the same parameters
+        # (that is doomed). _transcribe_halving shrinks the batch instead; only a
+        # single page that still truncates fails the part.
     }
     for index in [i for i, item in enumerate(state) if not item.get("done")]:
         err = await _attempt_part(index)
@@ -543,6 +621,47 @@ def _image_digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+async def _call_build_transient(
+    client: httpx.AsyncClient,
+    *,
+    config: dict[str, Any],
+    messages: list[dict[str, Any]],
+) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
+    """One build call with bounded backoff retry on transient failures only.
+
+    Network resets, timeouts, 429/5xx and empty replies are retried up to
+    ``_BUILD_TRANSIENT_ATTEMPTS`` times with increasing backoff. Permanent
+    credential/quota failures (``model_key``), length overflow
+    (``output_truncated``) and genuine contract failures are returned immediately
+    so the caller can classify them correctly instead of misreporting quality.
+
+    Args:
+        client: shared HTTP client.
+        config: build channel config.
+        messages: the assembled build prompt.
+
+    Returns:
+        tuple: ``(text, tokens_used, error)``; tokens accumulate across attempts.
+    """
+    used_total = 0
+    text = ""
+    err: mineru_client.ParseErrorInfo | None = None
+    for attempt in range(_BUILD_TRANSIENT_ATTEMPTS):
+        # v1.2.4 J: pooled call — every attempt re-picks the least busy model,
+        # so a throttled model is skipped on the retry instead of hammered.
+        text, used, err = await self_build_service.call_pooled_model(
+            client,
+            config=config,
+            messages=messages,
+        )
+        used_total += used
+        if err is None or err.code not in _BUILD_TRANSIENT_CODES:
+            return text, used_total, err
+        if attempt < _BUILD_TRANSIENT_ATTEMPTS - 1:
+            await asyncio.sleep(_BUILD_TRANSIENT_BACKOFF * (2**attempt))
+    return text, used_total, err
+
+
 async def _build_files(
     session: AsyncSession,
     job: ParseJob,
@@ -586,6 +705,11 @@ async def _build_files(
 
     storage = get_storage()
 
+    # The real failure cause of the chunk that failed (None = genuine contract /
+    # quality failure after the repair loop). Lets the caller distinguish a
+    # transient blip or credential fault from "笔记质量不达标" (v1.2.4).
+    chunk_error: mineru_client.ParseErrorInfo | None = None
+
     async def _build_chunk(
         chunk: str, *, index: int, tags_hint: list[str], depth: int
     ) -> tuple[BuildPayload | None, int]:
@@ -596,7 +720,8 @@ async def _build_files(
         at the output ceiling halves the chunk and recurses (depth-bounded)
         instead of failing the whole book.
         """
-        nonlocal findings
+        nonlocal findings, chunk_error
+        chunk_error = None
         digest = hashlib.sha256(chunk.encode("utf-8")).hexdigest()[:16]
         cache_key = f"selfbuild/{job.user_id}/{job.id}/build-{digest}.json"
         try:
@@ -626,12 +751,8 @@ async def _build_files(
         used_tokens = 0
         payload: BuildPayload | None = None
         for attempt in range(_MAX_REPAIR + 1):
-            text, used, err = await self_build_service.call_build_model(
-                client,
-                base_url=config["base_url"],
-                api_key=config["api_key"],
-                model=config["model"],
-                messages=messages,
+            text, used, err = await _call_build_transient(
+                client, config=config, messages=messages
             )
             used_tokens += used
             if err is not None:
@@ -660,6 +781,7 @@ async def _build_files(
                         ),
                         used_tokens,
                     )
+                chunk_error = err
                 return None, used_tokens
             parsed, reason = parse_build_payload(text)
             if parsed is None:
@@ -715,7 +837,16 @@ async def _build_files(
         )
         tokens += used
         if payload is None:
-            return None, findings, tokens, mineru_client.PARSE_ERRORS["contract_failed"]
+            # v1.2.4: surface the REAL cause. A transient blip that exhausted its
+            # retries keeps its retryable code; a credential/quota failure keeps
+            # model_key; only a genuine contract/quality failure (chunk_error is
+            # None after the repair loop) maps to contract_failed.
+            return (
+                None,
+                findings,
+                tokens,
+                chunk_error or mineru_client.PARSE_ERRORS["contract_failed"],
+            )
 
         # Later chunks must not overwrite earlier files with the same path.
         existing = {f.path for f in all_files}
@@ -791,7 +922,7 @@ async def _visual_pass(
         import base64
 
         encoded = base64.b64encode(data).decode()
-        messages = [
+        messages: list[dict[str, Any]] = [
             {
                 "role": "system",
                 "content": (
@@ -808,11 +939,9 @@ async def _visual_pass(
                 ],
             },
         ]
-        text, used, err = await self_build_service.call_build_model(
+        text, used, err = await self_build_service.call_pooled_model(
             client,
-            base_url=config["base_url"],
-            api_key=config["api_key"],
-            model=config["model"],
+            config=config,
             messages=messages,
             max_tokens=200,
         )
@@ -1195,9 +1324,13 @@ async def _mark_aborted(job_id: uuid.UUID, info: mineru_client.ParseErrorInfo) -
             job = await session.get(ParseJob, job_id)
             if job is None or job.status in ("success", "cancelled"):
                 return
+            refunded = await _refund_on_failure(session, job)
             job.status = "failed"
             job.error_code = info.code
-            job.error_detail = _with_stage(job, info.message)
+            detail = _with_stage(job, info.message)
+            if refunded:
+                detail += "已退还本次解析扣除的 Credits。"
+            job.error_detail = detail
             await session.commit()
     except Exception:
         logger.exception("selfbuild: could not mark job=%s aborted", job_id)

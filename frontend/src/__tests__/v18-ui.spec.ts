@@ -24,6 +24,9 @@ vi.mock("@/api/highlights", () => hlApi);
 
 const fyApi = vi.hoisted(() => ({
   signedExportUrl: vi.fn(async () => "/api/v1/learning/spaces/book-a/export?e=1&u=x&n=y&s=z"),
+  // v1.2.4：学习页挂载即拉跨书统计；历史层只在点击时拉，给空默认即可。
+  fetchOverallStats: vi.fn(async () => ({ answered: 0, correct: 0, wrong: 0, accuracy: 0 })),
+  fetchAnswerHistory: vi.fn(async () => ({ items: [], total: 0 })),
 }));
 vi.mock("@/api/feynman", () => fyApi);
 

@@ -598,7 +598,10 @@ def assemble_quiz_messages(
         ancillary = _clip(ancillary, ancillary_budget)
 
     fixed = estimate_tokens(system_prompt) + estimate_tokens(heading) + estimate_tokens(ancillary)
-    material_room = max(0, budget - fixed - 4)
+    # v1.2.4：资料块标题与 body_parts 之间的 "\n\n" 分隔符也占 token，此前未记账
+    # 导致组装结果可超预算 1-2 token。这里显式扣除（标题 + 至多两个分隔符）。
+    material_overhead = estimate_tokens("【书内资料】\n") + 2 * estimate_tokens("\n\n")
+    material_room = max(0, budget - fixed - material_overhead - 4)
     material_lines: list[str] = []
     used = 0
     for index, (title, text) in enumerate(material, start=1):
@@ -620,19 +623,25 @@ def assemble_quiz_messages(
     ]
 
 
-def _clip(text: str, max_tokens: int) -> str:
-    """Trim ``text`` to roughly ``max_tokens`` with an ellipsis (bisection).
+#: 采样片段之间的省略标记（ASCII 3 字符，估算 1 token）。
+_SAMPLE_GAP: Final[str] = "\n…\n"
 
-    与 :func:`app.services.rag_context._truncate` 同一算法，但那一个是模块私有，
-    而把命题预算的裁剪逻辑 import 到对话模块会造成反向依赖。二分对单调估算函数
-    必然收敛到「塞得下的最长前缀」。
+#: 多段落采样时每个样本的目标 token 体量（约一句话），决定样本数上限。
+_SAMPLE_TARGET: Final[int] = 24
+
+#: 单段长文按等长窗口采样时的窗口数上限。
+_WINDOW_COUNT: Final[int] = 8
+
+
+def _prefix_within(text: str, max_tokens: int) -> str:
+    """Longest prefix of ``text`` whose estimate fits ``max_tokens`` (bisection).
 
     Args:
         text: 原文。
-        max_tokens: token 上限（含省略号）。
+        max_tokens: token 上限。
 
     Returns:
-        str: 原文或截断后带省略号的前缀；上限过小时为空串。
+        str: 塞得下的最长前缀；上限不足一个字符时为空串。
     """
     if max_tokens <= 0 or not text:
         return ""
@@ -641,8 +650,60 @@ def _clip(text: str, max_tokens: int) -> str:
     low, high = 0, len(text)
     while low < high:
         mid = (low + high + 1) // 2
-        if estimate_tokens(text[:mid] + "…") <= max_tokens:
+        if estimate_tokens(text[:mid]) <= max_tokens:
             low = mid
         else:
             high = mid - 1
-    return text[:low] + "…"
+    return text[:low]
+
+
+def _clip(text: str, max_tokens: int) -> str:
+    r"""Sample ``text`` uniformly across the WHOLE chapter within ``max_tokens``.
+
+    v1.2.4：旧实现只保留「塞得下的最长前缀」，章节后部（如能斯特方程/正负极/
+    电动势）永远进不了出题上下文，命题片面。新策略在**同样预算**内全章分段采样：
+
+    * 按空行分段；段落数 >= 2 时均匀挑选至多 ``max_tokens // 24`` 段（首段与
+      末段必取），每段取均分预算内的最长前缀；
+    * 单段长文退化为等长窗口（至多 8 窗）跨全文取样，每窗取窗口前缀；
+    * 样本按原文顺序以 ``\\n…\\n`` 拼接，标示省略。
+
+    总 token 不超 ``max_tokens``：逐段记账（CJK 逐字可加、ASCII 向上取整在拼接
+    后只会更小），预算极小时自动减少样本数。函数签名与调用方契约不变。
+
+    Args:
+        text: 原文。
+        max_tokens: token 上限（含省略标记）。
+
+    Returns:
+        str: 原文（塞得下时逐字不变）或跨章采样拼接的结果；上限过小时为空串。
+    """
+    if max_tokens <= 0 or not text:
+        return ""
+    if estimate_tokens(text) <= max_tokens:
+        return text
+
+    paragraphs = [p for p in text.split("\n\n") if p.strip()]
+    if len(paragraphs) >= 2:
+        segments = paragraphs
+        wanted = max(2, max_tokens // _SAMPLE_TARGET)
+    else:
+        # 单段长文：等长窗口。窗口数随预算收缩，保证每窗分到的前缀有意义。
+        wanted = min(_WINDOW_COUNT, max(2, max_tokens // 12))
+        size = len(text)
+        segments = [
+            text[i * size // wanted : (i + 1) * size // wanted] for i in range(wanted)
+        ]
+    count = min(len(segments), wanted)
+    gap_cost = estimate_tokens(_SAMPLE_GAP)
+    # 每样本均分预算；不足 1 token 时减少样本数（极小预算只保章首）。
+    while count > 1 and (max_tokens - (count - 1) * gap_cost) // count < 1:
+        count -= 1
+    per_share = (max_tokens - (count - 1) * gap_cost) // count
+    if count == 1:
+        return _prefix_within(segments[0], max_tokens)
+    # 均匀索引：首尾必取，中间等距（四舍五入到段下标，保持原文顺序）。
+    last = len(segments) - 1
+    indices = sorted({round(j * last / (count - 1)) for j in range(count)})
+    samples = [_prefix_within(segments[i], per_share) for i in indices]
+    return _SAMPLE_GAP.join(s for s in samples if s)

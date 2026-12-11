@@ -147,6 +147,10 @@ async def my_quota(session: DbSession, current: CurrentUser) -> dict[str, Any]:
     split_at = await get_config(
         session, "selfbuild_split_pages", default=self_build_service.SPLIT_PAGES
     )
+    # v1.2.4 J: the reader page shows which parse mode is live (vision vs
+    # mineru+vision). Normalisation lives in build_config; reuse it so the
+    # badge can never disagree with what the worker actually runs.
+    build_cfg = await self_build_service.build_config(session)
     return ok(
         {
             **view.as_dict(),
@@ -158,6 +162,7 @@ async def my_quota(session: DbSession, current: CurrentUser) -> dict[str, Any]:
             "enabled": bool(enabled),
             "max_upload_mb": int(max_mb),
             "split_pages": int(split_at),
+            "parse_engine": build_cfg["engine"],
         }
     )
 
@@ -476,6 +481,36 @@ async def job_progress(
     )
 
 
+def _remaining_pages(job: ParseJob) -> int:
+    """Pages still needing quota headroom on a retry (v1.2.4).
+
+    Multi-file jobs store per-file state in ``files_json`` (``parts_json`` is empty
+    for them); legacy single-file jobs use ``parts_json``. A finished file needs
+    nothing; an unfinished PDF needs only its unfinished parts (``parts_state``),
+    falling back to the whole file when no part state exists yet; an unfinished
+    deck needs its full page count.
+    """
+    files = list(job.files_json or [])
+    if files:
+        total = 0
+        for entry in files:
+            if entry.get("done"):
+                continue
+            parts_state = entry.get("parts_state")
+            if parts_state:
+                total += sum(
+                    int(p.get("pages") or 0)
+                    for p in parts_state
+                    if not p.get("done")
+                )
+            else:
+                total += int(entry.get("pages") or 0)
+        return total
+    return sum(
+        int(p.get("pages") or 0) for p in (job.parts_json or []) if not p.get("done")
+    )
+
+
 @router.post("/jobs/{job_id}/retry", summary="重试解析")
 async def retry_job(
     job_id: uuid.UUID, session: DbSession, current: CurrentUser
@@ -500,9 +535,9 @@ async def retry_job(
         raise BadRequest("该任务已完成，无需重试", code=ErrorCode.BAD_REQUEST)
 
     # Only the unfinished pages need headroom; finished ones are already paid for.
-    remaining = sum(
-        int(p.get("pages") or 0) for p in (job.parts_json or []) if not p.get("done")
-    )
+    # v1.2.4: multi-file jobs keep per-file state in files_json (parts_json is empty
+    # for them), so read that first; fall back to the legacy single-file parts_json.
+    remaining = _remaining_pages(job)
     if remaining:
         await check_quota(session, user_id=current.user_id, pages=remaining)
 

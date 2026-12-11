@@ -149,6 +149,8 @@ beforeEach(() => {
       { key: "selfbuild_api_key", value: "***set***" },
       { key: "selfbuild_image_vision_enabled", value: true },
       { key: "selfbuild_split_pages", value: 200 },
+      { key: "selfbuild_model_pool", value: [] },
+      { key: "selfbuild_max_concurrency", value: 1 },
     ],
   } as never);
   vi.mocked(adminApi.putConfig).mockResolvedValue({ ok: true } as never);
@@ -332,6 +334,126 @@ describe("自建库控制台", () => {
     expect(api.signSelfBuildFile).toHaveBeenCalledWith("j1", 0);
     expect(clickSpy).toHaveBeenCalled();
     clickSpy.mockRestore();
+    wrapper.unmount();
+  });
+});
+
+describe("自建库控制台：模型池与并发（v1.2.4 J）", () => {
+  function seedPoolConfig() {
+    vi.mocked(adminApi.getAllConfig).mockResolvedValue({
+      items: [
+        { key: "selfbuild_parse_engine", value: "vision" },
+        { key: "selfbuild_model", value: "qwen3.8-flash" },
+        { key: "selfbuild_base_url", value: "" },
+        { key: "selfbuild_api_key", value: "***set***" },
+        { key: "selfbuild_image_vision_enabled", value: true },
+        { key: "selfbuild_split_pages", value: 200 },
+        {
+          key: "selfbuild_model_pool",
+          value: [
+            { model: "qwen3.8-flash", weight: 2 },
+            { model: "qwen-vl-max", weight: 1 },
+          ],
+        },
+        { key: "selfbuild_max_concurrency", value: 3 },
+      ],
+    } as never);
+  }
+
+  it("模型池行与并发上限按后台配置上屏", async () => {
+    seedPoolConfig();
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const rows = wrapper.findAll("[data-test='pool-row']");
+    expect(rows.length).toBe(2);
+    const modelInputs = rows.map((r) => r.find(".stub-input").element as HTMLInputElement);
+    expect(modelInputs.map((i) => i.value)).toEqual(["qwen3.8-flash", "qwen-vl-max"]);
+    const weightInputs = rows.map((r) => r.find(".stub-number").element as HTMLInputElement);
+    expect(weightInputs.map((i) => Number(i.value))).toEqual([2, 1]);
+    const conc = wrapper.find("[data-test='sb-concurrency'] .stub-number");
+    expect(Number((conc.element as HTMLInputElement).value)).toBe(3);
+    wrapper.unmount();
+  });
+
+  it("保存提交模型池与并发上限（过滤空行、权重兜底）", async () => {
+    seedPoolConfig();
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    // 追加一行只填模型名（权重留默认），再追加一个全空行（应被过滤）。
+    const add = wrapper.find("[data-test='pool-add']");
+    await add.trigger("click");
+    await flushPromises();
+    let rows = wrapper.findAll("[data-test='pool-row']");
+    await rows[2]!.find(".stub-input").setValue("qwen-plus");
+    await add.trigger("click");
+    await flushPromises();
+    const save = wrapper
+      .findAll(".stub-button")
+      .find((b) => b.text() === "保存配置");
+    await save!.trigger("click");
+    await flushPromises();
+    expect(adminApi.putConfig).toHaveBeenCalled();
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0]![0] as Record<string, unknown>;
+    expect(payload.selfbuild_model_pool).toEqual([
+      { model: "qwen3.8-flash", weight: 2 },
+      { model: "qwen-vl-max", weight: 1 },
+      { model: "qwen-plus", weight: 1 },
+    ]);
+    expect(payload.selfbuild_max_concurrency).toBe(3);
+    // 原有 6 键仍随同提交（掩码原样回传＝不变）。
+    expect(payload.selfbuild_api_key).toBe("***set***");
+    wrapper.unmount();
+  });
+
+  it("一键切到 MinerU＋视觉：立即提交并回读确认", async () => {
+    seedPoolConfig();
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const btn = wrapper.find("[data-test='engine-switch-mineru_vision']");
+    expect(btn.exists()).toBe(true);
+    // 保存成功后 refresh() 会回读配置：模拟服务器已持久化新引擎。
+    vi.mocked(adminApi.getAllConfig).mockResolvedValue({
+      items: [
+        { key: "selfbuild_parse_engine", value: "mineru_vision" },
+        { key: "selfbuild_model", value: "qwen3.8-flash" },
+        { key: "selfbuild_base_url", value: "" },
+        { key: "selfbuild_api_key", value: "***set***" },
+        { key: "selfbuild_image_vision_enabled", value: true },
+        { key: "selfbuild_split_pages", value: 200 },
+        { key: "selfbuild_model_pool", value: [] },
+        { key: "selfbuild_max_concurrency", value: 3 },
+      ],
+    } as never);
+    await btn.trigger("click");
+    await flushPromises();
+    expect(adminApi.putConfig).toHaveBeenCalled();
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0]![0] as Record<string, unknown>;
+    expect(payload.selfbuild_parse_engine).toBe("mineru_vision");
+    // 回读后下拉同步为新引擎。
+    const select = wrapper.find(".asb__field--wide .stub-select");
+    expect((select.element as HTMLSelectElement).value).toBe("mineru_vision");
+    wrapper.unmount();
+  });
+
+  it("一键切到全视觉：立即提交 vision", async () => {
+    vi.mocked(adminApi.getAllConfig).mockResolvedValue({
+      items: [
+        { key: "selfbuild_parse_engine", value: "mineru_vision" },
+        { key: "selfbuild_model", value: "qwen3.8-flash" },
+        { key: "selfbuild_base_url", value: "" },
+        { key: "selfbuild_api_key", value: "***set***" },
+        { key: "selfbuild_image_vision_enabled", value: true },
+        { key: "selfbuild_split_pages", value: 200 },
+        { key: "selfbuild_model_pool", value: [] },
+        { key: "selfbuild_max_concurrency", value: 1 },
+      ],
+    } as never);
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    await wrapper.find("[data-test='engine-switch-vision']").trigger("click");
+    await flushPromises();
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0]![0] as Record<string, unknown>;
+    expect(payload.selfbuild_parse_engine).toBe("vision");
     wrapper.unmount();
   });
 });

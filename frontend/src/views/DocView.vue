@@ -29,6 +29,7 @@ import { applyHighlights, flashHighlight } from "@/composables/useHighlightLayer
 import { useViewport } from "@/composables/useViewport";
 import { useHighlightStore } from "@/stores/highlight";
 import { useReaderStore } from "@/stores/reader";
+import { useUiStore } from "@/stores/ui";
 
 const props = defineProps<{ slug: string; nodeId: string }>();
 
@@ -36,6 +37,7 @@ const store = useReaderStore();
 const router = useRouter();
 const message = useMessage();
 const { isCompact } = useViewport();
+const ui = useUiStore();
 
 /** 小屏目录抽屉是否打开（K5：窄屏正文独占全宽，目录收进抽屉）。 */
 const tocOpen = ref(false);
@@ -457,7 +459,7 @@ watch(
 </script>
 
 <template>
-  <div class="doc-view">
+  <div class="doc-view" :class="{ 'doc-view--ai-open': ui.aiRailOpen }">
     <div v-if="isLoading && !doc" class="doc-view__loading">
       <n-spin :size="22" />
     </div>
@@ -635,7 +637,9 @@ watch(
         </button>
       </article>
 
-      <aside v-if="toc.length" class="doc-view__toc" aria-label="目录">
+      <!-- v1.2.4：AI 右栏展开时常驻目录真移除（不是 display:none 占位），
+           宽度让给正文；目录入口改走右侧拉出面板（toc-pull）。 -->
+      <aside v-if="toc.length && !ui.aiRailOpen" class="doc-view__toc" aria-label="目录">
         <div class="doc-view__toc-head">目录</div>
         <ul class="doc-view__toc-list">
           <li v-for="item in toc" :key="item.id">
@@ -778,6 +782,21 @@ watch(
   margin: 0 auto;
   padding: var(--sp-5) var(--sp-5) var(--sp-6);
   overflow: hidden;
+}
+
+/* v1.2.4：AI 右栏展开——主区用 margin-right 让位（外盒缩进右栏底下，
+   overflow:hidden 的裁切线移到右栏左缘），内容盒不收窄。
+   根盒尾部 padding 补偿右栏同宽：制造恰好一个右栏宽的横向滚动行程，
+   被右栏遮住的正文可以滚进可视区；纵向仍锁死（正文自带滚动器）。 */
+.doc-view--ai-open {
+  padding-right: calc(var(--sp-5) + var(--w-ai-rail));
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* 卡片钉死 prose-max：不随让位收缩，与未开右栏时同宽（短笔记也不塌）。 */
+.doc-view--ai-open .doc-view__article {
+  flex: 0 0 var(--prose-max);
 }
 
 .doc-view__loading {
@@ -1318,6 +1337,30 @@ watch(
   }
 }
 
+/* v1.2.4：AI 右栏展开（≥901px）——常驻目录已移除，拉出按钮在任意
+   桌面宽度接管目录入口，并向左避让右栏同宽，不被右栏盖住。 */
+@media (min-width: 901px) {
+  .doc-view--ai-open .doc-view__toc-pull {
+    position: fixed;
+    right: calc(var(--w-ai-rail) + var(--sp-2));
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: calc(var(--z-drawer) - 1);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 64px;
+    font-size: 18px;
+    color: var(--c-text);
+    cursor: pointer;
+    background: var(--c-bg-elev);
+    border: 1px solid var(--c-border);
+    border-radius: 12px;
+    box-shadow: var(--shadow-2);
+  }
+}
+
 /* 背景虚化遮罩：渐显渐隐。 */
 .doc-view__toc-overlay {
   position: fixed;
@@ -1353,6 +1396,14 @@ watch(
   border-radius: 16px;
   box-shadow: var(--shadow-2);
   overflow: hidden;
+}
+
+/* v1.2.4：AI 右栏展开时面板同样向左避让右栏，不被盖住。
+   面板只在 !isCompact 才可能出现，≥901px 限定与按钮同口径。 */
+@media (min-width: 901px) {
+  .doc-view--ai-open .doc-view__toc-panel {
+    right: calc(var(--w-ai-rail) + var(--sp-2));
+  }
 }
 
 .doc-view__toc-panel-head {

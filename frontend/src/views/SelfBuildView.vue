@@ -80,8 +80,9 @@ const stageText = computed(() => {
  * 进度停滞了多少分钟。
  *
  * 进度条长时间不动时，用户最想知道的是「还在跑吗」。这里不猜上游状态，只如实报告
- * 「多久没有新进展」，并说明系统会在一小时后自动停止并允许重试 —— 比一根不动的
- * 进度条诚实得多。任何进度变化都会重置计时。
+ * 「多久没有新进展」，并说明系统会在 150 分钟无进展后自动停止并允许重试（与后端
+ * 看门狗 reap_stale_parse_jobs 的阈值一致）—— 比一根不动的进度条诚实得多。
+ * 任何进度变化都会重置计时。
  */
 const lastProgressAt = ref<number>(Date.now());
 const lastProgressSeen = ref<string>("");
@@ -117,6 +118,15 @@ const creditsBalance = computed(
 
 /** 每页消耗多少 Credits，与后端计费同源。 */
 const creditsPerPage = computed(() => quota.value?.credits_per_page ?? 10);
+
+/** v1.2.4 J：当前解析模式徽标。与后端 build_config 归一化同源；旧后端无字段则不显示。 */
+const engineLabel = computed(() => {
+  const engine = quota.value?.parse_engine;
+  if (engine === "vision") return "全视觉模型";
+  if (engine === "mineru_vision") return "MinerU＋视觉回退";
+  if (engine === "mineru") return "仅 MinerU";
+  return "";
+});
 
 /** 去订阅页看 Credits 余额、费率对照与加量包。 */
 function goSubscription(): void {
@@ -373,6 +383,11 @@ onBeforeUnmount(stopPolling);
             <span class="sb__quota-value">{{ quota.used_pages }}</span>
             <span class="sb__quota-label">累计已用</span>
           </div>
+          <!-- v1.2.4 J：当前解析模式（管理员后台可一键切换）。 -->
+          <div v-if="engineLabel" class="sb__quota-item" data-test="sb-engine">
+            <span class="sb__quota-value sb__quota-value--engine">{{ engineLabel }}</span>
+            <span class="sb__quota-label">当前解析模式</span>
+          </div>
           <p class="sb__quota-hint">
             每解析成功 1 页消耗 {{ creditsPerPage }} Credits；失败与重试不扣。
             单份超过 {{ quota.split_pages }} 页会自动拆分后合并。
@@ -478,7 +493,7 @@ onBeforeUnmount(stopPolling);
           </p>
           <p v-if="stalledMinutes >= 5" class="sb__waiting" role="status">
             已 {{ stalledMinutes }} 分钟没有新进展。大文件与上游排队都可能这样，任务仍在进行；
-            若超过一小时仍无进展，系统会自动停止并允许你重试（已完成部分不重复计费）。
+            若超过 150 分钟仍无进展，系统会自动停止并允许你重试（已完成部分不重复计费）。
           </p>
           <ul v-if="activeJob.parts.length > 1" class="sb__parts">
             <li v-for="part in activeJob.parts" :key="part.index" class="sb__part">
@@ -721,6 +736,12 @@ onBeforeUnmount(stopPolling);
 .sb__quota-value {
   font-size: var(--fs-xl);
   font-weight: 680;
+}
+
+/* v1.2.4 J：解析模式是文字不是数字，缩小字号避免撑破额度条。 */
+.sb__quota-value--engine {
+  font-size: var(--fs-sm);
+  font-weight: 600;
 }
 
 .sb__quota-label {

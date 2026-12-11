@@ -1,5 +1,8 @@
 /**
- * v1.6 需求13/14：目录《学习导引》《测试题》置顶折叠分组；平板右侧索引拉出面板。
+ * 目录分组与索引面板：
+ * - 《学习导引》仍为置顶合成文件夹（v1.6 需求13 保留部分）；
+ * - 测试类笔记**不再**归入置顶《测试题》合成文件夹，改为所在章节内排序置底；
+ * - 平板索引拉出面板改为感知实际内容容器宽度（ResizeObserver），不再按视口。
  */
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,7 +36,7 @@ vi.mock("@/composables/useViewport", () => ({
 }));
 
 import * as contentApi from "@/api/content";
-import { STUDY_GUIDE_KEY, TEST_PAPERS_KEY, useReaderStore } from "@/stores/reader";
+import { STUDY_GUIDE_KEY, useReaderStore } from "@/stores/reader";
 
 function node(id: string, title: string, kind: "md" | "folder", parentId: string | null, path: string) {
   return {
@@ -54,8 +57,8 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe("v1.6 需求13：学习导引/测试题分组", () => {
-  it("非正文归入两个置顶文件夹，正文在后，默认不展开合成文件夹", async () => {
+describe("目录分组：学习导引置顶保留，测试笔记章内置底", () => {
+  it("学习导引仍置顶折叠；不再合成《测试题》文件夹，根级测试笔记排在正文后", async () => {
     vi.mocked(contentApi.getSpaceTree).mockResolvedValue({
       space: { id: "s1", slug: "calc", name: "微积分" },
       nodes: [
@@ -71,28 +74,47 @@ describe("v1.6 需求13：学习导引/测试题分组", () => {
 
     const titles = store.tree.map((n) => n.title);
     expect(titles[0]).toBe("学习导引");
-    expect(titles[1]).toBe("测试题");
-    expect(titles).toContain("极限与连续");
+    expect(titles).not.toContain("测试题");
     const guide = store.tree.find((n) => n.key === STUDY_GUIDE_KEY);
     expect(guide?.children.map((c) => c.title)).toEqual(
       expect.arrayContaining(["00-Dashboard", "易错陷阱"]),
     );
-    const test = store.tree.find((n) => n.key === TEST_PAPERS_KEY);
-    expect(test?.children.map((c) => c.title)).toContain("04-限时自测卷");
-    // 默认折叠：合成文件夹不在展开列表。
+    // 测试笔记留在根级，且排在正文之后（章内置底同样作用于根级）。
+    expect(titles.indexOf("04-限时自测卷")).toBeGreaterThan(titles.indexOf("极限与连续"));
+    // 默认折叠：学习导引不在展开列表。
     expect(store.expandedKeys).not.toContain(STUDY_GUIDE_KEY);
-    expect(store.expandedKeys).not.toContain(TEST_PAPERS_KEY);
   });
 
-  it("revealNode 打开被归组文档时展开对应合成文件夹", async () => {
+  it("章节文件夹内：题目/测试笔记排在该章内容最后（即使 sort_order 靠前）", async () => {
     vi.mocked(contentApi.getSpaceTree).mockResolvedValue({
       space: { id: "s1", slug: "calc", name: "微积分" },
-      nodes: [node("n-test", "04-限时自测卷", "md", null, "90/04-限时自测卷.md")],
+      nodes: [
+        node("f-ch", "第一章", "folder", null, "第一章"),
+        node("n-quiz", "第一章自测", "md", "f-ch", "第一章/第一章自测.md"),
+        node("n-a", "极限", "md", "f-ch", "第一章/极限.md"),
+        node("n-b", "连续", "md", "f-ch", "第一章/连续.md"),
+      ],
+    } as never);
+    // 自测的 sort_order 最小：旧排序会把它排在正文前面。
+    const store = useReaderStore();
+    await store.loadTree("calc");
+    const ch = store.tree.find((n) => n.key === "f-ch");
+    expect(ch?.children.map((c) => c.title)).toEqual(["极限", "连续", "第一章自测"]);
+  });
+
+  it("revealNode 打开测试笔记时只展开真实祖先，不再引用合成文件夹 key", async () => {
+    vi.mocked(contentApi.getSpaceTree).mockResolvedValue({
+      space: { id: "s1", slug: "calc", name: "微积分" },
+      nodes: [
+        node("f-ch", "90-考前急救", "folder", null, "90-考前急救"),
+        node("n-test", "04-限时自测卷", "md", "f-ch", "90-考前急救/04-限时自测卷.md"),
+      ],
     } as never);
     const store = useReaderStore();
     await store.loadTree("calc");
     store.revealNode("n-test");
-    expect(store.expandedKeys).toContain(TEST_PAPERS_KEY);
+    expect(store.expandedKeys).toContain("f-ch");
+    expect(store.expandedKeys).not.toContain("__test_papers__");
   });
 });
 

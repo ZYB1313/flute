@@ -20,6 +20,8 @@ export interface AiContentRow {
   turn_index: number;
   round_id: string;
   content: string;
+  /** v1.2.4：AI 回复全文；旧行/未落库时为空串或缺省。 */
+  reply_content?: string;
   created_at: string | null;
 }
 

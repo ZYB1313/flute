@@ -16,8 +16,8 @@
  * SSE 不能走 axios 的整段缓冲。两个模块各自解析自己的事件类型，互不牵动。
  */
 
-import { apiDelete, apiGet, apiPost, ApiError, BASE_URL, toApiError } from "./client";
-import { getAccessToken } from "./token";
+import { apiDelete, apiGet, apiPost, ApiError, BASE_URL } from "./client";
+import { fetchSseWithRefresh } from "./aiStream";
 
 /** 熟练度三档（F23：入门/进阶/精通）。 */
 export type FeynmanLevel = "beginner" | "intermediate" | "advanced";
@@ -169,12 +169,6 @@ export interface ReviewDue {
 
 const FRAME_DELIMITER = "\n\n";
 
-/** Bearer 头（与 quiz.ts 同款；未登录时不带）。 */
-function bearerHeader(): Record<string, string> {
-  const token = getAccessToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
 /** 从非 2xx 响应构造 ApiError。 */
 async function errorFromResponse(response: Response): Promise<ApiError> {
   let message = "请求失败，请稍后重试";
@@ -208,40 +202,36 @@ async function errorFromResponse(response: Response): Promise<ApiError> {
 export async function* streamFeynmanTurn(
   params: FeynmanTurnParams,
 ): AsyncGenerator<FeynmanStreamEvent> {
-  let response: Response;
-  try {
-    response = await fetch(
-      `${BASE_URL}/ai/spaces/${encodeURIComponent(params.slug)}/feynman/turn`,
-      {
-        method: "POST",
-        credentials: "include",
-        signal: params.signal,
-        headers: { "Content-Type": "application/json", ...bearerHeader() },
-        body: JSON.stringify({
-          chapter: params.chapter,
-          level: params.level,
-          question_count: params.questionCount,
-          // 后端契约是 1-based（`turn_index: Field(ge=1)`，且开场判定依赖
-          // `turn_index == 1`），而 store 内部用 0-based 计数。换算放在**发送
-          // 边界**这一处：store 的 isLastTurn / progressLabel 仍按 0-based 算，
-          // 两边各自自洽，不必把整个状态机改成 1-based。
-          //
-          // 之前直接透传 0，首轮即被 Pydantic 拒绝，界面显示英文校验错误。
-          turn_index: params.turnIndex + 1,
-          user_text: params.userText,
-          history: params.history,
-          closing: params.closing,
-          round_id: params.roundId,
-          persona: params.persona,
-          guide: params.guide ?? "exam",
-          mode: params.mode ?? "single",
-          chapters: params.chapters ?? [],
-        }),
-      },
-    );
-  } catch (err) {
-    throw toApiError(err);
-  }
+  // 401 先静默刷新并重放一次（与 chat/quiz 同一条链路）；网络失败归一 ApiError。
+  const response = await fetchSseWithRefresh(
+    `${BASE_URL}/ai/spaces/${encodeURIComponent(params.slug)}/feynman/turn`,
+    {
+      method: "POST",
+      credentials: "include",
+      signal: params.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chapter: params.chapter,
+        level: params.level,
+        question_count: params.questionCount,
+        // 后端契约是 1-based（`turn_index: Field(ge=1)`，且开场判定依赖
+        // `turn_index == 1`），而 store 内部用 0-based 计数。换算放在**发送
+        // 边界**这一处：store 的 isLastTurn / progressLabel 仍按 0-based 算，
+        // 两边各自自洽，不必把整个状态机改成 1-based。
+        //
+        // 之前直接透传 0，首轮即被 Pydantic 拒绝，界面显示英文校验错误。
+        turn_index: params.turnIndex + 1,
+        user_text: params.userText,
+        history: params.history,
+        closing: params.closing,
+        round_id: params.roundId,
+        persona: params.persona,
+        guide: params.guide ?? "exam",
+        mode: params.mode ?? "single",
+        chapters: params.chapters ?? [],
+      }),
+    },
+  );
 
   if (!response.ok) {
     throw await errorFromResponse(response);
@@ -365,6 +355,39 @@ export async function fetchDashboard(slug: string): Promise<Dashboard> {
 /** 「今日待复习 N 条」。 */
 export async function fetchReviewDue(slug: string): Promise<ReviewDue> {
   return apiGet<ReviewDue>(`/learning/spaces/${encodeURIComponent(slug)}/review-due`);
+}
+
+/** 跨书总统计（v1.2.4）：与选哪本书无关，accuracy 为后端算好的百分数。 */
+export interface OverallStats {
+  answered: number;
+  correct: number;
+  wrong: number;
+  accuracy: number;
+}
+
+/** 历史层里的一条作答记录（跨书，带书名）。 */
+export interface AnswerHistoryItem {
+  id: string;
+  space_name: string;
+  question: string;
+  user_answer: string;
+  correct: boolean;
+  created_at: string | null;
+}
+
+/** 跨书总统计：累计作答/答对/答错/正确率，全部来自后端聚合。 */
+export async function fetchOverallStats(): Promise<OverallStats> {
+  return apiGet<OverallStats>("/learning/stats/overall");
+}
+
+/** 跨书答题历史（created_at 倒序分页）：点统计数字弹层查看。 */
+export async function fetchAnswerHistory(
+  page: number,
+  pageSize = 20,
+): Promise<{ items: AnswerHistoryItem[]; total: number }> {
+  return apiGet<{ items: AnswerHistoryItem[]; total: number }>(
+    `/learning/history?page=${page}&page_size=${pageSize}`,
+  );
 }
 
 /**

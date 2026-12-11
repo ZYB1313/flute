@@ -46,7 +46,8 @@ const PAGE = {
     {
       id: "m1", user_id: "u1", user_email: "reader@example.com", space_id: null, book_name: "",
       mode: "chat", mode_label: "AI 问答", chapter: "", turn_index: 0, round_id: "",
-      content: "epsilon 是什么？", created_at: "2026-12-02T00:00:00+00:00",
+      content: "epsilon 是什么？", reply_content: "epsilon 是任意小的正数。",
+      created_at: "2026-12-02T00:00:00+00:00",
     },
     {
       id: "m2", user_id: "u1", user_email: "reader@example.com", space_id: null, book_name: "",
@@ -78,6 +79,16 @@ describe("管理端用户 AI 内容页", () => {
     expect(text).toContain("费曼讲解");
     expect(text).toContain("命题测验");
     expect(wrapper.findAll(".aic__item").length).toBe(3);
+    wrapper.unmount();
+  });
+
+  it("v1.2.4：同屏展示 AI 回复；无回复的行不渲染回复块", async () => {
+    const wrapper = mount(AdminAiContentView);
+    await flushPromises();
+    const replies = wrapper.findAll(".aic__reply");
+    expect(replies.length).toBe(1);
+    expect(replies[0].text()).toContain("epsilon 是任意小的正数。");
+    expect(wrapper.text()).toContain("AI 回复");
     wrapper.unmount();
   });
 

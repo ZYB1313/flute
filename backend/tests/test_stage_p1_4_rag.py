@@ -659,15 +659,17 @@ async def test_gate_2_refusal_still_streams_as_sse(
 # ---------------------------------------------------------------------------
 
 
-async def test_context_stays_within_the_400_token_budget(
+async def test_context_stays_within_the_chat_budget(
     db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
-    """19 轮长历史 + 检索段，交给模型的总 token 仍 ≤ 400（C5）。
+    """19 轮长历史 + 检索段，交给模型的总 token 仍 ≤ 900（v1.2.4 问答预算）。
 
     历史是 19 轮而不是 20 轮：``ChatRequest.messages`` 上限 40 条，19 轮(38 条) +
     当前问题 = 40 条正好打满。再长就会被 pydantic 挡在 400，测不到组装。
 
-    预算断言用**字面量 400**，不引用 ``CONTEXT_BUDGET_TOKENS`` —— 否则把常量改大就
+    v1.2.4：B1-B5 安全条款 + 联网指引把问答 system 提示扩到约 300 token，端点
+    预算独立为 900（通用组装器默认仍是 C5 的 400，纯函数门禁不动）。断言仍用
+    **字面量 900**，不引用 ``CHAT_CONTEXT_BUDGET_TOKENS`` —— 否则把常量改大就
     同时放宽了断言（P1-4 变异测试实测过这种自证循环）。
     """
     client, gateway, _space_a, _space_b = await _setup(db, session_factory)
@@ -683,7 +685,7 @@ async def test_context_stays_within_the_400_token_budget(
     assert response.status_code == 200, response.text
     assert len(gateway.calls) == 1
     total = sum(estimate_tokens(m["content"]) for m in gateway.calls[0])
-    assert total <= 400, f"上下文超预算：{total}"
+    assert total <= 900, f"上下文超预算：{total}"
 
 
 async def test_history_is_capped_at_six_turns(

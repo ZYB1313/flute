@@ -22,6 +22,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
 
 from app.api.deps import CurrentUser
 from app.api.isolation import ResolvedSpace
@@ -31,9 +32,13 @@ from app.api.v1.ai import resolve_space_from_slug
 from app.api.v1.highlights import _export_principal, _query_without_signature
 from app.core.deps import DbSession
 from app.core.errors import BadRequest, ErrorCode, NotFound
+from app.models.enums import EntryType
+from app.models.learning import LearningEntry
+from app.models.space import Space
 from app.schemas.common import ok
 from app.services import signed_url_service
 from app.services.content import list_visible_spaces
+from app.services.isolation import UserScopedRepository
 from app.services.mastery_service import (
     add_to_review_queue,
     compute_dashboard,
@@ -263,6 +268,149 @@ async def review_due(
     return ok(
         await compute_review_due(session, user_id=current.user.id, space_id=space.space_id)
     )
+
+
+#: 单选题选项下标 → 字母（历史回看时把 selected_index 渲染成人话）。
+_OPTION_LETTERS: tuple[str, ...] = ("A", "B", "C", "D")
+
+
+def _render_user_answer(payload: Any) -> str:
+    """Render the stored ``selected_index`` as a human-readable choice.
+
+    learning_entries 只存 ``selected_index``（0-3）与 ``correct_index``，**不存
+    选项原文**（那是出题帧的内容，落库契约里没有）。所以历史回看只能把用户当时
+    选的下标渲染成选项字母；未作答（None）或老数据缺字段给空串，不臆造选项文本。
+
+    Args:
+        payload: quiz 记录的 jsonb 载荷。
+
+    Returns:
+        str: 形如「选项C」；未作答/缺字段为空串。
+    """
+    if not isinstance(payload, dict):
+        return ""
+    selected = payload.get("selected_index")
+    if selected is None:
+        return ""
+    try:
+        index = int(selected)
+    except (TypeError, ValueError):
+        return ""
+    if 0 <= index < len(_OPTION_LETTERS):
+        return f"选项{_OPTION_LETTERS[index]}"
+    return ""
+
+
+@router.get("/stats/overall")
+async def stats_overall(current: CurrentUser, session: DbSession) -> dict[str, Any]:
+    """Cumulative quiz stats across ALL books for the current reader (v1.2.4).
+
+    跨书累计「累计作答/累计答对/累计答错」。只统计 ``entry_type='quiz'`` 的作答
+    （weakness/feynman/widget_quiz 不是作答），并经仓储排除逻辑删除行（v1.9 D3）。
+
+    accuracy 口径与按书统计 :func:`app.services.mastery_service.compute_mastery`
+    的 ``_accuracy`` **完全一致**：是**百分数**（0-100），``round(..., 1)`` 保留一位
+    小数。纯 quiz 数据没有「半对」，即 ``correct / answered * 100``。``answered=0``
+    时 accuracy 为 0（不返回 null，前端直接渲染）。
+
+    Args:
+        current: 已登录读者（只统计其本人数据，C3）。
+        session: 请求作用域会话。
+
+    Returns:
+        dict[str, Any]: ``{"answered", "correct", "wrong", "accuracy"}``。
+    """
+    repo = UserScopedRepository(session, LearningEntry, user_id=current.user.id)
+    quiz_filter = LearningEntry.entry_type == EntryType.QUIZ
+    answered = int(
+        await session.scalar(
+            repo.scope_select(
+                select(func.count()).select_from(LearningEntry).where(quiz_filter)
+            )
+        )
+        or 0
+    )
+    correct = int(
+        await session.scalar(
+            repo.scope_select(
+                select(func.count())
+                .select_from(LearningEntry)
+                .where(quiz_filter)
+                .where(LearningEntry.payload["is_correct"].as_boolean().is_(True))
+            )
+        )
+        or 0
+    )
+    accuracy = round(correct / answered * 100, 1) if answered else 0
+    return ok(
+        {
+            "answered": answered,
+            "correct": correct,
+            "wrong": answered - correct,
+            "accuracy": accuracy,
+        }
+    )
+
+
+@router.get("/history")
+async def history(
+    current: CurrentUser,
+    session: DbSession,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> dict[str, Any]:
+    """Paginated quiz-answer history across ALL books, newest first (v1.2.4).
+
+    供「点击累计数字查看历史答过的题」。按 ``created_at`` 倒序；``page_size`` 上限
+    100（超限由统一校验处理器渲染为 400）。书名经 LEFT JOIN 取：书行缺失时
+    ``space_name`` 给空串不报错（正常删书会连带清掉学习记录，这里是防御性兜底）。
+
+    Args:
+        current: 已登录读者（只看本人历史，C3）。
+        session: 请求作用域会话。
+        page: 1 起的页码。
+        page_size: 每页条数（1-100）。
+
+    Returns:
+        dict[str, Any]: ``{"items": [...], "total": int}``；每条六字段
+        ``id/space_name/question/user_answer/correct/created_at``。
+    """
+    repo = UserScopedRepository(session, LearningEntry, user_id=current.user.id)
+    quiz_filter = LearningEntry.entry_type == EntryType.QUIZ
+    total = int(
+        await session.scalar(
+            repo.scope_select(
+                select(func.count()).select_from(LearningEntry).where(quiz_filter)
+            )
+        )
+        or 0
+    )
+    rows = (
+        await session.execute(
+            repo.scope_select(
+                select(LearningEntry, Space.name)
+                .outerjoin(Space, Space.id == LearningEntry.space_id)
+                .where(quiz_filter)
+                .order_by(LearningEntry.created_at.desc(), LearningEntry.id.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        )
+    ).all()
+    items: list[dict[str, Any]] = []
+    for entry, space_name in rows:
+        payload = entry.payload if isinstance(entry.payload, dict) else {}
+        items.append(
+            {
+                "id": str(entry.id),
+                "space_name": space_name or "",
+                "question": str(payload.get("stem") or ""),
+                "user_answer": _render_user_answer(payload),
+                "correct": bool(payload.get("is_correct")),
+                "created_at": entry.created_at.isoformat() if entry.created_at else "",
+            }
+        )
+    return ok({"items": items, "total": total})
 
 
 @router.post("/spaces/{slug}/export/sign", summary="签发学习导出签名 URL")

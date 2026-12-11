@@ -204,6 +204,10 @@ const GROUPS: GroupSchema[] = [
       { key: "ai_temperature", label: "温度", control: "number", min: 0, max: 2 },
       { key: "ai_max_tokens", label: "最大 tokens", control: "number", min: 1, max: 128000 },
       { key: "ai_system_prompt", label: "系统提示词", control: "textarea" },
+      // v1.2.4 适度联网：书内检索为空且问题学科相关时联网简答。默认关，
+      // 开启只是配置变更；超限自动降级为书内拒答，不会报错。
+      { key: "ai_web_search_enabled", label: "允许联网搜索", control: "switch", default: false, hint: "书内检索为空且问题学科相关时联网简答；默认关" },
+      { key: "ai_web_search_daily_limit", label: "每人每日联网次数", control: "number", min: 0, max: 1000, default: 10, hint: "超限降级为书内拒答，默认 10" },
     ],
   },
   // v1.2.4：自建库（AI 解析与建库）配置已整体迁至「自建库」专栏

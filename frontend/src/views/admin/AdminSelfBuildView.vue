@@ -45,6 +45,11 @@ const message = useMessage();
 // v1.2.4：自建库 AI 配置（从「站点配置」页整体迁来）。复用 /admin/config 读写，
 // 只提交 selfbuild_* 子集；secret 掩码原样回传＝保持不变（后端语义）。
 // ---------------------------------------------------------------------------
+/** v1.2.4 J：池条目。密钥统一走主通道 Key，池里不存凭据。 */
+interface PoolEntry {
+  model: string;
+  weight: number | null;
+}
 interface SelfBuildAiConfig {
   selfbuild_parse_engine: string;
   selfbuild_model: string;
@@ -52,6 +57,8 @@ interface SelfBuildAiConfig {
   selfbuild_api_key: string;
   selfbuild_image_vision_enabled: boolean;
   selfbuild_split_pages: number | null;
+  selfbuild_model_pool: PoolEntry[];
+  selfbuild_max_concurrency: number | null;
 }
 const ENGINE_OPTIONS = [
   { label: "全视觉模型（推荐）：PDF/PPT 解析与建库全部由视觉模型完成", value: "vision" },
@@ -66,6 +73,8 @@ function emptyAiConfig(): SelfBuildAiConfig {
     selfbuild_api_key: "",
     selfbuild_image_vision_enabled: true,
     selfbuild_split_pages: 200,
+    selfbuild_model_pool: [],
+    selfbuild_max_concurrency: 1,
   };
 }
 const aiCfg = ref<SelfBuildAiConfig>(emptyAiConfig());
@@ -87,9 +96,42 @@ function applySelfBuildConfig(items: { key: string; value: unknown }[]): void {
       case "selfbuild_split_pages":
         if (typeof item.value === "number") next.selfbuild_split_pages = item.value;
         break;
+      case "selfbuild_model_pool":
+        if (Array.isArray(item.value)) {
+          next.selfbuild_model_pool = item.value
+            .filter(
+              (e): e is { model: string; weight?: number } =>
+                typeof e === "object" && e !== null && typeof (e as { model?: unknown }).model === "string",
+            )
+            .map((e) => ({
+              model: e.model,
+              weight: typeof e.weight === "number" ? e.weight : 1,
+            }));
+        }
+        break;
+      case "selfbuild_max_concurrency":
+        if (typeof item.value === "number") next.selfbuild_max_concurrency = item.value;
+        break;
     }
   }
   aiCfg.value = next;
+}
+
+/** v1.2.4 J：池编辑行操作。空行保存时过滤，不阻塞保存。 */
+function addPoolRow(): void {
+  aiCfg.value.selfbuild_model_pool.push({ model: "", weight: 1 });
+}
+function removePoolRow(index: number): void {
+  aiCfg.value.selfbuild_model_pool.splice(index, 1);
+}
+
+/**
+ * v1.2.4 J：一键切换解析模式。立即提交当前表单（含池/并发），成功后回读，
+ * 让下拉与按钮态和服务器实际生效值一致——「一键」不是只改本地状态。
+ */
+async function switchEngine(engine: "vision" | "mineru_vision"): Promise<void> {
+  aiCfg.value.selfbuild_parse_engine = engine;
+  await saveAiConfig();
 }
 
 async function saveAiConfig(): Promise<void> {
@@ -111,6 +153,10 @@ async function saveAiConfig(): Promise<void> {
       selfbuild_api_key: cfg.selfbuild_api_key.trim(),
       selfbuild_image_vision_enabled: cfg.selfbuild_image_vision_enabled,
       selfbuild_split_pages: cfg.selfbuild_split_pages ?? 200,
+      selfbuild_model_pool: cfg.selfbuild_model_pool
+        .filter((e) => e.model.trim())
+        .map((e) => ({ model: e.model.trim(), weight: Math.max(1, e.weight ?? 1) })),
+      selfbuild_max_concurrency: Math.max(1, Math.min(8, cfg.selfbuild_max_concurrency ?? 1)),
     });
     message.success("已保存自建库 AI 配置");
     await refresh();
@@ -301,6 +347,29 @@ onMounted(refresh);
               :options="ENGINE_OPTIONS"
             />
           </label>
+          <!-- v1.2.4 J：一键切换两种工作模式（立即保存并回读确认）。 -->
+          <div class="asb__engine-switch" role="group" aria-label="一键切换解析模式">
+            <NButton
+              size="small"
+              :type="aiCfg.selfbuild_parse_engine === 'vision' ? 'primary' : 'default'"
+              secondary
+              data-test="engine-switch-vision"
+              :loading="aiSaving"
+              @click="switchEngine('vision')"
+            >
+              一键：全视觉模型
+            </NButton>
+            <NButton
+              size="small"
+              :type="aiCfg.selfbuild_parse_engine === 'mineru_vision' ? 'primary' : 'default'"
+              secondary
+              data-test="engine-switch-mineru_vision"
+              :loading="aiSaving"
+              @click="switchEngine('mineru_vision')"
+            >
+              一键：MinerU＋视觉回退
+            </NButton>
+          </div>
           <label class="asb__field">
             <span>模型名称</span>
             <NInput
@@ -338,9 +407,44 @@ onMounted(refresh);
             <span>图片视觉细判（关闭更省额度）</span>
             <NSwitch v-model:value="aiCfg.selfbuild_image_vision_enabled" />
           </label>
+          <label class="asb__field" data-test="sb-concurrency">
+            <span>模型并发上限（1–8，跨任务同时调用数）</span>
+            <NInputNumber
+              v-model:value="aiCfg.selfbuild_max_concurrency"
+              :min="1"
+              :max="8"
+            />
+          </label>
           <NButton size="small" type="primary" :loading="aiSaving" @click="saveAiConfig">
             保存配置
           </NButton>
+        </div>
+        <!-- v1.2.4 J：模型池。按繁忙度（在途数/权重）分配，限流自动冷却换模。 -->
+        <div class="asb__pool">
+          <div class="asb__block-head">
+            <h3 class="asb__pool-title">模型池（可选）</h3>
+            <NButton size="tiny" secondary data-test="pool-add" @click="addPoolRow">
+              添加模型
+            </NButton>
+          </div>
+          <p class="asb__hint">
+            配置多个模型后，任务按繁忙程度自动分配：在途调用少、权重高的模型优先承接；
+            被限流的模型短暂冷却，期间自动换用其他模型。池为空＝只用上方主模型。
+            所有池模型共用上方 API Key，需支持图片输入。
+          </p>
+          <div
+            v-for="(entry, i) in aiCfg.selfbuild_model_pool"
+            :key="i"
+            class="asb__pool-row"
+            data-test="pool-row"
+          >
+            <NInput v-model:value="entry.model" placeholder="模型名称，如 qwen3.8-flash" />
+            <NInputNumber v-model:value="entry.weight" :min="1" :max="100" />
+            <NButton size="tiny" quaternary @click="removePoolRow(i)">移除</NButton>
+          </div>
+          <p v-if="!aiCfg.selfbuild_model_pool.length" class="asb__hint">
+            未配置模型池：全部任务走主模型（单通道）。
+          </p>
         </div>
         <p v-if="summary" class="asb__hint">
           用量：累计 {{ summary.total_pages }} 页 / {{ summary.total_tokens }} tokens，
@@ -698,6 +802,40 @@ onMounted(refresh);
 .asb__field--wide {
   min-width: 26rem;
   flex: 1 1 100%;
+}
+
+/* v1.2.4 J：一键切换按钮组与模型池编辑区。 */
+.asb__engine-switch {
+  display: flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  flex: 1 1 100%;
+}
+
+.asb__pool {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px dashed var(--c-border);
+  border-radius: var(--r-sm);
+}
+
+.asb__pool-title {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.asb__pool-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.asb__pool-row :deep(.n-input) {
+  min-width: 16rem;
+  flex: 1 1 16rem;
 }
 
 .asb__table {

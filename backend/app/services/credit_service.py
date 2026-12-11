@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +56,7 @@ __all__ = [
     "pages_affordable",
     "price_for",
     "rate_table",
+    "refund_job_parse",
     "spend",
 ]
 
@@ -331,7 +332,9 @@ async def spend(
 
     Callers must check :func:`can_afford` first; this function does not re-check
     affordability so that a retry of an already-charged unit stays a no-op even
-    after the balance has since dropped.
+    after the balance has since dropped. The balance clamps to zero and the
+    ledger row records the ACTUAL deduction (like :func:`adjust`), keeping the
+    "balance == sum(delta)" invariant true even for a clamped spend.
 
     Args:
         session: database session.
@@ -357,13 +360,20 @@ async def spend(
     )
     if existing is not None:
         return False
-    row.balance = max(0, row.balance - amount)
+    # Clamp to zero, but record the ACTUAL deduction in the ledger (not the
+    # nominal amount) so the "balance == sum(delta)" invariant survives a
+    # mid-spend clamp — the same discipline :func:`adjust` already follows.
+    # ``spent_total``/``month_spent`` keep counting the nominal request, since
+    # they are usage counters, not the append-only ledger.
+    new_balance = max(0, row.balance - amount)
+    applied = row.balance - new_balance
+    row.balance = new_balance
     row.spent_total += amount
     row.month_spent += amount
     session.add(
         CreditTransaction(
             user_id=user_id,
-            delta=-amount,
+            delta=-applied,
             balance_after=row.balance,
             reason=reason,
             ref_key=ref_key,
@@ -431,6 +441,75 @@ async def adjust(
             reason=reason,
             ref_key=ref_key,
             detail=detail or {},
+        )
+    )
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        return False
+    return True
+
+
+async def refund_job_parse(
+    session: AsyncSession, *, user_id: uuid.UUID, job_id: uuid.UUID
+) -> bool:
+    """Refund the Credits actually deducted for one self-build job, idempotently.
+
+    The "失败不扣" promise: when a build fails after its pages were parsed and
+    charged, give those Credits back. The refund is the exact amount the ledger
+    moved — the sum of this job's ``parse_spend`` rows, whose ``delta`` records
+    the ACTUAL deduction, so a mid-spend clamp-to-zero (see :func:`spend`) is
+    honoured and the user is never refunded more than was taken. A single
+    ``refund`` ledger row keyed by the job makes repeated triggers (task failure
+    + watchdog + crash handler) a no-op.
+
+    Args:
+        session: database session.
+        user_id: owner.
+        job_id: the job whose parse charges are refunded.
+
+    Returns:
+        bool: True when this call moved money, False when nothing was charged or
+        the job was already refunded.
+    """
+    prefix = f"job:{job_id}:"
+    refund_key = f"{prefix}refund"
+    row = await get_or_create_account(session, user_id=user_id)
+    _roll_month(row)
+    existing = await session.scalar(
+        select(CreditTransaction.id).where(
+            CreditTransaction.user_id == user_id,
+            CreditTransaction.ref_key == refund_key,
+        )
+    )
+    if existing is not None:
+        return False
+    # Every ``spend`` row records its ACTUAL (clamp-aware) deduction in ``delta``
+    # (see :func:`spend`), so the refund is simply the sum of this job's parse
+    # charges — never a clamped spend's nominal amount. No ledger-order
+    # reconstruction needed.
+    total = int(
+        await session.scalar(
+            select(func.coalesce(func.sum(-CreditTransaction.delta), 0)).where(
+                CreditTransaction.user_id == user_id,
+                CreditTransaction.reason == "parse_spend",
+                CreditTransaction.ref_key.startswith(prefix),
+            )
+        )
+        or 0
+    )
+    if total <= 0:
+        return False
+    row.balance += total
+    session.add(
+        CreditTransaction(
+            user_id=user_id,
+            delta=total,
+            balance_after=row.balance,
+            reason="refund",
+            ref_key=refund_key,
+            detail={"job_id": str(job_id), "credits": total},
         )
     )
     try:

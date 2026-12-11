@@ -38,24 +38,25 @@ export interface TreeNode {
 
 /** v1.6 需求13：合成文件夹的固定 key（不来自服务端，revealNode 特判）。 */
 export const STUDY_GUIDE_KEY = "__study_guide__";
-export const TEST_PAPERS_KEY = "__test_papers__";
 
 const GUIDE_TITLE_RE = /学习地图|学习路径|看板|dashboard|错因|易错|快速参考|内容地图|篇幅|来源核验/i;
 const TEST_TITLE_RE = /组卷|自测|测试卷|试卷|习题|测验/i;
 
 /**
- * 把非正文章节归入《学习导引》/《测试题》两个合成文件夹（v1.6 需求13）。
+ * 把导引类节点归入置顶《学习导引》合成文件夹（v1.6 需求13 保留部分）。
  *
  * 判定按标题/路径模式（这些节点在服务端仍是普通 md，没有专用 kind）：
- * 00-Dashboard 文件夹整棵归学习导引；测试类标题归测试题。两个文件夹置顶、
- * 默认折叠（loadTree 不把它们加进 expandedKeys），正文排在其后。
+ * 00-Dashboard 文件夹整棵归学习导引。文件夹置顶、默认折叠（loadTree 不把
+ * 它加进 expandedKeys），正文排在其后。
+ *
+ * 测试类笔记**不再**单独合成《测试题》文件夹置顶——它们留在原章节，
+ * 由 sortRec 在每一层排序时置底（见 tree computed）。
  *
  * @param roots 排序后的根节点列表。
  * @returns 归组后的根列表。
  */
 function groupStudyFolders(roots: TreeNode[]): TreeNode[] {
   const guide: TreeNode[] = [];
-  const test: TreeNode[] = [];
   const rest: TreeNode[] = [];
   for (const node of roots) {
     const path = node.raw.path ?? "";
@@ -63,13 +64,11 @@ function groupStudyFolders(roots: TreeNode[]): TreeNode[] {
     const isDashboard = node.kind === "folder" && /00-Dashboard/i.test(path);
     if (isDashboard || GUIDE_TITLE_RE.test(title)) {
       guide.push(node);
-    } else if (TEST_TITLE_RE.test(title)) {
-      test.push(node);
     } else {
       rest.push(node);
     }
   }
-  if (!guide.length && !test.length) return roots;
+  if (!guide.length) return roots;
   const synthetic = (key: string, title: string, children: TreeNode[]): TreeNode => ({
     key,
     title,
@@ -91,7 +90,6 @@ function groupStudyFolders(roots: TreeNode[]): TreeNode[] {
   });
   const out: TreeNode[] = [];
   if (guide.length) out.push(synthetic(STUDY_GUIDE_KEY, "学习导引", guide));
-  if (test.length) out.push(synthetic(TEST_PAPERS_KEY, "测试题", test));
   return [...out, ...rest];
 }
 
@@ -151,11 +149,16 @@ export const useReaderStore = defineStore("reader", () => {
     }
     // Stable order: folders first, then by the server's sort order, matching
     // what list_nodes already returns so the client does not re-sort bodies.
+    // 测试类笔记（组卷/自测/试卷…）在**每一层**都排到该层内容最后：
+    // 每章的题目/测试放在章内末尾，不再抽去置顶合成文件夹。
     const sortRec = (list: TreeNode[]): void => {
       list.sort((a, b) => {
         const af = a.kind === "folder" ? 0 : 1;
         const bf = b.kind === "folder" ? 0 : 1;
         if (af !== bf) return af - bf;
+        const at = af === 1 && TEST_TITLE_RE.test(a.title) ? 1 : 0;
+        const bt = bf === 1 && TEST_TITLE_RE.test(b.title) ? 1 : 0;
+        if (at !== bt) return at - bt;
         return a.raw.sort_order - b.raw.sort_order;
       });
       for (const item of list) {
@@ -271,14 +274,13 @@ export const useReaderStore = defineStore("reader", () => {
   function revealNode(nodeId: string): string[] {
     const byId = new Map(flatNodes.value.map((n) => [n.id, n]));
     const ancestors: string[] = [];
-    // v1.6 需求13：被归入合成文件夹的根节点，定位时要把该文件夹展开。
+    // v1.6 需求13：被归入《学习导引》的根节点，定位时要把该文件夹展开。
+    // 测试类笔记留在原章节（章内置底），只沿真实 parent_id 上溯即可。
     const target = byId.get(nodeId);
     if (target && target.parent_id === null) {
       const path = target.path ?? "";
       if (/00-Dashboard/i.test(path) || GUIDE_TITLE_RE.test(target.title)) {
         ancestors.push(STUDY_GUIDE_KEY);
-      } else if (TEST_TITLE_RE.test(target.title)) {
-        ancestors.push(TEST_PAPERS_KEY);
       }
     }
     let cursor = byId.get(nodeId);

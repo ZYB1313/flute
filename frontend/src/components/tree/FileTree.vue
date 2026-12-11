@@ -132,6 +132,27 @@ function handleUpdateSelected(keys: Array<string | number>): void {
   }
 }
 
+/**
+ * 行级点击：文件夹**整行**点击即展开/收起（不再只有三角箭头能展开）。
+ *
+ * 箭头点击由 n-tree 自己处理并发出 update:expanded-keys，事件仍会冒泡到
+ * 行——这里必须识别箭头来源并跳过，否则同一次点击被翻转两次等于没点。
+ */
+function nodeProps({ option }: { option: TreeOption }) {
+  return {
+    onClick: (e: MouseEvent) => {
+      const key = String(option.key ?? "");
+      const node = byKey.value.get(key);
+      if (!node || node.kind !== "folder") return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.(".n-tree-node-switcher")) return;
+      store.expandedKeys = store.expandedKeys.includes(key)
+        ? store.expandedKeys.filter((k) => k !== key)
+        : [...store.expandedKeys, key];
+    },
+  };
+}
+
 function handleUpdateExpanded(keys: Array<string | number>): void {
   store.expandedKeys = keys.map(String);
 }
@@ -183,6 +204,7 @@ watch(
       :selected-keys="selectedKeys"
       :expanded-keys="store.expandedKeys"
       :render-label="renderLabel"
+      :node-props="nodeProps"
       :cancelable="false"
       block-line
       selectable

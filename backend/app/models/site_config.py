@@ -109,6 +109,12 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "ai_temperature",
         "ai_max_tokens",
         "ai_system_prompt",
+        # ---------- v1.2.4 适度联网搜索 ----------
+        # 书内检索为空且问题学科相关时，允许上游联网简答。默认关（get_config
+        # 的 default=False）：不写库就保持 C4 短路拒答的旧行为，开启只是配置
+        # 变更，不需要迁移。日限按北京时间自然日计数，超限降级为书内拒答。
+        "ai_web_search_enabled",
+        "ai_web_search_daily_limit",
         # ---------- Activation-code pool watchdog ----------
         # The owner asked for "top up automatically when stock drops below 100".
         # Stored as config rather than env so the threshold can be tuned from the
@@ -159,6 +165,14 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # upstream path as a console-reachable fallback. The operator moved to
         # vision because the upstream kept failing on their files.
         "selfbuild_parse_engine",
+        # v1.2.4 J: the vision channel can fan out across several models. The
+        # pool is a JSON list of {model, weight?, base_url?}; an empty pool keeps
+        # the single-model behaviour exactly. Credentials stay on the main
+        # channel key so the pool never multiplies the secret surface.
+        "selfbuild_model_pool",
+        # Operator-set ceiling on SIMULTANEOUS vision/build model calls across
+        # jobs (Redis-counted). 1 = today's serial behaviour; clamped to 1-8.
+        "selfbuild_max_concurrency",
         # ---------- Credits: platform currency (v1.4) ----------
         # Pages were v1.3's unit; a second paid feature would have needed its own
         # counter. Credits separate "what you buy" from "what you spend it on",

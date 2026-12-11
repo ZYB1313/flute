@@ -4,8 +4,9 @@
 这与早期 I20「后台永远看不到对话内容」的纪律相反——**站主本轮明确改约**，
 I20 文案与泄漏扫描测试口径已同步更新（见 docs/HANDOFF 与 MASTER_PROMPT）。
 
-只存**用户发给 AI 的内容**（提问/讲述/作答），不存模型回复：需求是「用户
-发给 AI 的内容」，模型回复不属于此范围，也避免台账膨胀。三种模式：
+存**用户发给 AI 的内容**（提问/讲述/作答）；v1.2.4 站主再次改约：AI 的
+回复也一并落库（``reply_content``），管理端两侧同屏可查、可随 .md 导出。
+回复在流结束后用独立会话补写，best-effort，不阻断对话。三种模式：
 
 * ``chat``：普通问答的当前轮提问；
 * ``feynman``：费曼讲解的用户讲述（开轮/收尾轮无用户文本，不落）；
@@ -39,7 +40,8 @@ class AiUserMessage(UUIDPkMixin, Base):
         chapter: chapter label the client injected (may be empty).
         turn_index: 1-based turn within a feynman round; 0 for chat/quiz.
         round_id: feynman round id / quiz submission id, for grouping.
-        content: the user's own words (never the model reply).
+        content: the user's own words.
+        reply_content: the AI reply shown to the user (v1.2.4; '' until written).
         created_at: server timestamp.
     """
 
@@ -65,6 +67,9 @@ class AiUserMessage(UUIDPkMixin, Base):
         String(64), nullable=False, default="", server_default=text("''")
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    reply_content: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

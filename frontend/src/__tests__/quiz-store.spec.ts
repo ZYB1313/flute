@@ -375,6 +375,146 @@ describe("quiz store：v1.6 关闭重开恢复与命制进度", () => {
   });
 });
 
+describe("quiz store：逐题展示（边收边答）", () => {
+  /** 造一个逐帧受控释放的假流：测试可以一帧一帧地放行并断言中间状态。 */
+  function gatedStream(events: QuizStreamEvent[]) {
+    const gates: Array<() => void> = [];
+    const gen = (async function* () {
+      for (const event of events) {
+        yield event;
+        // 每帧之后停一下，等测试放行——这样才能断言「收到第 1 题时」的中间态。
+        await new Promise<void>((resolve) => gates.push(resolve));
+      }
+    })();
+    /** 放行下一帧（等生成器把该帧吐给 store）。 */
+    async function release(): Promise<void> {
+      gates.shift()?.();
+      await flushPromises();
+    }
+    return { gen, release };
+  }
+
+  it("收到第 1 题立即进入 active 并展示该题，后续帧逐题追加", async () => {
+    const store = useQuizStore();
+    const { gen, release } = gatedStream([
+      { type: "question", index: 1, question: FOUR[0] },
+      { type: "question", index: 2, question: FOUR[1] },
+      { type: "question", index: 3, question: FOUR[2] },
+      { type: "question", index: 4, question: FOUR[3] },
+      { type: "questions", questions: FOUR },
+      { type: "done" },
+    ]);
+    mockedStreamQuiz.mockImplementation(() => gen);
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+
+    // 第 1 帧到达：立即可作答，不等收齐 4 题。
+    expect(store.status).toBe("active");
+    expect(store.questions).toHaveLength(1);
+    expect(store.questions[0].stem).toBe(FOUR[0].stem);
+    expect(store.generatedCount).toBe(1);
+    expect(store.isGenerating).toBe(true); // 仍在命制后续题目
+    // 只有 1 题时可作答但不可提交（总题数逻辑不变：仍是 4 题全答才解锁）。
+    store.select(2);
+    expect(store.answers[0]).toBe(2);
+    expect(store.allAnswered).toBe(false);
+
+    await release(); // 第 2 题
+    expect(store.questions).toHaveLength(2);
+    expect(store.generatedCount).toBe(2);
+    expect(store.answers).toEqual([2, null]); // 已作答保留
+    store.next();
+    expect(store.currentIndex).toBe(1);
+
+    await release(); // 第 3 题
+    await release(); // 第 4 题
+    expect(store.questions).toHaveLength(4);
+    expect(store.isGenerating).toBe(true); // questions 终帧还没到
+    await release(); // questions 终帧
+    await release(); // done
+    await running;
+    expect(store.status).toBe("active");
+    expect(store.isGenerating).toBe(false);
+    expect(store.questions).toHaveLength(4);
+    expect(store.answers).toEqual([2, null, null, null]);
+  });
+
+  it("逐题追加后可正常判分提交（判分与正确率逻辑兼容）", async () => {
+    const store = useQuizStore();
+    mockedStreamQuiz.mockImplementation(() =>
+      fakeStream([
+        { type: "question", index: 1, question: FOUR[0] },
+        { type: "question", index: 2, question: FOUR[1] },
+        { type: "question", index: 3, question: FOUR[2] },
+        { type: "question", index: 4, question: FOUR[3] },
+        { type: "questions", questions: FOUR },
+        { type: "done" },
+      ]),
+    );
+    mockedSubmit.mockResolvedValue({ entry_ids: ["a"], mastery: MASTERY });
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    await store.start();
+    expect(store.status).toBe("active");
+    for (let index = 0; index < 4; index += 1) {
+      store.select(index); // 全对
+      if (index < 3) store.next();
+    }
+    await store.submit();
+    expect(store.status).toBe("submitted");
+    expect(store.results?.map((r) => r.correct)).toEqual([true, true, true, true]);
+  });
+
+  it("reset 帧清掉已收到的题目回到 generating，重新逐题追加", async () => {
+    const store = useQuizStore();
+    const { gen, release } = gatedStream([
+      { type: "question", index: 1, question: FOUR[0] },
+      { type: "reset" },
+      { type: "question", index: 1, question: FOUR[1] },
+      { type: "questions", questions: [FOUR[1]] },
+      { type: "done" },
+    ]);
+    mockedStreamQuiz.mockImplementation(() => gen);
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    expect(store.status).toBe("active");
+    expect(store.questions).toHaveLength(1);
+    await release(); // reset
+    expect(store.status).toBe("generating");
+    expect(store.questions).toHaveLength(0);
+    expect(store.generatedCount).toBe(0);
+    await release(); // 重新命制的第 1 题
+    expect(store.status).toBe("active");
+    expect(store.questions[0].stem).toBe(FOUR[1].stem);
+    await release();
+    await release();
+    await running;
+    expect(store.status).toBe("active");
+  });
+
+  it("已展示部分题目后断流：不再静默重试（A9），转人话错误", async () => {
+    const store = useQuizStore();
+    mockedStreamQuiz.mockImplementation(() =>
+      fakeStream([
+        { type: "question", index: 1, question: FOUR[0] },
+        { type: "question", index: 2, question: FOUR[1] },
+        new ApiError("连接中断", -1, null, 0),
+      ]),
+    );
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    await store.start();
+    // 已经向用户展示过题目，连接层失败不得再静默重发（会重复/替换已见内容）。
+    expect(mockedStreamQuiz).toHaveBeenCalledTimes(1);
+    expect(store.status).toBe("error");
+    expect(store.error).toBe("出题中断，请重试");
+  });
+});
+
 describe("quiz store：复习队列（E5）", () => {
   it("答错题一键加入复习队列：POST 一次并刷新看板；重复点击不再 POST", async () => {
     const store = useQuizStore();

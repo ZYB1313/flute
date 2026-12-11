@@ -249,6 +249,15 @@ function onAddReview(index: number): void {
           </div>
         </transition>
       </div>
+      <!-- 逐题展示：已上屏的题目可先作答，其余题目仍在命制时如实提示进度。 -->
+      <p
+        v-if="store.isGenerating"
+        class="quiz-modal__hint quiz-modal__hint--sub"
+        data-test="quiz-more-coming"
+        role="status"
+      >
+        已命制 {{ store.generatedCount }}/4 题，其余题目命制中，可先作答…
+      </p>
       <div class="quiz-modal__nav">
         <button
           type="button"

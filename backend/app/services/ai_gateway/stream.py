@@ -513,6 +513,7 @@ class UpstreamClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
         request_id: str | None = None,
+        enable_search: bool = False,
     ) -> AsyncIterator[StreamEvent]:
         """向上游发一次流式请求，逐 chunk 产出事件（A1）。
 
@@ -528,6 +529,9 @@ class UpstreamClient:
             temperature: 采样温度，``None`` 表示不传（用上游默认）。
             max_tokens: 输出预算，``None`` 表示不传。
             request_id: 请求标识，只用于日志关联。
+            enable_search: v1.2.4 适度联网。True 时在请求体注入智谱官方
+                ``web_search`` 工具（服务端执行搜索并把结果融进回答，无需
+                工具循环）。默认 False：请求体与旧版逐字节一致。
 
         Yields:
             AsyncIterator[StreamEvent]: DELTA / USAGE / DONE 事件。
@@ -554,6 +558,12 @@ class UpstreamClient:
             payload["temperature"] = temperature
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        if enable_search:
+            # 智谱官方联网参数：服务端执行搜索、把结果融进回答并标注来源，
+            # 不需要客户端工具循环。search_result=True 让回答附带来源信息。
+            payload["tools"] = [
+                {"type": "web_search", "web_search": {"enable": True, "search_result": True}}
+            ]
 
         # Key 取值：调用方显式传了明文就用它，否则退回通道登记值（仅测试会走到
         # 后者，因为测试的通道对象本就存明文；生产路径由网关解密后显式传入）。

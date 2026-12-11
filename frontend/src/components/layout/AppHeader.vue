@@ -96,18 +96,19 @@ function goRoute(name: string): void {
 /**
  * v1.6 需求5：返回上一级（首页标签左侧的左箭头圆角矩形，三端常驻）。
  *
- * 层级语义：文档 → 该书目录 → 首页；标签详情 → 标签页；其余页面 → 首页。
+ * 严格返回**上一页**（router.back()），不再按路由名硬跳固定层级——
+ * 从标签页/收藏页进的文档，返回应回到那个列表而不是书目录。
+ * 无浏览历史（直链/新开标签页进入）时兜底回首页。
  * 首页时按钮置灰（已在顶层）。转场方向记 back，与页面退场曲线一致。
  */
 function goBack(): void {
   if (route.name === "home") return;
   ui.setNavDirection("back");
-  if (route.name === "doc" && typeof route.params.slug === "string") {
-    void router.push({ name: "space", params: { slug: route.params.slug } });
-    return;
-  }
-  if (route.name === "tag-detail") {
-    void router.push({ name: "tags" });
+  // vue-router 4 在 history.state 里维护 position/back：back 为 null 表示
+  // 当前条目之前没有本站历史，back() 会退出站点，必须兜底回首页。
+  const state = window.history.state as { back?: string | null } | null;
+  if (state && state.back != null) {
+    router.back();
     return;
   }
   void router.push({ name: "home" });

@@ -304,9 +304,10 @@ async def feynman_turn(
     await bump_ai_usage(session, current.user)
 
     # 1.2.1 任务B：用户讲述落台账（开轮/收尾轮 user_text 为空，自动跳过）。
-    from app.services.ai_content_service import record_user_input
+    # v1.2.4：拿到行 id，流结束后用独立会话补写 AI 回复。
+    from app.services.ai_content_service import record_ai_reply, record_user_input
 
-    await record_user_input(
+    message_id = await record_user_input(
         session,
         user_id=current.user.id,
         space_id=space.space_id,
@@ -316,6 +317,8 @@ async def feynman_turn(
         turn_index=body.turn_index,
         round_id=round_id,
     )
+    # 显式提交：流阶段请求会话已被 FastAPI 关闭，提问行必须先落库。
+    await session.commit()
 
     # 1.1: feynman gets its OWN budget and history-first trimming. The chat
     # assembler's 400-token C5 budget is smaller than the feynman system prompt
@@ -345,18 +348,40 @@ async def feynman_turn(
         if not body.closing:
             # A normal turn is pure passthrough: deltas go straight out and the
             # stream ends, which is what releases the slot (A10).
+            reply_parts: list[str] = []
             async for event in gateway.stream(
                 mode=RoutingMode.FEYNMAN, messages=messages, request_id=request_id
             ):
                 if event.kind is GatewayEventKind.QUEUED:
                     yield _frame({"type": "queued", "position": event.position})
                 elif event.kind is GatewayEventKind.DELTA:
+                    reply_parts.append(event.text)
                     yield _frame({"type": "delta", "text": event.text})
                 elif event.kind is GatewayEventKind.ERROR:
                     yield _frame({"type": "error", "text": "回答中断，点击重试"})
                     break
                 elif event.kind is GatewayEventKind.DONE:
                     break
+            # v1.2.4：AI 点评落台账（独立会话，请求会话此时已关闭）。
+            if message_id is not None and reply_parts:
+                try:
+                    from app.db.session import get_session_factory
+
+                    factory = get_session_factory()
+                    async with factory() as ledger_session:
+                        await record_ai_reply(
+                            ledger_session,
+                            message_id=message_id,
+                            reply="".join(reply_parts),
+                        )
+                        await ledger_session.commit()
+                except Exception:
+                    logger.warning(
+                        "费曼回复落台账失败 user=%s request=%s",
+                        current.user.id,
+                        request_id,
+                        exc_info=True,
+                    )
             yield _frame({"type": "done", "turn_index": body.turn_index})
             return
 
@@ -436,6 +461,24 @@ async def feynman_turn(
                 persona=body.persona,
             )
             await session.commit()
+            # v1.2.4：收尾报文（薄弱点帧同源）落台账，独立会话。
+            if message_id is not None and raw.strip():
+                try:
+                    from app.db.session import get_session_factory
+
+                    factory = get_session_factory()
+                    async with factory() as ledger_session:
+                        await record_ai_reply(
+                            ledger_session, message_id=message_id, reply=raw
+                        )
+                        await ledger_session.commit()
+                except Exception:
+                    logger.warning(
+                        "费曼收尾回复落台账失败 user=%s request=%s",
+                        current.user.id,
+                        request_id,
+                        exc_info=True,
+                    )
             yield _frame(
                 {
                     "type": "weaknesses",

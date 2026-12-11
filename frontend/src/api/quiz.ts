@@ -16,8 +16,8 @@
  * 「契约字段如实转交」，不做任何"加密"（总纲明说防误看不防审查元素）。
  */
 
-import { apiGet, apiPost, ApiError, BASE_URL, friendlyHttpMessage, toApiError } from "./client";
-import { getAccessToken } from "./token";
+import { apiGet, apiPost, ApiError, BASE_URL, friendlyHttpMessage } from "./client";
+import { fetchSseWithRefresh } from "./aiStream";
 
 /** 会话类型（D3：前端控件注入，模型不得追问）。 */
 export type QuizSessionType = "diagnostic" | "specialized" | "review";
@@ -150,29 +150,22 @@ const FRAME_DELIMITER = "\n\n";
 export async function* streamQuiz(
   params: StreamQuizParams,
 ): AsyncGenerator<QuizStreamEvent> {
-  let response: Response;
-  try {
-    response = await fetch(
-      `${BASE_URL}/ai/spaces/${encodeURIComponent(params.slug)}/quiz`,
-      {
-        method: "POST",
-        credentials: "include",
-        signal: params.signal,
-        headers: {
-          "Content-Type": "application/json",
-          ...(bearerHeader()),
-        },
-        body: JSON.stringify({
-          session_type: params.sessionType,
-          chapter: params.chapter,
-          mode: params.mode ?? "single",
-          chapters: params.chapters ?? [],
-        }),
-      },
-    );
-  } catch (err) {
-    throw toApiError(err);
-  }
+  // 401 先静默刷新并重放一次（与 chat/feynman 同一条链路）；网络失败归一 ApiError。
+  const response = await fetchSseWithRefresh(
+    `${BASE_URL}/ai/spaces/${encodeURIComponent(params.slug)}/quiz`,
+    {
+      method: "POST",
+      credentials: "include",
+      signal: params.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_type: params.sessionType,
+        chapter: params.chapter,
+        mode: params.mode ?? "single",
+        chapters: params.chapters ?? [],
+      }),
+    },
+  );
 
   if (!response.ok) {
     throw await errorFromResponse(response);
@@ -350,17 +343,6 @@ export function addToReviewQueue(
  */
 export function fetchMastery(slug: string): Promise<MasterySummary> {
   return apiGet<MasterySummary>(`/learning/spaces/${encodeURIComponent(slug)}/mastery`);
-}
-
-/**
- * 构造 Authorization 头（有令牌才加，与 aiStream 同款）。
- *
- * Returns:
- *   Record<string, string>: 头对象。
- */
-function bearerHeader(): Record<string, string> {
-  const token = getAccessToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 /**

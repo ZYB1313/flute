@@ -39,14 +39,17 @@ import asyncio
 import io
 import logging
 import re
+import time
 import uuid
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Final
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import get_cache
 from app.core.config import get_settings
 from app.core.security import decrypt_secret, derive_fernet_key
 from app.models.self_build import MinerUToken
@@ -61,11 +64,13 @@ __all__ = [
     "STAGE_WEIGHTS",
     "PdfPart",
     "call_build_model",
+    "call_pooled_model",
     "chunk_markdown",
     "count_pages",
     "count_ppt_slides",
     "count_slides",
     "merge_mineru_zips",
+    "pick_pool_model",
     "ppt_to_markdown",
     "pptx_to_markdown",
     "progress_for",
@@ -111,6 +116,42 @@ _RENDER_DPI: Final[int] = 144
 
 #: Hard cap on the longest rendered edge, bounding memory on the 2GB box.
 _RENDER_MAX_EDGE: Final[int] = 2200
+
+# ---------------------------------------------------------------------------
+# v1.2.4 J: model pool + operator-set concurrency ceiling
+# ---------------------------------------------------------------------------
+
+#: Per-model busy state (worker-process local): in-flight call count and the
+#: monotonic deadline until which a rate-limited model is skipped. Cross-process
+#: fairness comes from the Redis slot gate below, not from this dict.
+_POOL_STATE: dict[str, dict[str, Any]] = {}
+
+#: How long a model stays out of rotation after a 429 / empty reply. Short on
+#: purpose: upstream throttles usually clear within seconds, and a long ban
+#: would strand a single-model pool.
+_POOL_COOLDOWN_SECONDS: Final[float] = 30.0
+
+#: Redis key parts for the cross-job slot counter.
+_SLOT_KEY_PARTS: Final[tuple[str, ...]] = ("selfbuild", "model_slots")
+
+#: Slot TTL: a crashed worker must not hold slots forever. Longer than the
+#: per-call ceiling (420s) so a live call never loses its slot mid-flight.
+_SLOT_TTL: Final[int] = 900
+
+#: Poll interval while waiting for a free slot.
+_SLOT_POLL_SECONDS: Final[float] = 0.5
+
+#: Longest a call waits for a slot before proceeding anyway (fail-open: a
+#: stuck counter must never wedge the whole build queue).
+_SLOT_WAIT_TIMEOUT: Final[float] = 600.0
+
+#: Hard bounds for the operator-set concurrency (config value is clamped).
+_MAX_CONCURRENCY_CEILING: Final[int] = 8
+
+#: Pages rendered per batch (v1.2.4). A 200-page scan rendered all at once held
+#: hundreds of MB of PNGs and blew the 256M worker-selfbuild limit; rendering in
+#: small batches and releasing each after use bounds peak memory to one batch.
+_RENDER_BATCH_PAGES: Final[int] = 8
 
 #: Output ceiling for one transcription batch (4 dense pages fit comfortably).
 _VISION_MAX_TOKENS: Final[int] = 8000
@@ -928,13 +969,156 @@ async def call_build_model(
     usage = payload.get("usage") or {}
     tokens = int(usage.get("total_tokens") or 0)
     if not text.strip():
-        return "", tokens, mineru_client.PARSE_ERRORS["model_error"]
+        # v1.2.4: an empty reply is a transient blip (upstream hiccup / throttle),
+        # not a permanent model fault — classify it retryable so the build step
+        # retries with backoff instead of failing the book outright.
+        return "", tokens, mineru_client.PARSE_ERRORS["rate_limited"]
     if finish_reason == "length":
         # v1.2.4: a truncated reply is NOT a quality problem — the JSON is simply
         # cut off. Callers shrink the chunk (build) or the batch (transcription)
         # instead of reporting "笔记质量不达标" for what is a length overflow.
         return text, tokens, mineru_client.PARSE_ERRORS["output_truncated"]
     return text, tokens, None
+
+
+def _pool_state(model: str) -> dict[str, Any]:
+    """Return (creating if needed) the busy-state record for one pool model."""
+    return _POOL_STATE.setdefault(model, {"inflight": 0, "cooldown_until": 0.0})
+
+
+def pick_pool_model(pool: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Pick the least busy pool model (in-flight / weight), skipping cooldowns.
+
+    Args:
+        pool: normalised pool entries (``model`` required, ``weight`` >= 1).
+
+    Returns:
+        dict | None: the chosen entry, or None when the pool is empty or every
+        model is cooling down (the caller then waits/retries or falls back).
+    """
+    now = time.monotonic()
+    candidates: list[tuple[float, int, dict[str, Any]]] = []
+    for index, entry in enumerate(pool):
+        model = str(entry.get("model") or "").strip()
+        if not model:
+            continue
+        state = _POOL_STATE.get(model) or {}
+        if float(state.get("cooldown_until") or 0.0) > now:
+            continue
+        try:
+            weight = max(1, int(entry.get("weight", 1)))
+        except (TypeError, ValueError):
+            weight = 1
+        inflight = int(state.get("inflight") or 0)
+        candidates.append((inflight / weight, index, entry))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return candidates[0][2]
+
+
+async def _acquire_slot(limit: int) -> bool:
+    """Reserve one cross-job model-call slot in Redis.
+
+    Returns True only when a slot was actually taken (the caller must release
+    it). Redis missing/unreachable, or a wait longer than the ceiling, returns
+    False and the call proceeds ungated — fail-open, because a wedged counter
+    must never stop the build queue (single-worker serial is the safe default).
+    """
+    try:
+        cache = get_cache()
+        client = cache.client
+    except Exception:  # pragma: no cover - settings/cache construction failure
+        return False
+    if client is None:
+        return False
+    key = cache.key(*_SLOT_KEY_PARTS)
+    deadline = time.monotonic() + _SLOT_WAIT_TIMEOUT
+    while True:
+        try:
+            count = int(await client.incr(key))
+            if count == 1:
+                await client.expire(key, _SLOT_TTL)
+            if count <= limit:
+                return True
+            await client.decr(key)
+        except Exception:
+            logger.warning("selfbuild: slot gate unavailable, proceeding", exc_info=True)
+            return False
+        if time.monotonic() >= deadline:
+            logger.warning("selfbuild: slot wait timed out, proceeding ungated")
+            return False
+        await asyncio.sleep(_SLOT_POLL_SECONDS)
+
+
+async def _release_slot() -> None:
+    """Give back one slot taken by :func:`_acquire_slot` (best effort)."""
+    try:
+        cache = get_cache()
+        client = cache.client
+        if client is not None:
+            await client.decr(cache.key(*_SLOT_KEY_PARTS))
+    except Exception:
+        logger.warning("selfbuild: slot release failed", exc_info=True)
+
+
+async def call_pooled_model(
+    client: httpx.AsyncClient,
+    *,
+    config: dict[str, Any],
+    messages: list[dict[str, Any]],
+    max_tokens: int = _MAX_OUTPUT_TOKENS,
+) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
+    """One build/vision call routed through the model pool and the slot gate.
+
+    Selection: least busy pool model (in-flight / weight), skipping models in
+    cooldown after a 429/empty reply. An empty pool falls back to the main
+    channel model, so single-model deployments behave exactly as before.
+    Credentials always come from the main channel key — pool entries never
+    carry their own secrets.
+
+    Args:
+        client: shared HTTP client.
+        config: build channel config (may include ``pool``/``max_concurrency``).
+        messages: assembled prompt.
+        max_tokens: output ceiling.
+
+    Returns:
+        tuple: ``(text, tokens_used, error)`` — same contract as
+        :func:`call_build_model`.
+    """
+    pool = config.get("pool") or []
+    entry = pick_pool_model(pool)
+    if entry is not None:
+        model = str(entry["model"])
+        base_url = str(entry.get("base_url") or config["base_url"])
+        state: dict[str, Any] | None = _pool_state(model)
+    else:
+        model = str(config["model"])
+        base_url = str(config["base_url"])
+        state = None
+    limit = int(config.get("max_concurrency") or 1)
+    held = await _acquire_slot(limit)
+    if state is not None:
+        state["inflight"] = int(state.get("inflight") or 0) + 1
+    try:
+        text, tokens, err = await call_build_model(
+            client,
+            base_url=base_url,
+            api_key=str(config["api_key"]),
+            model=model,
+            messages=messages,
+            max_tokens=max_tokens,
+        )
+    finally:
+        if state is not None:
+            state["inflight"] = max(0, int(state.get("inflight") or 0) - 1)
+        if held:
+            await _release_slot()
+    if entry is not None and state is not None and err is not None:
+        if err.code == "rate_limited":
+            state["cooldown_until"] = time.monotonic() + _POOL_COOLDOWN_SECONDS
+    return text, tokens, err
 
 
 def progress_for(stage: str, *, done: int = 0, total: int = 1) -> int:
@@ -989,6 +1173,31 @@ async def build_config(session: AsyncSession) -> dict[str, Any]:
         engine_norm = "mineru_vision"
     else:
         engine_norm = "vision"
+    # v1.2.4 J: normalise the pool. Bad entries are dropped, never fatal — a
+    # typo in one row must not take the whole build channel down.
+    pool_raw = await get_config(session, "selfbuild_model_pool", default=[])
+    pool: list[dict[str, Any]] = []
+    if isinstance(pool_raw, list):
+        for item in pool_raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("model") or "").strip()
+            if not name:
+                continue
+            try:
+                weight = max(1, int(item.get("weight", 1)))
+            except (TypeError, ValueError):
+                weight = 1
+            entry: dict[str, Any] = {"model": name, "weight": weight}
+            extra_url = str(item.get("base_url") or "").strip()
+            if extra_url:
+                entry["base_url"] = extra_url
+            pool.append(entry)
+    conc_raw = await get_config(session, "selfbuild_max_concurrency", default=1)
+    try:
+        max_concurrency = max(1, min(_MAX_CONCURRENCY_CEILING, int(conc_raw)))
+    except (TypeError, ValueError):
+        max_concurrency = 1
     return {
         "model": str(model),
         "base_url": str(base_url),
@@ -996,6 +1205,8 @@ async def build_config(session: AsyncSession) -> dict[str, Any]:
         "vision": bool(vision),
         "split_pages": split_pages,
         "engine": engine_norm,
+        "pool": pool,
+        "max_concurrency": max_concurrency,
     }
 
 
@@ -1004,12 +1215,59 @@ async def build_config(session: AsyncSession) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def render_pdf_pages(data: bytes) -> list[bytes]:
-    """Render every PDF page to a PNG for the vision transcription pass.
+def iter_pdf_page_batches(
+    data: bytes, *, batch_size: int = _RENDER_BATCH_PAGES
+) -> Iterator[list[bytes]]:
+    """Render PDF pages to PNGs in bounded batches, releasing each after use.
 
-    PyMuPDF ships its own renderer (no poppler/system deps), which is what makes
-    this viable on the 2GB box. Resolution is ~144 dpi with a hard edge cap so a
-    poster-sized page cannot blow the worker's memory.
+    PyMuPDF ships its own renderer (no poppler/system deps). Resolution is ~144
+    dpi with a hard edge cap. Unlike a whole-document render, only ``batch_size``
+    PNGs are alive at once: the caller consumes a batch then drops it, so a
+    200-page scan never holds hundreds of MB and stays inside the 256M
+    worker-selfbuild limit (v1.2.4 OOM fix).
+
+    Args:
+        data: the PDF bytes (one split part).
+        batch_size: pages per yielded batch (>= 1).
+
+    Yields:
+        list[bytes]: up to ``batch_size`` PNGs per batch, in document order.
+
+    Raises:
+        ValueError: the PDF cannot be opened (corrupt or encrypted), or the
+        renderer is unavailable.
+    """
+    try:
+        import fitz  # type: ignore[import-untyped]
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise ValueError("renderer unavailable") from exc
+    size = max(1, batch_size)
+    try:
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            batch: list[bytes] = []
+            for page in doc:
+                rect = page.rect
+                longest = max(float(rect.width), float(rect.height), 1.0)
+                zoom = min(_RENDER_DPI / 72.0, _RENDER_MAX_EDGE / longest)
+                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+                batch.append(bytes(pix.tobytes("png")))
+                if len(batch) >= size:
+                    yield batch
+                    batch = []
+            if batch:
+                yield batch
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("unreadable") from exc
+
+
+def render_pdf_pages(data: bytes) -> list[bytes]:
+    """Render every PDF page to a PNG (whole-list convenience wrapper).
+
+    Retained for callers/tests that want the full list; the pipeline itself uses
+    :func:`iter_pdf_page_batches` to bound memory. Same output contract: one PNG
+    per page, in order.
 
     Args:
         data: the PDF bytes (one split part).
@@ -1020,24 +1278,7 @@ def render_pdf_pages(data: bytes) -> list[bytes]:
     Raises:
         ValueError: the PDF cannot be opened (corrupt or encrypted).
     """
-    try:
-        import fitz  # type: ignore[import-untyped]
-    except ImportError as exc:  # pragma: no cover - dependency missing
-        raise ValueError("renderer unavailable") from exc
-    pages: list[bytes] = []
-    try:
-        with fitz.open(stream=data, filetype="pdf") as doc:
-            for page in doc:
-                rect = page.rect
-                longest = max(float(rect.width), float(rect.height), 1.0)
-                zoom = min(_RENDER_DPI / 72.0, _RENDER_MAX_EDGE / longest)
-                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-                pages.append(bytes(pix.tobytes("png")))
-    except ValueError:
-        raise
-    except Exception as exc:
-        raise ValueError("unreadable") from exc
-    return pages
+    return [png for batch in iter_pdf_page_batches(data) for png in batch]
 
 
 def _parse_transcription(text: str) -> dict[int, str] | None:
@@ -1117,11 +1358,9 @@ async def vision_transcribe_batch(
         {"role": "system", "content": _VISION_TRANSCRIBE_SYSTEM},
         {"role": "user", "content": content},
     ]
-    text, tokens, err = await call_build_model(
+    text, tokens, err = await call_pooled_model(
         client,
-        base_url=config["base_url"],
-        api_key=config["api_key"],
-        model=config["model"],
+        config=config,
         messages=messages,
         max_tokens=_VISION_MAX_TOKENS,
     )
@@ -1184,11 +1423,9 @@ async def vision_polish_markdown(
         {"role": "system", "content": _VISION_POLISH_SYSTEM},
         {"role": "user", "content": content},
     ]
-    text, tokens, err = await call_build_model(
+    text, tokens, err = await call_pooled_model(
         client,
-        base_url=config["base_url"],
-        api_key=config["api_key"],
-        model=config["model"],
+        config=config,
         messages=messages,
         max_tokens=_MAX_OUTPUT_TOKENS,
     )

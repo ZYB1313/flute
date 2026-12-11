@@ -131,6 +131,12 @@ export const useQuizStore = defineStore("quiz", () => {
   const queuePosition = ref<number | null>(null);
   /** v1.6 需求1：已校验通过的题数（0=还没产出），驱动「正在命制第 xx 题」。 */
   const generatedCount = ref(0);
+  /**
+   * 逐题展示：active 态下 SSE 是否仍在命制后续题目。
+   * 收到第 1 题即进入 active（边收边答），本旗标让组件能提示「其余题目命制中」，
+   * questions 终帧 / 流结束 / reset 时复位。
+   */
+  const isGenerating = ref(false);
   const error = ref<string | null>(null);
   /** 降级通知（E6 的人话提示）。 */
   const notice = ref<string | null>(null);
@@ -205,6 +211,7 @@ export const useQuizStore = defineStore("quiz", () => {
     error.value = cached.error;
     mastery.value = cached.mastery;
     generatedCount.value = cached.questions.length;
+    isGenerating.value = false; // 缓存的都是终态会话，没有在途命制。
     status.value = cached.status;
     return true;
   }
@@ -313,6 +320,7 @@ export const useQuizStore = defineStore("quiz", () => {
     error.value = null;
     queuePosition.value = null;
     generatedCount.value = 0;
+    isGenerating.value = false;
 
     let attempt = 0;
     let terminalError: string | null = null;
@@ -343,16 +351,31 @@ export const useQuizStore = defineStore("quiz", () => {
             break;
           }
           if (event.type === "question") {
-            // v1.6 需求1：每校验通过一题进度 +1（「正在命制第 xx 题」）。
+            // 逐题展示：每校验通过一题立即上屏（第 1 题即进入 active），
+            // 不等收齐全部题目；进度计数保留（「正在命制第 xx 题」）。
+            appendQuestion(event.question);
             generatedCount.value = Math.min(event.index, QUIZ_QUESTION_COUNT);
             continue;
           }
           if (event.type === "reset") {
+            // 上游整轮重试：清掉已展示的题目回到出题中，等新的逐题帧。
+            questions.value = [];
+            answers.value = [];
+            currentIndex.value = 0;
             generatedCount.value = 0;
+            isGenerating.value = false;
+            status.value = "generating";
             continue;
           }
           if (event.type === "questions") {
-            acceptQuestions(event.questions);
+            if (questions.value.length > 0) {
+              // 已逐题上屏：终帧只补齐答案数组并宣告命制结束，
+              // 绝不重置 currentIndex / 已作答（用户可能已经答到第 3 题）。
+              answers.value = questions.value.map((_, i) => answers.value[i] ?? null);
+              isGenerating.value = false;
+            } else {
+              acceptQuestions(event.questions);
+            }
             gotQuestions = true;
             break;
           }
@@ -421,6 +444,12 @@ export const useQuizStore = defineStore("quiz", () => {
           terminalError = (streamError as ApiError).message;
           break;
         }
+        // A9 的边界：只有「尚未向用户展示任何内容」才可静默重试。
+        // 逐题上屏后重发会替换/重复用户已见的题目，改为终态人话错误。
+        if (questions.value.length > 0) {
+          terminalError = "出题中断，请重试";
+          break;
+        }
         attempt += 1;
         if (attempt < 2) {
           continue; // 连接层失败：静默重试一次（A9）。
@@ -447,6 +476,7 @@ export const useQuizStore = defineStore("quiz", () => {
     const cancelled = controller.signal.aborted;
     activeController = null;
     queuePosition.value = null;
+    isGenerating.value = false;
 
     if (cancelled) {
       // E5：关闭浮窗即中断。close() 已经把状态复位成 idle —— 这里绝不能把
@@ -472,7 +502,29 @@ export const useQuizStore = defineStore("quiz", () => {
     currentIndex.value = 0;
     results.value = null;
     reviewAdded.value = [];
+    isGenerating.value = false;
     status.value = "active";
+  }
+
+  /**
+   * 逐题追加（边收边答）：question 帧到达即上屏。
+   *
+   * 第 1 题就把状态机切到 active，后续帧只追加题目与未答槽位，不动
+   * currentIndex 与已作答——用户可能正在答前面的题。超出 4 题的帧防御性忽略。
+   *
+   * Args:
+   *   question: 后端校验通过的单个题目。
+   */
+  function appendQuestion(question: QuizQuestion): void {
+    if (questions.value.length >= QUIZ_QUESTION_COUNT) {
+      return;
+    }
+    questions.value = [...questions.value, question];
+    answers.value = [...answers.value, null];
+    isGenerating.value = true;
+    if (status.value === "generating") {
+      status.value = "active";
+    }
   }
 
   /**
@@ -602,6 +654,7 @@ export const useQuizStore = defineStore("quiz", () => {
     degradedReply.value = "";
     queuePosition.value = null;
     generatedCount.value = 0;
+    isGenerating.value = false;
     sessionType.value = null;
     mode.value = "single";
     chapters.value = [];
@@ -649,6 +702,7 @@ export const useQuizStore = defineStore("quiz", () => {
     reviewAdded,
     queuePosition,
     generatedCount,
+    isGenerating,
     error,
     notice,
     degradedReply,

@@ -168,6 +168,22 @@ def _stub_rag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ai_api, "retrieve_passages", _fake_retrieve)
     monkeypatch.setattr(ai_api, "build_learning_profile", _fake_profile)
 
+    # v1.9 的试用日限与 1.2.1 的台账写入都拿**真会话**查库/写库，而本文件的
+    # get_db 覆盖是 None 占位（见 _app 注释）—— 不打桩就会在 bump_ai_usage 里
+    # 炸 NoneType。这两件事的真实行为分别由试用/台账专项测试用真库覆盖，
+    # 本文件只测 SSE 中继层，计数与落台账不是这里的被测对象。
+    import app.services.access_service as access_service
+    import app.services.ai_content_service as ai_content_service
+
+    async def _fake_bump(session: Any, user: Any, **kwargs: Any) -> int:
+        return 0
+
+    async def _fake_record(session: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(access_service, "bump_ai_usage", _fake_bump)
+    monkeypatch.setattr(ai_content_service, "record_user_input", _fake_record)
+
 
 def _app(gateway: object) -> FastAPI:
     """建一个只挂了 AI 路由、且鉴权与网关都被替换掉的 app。

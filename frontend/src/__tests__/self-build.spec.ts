@@ -479,4 +479,56 @@ describe("自建库页：进度与失败重试", () => {
     expect(wrapper.text()).toContain("当前未开放");
     wrapper.unmount();
   });
+
+  it("v1.2.4：停滞提示与看门狗一致说 150 分钟，不再说一小时", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(api.fetchJobs).mockResolvedValue([job()] as never);
+      vi.mocked(api.fetchJob).mockResolvedValue(job() as never);
+      const wrapper = mount(SelfBuildView);
+      await flushPromises();
+      // 第一次轮询记下进度签名（重置停滞计时）。
+      await vi.advanceTimersByTimeAsync(2000);
+      // 之后进度一直不变：5 分钟后出现停滞提示。
+      await vi.advanceTimersByTimeAsync(5 * 60000 + 2000);
+      const waiting = wrapper.findAll(".sb__waiting").map((w) => w.text()).join("\n");
+      expect(waiting).toContain("没有新进展");
+      expect(waiting).toContain("150 分钟");
+      expect(waiting).not.toContain("一小时");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("v1.2.4 J：额度区展示当前解析模式（全视觉）", async () => {
+    vi.mocked(api.fetchQuota).mockResolvedValue({
+      ...QUOTA,
+      parse_engine: "vision",
+    } as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const badge = wrapper.find("[data-test='sb-engine']");
+    expect(badge.exists()).toBe(true);
+    expect(badge.text()).toContain("全视觉模型");
+    wrapper.unmount();
+  });
+
+  it("v1.2.4 J：MinerU＋视觉模式如实标注，旧后端无字段则不显示", async () => {
+    vi.mocked(api.fetchQuota).mockResolvedValue({
+      ...QUOTA,
+      parse_engine: "mineru_vision",
+    } as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    expect(wrapper.find("[data-test='sb-engine']").text()).toContain("MinerU");
+    wrapper.unmount();
+
+    // 旧后端：额度响应没有 parse_engine 字段 → 不显示徽标。
+    vi.mocked(api.fetchQuota).mockResolvedValue(QUOTA as never);
+    const legacy = mount(SelfBuildView);
+    await flushPromises();
+    expect(legacy.find("[data-test='sb-engine']").exists()).toBe(false);
+    legacy.unmount();
+  });
 });
