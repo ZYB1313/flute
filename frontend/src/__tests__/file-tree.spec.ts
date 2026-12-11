@@ -10,7 +10,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia, type Pinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { h, nextTick } from "vue";
+import { h, nextTick, type VNodeChild } from "vue";
 import { createMemoryHistory, createRouter, type Router } from "vue-router";
 
 vi.mock("naive-ui", () => ({
@@ -73,7 +73,7 @@ vi.mock("naive-ui", () => ({
                         "▸",
                       )
                     : null,
-                  (props.renderLabel as ((p: { option: Opt }) => unknown) | undefined)?.({
+                  (props.renderLabel as ((p: { option: Opt }) => VNodeChild) | undefined)?.({
                     option: opt,
                   }) ?? String(opt.label ?? ""),
                 ],
