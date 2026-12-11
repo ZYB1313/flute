@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 import httpx
+from cryptography.fernet import InvalidToken
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import get_cache
@@ -1002,7 +1003,10 @@ def pick_pool_model(pool: list[dict[str, Any]]) -> dict[str, Any] | None:
         model = str(entry.get("model") or "").strip()
         if not model:
             continue
-        state = _POOL_STATE.get(model) or {}
+        # v1.2.5: busy state is keyed by the entry LABEL (falling back to the
+        # model name), so two entries of the same model with different keys
+        # cool down independently.
+        state = _POOL_STATE.get(str(entry.get("label") or model)) or {}
         if float(state.get("cooldown_until") or 0.0) > now:
             continue
         try:
@@ -1071,11 +1075,12 @@ async def call_pooled_model(
 ) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
     """One build/vision call routed through the model pool and the slot gate.
 
-    Selection: least busy pool model (in-flight / weight), skipping models in
+    Selection: least busy pool entry (in-flight / weight), skipping entries in
     cooldown after a 429/empty reply. An empty pool falls back to the main
     channel model, so single-model deployments behave exactly as before.
-    Credentials always come from the main channel key — pool entries never
-    carry their own secrets.
+    v1.2.5: each entry may carry its own API key (decrypted by build_config);
+    entries without one share the main channel key. Busy state is keyed by the
+    entry label so same-model entries with different keys isolate cooldowns.
 
     Args:
         client: shared HTTP client.
@@ -1092,11 +1097,13 @@ async def call_pooled_model(
     if entry is not None:
         model = str(entry["model"])
         base_url = str(entry.get("base_url") or config["base_url"])
-        state: dict[str, Any] | None = _pool_state(model)
+        state: dict[str, Any] | None = _pool_state(str(entry.get("label") or model))
+        api_key = str(entry.get("api_key") or config["api_key"])
     else:
         model = str(config["model"])
         base_url = str(config["base_url"])
         state = None
+        api_key = str(config["api_key"])
     limit = int(config.get("max_concurrency") or 1)
     held = await _acquire_slot(limit)
     if state is not None:
@@ -1105,7 +1112,7 @@ async def call_pooled_model(
         text, tokens, err = await call_build_model(
             client,
             base_url=base_url,
-            api_key=str(config["api_key"]),
+            api_key=api_key,
             model=model,
             messages=messages,
             max_tokens=max_tokens,
@@ -1189,9 +1196,24 @@ async def build_config(session: AsyncSession) -> dict[str, Any]:
             except (TypeError, ValueError):
                 weight = 1
             entry: dict[str, Any] = {"model": name, "weight": weight}
+            label = str(item.get("label") or "").strip()
+            if label:
+                entry["label"] = label
             extra_url = str(item.get("base_url") or "").strip()
             if extra_url:
                 entry["base_url"] = extra_url
+            # v1.2.5: per-entry API key, Fernet-encrypted at rest by
+            # config_service. Legacy/hand-written plaintext entries fail
+            # decryption and stay usable as-is — one bad row must not take the
+            # whole pool down.
+            raw_key = str(item.get("api_key") or "").strip()
+            if raw_key:
+                try:
+                    entry["api_key"] = decrypt_secret(
+                        raw_key, derive_fernet_key(get_settings().secret_key)
+                    )
+                except InvalidToken:
+                    entry["api_key"] = raw_key
             pool.append(entry)
     conc_raw = await get_config(session, "selfbuild_max_concurrency", default=1)
     try:

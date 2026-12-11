@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.errors import BadRequest, ErrorCode, NotFound
+from app.core.security import derive_fernet_key, encrypt_secret
 from app.models.enums import CodeKind
 from app.models.site_config import CONFIG_KEYS, SECRET_KEYS, SiteConfig
 
@@ -350,6 +351,41 @@ async def get_secret(session: AsyncSession, key: str) -> Any:
     return None if row is None else row.value
 
 
+def _encrypt_pool_keys(entries: list[Any], row: SiteConfig | None) -> list[Any]:
+    """Fernet-encrypt per-entry API keys of the self-build model pool (v1.2.5).
+
+    The pool itself is plain JSON (not a SECRET_KEY), so each entry's key is
+    encrypted individually before it touches the jsonb column. A resubmitted
+    :data:`MASK` keeps the old ciphertext at the same index (the admin form
+    echoes masked keys on every save); an empty key drops the field and the
+    entry then shares the main channel key.
+    """
+    old = row.value if row is not None and isinstance(row.value, list) else []
+    fernet_key = derive_fernet_key(get_settings().secret_key)
+    out: list[Any] = []
+    for index, item in enumerate(entries):
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        entry = dict(item)
+        raw = str(entry.get("api_key") or "").strip()
+        if raw == MASK:
+            previous = (
+                old[index] if index < len(old) and isinstance(old[index], dict) else {}
+            )
+            kept = str(previous.get("api_key") or "")
+            if kept:
+                entry["api_key"] = kept
+            else:
+                entry.pop("api_key", None)
+        elif not raw:
+            entry.pop("api_key", None)
+        else:
+            entry["api_key"] = encrypt_secret(raw, fernet_key)
+        out.append(entry)
+    return out
+
+
 async def set_config(
     session: AsyncSession,
     key: str,
@@ -390,6 +426,9 @@ async def set_config(
 
     value = _coerce_json_value(key, value)
     _validate_value(key, value)
+
+    if key == "selfbuild_model_pool" and isinstance(value, list):
+        value = _encrypt_pool_keys(value, row)
 
     is_secret = key in SECRET_KEYS
     if row is None:
@@ -464,10 +503,20 @@ async def list_admin(session: AsyncSession) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in rows:
         secret = bool(row.is_secret) or row.key in SECRET_KEYS
+        value: Any = MASK if secret else row.value
+        if row.key == "selfbuild_model_pool" and isinstance(value, list):
+            # v1.2.5: the pool's structure stays visible to the admin form, but
+            # each entry's key is masked individually — never echoed in clear.
+            value = [
+                {**item, "api_key": MASK}
+                if isinstance(item, dict) and item.get("api_key")
+                else item
+                for item in value
+            ]
         out.append(
             {
                 "key": row.key,
-                "value": MASK if secret else row.value,
+                "value": value,
                 "is_secret": secret,
                 "updated_at": row.updated_at.isoformat() if row.updated_at else None,
             }

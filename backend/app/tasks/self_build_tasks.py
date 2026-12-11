@@ -30,12 +30,13 @@ import io
 import logging
 import uuid
 import zipfile
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.session import get_session_factory
 from app.models.enums import SpaceVisibility
 from app.models.self_build import ParseJob
 from app.models.space import Space
@@ -55,7 +56,15 @@ from app.services.setup_service import (
     parse_build_payload,
     validate_build_payload,
 )
+
+# v1.2.5: the worker MUST use its own engine's factory. The web engine pools
+# connections bound to the loop that opened them; run_async closes that loop
+# after every task, so a pooled web connection would kill EVERY second task
+# with "Future attached to a different loop" — surfacing as the generic
+# "平台内部处理异常" at the upload stage. The alias keeps the module attribute
+# name that tests monkeypatch.
 from app.tasks.celery_app import app, run_async
+from app.tasks.celery_app import get_task_session_factory as get_session_factory
 
 logger = logging.getLogger("kbsite.tasks.selfbuild")
 
@@ -120,6 +129,10 @@ async def _fail(
     info: mineru_client.ParseErrorInfo,
 ) -> None:
     """Record a terminal failure with a plain-language explanation (K4)."""
+    if job.status == "cancelled":
+        # v1.2.5: a cancelled job is a user/admin decision, not a failure —
+        # overwriting it with "failed" shows misleading error text.
+        return
     refunded = await _refund_on_failure(session, job)
     job.status = "failed"
     job.error_code = info.code
@@ -127,6 +140,7 @@ async def _fail(
     if refunded:
         detail += "已退还本次解析扣除的 Credits。"
     job.error_detail = detail
+    job.finished_at = datetime.now(UTC)
     await session.commit()
     logger.info("selfbuild job=%s failed code=%s refunded=%s", job.id, info.code, refunded)
 
@@ -135,6 +149,17 @@ def _with_stage(job: ParseJob, message: str) -> str:
     """Prefix a failure message with the stage it died in (v1.8)."""
     label = _STAGE_LABELS.get(job.stage, job.stage)
     return f"（失败阶段：{label}）{message}"
+
+
+async def _is_cancelled(session: AsyncSession, job: ParseJob) -> bool:
+    """Check the DB status without refreshing the ORM object (v1.2.5).
+
+    ``session.refresh(job)`` would reload parts_json/files_json into NEW objects,
+    breaking the aliasing with the caller's state lists and silently disabling
+    flag_modified persistence. A scalar SELECT reads only the status column.
+    """
+    status = await session.scalar(select(ParseJob.status).where(ParseJob.id == job.id))
+    return status == "cancelled"
 
 
 async def _parse_parts_for_file(
@@ -277,6 +302,11 @@ async def _parse_parts_for_file(
 
     part_retryable = {"network", "timeout", "upstream_error", "congested", "rate_limited"}
     for index in pending:
+        if await _is_cancelled(session, job):
+            # v1.2.5: admin/user cancel takes effect between parts — no more
+            # upstream calls (or charges) for a job the operator stopped.
+            first_error = first_error or mineru_client.PARSE_ERRORS["cancelled"]
+            break
         err = await _attempt_part(index)
         # 整片级瞬断重试：客户端内部重试之外，再给一次「换令牌重跑整片」的机会。
         # 只对网络/超时/上游类错误重试；凭据、坏文件、额度类不重试（重试也无意义）。
@@ -298,6 +328,10 @@ async def _parse_parts_for_file(
             else:
                 item["done"] = False
                 first_error = first_error or err
+    if await _is_cancelled(session, job):
+        # A cancel observed mid-part (or a break on no_token) still reports
+        # cancelled — not the incidental error that happened to stop the loop.
+        first_error = mineru_client.PARSE_ERRORS["cancelled"]
     await session.commit()
     return zips, first_error
 
@@ -413,6 +447,10 @@ async def _vision_parse_parts_for_file(
         pending_start = start_offset
         try:
             for png_batch in self_build_service.iter_pdf_page_batches(part.data):
+                if await _is_cancelled(session, job):
+                    # v1.2.5: batch-level cancel — even a long single part stops
+                    # at the next render batch instead of running to the end.
+                    return mineru_client.PARSE_ERRORS["cancelled"]
                 for png in png_batch:
                     if rendered >= start_offset:
                         if not pending:
@@ -479,6 +517,9 @@ async def _vision_parse_parts_for_file(
         # single page that still truncates fails the part.
     }
     for index in [i for i, item in enumerate(state) if not item.get("done")]:
+        if await _is_cancelled(session, job):
+            first_error = first_error or mineru_client.PARSE_ERRORS["cancelled"]
+            break
         err = await _attempt_part(index)
         if err is not None and err.code in retryable:
             await asyncio.sleep(3.0)
@@ -500,6 +541,8 @@ async def _vision_parse_parts_for_file(
             else:
                 item["done"] = False
                 first_error = first_error or mineru_client.PARSE_ERRORS["network"]
+    if await _is_cancelled(session, job):
+        first_error = mineru_client.PARSE_ERRORS["cancelled"]
     await session.commit()
     return zips, first_error
 
@@ -534,6 +577,8 @@ async def _vision_polish_deck(
     chunks = self_build_service.chunk_markdown(md)
     polished: list[str] = []
     for chunk in chunks:
+        if await _is_cancelled(session, job):
+            return "", mineru_client.PARSE_ERRORS["cancelled"]
         text, _used, err = await self_build_service.vision_polish_markdown(
             client, config=config, markdown=chunk, images=item["images"]
         )
@@ -836,6 +881,9 @@ async def _build_files(
         return payload, used_tokens
 
     for index, chunk in enumerate(chunks):
+        if await _is_cancelled(session, job):
+            # v1.2.5: stop before paying for the next chunk of a cancelled job.
+            return None, findings, tokens, mineru_client.PARSE_ERRORS["cancelled"]
         await _set_stage(session, job, "building", done=index, total=len(chunks))
         payload, used = await _build_chunk(
             chunk, index=index, tags_hint=sorted(all_tags), depth=0
@@ -910,7 +958,10 @@ async def _visual_pass(
         tuple: ``(keep, drop, tokens)``. When vision is off or a call fails, the
         picture is kept — losing a teaching diagram is worse than keeping a logo.
     """
-    if not names or not config["vision"] or not config["api_key"]:
+    has_key = bool(config.get("api_key")) or any(
+        e.get("api_key") for e in config.get("pool", [])
+    )
+    if not names or not config["vision"] or not has_key:
         return set(), set(), 0
     keep: set[str] = set()
     drop: set[str] = set()
@@ -1001,12 +1052,16 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
         if job.status == "cancelled":
             return {"ok": False, "reason": "cancelled"}
         job.status = "running"
+        if job.started_at is None:
+            job.started_at = datetime.now(UTC)
         job.error_code = ""
         job.error_detail = ""
         await session.commit()
 
         config = await self_build_service.build_config(session)
-        if not config["api_key"]:
+        # v1.2.5: a pool entry may carry its own API key; an empty main key is
+        # then a valid configuration (all keys live in the pool).
+        if not config["api_key"] and not any(e.get("api_key") for e in config["pool"]):
             await _fail(session, job, mineru_client.PARSE_ERRORS["model_key"])
             return {"ok": False, "reason": "model_key"}
 
@@ -1038,7 +1093,9 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             key = str(entry.get("storage_key") or "")
             try:
                 raw = await storage.get(key)
-            except FileNotFoundError:
+            except (FileNotFoundError, OSError):
+                # v1.2.5: disk-level I/O errors are a file problem, not a platform
+                # crash — they used to escape into the generic internal_error.
                 await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
                 return {"ok": False, "reason": "file_missing"}
             key_lower = key.lower()
@@ -1116,6 +1173,8 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                         if polish_err is not None:
                             job.files_json = file_entries
                             await session.commit()
+                            if polish_err.code == "cancelled":
+                                return {"ok": False, "reason": "cancelled"}
                             await _fail(session, job, polish_err)
                             return {"ok": False, "reason": polish_err.code}
                     # 成功即计费（ref_key 幂等，重试不重扣）。
@@ -1196,6 +1255,8 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                     if parse_err is not None and not all(zips):
                         job.files_json = file_entries
                         await session.commit()
+                        if parse_err.code == "cancelled":
+                            return {"ok": False, "reason": "cancelled"}
                         await _fail(session, job, parse_err)
                         return {"ok": False, "reason": parse_err.code}
                     md, imgs, mt = self_build_service.merge_mineru_zips(
@@ -1247,6 +1308,8 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             job.tokens_used = tokens
             await session.commit()
             if build_err is not None or payload is None:
+                if build_err is not None and build_err.code == "cancelled":
+                    return {"ok": False, "reason": "cancelled"}
                 await _fail(
                     session, job, build_err or mineru_client.PARSE_ERRORS["model_error"]
                 )
@@ -1291,6 +1354,7 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
         }
         await _set_stage(session, job, "done")
         job.status = "success"
+        job.finished_at = datetime.now(UTC)
         # Referral (v1.5): pay the inviter on the invitee's FIRST success only.
         # Best-effort; a referral failure must not undo a completed build.
         try:
@@ -1336,6 +1400,7 @@ async def _mark_aborted(job_id: uuid.UUID, info: mineru_client.ParseErrorInfo) -
             if refunded:
                 detail += "已退还本次解析扣除的 Credits。"
             job.error_detail = detail
+            job.finished_at = datetime.now(UTC)
             await session.commit()
     except Exception:
         logger.exception("selfbuild: could not mark job=%s aborted", job_id)

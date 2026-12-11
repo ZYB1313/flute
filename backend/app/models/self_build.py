@@ -186,6 +186,8 @@ class ParseJob(UUIDPkMixin, TimestampMixin, Base):
             skill's "show the user" gates visible.
         tokens_used: model tokens consumed, for the operator's cost view.
         charged_pages: pages actually deducted from the user's quota.
+        started_at: when the worker first began running this job (v1.2.5).
+        finished_at: when the job reached any terminal state (v1.2.5).
     """
 
     __tablename__ = "parse_jobs"
@@ -241,6 +243,14 @@ class ParseJob(UUIDPkMixin, TimestampMixin, Base):
     )
     charged_pages: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
+    )
+    #: v1.2.5：任务耗时可见。started_at 在 worker 开跑时写入（重试不重置），
+    #: finished_at 在 success/failed/cancelled 任一终态写入；管理端据此算耗时。
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
 
