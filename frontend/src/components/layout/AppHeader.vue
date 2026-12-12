@@ -213,6 +213,11 @@ watch(
   },
   { immediate: true },
 );
+/** v2.0：余额不再只拉一次——30s 轮询 + 扣费/退款/取消后的跨页事件即时刷新。 */
+let balanceTimer: ReturnType<typeof setInterval> | null = null;
+function onCreditsChanged(): void {
+  if (auth.user?.id) void loadBalance();
+}
 function goBalance(): void {
   void router.push({ name: "subscription" });
 }
@@ -276,6 +281,10 @@ onMounted(() => {
   window.addEventListener("resize", syncIndicator);
   document.addEventListener("pointerdown", onDocPointer);
   document.addEventListener("keydown", onMenuKey);
+  window.addEventListener("flute:credits-changed", onCreditsChanged);
+  balanceTimer = setInterval(() => {
+    if (auth.user?.id) void loadBalance();
+  }, 30000);
 });
 
 function onMenuKey(e: KeyboardEvent): void {
@@ -288,6 +297,11 @@ onBeforeUnmount(() => {
   window.removeEventListener("resize", syncIndicator);
   document.removeEventListener("pointerdown", onDocPointer);
   document.removeEventListener("keydown", onMenuKey);
+  window.removeEventListener("flute:credits-changed", onCreditsChanged);
+  if (balanceTimer) {
+    clearInterval(balanceTimer);
+    balanceTimer = null;
+  }
 });
 
 // 路由变了要等 DOM 上的 data-active 更新完再量，否则量到的是上一个按钮。

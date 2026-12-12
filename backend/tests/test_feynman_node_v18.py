@@ -475,3 +475,210 @@ async def test_closing_without_tree_still_succeeds(
     assert len(frames) == 1
     assert frames[0]["tree"] == []
     assert not [e for e in events if e["type"] == "closing_failed"]
+
+
+# ---------------------------------------------------------------------------
+# v1.9.0：node 帧补 index / 追问标记协议 / 历史判重清单
+# ---------------------------------------------------------------------------
+
+
+def test_parse_node_frame_reads_index_and_tolerates_legacy() -> None:
+    """1.9.0：node 载荷可带 index（全树节点序号）；旧帧缺 index 仍不报错。"""
+    from app.services.feynman_service import parse_node_frame
+
+    node = parse_node_frame('{"concept":"换元法","verdict":null,"index":4}')
+    assert node is not None
+    assert node["index"] == 4
+    legacy = parse_node_frame(_NODE_JSON)
+    assert legacy is not None
+    assert legacy.get("index") is None
+    # 脏 index（布尔/字符串/非正数）宽容置 None，不拖垮整帧。
+    for bad in ('true', '"2"', '0', '-3'):
+        loose = parse_node_frame('{"concept":"换元法","index":' + bad + "}")
+        assert loose is not None
+        assert loose["index"] is None
+
+
+def test_node_protocol_requires_followup_flag_for_model_retests() -> None:
+    """协议段写明：模型主动追问/复测必须标 is_followup=true 且不占额度。"""
+    from app.services.feynman_service import NODE_PROTOCOL_BLOCK
+
+    assert "复测" in NODE_PROTOCOL_BLOCK
+    assert "is_followup=true" in NODE_PROTOCOL_BLOCK
+    assert "不占题数额度" in NODE_PROTOCOL_BLOCK
+    assert "index" in NODE_PROTOCOL_BLOCK
+
+
+@pytest.mark.asyncio
+async def test_node_frame_index_equals_closing_tree_index(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """实时 node 帧 index 与收尾 tree 同节点编号一致（=本轮问答节点序号）。"""
+    node_json = (
+        '{"concept":"不定积分","verdict":"correct","is_followup":false,'
+        '"parent_index":null,"related":[],"drift":false,"index":2}'
+    )
+    closing_json = json.dumps(
+        {
+            "weaknesses": [],
+            "passed": ["不定积分"],
+            "tree": [
+                {
+                    "index": 2,
+                    "concept": "不定积分",
+                    "verdict": "correct",
+                    "is_followup": False,
+                    "parent_index": None,
+                    "related": [],
+                    "drift": False,
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    client, _gateway = await _setup(
+        db,
+        session_factory,
+        scripts=[_deltas("答得不错。", f"@@NODE@@{node_json}"), _deltas(closing_json)],
+        email="indexeq@example.com",
+    )
+    history = [
+        {"role": "assistant", "content": "第 1 题：不定积分是什么？"},
+        {"role": "user", "content": "求导的逆运算。"},
+    ]
+    async with client:
+        resp = await client.post(
+            _TURN.format(slug="book-a"),
+            json={
+                "chapter": "05-不定积分",
+                "turn_index": 2,
+                "question_count": 3,
+                "user_text": "我的讲述",
+                "history": history,
+                "round_id": "r-index-eq",
+            },
+        )
+        assert resp.status_code == 200
+        nodes = [e for e in _sse_events(resp.text) if e["type"] == "node"]
+        assert len(nodes) == 1
+        assert nodes[0]["index"] == 2, "实时 node 帧缺 index（前端整帧丢弃的根因）"
+        resp2 = await client.post(
+            _TURN.format(slug="book-a"),
+            json={
+                "chapter": "05-不定积分",
+                "turn_index": 3,
+                "question_count": 3,
+                "closing": True,
+                "round_id": "r-index-eq",
+                "history": [
+                    *history,
+                    {"role": "assistant", "content": "答得不错。"},
+                    {"role": "user", "content": "我的讲述"},
+                ],
+            },
+        )
+    assert resp2.status_code == 200
+    frames = [e for e in _sse_events(resp2.text) if e["type"] == "weaknesses"]
+    assert len(frames) == 1
+    assert nodes[0]["index"] == frames[0]["tree"][0]["index"]
+
+
+@pytest.mark.asyncio
+async def test_node_frame_index_derived_when_model_omits_it(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """模型漏报 index：后端按问答节点数兜底推导（追问轮不撞父节点号）。"""
+    payload = '{"concept":"换元法","verdict":null,"is_followup":true,"parent_index":2}'
+    client, _gateway = await _setup(
+        db,
+        session_factory,
+        scripts=[_deltas("再想想换元法。", f"@@NODE@@{payload}")],
+        email="indexfb@example.com",
+    )
+    history = [
+        {"role": "assistant", "content": "第 1 题：不定积分是什么？"},
+        {"role": "user", "content": "求导的逆运算。"},
+        {"role": "assistant", "content": "第 2 题：换元法怎么用？"},
+        {"role": "user", "content": "凑微分。"},
+        {"role": "assistant", "content": "追问：凑微分的关键是什么？"},
+    ]
+    async with client:
+        resp = await client.post(
+            _TURN.format(slug="book-a"),
+            json={
+                "chapter": "05-不定积分",
+                "turn_index": 2,
+                "user_text": "我再想想",
+                "followup_concept": "换元法",
+                "history": history,
+            },
+        )
+    assert resp.status_code == 200
+    nodes = [e for e in _sse_events(resp.text) if e["type"] == "node"]
+    assert len(nodes) == 1
+    assert nodes[0]["index"] == 4
+    assert nodes[0]["index"] != nodes[0]["turn_index"]
+    assert nodes[0]["is_followup"] is True
+
+
+@pytest.mark.asyncio
+async def test_next_question_instruction_carries_history_dedup_list(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """出下一题指令带已考概念/已问题目清单与禁重复措辞；纯词面零模型调用。"""
+    client, gateway = await _setup(
+        db,
+        session_factory,
+        scripts=[_deltas("下一题来了。")],
+        email="dedup@example.com",
+    )
+    history = [
+        {"role": "assistant", "content": "第 1 题：不定积分的几何意义是什么？"},
+        {"role": "user", "content": "曲线下的面积。"},
+        {
+            "role": "assistant",
+            "content": "答对了。第 2 题：换元法的关键步骤是什么？\n"
+            '@@NODE@@{"concept":"换元法","verdict":"correct","index":2}',
+        },
+        {"role": "user", "content": "凑微分。"},
+    ]
+    async with client:
+        resp = await client.post(
+            _TURN.format(slug="book-a"),
+            json={
+                "chapter": "05-不定积分",
+                "turn_index": 3,
+                "user_text": "凑微分",
+                "history": history,
+            },
+        )
+    assert resp.status_code == 200
+    assert len(gateway.calls) == 1, "判重不得引入额外模型调用"
+    query = gateway.calls[0][1][-1]["content"]
+    assert "已考概念" in query
+    assert "已问题目" in query
+    assert "换元法" in query
+    assert "不定积分的几何意义是什么？" in query
+    assert "换元法的关键步骤是什么？" in query
+    assert "禁" in query and "重复" in query
+    assert "未考" in query
+    assert "@@NODE@@" not in query
+
+
+def test_first_turn_instruction_carries_dedup_when_history_present() -> None:
+    """首轮重放带历史（恢复会话）同样注入判重清单；空历史不注入。"""
+    from app.api.v1.feynman import FeynmanTurnRequest, _turn_instruction
+
+    body = FeynmanTurnRequest(
+        chapter="05-不定积分",
+        history=[
+            {"role": "assistant", "content": "第 1 题：不定积分的几何意义是什么？"},
+            {"role": "user", "content": "面积。"},
+        ],
+    )
+    instr = _turn_instruction(body, (3, 1, 1, 1))
+    assert "已考概念" in instr
+    assert "已问题目" in instr
+    assert "不定积分的几何意义是什么？" in instr
+    empty = _turn_instruction(FeynmanTurnRequest(chapter="05-不定积分"), (3, 1, 1, 1))
+    assert "已考概念" not in empty

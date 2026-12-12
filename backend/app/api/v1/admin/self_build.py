@@ -30,7 +30,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.api.deps import CurrentAdmin
 from app.core.config import get_settings
@@ -41,7 +41,7 @@ from app.models.enums import AuditAction
 from app.models.self_build import MinerUToken, ParseJob, ParseQuota
 from app.models.user import User
 from app.schemas.common import ok
-from app.services import signed_url_service
+from app.services import self_build_service, signed_url_service
 from app.services.audit import write_audit
 from app.services.config_service import get_config
 from app.services.parse_quota_service import quota_view
@@ -444,6 +444,15 @@ async def cancel_job(
         detail={"cancelled": True},
     )
     await session.commit()
+    # v2.0.0：与读者侧取消同口径——清模型池冷却、闸门计数与 MinerU 令牌
+    # 冷却，让被取消任务占用的通道立刻恢复可用。
+    try:
+        self_build_service.reset_pool_state()
+        await self_build_service.reset_slot_gate()
+        await session.execute(update(MinerUToken).values(cooldown_until=None))
+        await session.commit()
+    except Exception:
+        await session.rollback()
     return ok({"id": str(job.id), "status": job.status})
 
 

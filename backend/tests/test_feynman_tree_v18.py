@@ -52,6 +52,7 @@ from tests.test_stage_p1_4_rag import _make_space, _make_user
 from tests.test_stage_p2_1_quiz import _WIPED_TABLES
 
 _V17_SHA = "a0adec79507eb68de58c6af8041a7615e1acde90239893c52a2fc91bccead6ed"
+_V18_SHA = "89597e586f339195a998e38022d1c8b074eac138b4adacf7953cb45fdcf84311"
 
 
 # ---------------------------------------------------------------------------
@@ -59,8 +60,19 @@ _V17_SHA = "a0adec79507eb68de58c6af8041a7615e1acde90239893c52a2fc91bccead6ed"
 # ---------------------------------------------------------------------------
 
 
-def test_prompt_version_bumped_to_1_8_0() -> None:
-    assert FEYNMAN_PROMPT_VERSION == "feynman-1.8.0"
+def test_prompt_version_bumped_to_1_9_0() -> None:
+    assert FEYNMAN_PROMPT_VERSION == "feynman-1.9.0"
+
+
+def test_prompt_requires_history_dedup_self_check() -> None:
+    """1.9.0：出题前自查历史语义重复即换概念（治下一题与上一题同义反复）。"""
+    assert "语义重复" in FEYNMAN_SYSTEM_PROMPT
+    assert "未考概念" in FEYNMAN_SYSTEM_PROMPT
+
+
+def test_prompt_requires_honest_verdict_no_inflation() -> None:
+    """1.9.0：判定如实，部分正确/含糊不得放宽为正确（让分叉自然产生）。"""
+    assert "不得放宽为正确" in FEYNMAN_SYSTEM_PROMPT
 
 
 def test_prompt_requires_full_chapter_coverage() -> None:
@@ -121,6 +133,20 @@ def test_frozen_v1_7_prompt_matches_pre_bump_constant() -> None:
     assert "全范围" not in FEYNMAN_SYSTEM_PROMPT_V1_7
     assert "追问不占题数额度" not in FEYNMAN_SYSTEM_PROMPT_V1_7
     assert "全范围" in FEYNMAN_SYSTEM_PROMPT
+
+
+def test_frozen_v1_8_prompt_matches_pre_bump_constant() -> None:
+    """1.8.0 原文逐字冻结，哈希钉死（0039 播种时的生产常量）。"""
+    from app.services.feynman_prompt_v1_8 import FEYNMAN_SYSTEM_PROMPT_V1_8
+
+    assert hashlib.sha256(FEYNMAN_SYSTEM_PROMPT_V1_8.encode("utf-8")).hexdigest() == _V18_SHA
+    # 1.8.0 尚无判重自查与如实判定条款；活常量已有。
+    assert "语义重复" not in FEYNMAN_SYSTEM_PROMPT_V1_8
+    assert "不得放宽为正确" not in FEYNMAN_SYSTEM_PROMPT_V1_8
+    assert "语义重复" in FEYNMAN_SYSTEM_PROMPT
+    # 1.8.0 的额度纪律原文在场（冻结不是空壳）。
+    assert "全范围" in FEYNMAN_SYSTEM_PROMPT_V1_8
+    assert "追问不占题数额度" in FEYNMAN_SYSTEM_PROMPT_V1_8
 
 
 # ---------------------------------------------------------------------------
@@ -262,8 +288,8 @@ async def test_prefill_upgrade_updates_untouched_prompt(
     migrated_url: str,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """管理员未改过（值==旧常量）：0039 条件 UPDATE 升到新常量。"""
-    from app.services.feynman_prompt_v1_7 import FEYNMAN_SYSTEM_PROMPT_V1_7
+    """管理员未改过（值==旧常量）：0040 条件 UPDATE 升到新常量。"""
+    from app.services.feynman_prompt_v1_8 import FEYNMAN_SYSTEM_PROMPT_V1_8
 
     async with session_factory() as session:
         row = (
@@ -271,9 +297,9 @@ async def test_prefill_upgrade_updates_untouched_prompt(
                 select(SiteConfig).where(SiteConfig.key == "ai_feynman_system_prompt")
             )
         ).scalar_one()
-        row.value_json = SiteConfig.wrap(FEYNMAN_SYSTEM_PROMPT_V1_7)
+        row.value_json = SiteConfig.wrap(FEYNMAN_SYSTEM_PROMPT_V1_8)
         await session.commit()
-    # 已在 head 时 upgrade head 是空操作：先降一级再升，重放 0039。
+    # 已在 head 时 upgrade head 是空操作：先降一级再升，重放 0040。
     code, out = run_alembic(migrated_url, "downgrade", "-1")
     assert code == 0, out[-2000:]
     code, out = run_alembic(migrated_url, "upgrade", "head")

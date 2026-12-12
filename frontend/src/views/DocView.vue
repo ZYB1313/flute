@@ -210,14 +210,15 @@ const breadcrumb = computed<string[]>(() => {
 /**
  * 当前章节，供 AI 坞站预填费曼与命题的章节参数（假设①）。
  *
- * 取面包屑倒数第二段（文档自身标题不算章节）；取不到就退回文档标题 ——
- * 有一个可用的默认值比让用户对着空输入框猜要好，且它随时可改。
- * 这条口径原本写在 openFeynman 里，坞站接管容器后移到这里，两个面板共用。
+ * v2.0：默认选中**打开费曼模式时正在读的那篇笔记**（文档自身标题），
+ * 不再取面包屑倒数第二段——那会把「习题」父文件夹当成默认章节。
+ * 标题取不到才退回父文件夹；有一个可用的默认值比空输入框好，且随时可改。
  */
 const currentChapter = computed<string>(() => {
+  if (doc.value?.title) return doc.value.title;
   const crumbs = breadcrumb.value;
   if (crumbs.length >= 2) return crumbs[crumbs.length - 2];
-  return doc.value?.title ?? "";
+  return "";
 });
 
 /** Documents in tree order, for prev/next (B7). */

@@ -151,9 +151,10 @@ export function layoutTree(nodes: FeynmanTreeNodeData[]): TreeLayout {
   return { nodes: laidOut, edges, width, height };
 }
 
-/** 分叉判定：主干上判定非 correct 的节点可点 ★ 继续追问。 */
+/** 分叉判定：主干上判定非 correct 的节点可点 ★ 继续追问。
+ * v1.9：verdict=null（待判定/兜底节点）不算分叉——没有判定就没有分叉依据。 */
 export function isForkNode(n: FeynmanTreeNodeData): boolean {
-  return !n.is_followup && n.verdict !== "correct";
+  return !n.is_followup && n.verdict !== null && n.verdict !== "correct";
 }
 
 /** 判定→中文（§5.3 展示层映射；后端枚举不动）。 */

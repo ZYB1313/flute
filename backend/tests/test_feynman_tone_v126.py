@@ -19,7 +19,7 @@ from app.services.feynman_service import (
 
 def test_prompt_version_bumped_to_1_8_0() -> None:
     """提示词改版必须 bump 版本号（冻结纪律）。"""
-    assert FEYNMAN_PROMPT_VERSION == "feynman-1.8.0"
+    assert FEYNMAN_PROMPT_VERSION == "feynman-1.9.0"
 
 
 def test_prompt_requires_qualitative_understanding_not_recitation() -> None:

@@ -30,6 +30,7 @@ import io
 import logging
 import uuid
 import zipfile
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -75,11 +76,19 @@ __all__ = ["run_self_build"]
 #: already-finished chunk free.
 _MAX_REPAIR = 2
 
+#: v2.0.0: lenient/off quality mode allows ONE repair round (two full calls).
+#: Strict keeps the historical two-round budget.
+_MAX_REPAIR_LENIENT = 1
+
 #: Bounded transient retry for ONE build call (v1.2.4). Network resets, 429/5xx
 #: and empty replies used to return None and surface as "笔记质量不达标" with zero
 #: retry. Now they get a few backoff retries; permanent credential/quota failures
 #: and genuine contract failures are NOT retried here.
 _BUILD_TRANSIENT_ATTEMPTS = 3
+#: v2.0.0: lenient/off quality mode retries transient blips only twice — the
+#: old 3 attempts × 3 repair rounds × slot waits was the "stuck at quality
+#: check" marathon. Strict mode keeps the full budget.
+_BUILD_TRANSIENT_ATTEMPTS_LENIENT = 2
 _BUILD_TRANSIENT_BACKOFF = 2.0
 _BUILD_TRANSIENT_CODES = frozenset(
     {"network", "timeout", "rate_limited", "upstream_error", "model_error"}
@@ -104,10 +113,19 @@ async def _set_stage(
     *,
     done: int = 0,
     total: int = 1,
+    fraction: float | None = None,
 ) -> None:
-    """Persist stage + progress so the polling frontend sees movement."""
+    """Persist stage + progress so the polling frontend sees movement.
+
+    ``fraction`` (v2.0.0) overrides the part-count math with a 0-1 completion
+    within the stage, so batch-level progress moves inside a long part instead
+    of freezing at the parsing floor (the "stuck at 6%" report).
+    """
     job.stage = stage
-    job.progress = self_build_service.progress_for(stage, done=done, total=total)
+    if fraction is not None:
+        job.progress = self_build_service.progress_for_fraction(stage, fraction=fraction)
+    else:
+        job.progress = self_build_service.progress_for(stage, done=done, total=total)
     await session.commit()
 
 
@@ -120,7 +138,9 @@ async def _refund_on_failure(session: AsyncSession, job: ParseJob) -> bool:
     """
     from app.services.credit_service import refund_job_parse
 
-    return await refund_job_parse(session, user_id=job.user_id, job_id=job.id)
+    return await refund_job_parse(
+        session, user_id=job.user_id, job_id=job.id, epoch=int(job.retry_count or 0)
+    )
 
 
 async def _fail(
@@ -139,6 +159,7 @@ async def _fail(
     detail = _with_stage(job, info.message)
     if refunded:
         detail += "已退还本次解析扣除的 Credits。"
+        job.charged_pages = 0
     job.error_detail = detail
     job.finished_at = datetime.now(UTC)
     await session.commit()
@@ -172,6 +193,7 @@ async def _parse_parts_for_file(
     ref_prefix: str,
     progress_base: int = 0,
     progress_total: int = 0,
+    retry_epoch: int = 0,
 ) -> tuple[list[bytes], mineru_client.ParseErrorInfo | None]:
     """Submit and poll every unfinished part of ONE file, charging successes.
 
@@ -188,6 +210,8 @@ async def _parse_parts_for_file(
         ref_prefix: idempotency prefix for charging, e.g. ``job:{id}:file:0``.
         progress_base: finished parts before this file (global progress).
         progress_total: total parts across all files (0 = use this file's count).
+        retry_epoch: retry round of the job; billing keys carry ``r{epoch}`` so a
+            refunded retry charges again instead of reusing the old idempotent key.
 
     Returns:
         tuple: ``(zips_in_order, error)``. ``error`` is set when any part could
@@ -252,9 +276,17 @@ async def _parse_parts_for_file(
             return upload_err
 
         async def _progress(done: int, total_: int, *, _index: int = index) -> None:
+            # v2.0.0: count the polling part as partially complete so the bar
+            # moves during a long MinerU wait instead of freezing at the floor.
             await _set_stage(
-                session, job, "parsing", done=progress_base + _index, total=total
+                session,
+                job,
+                "parsing",
+                fraction=(progress_base + _index + 0.5) / max(1, total),
             )
+
+        async def _poll_cancelled() -> bool:
+            return await _is_cancelled(session, job)
 
         results = await mineru_client.poll_batch(
             client,
@@ -262,6 +294,7 @@ async def _parse_parts_for_file(
             batch_id=batch_id,
             part_count=1,
             on_progress=_progress,
+            should_cancel=_poll_cancelled,
         )
         result = results[0]
         if not result.ok:
@@ -287,12 +320,14 @@ async def _parse_parts_for_file(
         state[index]["zip_url"] = result.zip_url
         state[index]["error"] = ""
         zips[index] = blob
-        # Charge ONLY this successfully finished part — retry stays free.
+        # Charge ONLY this successfully finished part. v2.0.0: the key carries
+        # the retry epoch — a refund after a failed attempt must not make the
+        # successful retry free (the old fixed key skipped the re-charge).
         await commit_pages(
             session,
             user_id=job.user_id,
             pages=part.pages,
-            ref_key=f"{ref_prefix}:part:{index}",
+            ref_key=f"{ref_prefix}:r{retry_epoch}:part:{index}",
         )
         job.charged_pages += part.pages
         await _set_stage(
@@ -347,6 +382,7 @@ async def _vision_parse_parts_for_file(
     config: dict[str, Any],
     progress_base: int = 0,
     progress_total: int = 0,
+    retry_epoch: int = 0,
 ) -> tuple[list[bytes], mineru_client.ParseErrorInfo | None]:
     """Transcribe every unfinished part with the build model (v1.2.3).
 
@@ -377,6 +413,9 @@ async def _vision_parse_parts_for_file(
 
     storage = get_storage()
 
+    async def _cancelled() -> bool:
+        return await _is_cancelled(session, job)
+
     async def _transcribe_halving(
         pngs: list[bytes], first_page: int
     ) -> tuple[list[str] | None, mineru_client.ParseErrorInfo | None]:
@@ -388,7 +427,8 @@ async def _vision_parse_parts_for_file(
         errors propagate unchanged so the part-level transient retry handles them.
         """
         markdowns, _used, err = await self_build_service.vision_transcribe_batch(
-            client, config=config, pages=pngs, first_page=first_page
+            client, config=config, pages=pngs, first_page=first_page,
+            should_cancel=_cancelled,
         )
         if err is None:
             return markdowns, None
@@ -426,8 +466,14 @@ async def _vision_parse_parts_for_file(
         state[index]["texts"] = texts
         flag_modified(job, "parts_json")
         flag_modified(job, "files_json")
+        # v2.0.0: batch-level fractional progress — the bar moves after every
+        # transcribed batch instead of freezing until the whole part finishes.
+        within = min(1.0, len(texts) / max(1, part.pages))
         await _set_stage(
-            session, job, "parsing", done=progress_base + index, total=total
+            session,
+            job,
+            "parsing",
+            fraction=(progress_base + index + within) / max(1, total),
         )
         return None
 
@@ -493,12 +539,14 @@ async def _vision_parse_parts_for_file(
         state[index]["zip_key"] = key
         state[index]["error"] = ""
         zips[index] = blob
-        # Charge ONLY this successfully finished part — retry stays free.
+        # Charge ONLY this successfully finished part. v2.0.0: the key carries
+        # the retry epoch — after a refund, the successful retry must charge
+        # again (the old fixed key made the retry silently free).
         await commit_pages(
             session,
             user_id=job.user_id,
             pages=part.pages,
-            ref_key=f"{ref_prefix}:part:{index}",
+            ref_key=f"{ref_prefix}:r{retry_epoch}:part:{index}",
         )
         job.charged_pages += part.pages
         await _set_stage(
@@ -576,17 +624,31 @@ async def _vision_polish_deck(
             return cached.decode("utf-8", errors="replace"), None
     chunks = self_build_service.chunk_markdown(md)
     polished: list[str] = []
+
+    async def _polish_cancelled() -> bool:
+        return await _is_cancelled(session, job)
+
     for chunk in chunks:
-        if await _is_cancelled(session, job):
+        if await _polish_cancelled():
             return "", mineru_client.PARSE_ERRORS["cancelled"]
         text, _used, err = await self_build_service.vision_polish_markdown(
-            client, config=config, markdown=chunk, images=item["images"]
+            client,
+            config=config,
+            markdown=chunk,
+            images=item["images"],
+            should_cancel=_polish_cancelled,
         )
         if err is not None:
             if err.code in {"network", "timeout", "model_error", "rate_limited"}:
+                if await _polish_cancelled():
+                    return "", mineru_client.PARSE_ERRORS["cancelled"]
                 await asyncio.sleep(3.0)
                 text, _used, err = await self_build_service.vision_polish_markdown(
-                    client, config=config, markdown=chunk, images=item["images"]
+                    client,
+                    config=config,
+                    markdown=chunk,
+                    images=item["images"],
+                    should_cancel=_polish_cancelled,
                 )
             if err is not None:
                 return "", err
@@ -671,6 +733,7 @@ async def _call_build_transient(
     *,
     config: dict[str, Any],
     messages: list[dict[str, Any]],
+    should_cancel: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
     """One build call with bounded backoff retry on transient failures only.
 
@@ -680,29 +743,43 @@ async def _call_build_transient(
     (``output_truncated``) and genuine contract failures are returned immediately
     so the caller can classify them correctly instead of misreporting quality.
 
+    v2.0.0: outside strict quality mode the budget shrinks to
+    ``_BUILD_TRANSIENT_ATTEMPTS_LENIENT`` — three full attempts per repair round
+    times three repair rounds was the "stuck in quality check" marathon. A
+    ``should_cancel`` predicate stops the backoff sleep early for cancelled jobs.
+
     Args:
         client: shared HTTP client.
         config: build channel config.
         messages: the assembled build prompt.
+        should_cancel: optional async predicate checked before each retry.
 
     Returns:
         tuple: ``(text, tokens_used, error)``; tokens accumulate across attempts.
     """
+    attempts = (
+        _BUILD_TRANSIENT_ATTEMPTS
+        if str(config.get("quality_mode") or "lenient") == "strict"
+        else _BUILD_TRANSIENT_ATTEMPTS_LENIENT
+    )
     used_total = 0
     text = ""
     err: mineru_client.ParseErrorInfo | None = None
-    for attempt in range(_BUILD_TRANSIENT_ATTEMPTS):
+    for attempt in range(attempts):
         # v1.2.4 J: pooled call — every attempt re-picks the least busy model,
         # so a throttled model is skipped on the retry instead of hammered.
         text, used, err = await self_build_service.call_pooled_model(
             client,
             config=config,
             messages=messages,
+            should_cancel=should_cancel,
         )
         used_total += used
         if err is None or err.code not in _BUILD_TRANSIENT_CODES:
             return text, used_total, err
-        if attempt < _BUILD_TRANSIENT_ATTEMPTS - 1:
+        if attempt < attempts - 1:
+            if should_cancel is not None and await should_cancel():
+                return text, used_total, mineru_client.PARSE_ERRORS["cancelled"]
             await asyncio.sleep(_BUILD_TRANSIENT_BACKOFF * (2**attempt))
     return text, used_total, err
 
@@ -731,8 +808,15 @@ async def _build_files(
     # The visual pass looks only at what the rules could not settle, plus a
     # sample of the important ones — sending every picture would dominate cost.
     to_review = review if config["vision"] else []
+    async def _visual_cancelled() -> bool:
+        return await _is_cancelled(session, job)
+
     visual_keep, visual_drop, visual_tokens = await _visual_pass(
-        client, config=config, names=to_review, image_meta=image_meta
+        client,
+        config=config,
+        names=to_review,
+        image_meta=image_meta,
+        should_cancel=_visual_cancelled,
     )
     keep = set(important) | visual_keep
     drop = set(decoration) | visual_drop
@@ -798,9 +882,20 @@ async def _build_files(
         # v1.2.4: quality gate mode (lenient default / strict / off). Style
         # findings only repair in strict mode; broken JSON repairs in every mode.
         quality_mode = str(config.get("quality_mode") or "lenient")
-        for attempt in range(_MAX_REPAIR + 1):
+        # v2.0.0: outside strict mode ONE repair round is enough — a chunk whose
+        # JSON is still broken after two full calls is a real failure, not worth
+        # a third paid marathon (the "stuck in quality check" report).
+        max_repair = _MAX_REPAIR if quality_mode == "strict" else _MAX_REPAIR_LENIENT
+
+        async def _chunk_cancelled() -> bool:
+            return await _is_cancelled(session, job)
+
+        for attempt in range(max_repair + 1):
+            if attempt > 0 and await _chunk_cancelled():
+                chunk_error = mineru_client.PARSE_ERRORS["cancelled"]
+                return None, used_tokens
             text, used, err = await _call_build_transient(
-                client, config=config, messages=messages
+                client, config=config, messages=messages, should_cancel=_chunk_cancelled
             )
             used_tokens += used
             if err is not None:
@@ -833,7 +928,7 @@ async def _build_files(
                 return None, used_tokens
             parsed, reason = parse_build_payload(text)
             if parsed is None:
-                if attempt < _MAX_REPAIR:
+                if attempt < max_repair:
                     messages = assemble_setup_messages(
                         book_title=job.title,
                         material=chunk,
@@ -848,7 +943,7 @@ async def _build_files(
             issues = (
                 [] if quality_mode == "off" else validate_build_payload(parsed)
             )
-            if issues and quality_mode == "strict" and attempt < _MAX_REPAIR:
+            if issues and quality_mode == "strict" and attempt < max_repair:
                 summary = "；".join(f"{i['detail']}（{i['path']}）" for i in issues[:6])
                 messages = assemble_setup_messages(
                     book_title=job.title,
@@ -947,6 +1042,7 @@ async def _visual_pass(
     config: dict[str, Any],
     names: list[str],
     image_meta: list[dict[str, Any]],
+    should_cancel: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[set[str], set[str], int]:
     """Ask the model about the pictures the rules could not settle (S25).
 
@@ -968,6 +1064,8 @@ async def _visual_pass(
     tokens = 0
     by_name = {str(m["name"]): m for m in image_meta}
     for name in names[:40]:  # hard cap: cost control
+        if should_cancel is not None and await should_cancel():
+            break
         meta = by_name.get(name)
         if meta is None:
             continue
@@ -1000,6 +1098,7 @@ async def _visual_pass(
             config=config,
             messages=messages,
             max_tokens=200,
+            should_cancel=should_cancel,
         )
         tokens += used
         if err is not None:
@@ -1057,6 +1156,7 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
         job.error_code = ""
         job.error_detail = ""
         await session.commit()
+        retry_epoch = int(job.retry_count or 0)
 
         config = await self_build_service.build_config(session)
         # v1.2.5: a pool entry may carry its own API key; an empty main key is
@@ -1084,6 +1184,48 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             ]
         # 旧单文件任务的 PDF 分片状态在 parts_json；多文件任务逐文件存 parts。
         legacy_parts_state: list[dict[str, Any]] = list(job.parts_json or [])
+
+        # v2.0.0：失败退款后的重试必须重新计费。已完成分片会被缓存复用、不再
+        # 走 commit_pages，若不先补扣，重试成功反而一分不扣。先查账本确认确有
+        # 退款，再按本轮 epoch 键对已完成部分补扣（同轮重跑幂等不重扣）。
+        if retry_epoch > 0:
+            from app.models.credit import CreditTransaction
+
+            refunded_before = await session.scalar(
+                select(CreditTransaction.id).where(
+                    CreditTransaction.user_id == job.user_id,
+                    CreditTransaction.reason == "refund",
+                    CreditTransaction.ref_key.startswith(f"job:{job.id}:"),
+                )
+            )
+            if refunded_before is not None:
+                for fi, entry in enumerate(file_entries):
+                    if entry.get("done"):
+                        await commit_pages(
+                            session,
+                            user_id=job.user_id,
+                            pages=int(entry.get("pages") or 0),
+                            ref_key=f"job:{job.id}:r{retry_epoch}:file:{fi}",
+                        )
+                        job.charged_pages += int(entry.get("pages") or 0)
+                        continue
+                    parts_state = entry.get("parts_state") or (
+                        legacy_parts_state if fi == 0 else []
+                    )
+                    for part_state in parts_state:
+                        if not part_state.get("done"):
+                            continue
+                        pi = int(part_state.get("index") or 0)
+                        pages = int(part_state.get("pages") or 0)
+                        await commit_pages(
+                            session,
+                            user_id=job.user_id,
+                            pages=pages,
+                            ref_key=f"job:{job.id}:r{retry_epoch}:file:{fi}:part:{pi}",
+                        )
+                        job.charged_pages += pages
+                job.files_json = file_entries
+                await session.commit()
 
         await _set_stage(session, job, "splitting")
         # 每个文件的产物：(markdown, images, meta, 计费页数, 是否已成功)。
@@ -1177,13 +1319,14 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                                 return {"ok": False, "reason": "cancelled"}
                             await _fail(session, job, polish_err)
                             return {"ok": False, "reason": polish_err.code}
-                    # 成功即计费（ref_key 幂等，重试不重扣）。
+                    # 成功即计费（ref_key 幂等，同轮重试不重扣；退款后的新一轮
+                    # 由上方预扣段或此处的 epoch 键重新计费）。
                     if not entry.get("done"):
                         await commit_pages(
                             session,
                             user_id=job.user_id,
                             pages=int(entry.get("pages") or 0),
-                            ref_key=f"job:{job.id}:file:{fi}",
+                            ref_key=f"job:{job.id}:r{retry_epoch}:file:{fi}",
                         )
                         job.charged_pages += int(entry.get("pages") or 0)
                         entry["done"] = True
@@ -1219,6 +1362,7 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                             ref_prefix=f"job:{job.id}:file:{fi}",
                             progress_base=done_parts,
                             progress_total=total_parts,
+                            retry_epoch=retry_epoch,
                         )
                     if config["engine"] == "mineru_vision" and (
                         parse_err is not None and not all(zips)
@@ -1251,6 +1395,7 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                             config=config,
                             progress_base=done_parts,
                             progress_total=total_parts,
+                            retry_epoch=retry_epoch,
                         )
                     if parse_err is not None and not all(zips):
                         job.files_json = file_entries
@@ -1399,11 +1544,20 @@ async def _mark_aborted(job_id: uuid.UUID, info: mineru_client.ParseErrorInfo) -
             detail = _with_stage(job, info.message)
             if refunded:
                 detail += "已退还本次解析扣除的 Credits。"
+                job.charged_pages = 0
             job.error_detail = detail
             job.finished_at = datetime.now(UTC)
             await session.commit()
     except Exception:
         logger.exception("selfbuild: could not mark job=%s aborted", job_id)
+    # v2.0.0: an interrupted pipeline may have leaked model-pool cooldowns and
+    # a slot-gate INCR (hard kill / crash between acquire and release). Clear
+    # both so the NEXT job is not stalled by the dead one's residue.
+    try:
+        self_build_service.reset_pool_state()
+        await self_build_service.reset_slot_gate()
+    except Exception:
+        logger.warning("selfbuild: pool/gate cleanup after abort failed", exc_info=True)
 
 
 @app.task(

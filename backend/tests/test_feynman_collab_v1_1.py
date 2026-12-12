@@ -134,7 +134,7 @@ def test_chat_assembler_shape_is_unchanged() -> None:
 
 def test_feynman_prompt_carries_the_new_closing_constraints() -> None:
     """The 1.2 prompt binds the list to the round record and adds passed."""
-    assert FEYNMAN_PROMPT_VERSION == "feynman-1.8.0"
+    assert FEYNMAN_PROMPT_VERSION == "feynman-1.9.0"
     # v1.2.4 需求9：简洁表达 + 口误宽容进入提示词。
     assert "【表达】" in FEYNMAN_SYSTEM_PROMPT
     assert "讲解最多三四句" in FEYNMAN_SYSTEM_PROMPT

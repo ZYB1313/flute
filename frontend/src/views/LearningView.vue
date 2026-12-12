@@ -158,8 +158,15 @@ const selectedTrack = ref<FeynmanTrack | null>(null);
 const trackLayout = computed<TreeLayout>(() => layoutTree(selectedTrack.value?.tree ?? []));
 
 function selectTrack(track: FeynmanTrack): void {
-  selectedTrack.value = track;
+  // v2.0：再点同一轮收起（展开/收起可逆）。
+  selectedTrack.value = selectedTrack.value?.round_id === track.round_id ? null : track;
 }
+
+/** v2.0：轨迹画布宽度按标签估算——无分叉的窄树不再裁掉概念名。 */
+const trackCanvasWidth = computed<number>(() => {
+  const labelReserve = 240;
+  return Math.max(trackLayout.value.width + labelReserve, 560);
+});
 
 function trackDate(track: FeynmanTrack): string {
   return track.created_at ? track.created_at.slice(0, 10) : "日期未知";
@@ -660,49 +667,54 @@ onMounted(async () => {
               </button>
             </li>
           </ul>
-          <p v-if="selectedTrack && !selectedTrack.has_trace" class="learning__track-empty">
-            该轮无轨迹记录
-          </p>
-          <svg
-            v-else-if="selectedTrack"
-            class="learning__track-tree"
-            :width="trackLayout.width"
-            :height="trackLayout.height"
-            role="img"
-            aria-label="该轮费曼探究轨迹树"
-          >
-            <line
-              v-for="edge in trackLayout.edges"
-              :key="`${edge.from}-${edge.to}-${edge.kind}`"
-              :class="`learning__track-edge learning__track-edge--${edge.kind}`"
-              v-bind="trackEdgeCoords(edge)"
-            />
-            <g v-for="p in trackLayout.nodes" :key="p.data.index">
-              <circle
-                :cx="p.x"
-                :cy="p.y"
-                r="14"
-                :fill="trackNodeColor(p.data.verdict)"
-                :stroke="p.data.drift ? '#ff9f43' : 'transparent'"
-                stroke-width="2"
-              />
-              <text :x="p.x + 22" :y="p.y - 2" class="learning__track-label">
-                {{ p.data.concept }}
-              </text>
-              <text :x="p.x + 22" :y="p.y + 14" class="learning__track-verdict">
-                {{ verdictLabel(p.data.verdict) }}
-              </text>
-              <text
-                v-if="isForkNode(p.data)"
-                :x="p.x"
-                :y="p.y + 5"
-                text-anchor="middle"
-                class="learning__track-fork"
-              >
-                ★
-              </text>
-            </g>
-          </svg>
+          <Transition name="track-expand">
+            <div v-if="selectedTrack" class="learning__track-detail">
+              <p v-if="!selectedTrack.has_trace" class="learning__track-empty">
+                该轮无轨迹记录
+              </p>
+              <div v-else class="learning__track-scroll">
+                <svg
+                  class="learning__track-tree"
+                  :width="trackCanvasWidth"
+                  :height="trackLayout.height"
+                  role="img"
+                  aria-label="该轮费曼探究轨迹树"
+                >
+                  <line
+                    v-for="edge in trackLayout.edges"
+                    :key="`${edge.from}-${edge.to}-${edge.kind}`"
+                    :class="`learning__track-edge learning__track-edge--${edge.kind}`"
+                    v-bind="trackEdgeCoords(edge)"
+                  />
+                  <g v-for="p in trackLayout.nodes" :key="p.data.index">
+                    <circle
+                      :cx="p.x"
+                      :cy="p.y"
+                      r="10"
+                      :fill="trackNodeColor(p.data.verdict)"
+                      :stroke="p.data.drift ? '#ff9f43' : 'transparent'"
+                      stroke-width="2"
+                    />
+                    <text :x="p.x + 16" :y="p.y - 2" class="learning__track-label">
+                      {{ p.data.concept }}
+                    </text>
+                    <text :x="p.x + 16" :y="p.y + 14" class="learning__track-verdict">
+                      {{ verdictLabel(p.data.verdict) }}
+                    </text>
+                    <text
+                      v-if="isForkNode(p.data)"
+                      :x="p.x"
+                      :y="p.y + 4"
+                      text-anchor="middle"
+                      class="learning__track-fork"
+                    >
+                      ★
+                    </text>
+                  </g>
+                </svg>
+              </div>
+            </div>
+          </Transition>
         </template>
       </section>
 
@@ -1193,11 +1205,43 @@ onMounted(async () => {
   color: var(--c-text-muted);
 }
 
+.learning__track-detail {
+  margin-top: var(--sp-3);
+}
+
+/* v2.0：窄屏/平板横向滚动看全树，不再压缩裁切标签。 */
+.learning__track-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .learning__track-tree {
-  max-width: 100%;
+  display: block;
   border: 1px solid var(--c-border);
   border-radius: var(--sp-3);
   background: var(--c-bg-elev);
+}
+
+/* v2.0：展开/收起动效（高度+透明度+轻位移）。 */
+.track-expand-enter-active,
+.track-expand-leave-active {
+  transition:
+    opacity 0.22s ease,
+    transform 0.22s ease;
+  overflow: hidden;
+}
+
+.track-expand-enter-from,
+.track-expand-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .track-expand-enter-active,
+  .track-expand-leave-active {
+    transition: none;
+  }
 }
 
 .learning__track-edge {

@@ -538,7 +538,18 @@ async def retry_job(
     # Only the unfinished pages need headroom; finished ones are already paid for.
     # v1.2.4: multi-file jobs keep per-file state in files_json (parts_json is empty
     # for them), so read that first; fall back to the legacy single-file parts_json.
-    remaining = _remaining_pages(job)
+    # v2.0.0: after a failure refund the finished parts are re-charged on retry,
+    # so in that case the FULL page count needs headroom, not just the remainder.
+    from app.models.credit import CreditTransaction
+
+    refunded = await session.scalar(
+        select(CreditTransaction.id).where(
+            CreditTransaction.user_id == current.user_id,
+            CreditTransaction.reason == "refund",
+            CreditTransaction.ref_key.startswith(f"job:{job.id}:"),
+        )
+    )
+    remaining = int(job.page_count or 0) if refunded is not None else _remaining_pages(job)
     if remaining:
         await check_quota(session, user_id=current.user_id, pages=remaining)
 
@@ -580,5 +591,12 @@ async def cancel_job(
     job.error_detail = "任务已取消。已完成的解析页数不会退回。"
     job.finished_at = datetime.now(UTC)
     await session.commit()
+    # v2.0.0：取消后立刻清掉模型池冷却与闸门计数，让后续任务不用等
+    # 已取消任务留下的 30 秒冷却/泄漏计数，模型尽快恢复可用。
+    try:
+        self_build_service.reset_pool_state()
+        await self_build_service.reset_slot_gate()
+    except Exception:
+        logger.warning("selfbuild: cancel cleanup failed", exc_info=True)
     slugs = await _slugs_for(session, [job])
     return ok(_job_out(job, space_slug=slugs.get(job.space_id)))

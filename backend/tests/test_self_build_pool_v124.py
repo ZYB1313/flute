@@ -70,6 +70,9 @@ class _FakeRedis:
     async def expire(self, key: str, ttl: int) -> bool:
         return True
 
+    async def delete(self, key: str) -> int:
+        return 1 if self.store.pop(key, None) is not None else 0
+
     async def set(self, key: str, value: Any) -> bool:
         self.store[key] = value
         return True
@@ -357,7 +360,10 @@ async def test_gate_fail_open_without_redis(monkeypatch: pytest.MonkeyPatch) -> 
 async def test_vision_batch_routes_through_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
 
-    async def fake_pooled(client: Any, *, config: Any, messages: Any, max_tokens: int = 0):
+    async def fake_pooled(
+        client: Any, *, config: Any, messages: Any, max_tokens: int = 0,
+        should_cancel: Any = None,
+    ):
         seen["config"] = config
         return json.dumps({"pages": [{"page": 1, "markdown": "# 一"}]}), 5, None
 

@@ -135,7 +135,7 @@ export function parseTreeNode(raw: unknown): TreeNodeData | null {
 export type FeynmanStreamEvent =
   | { type: "delta"; text: string }
   | { type: "queued"; position: number | null }
-  | ({ type: "node"; turn_index: number } & TreeNodeData)
+  | ({ type: "node"; turn_index: number; is_retest?: boolean } & TreeNodeData)
   | {
       type: "weaknesses";
       round_id: string;
@@ -399,6 +399,7 @@ function parseFrame(frame: string): FeynmanStreamEvent | null {
       return {
         type: "node",
         turn_index: typeof record.turn_index === "number" ? record.turn_index : treeNode.index,
+        is_retest: record.is_retest === true,
         ...treeNode,
       };
     }

@@ -229,7 +229,7 @@ defineExpose({ openTab, openQuiz, open });
           aria-label="展开对话树"
           @click="feynman.toggleTree(true)"
         >
-          🌳<span v-if="feynman.forkCount > 0" class="ai-dock__tree-badge">★{{ feynman.forkCount }}</span>
+          对话树<span v-if="feynman.forkCount > 0" class="ai-dock__tree-badge">★{{ feynman.forkCount }}</span>
         </button>
       </div>
     </BottomSheet>
@@ -298,7 +298,7 @@ defineExpose({ openTab, openQuiz, open });
         aria-label="展开对话树"
         @click="feynman.toggleTree(true)"
       >
-        🌳 对话树<span v-if="feynman.forkCount > 0" class="ai-dock__tree-badge">★{{ feynman.forkCount }}</span>
+        对话树<span v-if="feynman.forkCount > 0" class="ai-dock__tree-badge">★{{ feynman.forkCount }}</span>
       </button>
     </template>
 

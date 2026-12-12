@@ -405,6 +405,7 @@ async def poll_batch(
     batch_id: str,
     part_count: int,
     on_progress: Any = None,
+    should_cancel: Any = None,
 ) -> list[PartResult]:
     """Poll a batch until every part is terminal or the ceiling is reached.
 
@@ -414,6 +415,10 @@ async def poll_batch(
         batch_id: batch to poll.
         part_count: how many parts to expect.
         on_progress: optional async callback ``(done_count, total)`` for the UI.
+        should_cancel: optional async predicate; when it returns True the poll
+            stops immediately and unfinished parts report ``cancelled`` —
+            v2.0.0 closes the 18-minute blind spot where a cancelled job kept
+            polling (and holding its model slot) until the deadline.
 
     Returns:
         list[PartResult]: one per part, in index order.
@@ -421,7 +426,11 @@ async def poll_batch(
     deadline = asyncio.get_running_loop().time() + _POLL_TIMEOUT
     results: dict[int, PartResult] = {}
     last_done = -1
+    cancelled = False
     while asyncio.get_running_loop().time() < deadline:
+        if should_cancel is not None and await should_cancel():
+            cancelled = True
+            break
         try:
             resp = await asyncio.wait_for(
                 client.get(
@@ -434,6 +443,9 @@ async def poll_batch(
             payload = resp.json()
         except Exception:  # a poll blip is not a parse failure
             # Transient transport/timeout/shape failures: keep waiting.
+            if should_cancel is not None and await should_cancel():
+                cancelled = True
+                break
             await asyncio.sleep(_POLL_INTERVAL)
             continue
 
@@ -481,7 +493,12 @@ async def poll_batch(
 
     return [
         results.get(i)
-        or PartResult(index=i, ok=False, error=PARSE_ERRORS["timeout"], state="timeout")
+        or PartResult(
+            index=i,
+            ok=False,
+            error=PARSE_ERRORS["cancelled"] if cancelled else PARSE_ERRORS["timeout"],
+            state="cancelled" if cancelled else "timeout",
+        )
         for i in range(part_count)
     ]
 

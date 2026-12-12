@@ -185,7 +185,7 @@ async def test_lenient_still_repairs_broken_json(
         )
     assert payload is None
     assert err is not None and err.code == "contract_failed", "无法解析的输出仍须失败"
-    assert len(calls) == self_build_tasks._MAX_REPAIR + 1, "JSON 修复循环保留"
+    assert len(calls) == self_build_tasks._MAX_REPAIR_LENIENT + 1, "宽松档 JSON 修复一轮"
 
 
 # ---------------------------------------------------------------------------

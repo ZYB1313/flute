@@ -165,6 +165,14 @@ export const useFeynmanStore = defineStore("feynman", () => {
   const followupConcept = ref<string>("");
   /** v1.8：追问分叉的父节点下标（追问轮 node 帧挂树用）。 */
   const followupParentIndex = ref<number | null>(null);
+  /** v1.9：模型主动复测待答——复测不占题数额度（回答它不推进 turnIndex）。 */
+  const retestPending = ref<boolean>(false);
+  /**
+   * v2.0.0：最新提问节点的 index——下一次提交的回答回填到这个节点。
+   * 节点帧在提问流末尾到达，此刻还没有回答；回答在下一轮提交时才产生，
+   * 若直接在帧上挂 userText 会把「上一题的回答」错配给新问（错位根因）。
+   */
+  let pendingAnswerIndex: number | null = null;
   /** v1.8：主线偏航胶囊可见性（可手动关闭；追问态偏航不弹）。 */
   const driftHintVisible = ref<boolean>(false);
   /** v1.8：进入追问前的主线语境备份（停止追问时恢复）。 */
@@ -173,6 +181,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
     turnIndex: number;
     status: FeynmanStatus;
     assistantText: string;
+    /** v2.0.0：主线待回填回答的节点号（回主线时原样恢复）。 */
+    pendingAnswerIndex: number | null;
   } | null = null;
 
   /** v1.8：任意进行态都可「停止本轮费曼」（setup/idle 无轮可停）。 */
@@ -188,15 +198,33 @@ export const useFeynmanStore = defineStore("feynman", () => {
     treeVisible.value = next ?? !treeVisible.value;
   }
 
-  /** 取重放历史里最近一条助手正文的首行（node 帧的问句上下文）。 */
-  function lastAssistantQuestion(messages: FeynmanMessage[]): string | undefined {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i].role === "assistant") {
-        const firstLine = messages[i].content.trim().split("\n")[0] ?? "";
-        return firstLine.slice(0, 80) || undefined;
+  /**
+   * 从一段助手正文里提取真正的问句（树节点悬停提示用）。
+   *
+   * v2.0.0 修复：旧实现取「最近一条助手消息的首行」——那是对上一次回答的
+   * 点评，不是问句，导致每个节点的问答错位一轮。现在改为在本轮正文里找
+   * 带问号的句子（从后往前，点评里的反问不会盖过真正的新问题）；整段无
+   * 问号时退回首个非空行（兼容不带问号的提问措辞）。
+   *
+   * Args:
+   *   text: 助手正文（node 帧到达时的当轮累计文本或历史消息）。
+   *
+   * Returns:
+   *   string | undefined: 截到 80 字的问句；无正文时 undefined。
+   */
+  function extractQuestion(text: string): string | undefined {
+    const lines = text
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== "");
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i];
+      if (/[？?]/.test(line)) {
+        const at = Math.max(line.lastIndexOf("？"), line.lastIndexOf("?"));
+        return line.slice(0, at + 1).slice(0, 80);
       }
     }
-    return undefined;
+    return lines[0]?.slice(0, 80);
   }
 
   /** upsert 一个树节点（按 index 去重，保留已有问答上下文）。 */
@@ -372,6 +400,15 @@ export const useFeynmanStore = defineStore("feynman", () => {
     if (status.value !== "awaiting" || text.trim() === "") {
       return;
     }
+    // v2.0.0：这次提交回答的是「最新提问节点」上的问题——把回答回填到该
+    // 节点（含复测节点），树悬停提示从此问与答一一对应。
+    if (pendingAnswerIndex !== null) {
+      const target = treeNodes.value.find((n) => n.index === pendingAnswerIndex);
+      if (target !== undefined) {
+        upsertTreeNode({ ...target, answer: text });
+      }
+      pendingAnswerIndex = null;
+    }
     history.value = [...history.value, { role: "user", content: text }];
     // v1.8（§4.3）：追问态的讲述不占主题额度——turnIndex 不推进、不触发
     // 自动收尾；用户主动追问可无限次。
@@ -380,6 +417,12 @@ export const useFeynmanStore = defineStore("feynman", () => {
         concept: followupConcept.value,
         parentIndex: followupParentIndex.value,
       });
+      return;
+    }
+    // v1.9：模型主动复测不占题数额度——回答复测时 turnIndex 不推进。
+    if (retestPending.value) {
+      retestPending.value = false;
+      await runTurn(text, false);
       return;
     }
     turnIndex.value += 1;
@@ -453,6 +496,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     let closingBad = false;
     let sawAnyText = false;
     let sawNodeFrame = false;
+    let retestThisTurn = false;
     const controller = new AbortController();
     activeController = controller;
     const sentHistory = [...history.value];
@@ -498,14 +542,34 @@ export const useFeynmanStore = defineStore("feynman", () => {
           if (event.type === "node") {
             // v1.8：逐轮长树。附上当轮问答上下文供悬停提示与分叉回溯。
             sawNodeFrame = true;
+            // v1.9：模型主动复测（is_retest）不占题数额度，节点挂追问标记。
+            if (!followup && event.is_retest === true) {
+              retestThisTurn = true;
+            }
+            // v2.0.0 问答对齐：问句取**本轮正文**（node 帧在流末尾到达，
+            // text 已累计完整；弱网缓冲时 assistantText 尚未落地，用 text），
+            // 回答属于下一轮提交——先挂问、等回填，不再错配上一轮的问答。
+            const frameText = buffered ? text : assistantText.value;
+            const frameQuestion = extractQuestion(frameText);
+            // 同号防覆盖：模型复报同一 index 但问句已不同（复测轮回退题号时
+            // 易发）——另起新号，保住各节点各自的问答，不互相覆写。
+            const clash = treeNodes.value.find((n) => n.index === event.index);
+            const frameIndex =
+              clash !== undefined &&
+              frameQuestion !== undefined &&
+              clash.question !== undefined &&
+              clash.question !== frameQuestion
+                ? Math.max(...treeNodes.value.map((n) => n.index), 0) + 1
+                : event.index;
             // v1.8（§4.3）：主线 node 帧到达即存分叉快照——语境截到分叉时刻
             // （本轮判定前 history + 本轮助手正文），点 ★ 可原样回溯。
+            // 快照键用防撞号后的 frameIndex，与树上节点号一致。
             if (!followup) {
-              forkSnapshots.set(event.index, {
+              forkSnapshots.set(frameIndex, {
                 history: [
                   ...sentHistory,
-                  ...(assistantText.value.trim() !== ""
-                    ? [{ role: "assistant", content: assistantText.value }]
+                  ...(frameText.trim() !== ""
+                    ? [{ role: "assistant", content: frameText }]
                     : []),
                 ],
                 turnIndex: sentTurn,
@@ -516,19 +580,24 @@ export const useFeynmanStore = defineStore("feynman", () => {
                 driftHintVisible.value = true;
               }
             }
-            upsertTreeNode({
-              index: event.index,
+            // 问答字段只在有值时写入：upsert 是浅合并，显式 undefined 会把
+            // 已回填的回答抹掉。answer 一律留给下一次提交回填。
+            const frameNode: FeynmanTreeNodeData = {
+              index: frameIndex,
               concept: event.concept,
               verdict: event.verdict,
-              is_followup: followup ? true : event.is_followup,
+              is_followup: followup ? true : event.is_followup || retestThisTurn,
               parent_index: followup
                 ? (event.parent_index ?? followup.parentIndex)
                 : event.parent_index,
               related: event.related,
               drift: event.drift,
-              question: lastAssistantQuestion(sentHistory),
-              answer: userText.trim() !== "" ? userText : undefined,
-            });
+            };
+            if (frameQuestion !== undefined) {
+              frameNode.question = frameQuestion;
+            }
+            upsertTreeNode(frameNode);
+            pendingAnswerIndex = frameIndex;
             continue;
           }
           if (event.type === "weaknesses") {
@@ -629,38 +698,48 @@ export const useFeynmanStore = defineStore("feynman", () => {
     // 文字发愣，也违反「草稿是未提交内容」的语义。
     setDraft("");
     status.value = "awaiting";
+    // v1.9：模型主动复测轮不占题数额度——题号回退到提问时，下一次回答
+    // 复测也不推进；复测未答完不触发自动收尾。
+    if (!closing && !followup) {
+      retestPending.value = retestThisTurn;
+      if (retestThisTurn) {
+        turnIndex.value = Math.max(0, sentTurn - 1);
+      }
+    }
     // v1.8：旧后端/模型漏发 node 帧时兜底长树（不判失败，硬红线）。
+    // v2.0.0：兜底节点同样只挂本轮问句，回答等下一次提交回填。
     if (!closing && !sawNodeFrame) {
+      const fallbackIndex = Math.max(...treeNodes.value.map((n) => n.index), 0) + 1;
+      const fallbackQuestion = extractQuestion(assistantText.value);
       if (followup) {
         // 追问轮兜底节点挂在父分叉下，index 取全树最大值+1（不撞主线下标）。
         upsertTreeNode({
-          index: Math.max(...treeNodes.value.map((n) => n.index), 0) + 1,
+          index: fallbackIndex,
           concept: followup.concept,
           verdict: null,
           is_followup: true,
           parent_index: followup.parentIndex,
           related: [],
           drift: false,
-          question: lastAssistantQuestion(sentHistory),
-          answer: userText.trim() !== "" ? userText : undefined,
+          ...(fallbackQuestion !== undefined ? { question: fallbackQuestion } : {}),
         });
       } else {
         upsertTreeNode({
-          index: sentTurn + 1,
+          index: fallbackIndex,
           concept: assistantText.value.trim().split("\n")[0]?.slice(0, 24) || `第 ${sentTurn + 1} 轮`,
           verdict: null,
           is_followup: false,
           parent_index: sentTurn > 0 ? sentTurn : null,
           related: [],
           drift: false,
-          question: lastAssistantQuestion(sentHistory),
-          answer: userText.trim() !== "" ? userText : undefined,
+          ...(fallbackQuestion !== undefined ? { question: fallbackQuestion } : {}),
         });
       }
+      pendingAnswerIndex = fallbackIndex;
     }
     // v1.8：主干最后一题判定完自动收尾（手动按钮已删；失败走 closing_failed
     // 的重试兜底）。closing=true 防递归；追问轮永不触发自动收尾。
-    if (!closing && !followup && isLastTurn.value) {
+    if (!closing && !followup && !retestPending.value && isLastTurn.value) {
       await runTurn("", true);
     }
   }
@@ -688,6 +767,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
       turnIndex: turnIndex.value,
       status: status.value,
       assistantText: assistantText.value,
+      pendingAnswerIndex,
     };
     const snapshot = forkSnapshots.get(node.index);
     history.value = snapshot ? [...snapshot.history] : [...history.value];
@@ -716,6 +796,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
       turnIndex.value = mainlineBackup.turnIndex;
       status.value = mainlineBackup.status;
       assistantText.value = mainlineBackup.assistantText;
+      pendingAnswerIndex = mainlineBackup.pendingAnswerIndex;
       mainlineBackup = null;
     }
     if (parentIndex !== null) {
@@ -745,6 +826,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
         history.value = [...mainlineBackup.history];
         turnIndex.value = mainlineBackup.turnIndex;
         assistantText.value = mainlineBackup.assistantText;
+        pendingAnswerIndex = mainlineBackup.pendingAnswerIndex;
         mainlineBackup = null;
       }
     }
@@ -801,9 +883,11 @@ export const useFeynmanStore = defineStore("feynman", () => {
     followupActive.value = false;
     followupConcept.value = "";
     followupParentIndex.value = null;
+    retestPending.value = false;
     driftHintVisible.value = false;
     forkSnapshots.clear();
     mainlineBackup = null;
+    pendingAnswerIndex = null;
   }
 
   /**

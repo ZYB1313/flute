@@ -23,7 +23,9 @@ so no context crosses between them.
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import asdict
@@ -156,6 +158,56 @@ def _frame(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+_QUESTION_SPLIT_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:第\s*\d+\s*题[：:]?\s*)|(?:追问[：:]\s*)"
+)
+
+
+def _history_dedup_note(history: Sequence[dict[str, str]]) -> str:
+    """Build the asked-concepts / asked-questions list for the next question.
+
+    v1.9.0：纯词面提取历史里的已考概念（节点标记 concept）与已问题目
+    （助手消息问句），拼进逐轮指令让模型出题前自查语义重复。零额外模型
+    调用、零网络往返，命题速度不受影响；空历史返回空串（首轮不注入）。
+
+    Args:
+        history: replayed conversation history (role/content dicts).
+
+    Returns:
+        str: the dedup note, or "" when there is no assistant history.
+    """
+    concepts: list[str] = []
+    questions: list[str] = []
+    for message in history:
+        if message.get("role") != "assistant":
+            continue
+        content = message.get("content", "")
+        visible, marker, payload = content.partition(NODE_MARKER)
+        if marker:
+            try:
+                raw: object = json.loads(payload.strip())
+            except (ValueError, TypeError):
+                raw = None
+            if isinstance(raw, dict):
+                concept = raw.get("concept")
+                if isinstance(concept, str) and concept.strip() and concept not in concepts:
+                    concepts.append(concept.strip())
+        for segment in _QUESTION_SPLIT_RE.split(visible):
+            pieces = segment.split("？")
+            # 除最后一段（点评/讲解碎片）外，每段都是一个完整问句，补回问号。
+            questions.extend(piece.strip() + "？" for piece in pieces[:-1] if piece.strip())
+    if not questions and not concepts:
+        return ""
+    dedup: list[str] = []
+    for question in questions:
+        if question not in dedup:
+            dedup.append(question)
+    note = "【出题判重】已考概念：" + ("、".join(concepts[:12]) or "无") + "。"
+    note += "已问题目：" + "；".join(q[:60] for q in dedup[:8]) + "。"
+    note += "下一题禁与上述题目语义重复或变相复问，优先从未考概念出题。"
+    return note
+
+
 def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) -> str:
     """Build the per-turn instruction carrying the injected parameters.
 
@@ -190,6 +242,7 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
             "不要切换到其它主题目；这次追问不占题数额度，不受追问次数限制。"
             "讲解或提问后提完即停等我回应。"
         )
+    dedup_note = _history_dedup_note(body.history)
     if body.turn_index == 1 and not body.user_text.strip():
         comprehensive_note = (
             "【综合测试】跨章节："
@@ -205,7 +258,7 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
             f"{mix[0]}/{mix[1]}/{mix[2]}/{mix[3]}。"
             f"AI 性格：{persona_label}。"
             "这些参数已由系统确定，不要再问我。请以该性格提出第 1 题，"
-            "提完即停等我回答。"
+            "提完即停等我回答。" + dedup_note
         )
     # 1.2.1 任务三：后续轮也重申章节（首轮指令在历史裁剪里可能被整轮丢掉，
     # 章节名只出现在首轮是越界提问的根因之一）。
@@ -222,8 +275,9 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
         "复测通过才提下一问，复测不过记「讲后仍未通过」进下一问；"
         "若我答对就简短肯定直接提下一问，不质疑不复问。"
         "一题只问一个问题；同一概念最多追问一次，仍不清就讲解后换下一概念。"
-        "追问不占题数额度，我主动发起的追问不受次数限制。"
-        "提问不得越出上述章节范围。提完即停。"
+        "追问不占题数额度，我主动发起的追问不受次数限制；"
+        "你主动复测须标 is_followup=true 与 is_retest=true，同样不占额度。"
+        "提问不得越出上述章节范围。提完即停。" + dedup_note
     )
 
 
@@ -437,6 +491,14 @@ async def feynman_turn(
                         node_frame["concept"], drift_scope
                     )
                     if body.followup_concept.strip():
+                        node_frame["is_followup"] = True
+                    if node_frame["index"] is None:
+                        # v1.9.0：模型漏报 index 时按历史问答节点数兜底推导
+                        # （每条助手回复一个节点），追问轮不撞父节点号。
+                        node_frame["index"] = (
+                            sum(1 for m in body.history if m.get("role") == "assistant") + 1
+                        )
+                    if node_frame["is_retest"]:
                         node_frame["is_followup"] = True
             elif pending:
                 # 半个标记前缀悬在流尾（上游截断）：不当正文泄漏，也不判失败。

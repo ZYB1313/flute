@@ -250,11 +250,11 @@ async def test_build_transient_blip_retries_then_succeeds(
     async with httpx.AsyncClient() as client:
         payload, _findings, _tokens, err = await self_build_tasks._build_files(
             session, job, markdown="# 极限\n\n正文。\n", image_meta=[],
-            config=_config(), client=client,
+            config=_config(quality_mode="strict"), client=client,
         )
     assert err is None, f"瞬断重试后应成功，却报错 {err}"
     assert payload is not None
-    assert len(calls) == 3, "应有界重试（2 次失败 + 1 次成功）"
+    assert len(calls) == 3, "严格档应有界重试（2 次失败 + 1 次成功）"
     assert len(sleeps) == 2, "每次重试前退避等待"
     assert sleeps[1] > sleeps[0], "退避应递增"
 
@@ -311,8 +311,8 @@ async def test_build_genuine_contract_failure_still_contract_failed(
         )
     assert payload is None
     assert err is not None and err.code == "contract_failed"
-    # 既有每块 2 次 JSON 修复保留：1 次原始 + 2 次修复。
-    assert len(calls) == self_build_tasks._MAX_REPAIR + 1
+    # v2.0.0 宽松档（默认）：1 次原始 + 1 次 JSON 修复，不再三轮马拉松。
+    assert len(calls) == self_build_tasks._MAX_REPAIR_LENIENT + 1
 
 
 # ---------------------------------------------------------------------------
@@ -553,7 +553,7 @@ async def test_build_failure_refunds_charged_pages(
     result = await self_build_tasks._run(job.id)
     assert result["ok"] is False
     assert job.status == "failed"
-    assert job.charged_pages == 2, "解析成功确实扣过费"
+    assert job.charged_pages == 0, "退款后已扣页数清零，展示与账本一致"
     assert await _balance(session, job.user_id) == 15000, "建库失败应退还已扣费用"
     await _assert_invariant(session, job.user_id)
 

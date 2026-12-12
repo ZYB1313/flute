@@ -719,6 +719,8 @@ async def _reap_stale_parse_jobs_async(
                 )
             )
         ).scalars().all()
+        from app.services.credit_service import refund_job_parse
+
         for job in rows:
             job.status = "failed"
             job.error_code = "stalled"
@@ -726,6 +728,14 @@ async def _reap_stale_parse_jobs_async(
                 "任务长时间没有进展（可能是解析服务排队过久或后台重启），已停止等待。"
                 "可以重试，已完成的分片不会重复计费。"
             )
+            # v2.0.0: same "失败不扣" promise as the task failure path — a
+            # reaped job must not keep the Credits it already charged.
+            refunded = await refund_job_parse(
+                db, user_id=job.user_id, job_id=job.id, epoch=int(job.retry_count or 0)
+            )
+            if refunded:
+                job.charged_pages = 0
+                job.error_detail += "已退还本次解析扣除的 Credits。"
         if rows:
             await db.commit()
             logger.warning("reaped %d stalled self-build jobs", len(rows))

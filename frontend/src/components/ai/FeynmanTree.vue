@@ -255,19 +255,19 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
             @mouseenter="hovered = p.data.index"
             @mouseleave="hovered = null"
           >
-            <circle class="feynman-tree__hit" r="22" />
-            <circle class="feynman-tree__disc" r="18" />
-            <text class="feynman-tree__glyph" text-anchor="middle" dy="5">
+            <circle class="feynman-tree__hit" r="16" />
+            <circle class="feynman-tree__disc" r="10" />
+            <text class="feynman-tree__glyph" text-anchor="middle" dy="4">
               {{ verdictGlyph(p.data.verdict) }}
             </text>
-            <text class="feynman-tree__label" text-anchor="middle" y="36">
+            <text class="feynman-tree__label" text-anchor="middle" y="26">
               {{ p.data.concept }}
             </text>
             <text
               v-if="isForkNode(p.data)"
               class="feynman-tree__fork feynman-tree__fork--pulse"
-              x="16"
-              y="-14"
+              x="10"
+              y="-10"
             >
               ★
             </text>
@@ -276,7 +276,7 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
               v-if="p.data.explored"
               class="feynman-tree__explored"
               text-anchor="middle"
-              y="-24"
+              y="-18"
             >
               已探究
             </text>
@@ -296,24 +296,27 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 </template>
 
 <style scoped>
-/* 液态玻璃底圆角矩形浮窗：悬浮笔记区上方，不挤压布局（站主批复）。 */
+/* 液态玻璃底圆角矩形浮窗：悬浮笔记区上方，不挤压布局（站主批复）。
+   v2.0.0：默认按浅色主题上色（浅色是站点默认态）；深色值整体挪到
+   文末 html[data-theme="dark"] 覆盖块——此前硬编码深底，浅色模式下
+   深底深字不可读（站主反馈的颜色异常）。 */
 .feynman-tree {
   position: fixed;
   top: 84px;
   right: calc(var(--w-ai-rail, 480px) + 12px);
   z-index: var(--z-drawer, 40);
-  width: min(400px, 34vw);
-  max-height: 62vh;
+  width: min(560px, 46vw);
+  max-height: 72vh;
   display: flex;
   flex-direction: column;
   padding: 12px 14px;
   border-radius: 18px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(15, 19, 33, 0.55);
+  border: 1px solid rgba(15, 19, 33, 0.12);
+  background: rgba(255, 255, 255, 0.78);
   backdrop-filter: blur(28px) saturate(1.6);
   -webkit-backdrop-filter: blur(28px) saturate(1.6);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
-  color: var(--c-text, #e8ecf6);
+  box-shadow: 0 12px 40px rgba(16, 22, 26, 0.14);
+  color: var(--c-text, #1f2328);
 }
 
 /* ≤900：抽屉内全屏覆盖层（父层 AiDock 传入 expanded）。 */
@@ -340,8 +343,8 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 }
 
 .feynman-tree__collapse {
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(15, 19, 33, 0.16);
+  background: rgba(15, 19, 33, 0.05);
   color: inherit;
   border-radius: 10px;
   padding: 4px 10px;
@@ -429,7 +432,7 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 }
 
 .feynman-tree__disc {
-  fill: rgba(20, 26, 44, 0.92);
+  fill: rgba(255, 255, 255, 0.95);
   stroke: rgba(91, 140, 255, 0.85);
   stroke-width: 1.6;
 }
@@ -452,7 +455,7 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 }
 
 .feynman-tree__glyph {
-  font-size: 13px;
+  font-size: 10px;
   fill: currentColor;
   pointer-events: none;
 }
@@ -464,10 +467,10 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
   pointer-events: none;
 }
 
-/* ★ 分叉金色脉冲 */
+/* ★ 分叉金色脉冲（浅色用深金保证对比度；深色亮金见文末覆盖块）。 */
 .feynman-tree__fork {
-  font-size: 14px;
-  fill: #ffd76a;
+  font-size: 11px;
+  fill: #b8860b;
   pointer-events: none;
 }
 
@@ -479,7 +482,7 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 /* 已探究分叉：金色小字标记（停止追问后仍可再点）。 */
 .feynman-tree__explored {
   font-size: 9px;
-  fill: #ffd76a;
+  fill: #b8860b;
   opacity: 0.9;
   pointer-events: none;
 }
@@ -514,8 +517,8 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
   max-width: calc(100% - 16px);
   padding: 8px 10px;
   border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(12, 15, 27, 0.88);
+  border: 1px solid rgba(15, 19, 33, 0.12);
+  background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(12px);
   font-size: 12px;
   pointer-events: none;
@@ -546,5 +549,36 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 .feynman-tree--narrow .feynman-tree__node {
   min-width: 44px;
   min-height: 44px;
+}
+
+/* ---- 深色主题覆盖（v2.0.0）----
+   站点深色由 html[data-theme="dark"] 驱动（stores/ui.ts 唯一写入者）。
+   scoped 样式里祖先选择器不带 scope 属性也能命中：编译后形如
+   html[data-theme="dark"] .feynman-tree[data-v-x]。霓虹线色两套主题
+   通用，不在此重复。 */
+html[data-theme="dark"] .feynman-tree {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(15, 19, 33, 0.55);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  color: var(--c-text, #e8ecf6);
+}
+
+html[data-theme="dark"] .feynman-tree__collapse {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="dark"] .feynman-tree__disc {
+  fill: rgba(20, 26, 44, 0.92);
+}
+
+html[data-theme="dark"] .feynman-tree__fork,
+html[data-theme="dark"] .feynman-tree__explored {
+  fill: #ffd76a;
+}
+
+html[data-theme="dark"] .feynman-tree__tip {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(12, 15, 27, 0.88);
 }
 </style>

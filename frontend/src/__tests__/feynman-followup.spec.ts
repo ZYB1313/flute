@@ -234,9 +234,12 @@ describe("feynman store：分叉快照回溯与追问态（§4.3/§4.4）", () =
       closedHistory.slice(0, params.history.length),
     );
     // 追问节点已长到树上，挂在分叉下。
-    const followupNode = store.treeNodes.find((n) => n.index === 3)!;
+    // v2.0.0 防撞号：第三题无 node 帧时兜底节点已占 index=3（问句不同），
+    // 追问帧复报 3 会顺延到 4——兜底节点与追问节点各保各的问答，不互相覆写。
+    const followupNode = store.treeNodes.find((n) => n.index === 4)!;
     expect(followupNode.is_followup).toBe(true);
     expect(followupNode.parent_index).toBe(2);
+    expect(store.treeNodes.find((n) => n.index === 3)!.is_followup).toBe(false);
   });
 
   it("追问轮不占主题额度：turnIndex 不变、不自动收尾；用户可无限次继续追问", async () => {

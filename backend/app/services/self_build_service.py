@@ -42,7 +42,7 @@ import re
 import time
 import uuid
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -75,6 +75,8 @@ __all__ = [
     "ppt_to_markdown",
     "pptx_to_markdown",
     "progress_for",
+    "progress_for_fraction",
+    "reset_pool_state",
     "split_pdf",
 ]
 
@@ -1021,13 +1023,54 @@ def pick_pool_model(pool: list[dict[str, Any]]) -> dict[str, Any] | None:
     return candidates[0][2]
 
 
-async def _acquire_slot(limit: int) -> bool:
+def reset_pool_state() -> None:
+    """Clear rate-limit cooldowns so cancelled work frees the models at once.
+
+    v2.0.0: a user/admin cancel must not leave pool entries cooling down for a
+    job that no longer runs — the next build would skip healthy models for up
+    to ``_POOL_COOLDOWN_SECONDS``. In-flight counters are left alone: those
+    calls are still running and decrement themselves when they finish.
+    """
+    for state in _POOL_STATE.values():
+        state["cooldown_until"] = 0.0
+
+
+async def reset_slot_gate() -> None:
+    """Best-effort clear of the cross-job slot counter after a cancel.
+
+    A worker killed mid-call (hard limit / OOM / container restart) leaks its
+    INCR; the TTL only expires the key when it was set on the first increment,
+    so a leaked counter can stall every later call for the whole wait ceiling.
+    Dropping the key lets live holders re-create it on their next acquire;
+    their release may briefly drive it negative, which INCR tolerates.
+    """
+    try:
+        cache = get_cache()
+        client = cache.client
+        if client is not None:
+            await asyncio.wait_for(client.delete(cache.key(*_SLOT_KEY_PARTS)), timeout=5.0)
+    except Exception:
+        logger.warning("selfbuild: slot gate reset failed", exc_info=True)
+
+
+async def _acquire_slot(
+    limit: int, *, should_cancel: Callable[[], Awaitable[bool]] | None = None
+) -> bool:
     """Reserve one cross-job model-call slot in Redis.
 
     Returns True only when a slot was actually taken (the caller must release
     it). Redis missing/unreachable, or a wait longer than the ceiling, returns
     False and the call proceeds ungated — fail-open, because a wedged counter
     must never stop the build queue (single-worker serial is the safe default).
+
+    v2.0.0 fixes three stall sources:
+    * every INCR refreshes the TTL (not just the first), so a counter leaked by
+      a hard-killed worker self-heals within ``_SLOT_TTL`` instead of blocking
+      every later call for the full wait ceiling;
+    * each Redis round-trip is bounded by ``asyncio.wait_for`` — a wedged
+      connection fails open in seconds instead of hanging the worker;
+    * ``should_cancel`` is polled between waits, so a cancelled job stops
+      waiting for a slot immediately instead of burning up to 10 minutes.
     """
     try:
         cache = get_cache()
@@ -1040,14 +1083,17 @@ async def _acquire_slot(limit: int) -> bool:
     deadline = time.monotonic() + _SLOT_WAIT_TIMEOUT
     while True:
         try:
-            count = int(await client.incr(key))
-            if count == 1:
-                await client.expire(key, _SLOT_TTL)
+            count = int(await asyncio.wait_for(client.incr(key), timeout=5.0))
+            # Refresh the TTL on EVERY acquire: a leaked counter (worker killed
+            # between incr and decr) must expire even when it never hits 1.
+            await asyncio.wait_for(client.expire(key, _SLOT_TTL), timeout=5.0)
             if count <= limit:
                 return True
-            await client.decr(key)
+            await asyncio.wait_for(client.decr(key), timeout=5.0)
         except Exception:
             logger.warning("selfbuild: slot gate unavailable, proceeding", exc_info=True)
+            return False
+        if should_cancel is not None and await should_cancel():
             return False
         if time.monotonic() >= deadline:
             logger.warning("selfbuild: slot wait timed out, proceeding ungated")
@@ -1061,7 +1107,9 @@ async def _release_slot() -> None:
         cache = get_cache()
         client = cache.client
         if client is not None:
-            await client.decr(cache.key(*_SLOT_KEY_PARTS))
+            await asyncio.wait_for(
+                client.decr(cache.key(*_SLOT_KEY_PARTS)), timeout=5.0
+            )
     except Exception:
         logger.warning("selfbuild: slot release failed", exc_info=True)
 
@@ -1072,6 +1120,7 @@ async def call_pooled_model(
     config: dict[str, Any],
     messages: list[dict[str, Any]],
     max_tokens: int = _MAX_OUTPUT_TOKENS,
+    should_cancel: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
     """One build/vision call routed through the model pool and the slot gate.
 
@@ -1087,6 +1136,8 @@ async def call_pooled_model(
         config: build channel config (may include ``pool``/``max_concurrency``).
         messages: assembled prompt.
         max_tokens: output ceiling.
+        should_cancel: optional async predicate; a cancelled job stops waiting
+            for a free slot immediately instead of burning the wait timeout.
 
     Returns:
         tuple: ``(text, tokens_used, error)`` — same contract as
@@ -1105,7 +1156,7 @@ async def call_pooled_model(
         state = None
         api_key = str(config["api_key"])
     limit = int(config.get("max_concurrency") or 1)
-    held = await _acquire_slot(limit)
+    held = await _acquire_slot(limit, should_cancel=should_cancel)
     if state is not None:
         state["inflight"] = int(state.get("inflight") or 0) + 1
     try:
@@ -1146,6 +1197,27 @@ def progress_for(stage: str, *, done: int = 0, total: int = 1) -> int:
         return start
     fraction = min(1.0, max(0.0, done / total))
     return int(start + (end - start) * fraction)
+
+
+def progress_for_fraction(stage: str, *, fraction: float) -> int:
+    """Map a stage plus a 0-1 completion fraction to a 0-100 percentage.
+
+    v2.0.0: part-level ``progress_for`` froze the bar at the parsing floor (6%)
+    for a whole 200-page part — a 282-page book showed 6% for over an hour and
+    read as stuck. Batch-level callers pass the fractional part progress here
+    so the bar moves after every transcribed batch.
+
+    Args:
+        stage: current pipeline stage.
+        fraction: completion within the stage, clamped to [0, 1].
+
+    Returns:
+        int: percentage, monotonic within a stage.
+    """
+    start, end = STAGE_WEIGHTS.get(stage, (0, 0))
+    if stage == "done":
+        return 100
+    return int(start + (end - start) * min(1.0, max(0.0, fraction)))
 
 
 async def build_config(session: AsyncSession) -> dict[str, Any]:
@@ -1353,6 +1425,7 @@ async def vision_transcribe_batch(
     config: dict[str, Any],
     pages: list[bytes],
     first_page: int,
+    should_cancel: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[list[str], int, mineru_client.ParseErrorInfo | None]:
     """Transcribe one batch of rendered pages with the build model.
 
@@ -1361,6 +1434,7 @@ async def vision_transcribe_batch(
         config: build channel config (model/base_url/api_key).
         pages: rendered PNG bytes, in document order.
         first_page: 1-based number of the batch's first page in the document.
+        should_cancel: optional async cancel predicate forwarded to the pool gate.
 
     Returns:
         tuple: ``(markdown_per_page, tokens, error)``. On success the list has
@@ -1394,6 +1468,7 @@ async def vision_transcribe_batch(
         config=config,
         messages=messages,
         max_tokens=_VISION_MAX_TOKENS,
+        should_cancel=should_cancel,
     )
     if err is not None:
         return [], tokens, err
@@ -1413,6 +1488,7 @@ async def vision_polish_markdown(
     config: dict[str, Any],
     markdown: str,
     images: dict[str, bytes],
+    should_cancel: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
     """Polish one chunk of locally extracted deck markdown with the model.
 
@@ -1426,6 +1502,7 @@ async def vision_polish_markdown(
         config: build channel config.
         markdown: one chunk of extracted deck markdown.
         images: picture bytes by name (only referenced ones are sent, capped).
+        should_cancel: optional async cancel predicate forwarded to the pool gate.
 
     Returns:
         tuple: ``(polished_markdown, tokens, error)``.
@@ -1459,6 +1536,7 @@ async def vision_polish_markdown(
         config=config,
         messages=messages,
         max_tokens=_MAX_OUTPUT_TOKENS,
+        should_cancel=should_cancel,
     )
     if err is not None:
         return "", tokens, err

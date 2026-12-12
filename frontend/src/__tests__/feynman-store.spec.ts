@@ -40,6 +40,7 @@ import {
   streamFeynmanTurn,
   type FeynmanStreamEvent,
   type FeynmanTurnParams,
+  type TreeNodeData,
   type WeaknessItem,
 } from "@/api/feynman";
 import { useAiStore } from "@/stores/ai";
@@ -509,5 +510,169 @@ describe("feynman store：错误处理", () => {
     expect(store.status).toBe("awaiting");
     // 流结束后位次必须清掉，否则思考期还挂着「排队中」。
     expect(store.queuePosition).toBeNull();
+  });
+});
+
+/** 造一个主干节点帧（v2.0.0 问答对齐用例共用）。 */
+function nodeFrame(
+  index: number,
+  overrides: Partial<TreeNodeData> & { is_retest?: boolean } = {},
+): FeynmanStreamEvent {
+  return {
+    type: "node",
+    turn_index: index - 1,
+    index,
+    concept: `概念${index}`,
+    verdict: null,
+    is_followup: false,
+    parent_index: null,
+    related: [],
+    drift: false,
+    ...overrides,
+  };
+}
+
+describe("feynman store：v2.0.0 树节点问答对齐（站主反馈修复）", () => {
+  it("节点问句取本轮新问而非上轮点评首行；回答回填到被回答的节点", async () => {
+    const store = useFeynmanStore();
+    mockedStream.mockImplementation((params: FeynmanTurnParams) => {
+      if (params.turnIndex === 0) {
+        return fakeStream([
+          { type: "delta", text: "第 1 题：什么是极限？" },
+          nodeFrame(1, { concept: "极限的定义" }),
+          { type: "done", turn_index: 0 },
+        ]);
+      }
+      return fakeStream([
+        { type: "delta", text: "你说对了一半。\n第 2 题：极限唯一吗？" },
+        nodeFrame(2, { concept: "极限的唯一性", verdict: "partial", parent_index: 1 }),
+        { type: "done", turn_index: 1 },
+      ]);
+    });
+    store.open("book-a", "极限与连续");
+    await store.start();
+
+    // 开轮节点：问句=本轮问句；此刻还没有回答。
+    const first = store.treeNodes.find((n) => n.index === 1)!;
+    expect(first.question).toBe("第 1 题：什么是极限？");
+    expect(first.answer).toBeUndefined();
+
+    await store.submitAnswer("无限接近但不到达");
+
+    // 回答回填到第 1 个节点——它问的正是这次回答的内容。
+    expect(store.treeNodes.find((n) => n.index === 1)!.answer).toBe("无限接近但不到达");
+    // 第 2 个节点：问句是本轮新问（不是点评首行「你说对了一半。」），
+    // 回答尚未提交，不能把第 1 题的回答错挂过来。
+    const second = store.treeNodes.find((n) => n.index === 2)!;
+    expect(second.question).toBe("第 2 题：极限唯一吗？");
+    expect(second.answer).toBeUndefined();
+
+    await store.submitAnswer("唯一，反证法可证");
+    expect(store.treeNodes.find((n) => n.index === 2)!.answer).toBe("唯一，反证法可证");
+    // 各节点问答一一对应，不再全树同组问答。
+    expect(store.treeNodes.find((n) => n.index === 1)!.answer).toBe("无限接近但不到达");
+  });
+
+  it("模型复报同一序号但问句不同：另起新号，不覆写已有节点的问答", async () => {
+    const store = useFeynmanStore();
+    mockedStream.mockImplementation((params: FeynmanTurnParams) => {
+      if (params.turnIndex === 0) {
+        return fakeStream([
+          { type: "delta", text: "第 1 题：什么是极限？" },
+          nodeFrame(1, { concept: "极限的定义" }),
+          { type: "done", turn_index: 0 },
+        ]);
+      }
+      // 模型错报 index=1（复测/回退题号时易发），但问句已是新的。
+      return fakeStream([
+        { type: "delta", text: "再想想：极限唯一吗？" },
+        nodeFrame(1, { concept: "极限的唯一性", is_retest: true, is_followup: true }),
+        { type: "done", turn_index: 1 },
+      ]);
+    });
+    store.open("book-a", "极限与连续");
+    await store.start();
+    await store.submitAnswer("无限接近");
+
+    // 两个节点并存：老节点问答原样保留，新问句拿到新号。
+    expect(store.treeNodes).toHaveLength(2);
+    const kept = store.treeNodes.find((n) => n.index === 1)!;
+    expect(kept.question).toBe("第 1 题：什么是极限？");
+    expect(kept.answer).toBe("无限接近");
+    const fresh = store.treeNodes.find((n) => n.index === 2)!;
+    expect(fresh.question).toBe("再想想：极限唯一吗？");
+    expect(fresh.answer).toBeUndefined();
+    expect(fresh.is_followup).toBe(true);
+  });
+
+  it("弱网缓冲渲染：node 帧问句仍取当轮完整正文", async () => {
+    vi.stubGlobal("navigator", {
+      ...globalThis.navigator,
+      onLine: true,
+      connection: { effectiveType: "2g", saveData: false, downlink: 0.3 },
+    });
+    try {
+      const store = useFeynmanStore();
+      mockedStream.mockImplementation(() =>
+        fakeStream([
+          { type: "delta", text: "第 1 题：什么是极限？" },
+          nodeFrame(1, { concept: "极限的定义" }),
+          { type: "done", turn_index: 0 },
+        ]),
+      );
+      store.open("book-a", "极限与连续");
+      await store.start();
+
+      expect(store.degradedRender).toBe(true);
+      expect(store.treeNodes.find((n) => n.index === 1)!.question).toBe(
+        "第 1 题：什么是极限？",
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("收尾权威覆盖同序号节点时，已挂的问答不丢", async () => {
+    const store = useFeynmanStore();
+    mockedStream.mockImplementation((params: FeynmanTurnParams) => {
+      if (params.closing) {
+        return fakeStream([
+          {
+            type: "weaknesses",
+            round_id: params.roundId,
+            weaknesses: [],
+            passed: ["极限的定义"],
+            tree: [
+              {
+                index: 1,
+                concept: "极限的定义",
+                verdict: "correct",
+                is_followup: false,
+                parent_index: null,
+                related: [],
+                drift: false,
+              },
+            ],
+          },
+          { type: "done", turn_index: params.turnIndex },
+        ]);
+      }
+      return fakeStream([
+        { type: "delta", text: "第 1 题：什么是极限？" },
+        nodeFrame(1, { concept: "极限的定义" }),
+        { type: "done", turn_index: 0 },
+      ]);
+    });
+    store.open("book-a", "极限与连续");
+    await store.start();
+    await store.submitAnswer("无限接近");
+    store.turnIndex = store.questionCount - 1;
+    await store.requestClosing();
+
+    const node = store.treeNodes.find((n) => n.index === 1)!;
+    expect(store.status).toBe("closed");
+    expect(node.verdict).toBe("correct");
+    expect(node.question).toBe("第 1 题：什么是极限？");
+    expect(node.answer).toBe("无限接近");
   });
 });

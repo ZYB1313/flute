@@ -107,12 +107,12 @@ const canSubmit = computed(
     (quota.value?.enabled ?? false),
 );
 
-/** Credits 余额（v1.4：账本口径）。旧后端无此字段时按页数×费率兜底；
- *  试用态额度接口被守卫拦截时读订阅总览钱包（1.2.1 需求7），不再误显 0。 */
+/** Credits 余额（v2.0：以右上角同源钱包 /shop/overview 为准）。
+ *  额度接口的 credits_balance 仅作兜底；旧后端无字段时按页数×费率估算。 */
 const creditsBalance = computed(
   () =>
-    quota.value?.credits_balance ??
     walletBalance.value ??
+    quota.value?.credits_balance ??
     (quota.value?.remaining_pages ?? 0) * creditsPerPage.value,
 );
 
@@ -197,16 +197,16 @@ async function refresh(): Promise<void> {
     jobs.value = list;
   } catch (err) {
     errorMsg.value = toApiError(err).message;
-    // 1.2.1 需求7：试用守卫拦的是「建库功能」，不是钱包可读性。
-    // 顶栏徽标走 /shop/overview 不受守卫影响，这里同源兜底，余额不再显示 0。
-    try {
-      const ov = await fetchShopOverview();
-      walletBalance.value = ov.wallet.balance;
-    } catch {
-      walletBalance.value = null;
-    }
   } finally {
     loading.value = false;
+  }
+  // v2.0：余额与右上角同源（/shop/overview），每次刷新都同步，不再各算各的。
+  try {
+    const ov = await fetchShopOverview();
+    walletBalance.value = ov.wallet.balance;
+    window.dispatchEvent(new Event("flute:credits-changed"));
+  } catch {
+    // 钱包不可读时保留上次值/额度兜底，不打断页面。
   }
 }
 
@@ -245,13 +245,29 @@ async function onRetry(job: SelfBuildJob): Promise<void> {
   }
 }
 
-async function onCancel(job: SelfBuildJob): Promise<void> {
+/** v2.0：取消需二次确认——误点不再直接丢掉整个解析任务。 */
+const cancelTarget = ref<SelfBuildJob | null>(null);
+const cancelBusy = ref(false);
+
+function requestCancel(job: SelfBuildJob): void {
+  cancelTarget.value = job;
+}
+
+async function confirmCancel(): Promise<void> {
+  const job = cancelTarget.value;
+  if (!job || cancelBusy.value) return;
+  cancelBusy.value = true;
   try {
     const updated = await cancelJob(job.id);
     jobs.value = jobs.value.map((j) => (j.id === updated.id ? updated : j));
     stopPolling();
+    cancelTarget.value = null;
+    noticeMsg.value = "已取消任务。已完成部分不扣费；解析通道会尽快释放给下一个任务。";
+    void refresh();
   } catch (err) {
     errorMsg.value = toApiError(err).message;
+  } finally {
+    cancelBusy.value = false;
   }
 }
 
@@ -281,6 +297,9 @@ async function tick(): Promise<void> {
       }
       if (fresh.status === "success") {
         void reader.loadSpaces();
+        void refresh();
+      } else if (isTerminal(fresh)) {
+        // 失败/取消也会动账（退款），余额同步刷新。
         void refresh();
       }
     } catch {
@@ -464,6 +483,7 @@ onBeforeUnmount(stopPolling);
             type="line"
             :percentage="uploadPercent"
             :height="8"
+            processing
             indicator-placement="inside"
           />
           <NButton type="primary" :disabled="!canSubmit" :loading="uploading" @click="startUpload">
@@ -475,7 +495,7 @@ onBeforeUnmount(stopPolling);
         <div v-else class="sb__running">
           <h2 class="sb__block-title">{{ activeJob.title }}</h2>
           <p class="sb__stage">{{ stageText }}</p>
-          <NProgress type="line" :percentage="activeJob.progress" :height="10" />
+          <NProgress type="line" :percentage="activeJob.progress" :height="10" processing />
           <p class="sb__hint">
             共 {{ activeJob.page_count }} 页
             <template v-if="activeJob.part_count > 1">
@@ -503,7 +523,9 @@ onBeforeUnmount(stopPolling);
               </span>
             </li>
           </ul>
-          <NButton size="small" quaternary @click="onCancel(activeJob)">取消任务</NButton>
+          <NButton size="small" quaternary data-test="sb-cancel" @click="requestCancel(activeJob)">
+            取消任务
+          </NButton>
         </div>
 
         <p v-if="noticeMsg" class="sb__notice-inline">{{ noticeMsg }}</p>
@@ -636,6 +658,39 @@ onBeforeUnmount(stopPolling);
           严禁上传违法违规内容。平台只做格式解析与笔记整理，不对内容负责。
           请确认你有权使用这份文件。
         </p>
+      </div>
+    </NModal>
+
+    <!-- v2.0：取消任务二次确认（误点不丢任务；说清扣费与恢复口径）。 -->
+    <NModal
+      :show="cancelTarget !== null"
+      preset="card"
+      title="确认取消任务？"
+      class="sb__cancel-modal"
+      :bordered="false"
+      :mask-closable="!cancelBusy"
+      :closable="!cancelBusy"
+      style="width: min(420px, 92vw)"
+      @update:show="(v: boolean) => { if (!v && !cancelBusy) cancelTarget = null; }"
+    >
+      <p class="sb__cancel-text">
+        将停止「{{ cancelTarget?.title }}」的解析。已完成的分片不会扣费，
+        未解析部分不消耗 Credits；取消后解析通道会尽快释放。此操作不可撤销，
+        之后可重新上传或重试。
+      </p>
+      <div class="sb__cancel-actions">
+        <NButton size="small" :disabled="cancelBusy" @click="cancelTarget = null">
+          继续解析
+        </NButton>
+        <NButton
+          size="small"
+          type="error"
+          :loading="cancelBusy"
+          data-test="sb-cancel-confirm"
+          @click="confirmCancel"
+        >
+          确认取消
+        </NButton>
       </div>
     </NModal>
   </section>
@@ -984,6 +1039,36 @@ onBeforeUnmount(stopPolling);
   background: color-mix(in srgb, var(--c-danger) 12%, transparent);
   color: var(--c-danger);
   font-size: var(--fs-sm);
+}
+
+/* v2.0：取消确认弹窗。 */
+.sb__cancel-text {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-sm);
+  line-height: 1.8;
+}
+
+.sb__cancel-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-3);
+}
+
+/* v2.0：平板/窄屏适配——额度条换行、按钮触控可达。 */
+@media (max-width: 900px) {
+  .sb__quota {
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .sb__head {
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .sb__cancel-actions .n-button {
+    min-height: 40px;
+  }
 }
 
 .sb__failed-text {

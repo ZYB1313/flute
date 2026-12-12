@@ -452,29 +452,32 @@ async def adjust(
 
 
 async def refund_job_parse(
-    session: AsyncSession, *, user_id: uuid.UUID, job_id: uuid.UUID
+    session: AsyncSession, *, user_id: uuid.UUID, job_id: uuid.UUID, epoch: int = 0
 ) -> bool:
     """Refund the Credits actually deducted for one self-build job, idempotently.
 
     The "失败不扣" promise: when a build fails after its pages were parsed and
-    charged, give those Credits back. The refund is the exact amount the ledger
-    moved — the sum of this job's ``parse_spend`` rows, whose ``delta`` records
-    the ACTUAL deduction, so a mid-spend clamp-to-zero (see :func:`spend`) is
-    honoured and the user is never refunded more than was taken. A single
-    ``refund`` ledger row keyed by the job makes repeated triggers (task failure
-    + watchdog + crash handler) a no-op.
+    charged, give those Credits back. The refund is the NET amount the ledger
+    moved — the sum of this job's ``parse_spend`` rows (whose ``delta`` records
+    the ACTUAL deduction, so a mid-spend clamp-to-zero is honoured) minus every
+    refund already issued for the job. v2.0.0: retry epochs re-charge finished
+    parts under ``r{n}`` keys, so a second failure refunds only what the retry
+    actually charged — never the earlier, already-refunded attempt. Each epoch
+    gets its own ``refund`` ledger row, keeping repeated triggers (task failure
+    + watchdog + crash handler) within one epoch a no-op.
 
     Args:
         session: database session.
         user_id: owner.
         job_id: the job whose parse charges are refunded.
+        epoch: retry round of the failing attempt (0 = first run / legacy key).
 
     Returns:
         bool: True when this call moved money, False when nothing was charged or
         the job was already refunded.
     """
     prefix = f"job:{job_id}:"
-    refund_key = f"{prefix}refund"
+    refund_key = f"{prefix}refund" if epoch <= 0 else f"{prefix}r{epoch}:refund"
     row = await get_or_create_account(session, user_id=user_id)
     _roll_month(row)
     existing = await session.scalar(
@@ -486,10 +489,10 @@ async def refund_job_parse(
     if existing is not None:
         return False
     # Every ``spend`` row records its ACTUAL (clamp-aware) deduction in ``delta``
-    # (see :func:`spend`), so the refund is simply the sum of this job's parse
-    # charges — never a clamped spend's nominal amount. No ledger-order
-    # reconstruction needed.
-    total = int(
+    # (see :func:`spend`), so the refundable amount is the sum of this job's
+    # parse charges minus refunds already issued — never a clamped spend's
+    # nominal amount, and never money given back twice across retry epochs.
+    spent = int(
         await session.scalar(
             select(func.coalesce(func.sum(-CreditTransaction.delta), 0)).where(
                 CreditTransaction.user_id == user_id,
@@ -499,6 +502,17 @@ async def refund_job_parse(
         )
         or 0
     )
+    refunded_before = int(
+        await session.scalar(
+            select(func.coalesce(func.sum(CreditTransaction.delta), 0)).where(
+                CreditTransaction.user_id == user_id,
+                CreditTransaction.reason == "refund",
+                CreditTransaction.ref_key.startswith(prefix),
+            )
+        )
+        or 0
+    )
+    total = spent - refunded_before
     if total <= 0:
         return False
     row.balance += total
