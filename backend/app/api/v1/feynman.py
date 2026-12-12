@@ -44,6 +44,14 @@ from app.core.errors import FieldValidationError
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
 from app.services.config_service import get_config
+from app.services.feynman_coverage import (
+    COVERAGE_GUARD,
+    build_coverage_note,
+    build_coverage_state,
+    extract_history_concepts,
+    extract_key_points,
+    fetch_chapter_bodies,
+)
 from app.services.feynman_service import (
     CLOSING_CONTRACT_GUARD,
     FEYNMAN_SYSTEM_PROMPT,
@@ -208,7 +216,11 @@ def _history_dedup_note(history: Sequence[dict[str, str]]) -> str:
     return note
 
 
-def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) -> str:
+def _turn_instruction(
+    body: FeynmanTurnRequest,
+    mix: tuple[int, int, int, int],
+    coverage_note: str = "",
+) -> str:
     """Build the per-turn instruction carrying the injected parameters.
 
     The parameters are stated in the user message rather than asked for, which
@@ -217,6 +229,8 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
     Args:
         body: the turn request.
         mix: per-type question counts for this round.
+        coverage_note: v2.0.0 覆盖引擎的【重点回顾】段（服务端每轮重算，
+            空串=无重点，冲突③照常）。收尾轮核对未考清单，普通轮带剩余额度。
 
     Returns:
         str: the instruction text for this turn.
@@ -229,7 +243,7 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
             "把判正确且复测守住的概念列入 passed，"
             "并按【系统保护·收尾契约】输出 tree 轨迹（逐节点 index/concept/verdict/"
             "is_followup/parent_index/related/drift），只输出收尾 JSON 对象，"
-            "不要输出任何其它文字。"
+            "不要输出任何其它文字。" + (f"\n{coverage_note}" if coverage_note else "")
         )
     if body.followup_concept.strip():
         # 1.8.0 分叉追问：用户从树上点 ★ 主动发起，服务端无状态（A10），
@@ -240,7 +254,7 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
             f"我的补充是：{body.user_text.strip()}\n"
             f"请以「{persona_label}」性格只围绕这一个概念讲解或追问，"
             "不要切换到其它主题目；这次追问不占题数额度，不受追问次数限制。"
-            "讲解或提问后提完即停等我回应。"
+            "讲解或提问后提完即停等我回应。" + (f"\n{coverage_note}" if coverage_note else "")
         )
     dedup_note = _history_dedup_note(body.history)
     if body.turn_index == 1 and not body.user_text.strip():
@@ -258,7 +272,7 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
             f"{mix[0]}/{mix[1]}/{mix[2]}/{mix[3]}。"
             f"AI 性格：{persona_label}。"
             "这些参数已由系统确定，不要再问我。请以该性格提出第 1 题，"
-            "提完即停等我回答。" + dedup_note
+            "提完即停等我回答。" + dedup_note + (f"\n{coverage_note}" if coverage_note else "")
         )
     # 1.2.1 任务三：后续轮也重申章节（首轮指令在历史裁剪里可能被整轮丢掉，
     # 章节名只出现在首轮是越界提问的根因之一）。
@@ -277,7 +291,9 @@ def _turn_instruction(body: FeynmanTurnRequest, mix: tuple[int, int, int, int]) 
         "一题只问一个问题；同一概念最多追问一次，仍不清就讲解后换下一概念。"
         "追问不占题数额度，我主动发起的追问不受次数限制；"
         "你主动复测须标 is_followup=true 与 is_retest=true，同样不占额度。"
-        "提问不得越出上述章节范围。提完即停。" + dedup_note
+        "提问不得越出上述章节范围。提完即停。"
+        + dedup_note
+        + (f"\n{coverage_note}" if coverage_note else "")
     )
 
 
@@ -358,6 +374,24 @@ async def feynman_turn(
             if not is_meta_page(hit.title, "") and not is_exercise_page(hit.title, "")
         ]
 
+    # v2.0.0 覆盖引擎（用户钉死契约）：每轮服务端重读所选章节 MD、纯词面
+    # 重提重点（零模型调用，命题速度不受影响）；已考概念从历史节点标记推导
+    # （A10 无轮次状态，客户端不上传重点，防伪造）。查不到正文=重点为空，
+    # 照常流（冲突③）。
+    chapter_bodies = await fetch_chapter_bodies(
+        session, scope, space_id=space.space_id, titles=targets
+    )
+    key_points = extract_key_points(chapter_bodies)
+    asked_concepts = extract_history_concepts(body.history)
+    coverage_state = build_coverage_state(key_points, asked_concepts)
+    coverage_note = build_coverage_note(
+        coverage_state,
+        turn_index=body.turn_index,
+        question_count=body.question_count,
+        followup=bool(body.followup_concept.strip()),
+        closing=body.closing,
+    )
+
     headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
 
     # 冲突③ (ratified): an empty retrieval does NOT abort a feynman round.
@@ -420,6 +454,9 @@ async def feynman_turn(
         + CLOSING_CONTRACT_GUARD
         + "\n"
         + NODE_PROTOCOL_BLOCK
+        # v2.0.0 覆盖守卫：受保护后缀恒追加，管理员改正文删不掉（写死契约）。
+        + "\n"
+        + COVERAGE_GUARD
     )
     # 1.8.0 偏航词面兜底的比对范围：章节标题 + 注入资料正文（不含画像/历史，
     # 防止用户自己扯远的词反过来给越界概念「洗白」）。
@@ -430,7 +467,7 @@ async def feynman_turn(
     if body.turn_index % settings.ai_feynman_recalibrate_every_turns == 0:
         system_prompt += "\n" + RECALIBRATION_BLOCK
     messages = assemble_feynman_messages(
-        query=_turn_instruction(body, mix),
+        query=_turn_instruction(body, mix, coverage_note),
         passages=passages,
         history=body.history,
         profile=profile,
@@ -529,7 +566,17 @@ async def feynman_turn(
                     )
             if node_frame is not None:
                 yield _frame({"type": "node", "turn_index": body.turn_index, **node_frame})
-            yield _frame({"type": "done", "turn_index": body.turn_index})
+            # v2.0.0 覆盖引擎：本轮节点概念并入已考，重算覆盖统计随流下发。
+            # 独立 coverage 帧先于 done（旧前端忽略未知帧）；done 带同份统计。
+            turn_concepts = [*asked_concepts]
+            if node_frame is not None and node_frame.get("concept"):
+                turn_concepts.append(str(node_frame["concept"]))
+            final_state = build_coverage_state(key_points, turn_concepts)
+            coverage_payload = final_state.as_payload(max(body.question_count - body.turn_index, 0))
+            yield _frame({"type": "coverage", "turn_index": body.turn_index, **coverage_payload})
+            yield _frame(
+                {"type": "done", "turn_index": body.turn_index, "coverage": coverage_payload}
+            )
             return
 
         # ---- closing turn: D7 contract, buffered because it must be parsed ----
@@ -638,7 +685,13 @@ async def feynman_turn(
                     "tree": [asdict(node) for node in closing.tree],
                 }
             )
-            yield _frame({"type": "done", "turn_index": body.turn_index})
+            yield _frame(
+                {
+                    "type": "done",
+                    "turn_index": body.turn_index,
+                    "coverage": coverage_state.as_payload(0),
+                }
+            )
             return
 
         # D7: 禁止静默丢弃. The failed round leaves a durable record carrying the
@@ -663,7 +716,13 @@ async def feynman_turn(
                 ),
             }
         )
-        yield _frame({"type": "done", "turn_index": body.turn_index})
+        yield _frame(
+            {
+                "type": "done",
+                "turn_index": body.turn_index,
+                "coverage": coverage_state.as_payload(0),
+            }
+        )
 
     return StreamingResponse(
         _body(), media_type="text/event-stream; charset=utf-8", headers=headers

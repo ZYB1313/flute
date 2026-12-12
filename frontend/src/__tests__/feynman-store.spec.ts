@@ -676,3 +676,84 @@ describe("feynman store：v2.0.0 树节点问答对齐（站主反馈修复）",
     expect(node.answer).toBe("无限接近");
   });
 });
+
+describe("feynman store：v2.0.0 知识点覆盖进度", () => {
+  it("coverage 帧实时更新覆盖统计，done 帧兜底同步", async () => {
+    const store = useFeynmanStore();
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        { type: "delta", text: "第 1 题：什么是极限的唯一性？" },
+        {
+          type: "coverage",
+          turn_index: 1,
+          total: 4,
+          covered: 1,
+          uncovered: ["介值定理", "夹逼准则", "连续三条件"],
+          remaining_questions: 5,
+        },
+        { type: "done", turn_index: 0 },
+      ]),
+    );
+    store.open("book-a", "极限与连续");
+    await store.start();
+
+    expect(store.coverage).toEqual({
+      total: 4,
+      covered: 1,
+      uncovered: ["介值定理", "夹逼准则", "连续三条件"],
+      remaining_questions: 5,
+    });
+    expect(store.coverageLabel).toBe("重点 1/4");
+  });
+
+  it("旧后端只有 done 带 coverage 时也能同步（缺帧不判失败）", async () => {
+    const store = useFeynmanStore();
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        { type: "delta", text: "第 1 题。" },
+        {
+          type: "done",
+          turn_index: 0,
+          coverage: { total: 3, covered: 0, uncovered: ["甲", "乙", "丙"], remaining_questions: 5 },
+        },
+      ]),
+    );
+    store.open("book-a", "极限与连续");
+    await store.start();
+
+    expect(store.coverage?.total).toBe(3);
+    expect(store.coverageLabel).toBe("重点 0/3");
+  });
+
+  it("无 coverage 事件（旧后端）：coverage 为 null、不渲染进度", async () => {
+    const store = useFeynmanStore();
+    await reachAwaiting(store);
+    expect(store.coverage).toBeNull();
+    expect(store.coverageLabel).toBe("");
+  });
+
+  it("停止本轮后覆盖统计随轮次清空", async () => {
+    const store = useFeynmanStore();
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        { type: "delta", text: "第 1 题。" },
+        {
+          type: "coverage",
+          turn_index: 1,
+          total: 4,
+          covered: 1,
+          uncovered: ["乙", "丙", "丁"],
+          remaining_questions: 5,
+        },
+        { type: "done", turn_index: 0 },
+      ]),
+    );
+    store.open("book-a", "极限与连续");
+    await store.start();
+    expect(store.coverage).not.toBeNull();
+
+    store.stopRound();
+    expect(store.coverage).toBeNull();
+    expect(store.coverageLabel).toBe("");
+  });
+});

@@ -38,6 +38,7 @@ import {
   MAX_QUESTIONS,
   MIN_QUESTIONS,
   streamFeynmanTurn,
+  type FeynmanCoverage,
   type FeynmanGuide,
   type FeynmanLevel,
   type FeynmanPersona,
@@ -149,6 +150,11 @@ export const useFeynmanStore = defineStore("feynman", () => {
   const treeNodes = ref<FeynmanTreeNodeData[]>([]);
   /** v1.8：树浮窗展开态（常驻可折叠；收起入口在 AiDock 角标）。 */
   const treeVisible = ref<boolean>(true);
+  /**
+   * v2.0.0：知识点覆盖统计（coverage 帧逐轮更新，done 帧兜底）。
+   * 旧后端无此事件时保持 null——面板不渲染覆盖进度（硬红线）。
+   */
+  const coverage = ref<FeynmanCoverage | null>(null);
 
   /**
    * v1.8（§4.3/§4.4）：分叉快照——每个主线 node 帧到达时，把**分叉时刻**的
@@ -262,6 +268,11 @@ export const useFeynmanStore = defineStore("feynman", () => {
   /** 进度文案（K3 的「第 N/M 题」；1 起，越界夹住）。 */
   const progressLabel = computed(
     () => `第 ${Math.min(turnIndex.value + 1, questionCount.value)}/${questionCount.value} 题`,
+  );
+
+  /** v2.0.0：覆盖进度文案「重点 x/y」；无覆盖数据时为空串（面板不渲染）。 */
+  const coverageLabel = computed(() =>
+    coverage.value === null ? "" : `重点 ${coverage.value.covered}/${coverage.value.total}`,
   );
 
   /** 是否已到最后一题（组件据此把「提交」换成「生成收尾清单」）。 */
@@ -600,6 +611,16 @@ export const useFeynmanStore = defineStore("feynman", () => {
             pendingAnswerIndex = frameIndex;
             continue;
           }
+          if (event.type === "coverage") {
+            // v2.0.0：逐轮覆盖统计（后端每轮判定后下发）。
+            coverage.value = {
+              total: event.total,
+              covered: event.covered,
+              uncovered: event.uncovered,
+              remaining_questions: event.remaining_questions,
+            };
+            continue;
+          }
           if (event.type === "weaknesses") {
             weaknesses.value = event.weaknesses;
             passed.value = event.passed;
@@ -620,10 +641,16 @@ export const useFeynmanStore = defineStore("feynman", () => {
             terminalError = event.text;
             break;
           }
-          // done：本轮自然结束。既没正文也没清单属异常静默流。
-          if (event.type === "done" && !sawAnyText && !gotClosing && !closingBad) {
-            terminalError = "本轮没有产出内容，请稍后重试";
-            break;
+          if (event.type === "done") {
+            // v2.0.0：done 帧兜底覆盖统计（收尾轮只有 done 带 coverage）。
+            if (event.coverage !== undefined) {
+              coverage.value = event.coverage;
+            }
+            // 本轮自然结束。既没正文也没清单属异常静默流。
+            if (!sawAnyText && !gotClosing && !closingBad) {
+              terminalError = "本轮没有产出内容，请稍后重试";
+              break;
+            }
           }
         }
       } catch (err) {
@@ -818,6 +845,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
     activeController = null;
     inFlight.value = false;
     queuePosition.value = null;
+    // v2.0.0：停止后本轮覆盖统计作废（此路径保留已答数据，不走 clearRound）。
+    coverage.value = null;
     if (followupActive.value) {
       followupActive.value = false;
       followupConcept.value = "";
@@ -879,6 +908,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     error.value = null;
     degradedRender.value = false;
     treeNodes.value = [];
+    coverage.value = null;
     // v1.8：追问态/快照/胶囊随轮次一起清。
     followupActive.value = false;
     followupConcept.value = "";
@@ -941,6 +971,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
     lastRound,
     treeNodes,
     treeVisible,
+    coverage,
+    coverageLabel,
     forkCount,
     toggleTree,
     followupActive,

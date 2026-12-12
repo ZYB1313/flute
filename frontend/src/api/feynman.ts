@@ -131,6 +131,46 @@ export function parseTreeNode(raw: unknown): TreeNodeData | null {
   };
 }
 
+/**
+ * v2.0.0 知识点覆盖统计（后端 feynman_coverage.CoverageState.as_payload）。
+ *
+ * total/covered 为重点总数/已考数；uncovered 为未考重点原文；
+ * remaining_questions 为剩余出题额度。旧后端缺此结构时前端不渲染进度（硬红线）。
+ */
+export interface FeynmanCoverage {
+  total: number;
+  covered: number;
+  uncovered: string[];
+  remaining_questions: number;
+}
+
+/**
+ * 宽容解析覆盖统计；非法输入返回 null（调用方忽略）。
+ *
+ * Args:
+ *   raw: 帧内 coverage 载荷。
+ *
+ * Returns:
+ *   FeynmanCoverage | null: 解析结果。
+ */
+export function parseCoverage(raw: unknown): FeynmanCoverage | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  if (typeof r.total !== "number" || typeof r.covered !== "number") {
+    return null;
+  }
+  return {
+    total: r.total,
+    covered: r.covered,
+    uncovered: Array.isArray(r.uncovered)
+      ? (r.uncovered as unknown[]).filter((x): x is string => typeof x === "string")
+      : [],
+    remaining_questions: typeof r.remaining_questions === "number" ? r.remaining_questions : 0,
+  };
+}
+
 /** 费曼一轮的 SSE 事件。 */
 export type FeynmanStreamEvent =
   | { type: "delta"; text: string }
@@ -145,9 +185,10 @@ export type FeynmanStreamEvent =
       /** v1.8：收尾轨迹树。旧后端/旧事件缺此键→按空树处理，不判失败（硬红线）。 */
       tree?: TreeNodeData[];
     }
+  | ({ type: "coverage"; turn_index: number } & FeynmanCoverage)
   | { type: "closing_failed"; round_id: string; text: string }
   | { type: "error"; text: string }
-  | { type: "done"; turn_index: number };
+  | { type: "done"; turn_index: number; coverage?: FeynmanCoverage };
 
 /** 一轮请求的参数（全部由前端控件注入，D3）。 */
 export interface FeynmanTurnParams {
@@ -425,13 +466,27 @@ function parseFrame(frame: string): FeynmanStreamEvent | null {
         round_id: String(record.round_id ?? ""),
         text: String(record.text ?? ""),
       };
+    case "coverage": {
+      const coverage = parseCoverage(record);
+      if (coverage === null) {
+        return null;
+      }
+      return {
+        type: "coverage",
+        turn_index: typeof record.turn_index === "number" ? record.turn_index : 0,
+        ...coverage,
+      };
+    }
     case "error":
       return { type: "error", text: String(record.text ?? "回答中断，点击重试") };
-    case "done":
+    case "done": {
+      const coverage = parseCoverage(record.coverage);
       return {
         type: "done",
         turn_index: typeof record.turn_index === "number" ? record.turn_index : 0,
+        ...(coverage !== null ? { coverage } : {}),
       };
+    }
     default:
       return null;
   }

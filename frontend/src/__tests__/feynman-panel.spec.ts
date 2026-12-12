@@ -563,3 +563,48 @@ describe("FeynmanPanel：收尾门控（v1.8 自动化，取代 1.1 N09 手动�
     wrapper.unmount();
   });
 });
+
+describe("FeynmanPanel：知识点覆盖进度（v2.0.0）", () => {
+  it("收到 coverage 事件后进度行显示「重点 x/y」", async () => {
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        { type: "delta", text: "第 1 题：什么是极限的唯一性？" },
+        {
+          type: "coverage",
+          turn_index: 1,
+          total: 4,
+          covered: 1,
+          uncovered: ["介值定理", "夹逼准则", "连续三条件"],
+          remaining_questions: 5,
+        },
+        { type: "done", turn_index: 0 },
+      ]),
+    );
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    const wrapper = mount(FeynmanPanel);
+    await flushPromises();
+    await store.start();
+    await flushPromises();
+
+    const progress = wrapper.find('[data-test="coverage-progress"]');
+    expect(progress.exists()).toBe(true);
+    expect(progress.text()).toBe("重点 1/4");
+    wrapper.unmount();
+  });
+
+  it("无 coverage 事件（旧后端）不渲染覆盖进度", async () => {
+    mockedStream.mockImplementation(() =>
+      fakeStream([{ type: "delta", text: "第 1 题。" }, { type: "done", turn_index: 0 }]),
+    );
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    const wrapper = mount(FeynmanPanel);
+    await flushPromises();
+    await store.start();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="coverage-progress"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+});

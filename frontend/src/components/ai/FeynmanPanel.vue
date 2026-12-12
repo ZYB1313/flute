@@ -371,6 +371,13 @@ function onKeydown(event: KeyboardEvent): void {
     <template v-else>
       <header class="feynman__head">
         <span class="feynman__progress">{{ store.progressLabel }}</span>
+        <!-- v2.0.0：知识点覆盖进度（旧后端无 coverage 事件时不渲染）。 -->
+        <span
+          v-if="store.coverage !== null"
+          class="feynman__coverage"
+          data-test="coverage-progress"
+          :title="store.coverage.uncovered.length ? `未考重点：${store.coverage.uncovered.join('、')}` : '重点已全部考到'"
+        >{{ store.coverageLabel }}</span>
         <span class="feynman__level">{{ LEVEL_LABELS[store.level] }}</span>
         <!-- v1.8（§4.4）：任意进行态可停；轻确认防误触，已答数据照常落库。 -->
         <NPopconfirm
@@ -803,6 +810,16 @@ function onKeydown(event: KeyboardEvent): void {
 
 .feynman__progress {
   font-weight: 600;
+}
+
+/* v2.0.0：覆盖进度胶囊——主题变量配色，深浅色/平板自适应。 */
+.feynman__coverage {
+  padding: 0 var(--sp-2);
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-sunken);
+  color: var(--c-text-muted);
+  white-space: nowrap;
 }
 
 .feynman__level {
