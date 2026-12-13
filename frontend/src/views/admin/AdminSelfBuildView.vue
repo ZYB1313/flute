@@ -19,7 +19,7 @@
  * type=password，提交后立即清空。
  */
 import { NButton, NInput, NInputNumber, NSelect, NSpin, NSwitch, NTag, useMessage } from "naive-ui";
-import { onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 
 import { getAllConfig, putConfig } from "@/api/adminApi";
 import {
@@ -344,6 +344,46 @@ function formatDuration(seconds: number | null): string {
   return s ? `${m}分${s}秒` : `${m}分`;
 }
 
+// ---------------------------------------------------------------------------
+// v2.0.1：任务细进度（阶段中文＋页/批＋最近活动＋重试/错误）。数据来自后端
+// report_json.progress_detail；旧任务无此字段时回退粗阶段。
+// ---------------------------------------------------------------------------
+const STAGE_ZH: Record<string, string> = {
+  uploaded: "上传",
+  splitting: "拆分",
+  parsing: "解析",
+  merging: "合并",
+  building: "建库",
+  importing: "入库",
+  done: "完成",
+};
+
+/** 最近活动距今多久（读后端心跳 last_progress_at）。 */
+const nowMs = ref(Date.now());
+let nowTimer: ReturnType<typeof setInterval> | null = null;
+
+function activityText(iso: string | undefined): string {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  const sec = Math.max(0, Math.floor((nowMs.value - t) / 1000));
+  if (sec < 60) return `${sec}秒前`;
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${m}分钟前`;
+  return `${Math.floor(m / 60)}小时${m % 60}分前`;
+}
+
+/** 有任务在跑时轻量自动刷新列表，让细进度/最近活动持续前进（30 秒一拍）。 */
+let jobsTimer: ReturnType<typeof setInterval> | null = null;
+
+async function refreshJobs(): Promise<void> {
+  try {
+    summary.value = await listSelfBuildJobs();
+  } catch {
+    // 自动刷新失败不打断控制台；手动刷新会显式报错。
+  }
+}
+
 /** v1.2.5：管理员取消任务。终态幂等；取消后刷新列表。 */
 const cancellingId = ref("");
 async function onCancelJob(jobId: string): Promise<void> {
@@ -376,7 +416,23 @@ async function onDownloadFile(jobId: string, fileIndex: number): Promise<void> {
   }
 }
 
-onMounted(refresh);
+onMounted(() => {
+  void refresh();
+  nowTimer = setInterval(() => {
+    nowMs.value = Date.now();
+  }, 15000);
+  jobsTimer = setInterval(() => {
+    const busy = summary.value?.jobs.some(
+      (j) => j.status === "running" || j.status === "pending",
+    );
+    if (busy) void refreshJobs();
+  }, 30000);
+});
+
+onBeforeUnmount(() => {
+  if (nowTimer) clearInterval(nowTimer);
+  if (jobsTimer) clearInterval(jobsTimer);
+});
 </script>
 
 <template>
@@ -722,7 +778,37 @@ onMounted(refresh);
                 <span v-else class="asb__file-name">{{ job.filename }}</span>
               </td>
               <td>{{ job.page_count }} / {{ job.part_count }}</td>
-              <td>{{ job.stage }}（{{ job.progress }}%）</td>
+              <td class="asb__stage-cell" :data-test="`job-stage-${job.id}`">
+                <div>
+                  {{ job.progress_detail?.stage_label || STAGE_ZH[job.stage] || job.stage }}（{{ job.progress }}%）
+                </div>
+                <template v-if="job.progress_detail && (job.progress_detail.pages_total ?? 0) > 0">
+                  <div class="asb__detail-line">
+                    页 {{ job.progress_detail.pages_done ?? 0 }}/{{ job.progress_detail.pages_total }}
+                    <template v-if="(job.progress_detail.batches_total ?? 0) > 0">
+                      · 批 {{ job.progress_detail.batches_done ?? 0 }}/{{ job.progress_detail.batches_total }}
+                    </template>
+                    <template v-if="(job.progress_detail.current_batch ?? 0) > 0 && job.status === 'running'">
+                      （当前第 {{ job.progress_detail.current_batch }} 批）
+                    </template>
+                  </div>
+                  <div v-if="job.progress_detail.last_progress_at" class="asb__detail-line">
+                    最近活动 {{ activityText(job.progress_detail.last_progress_at) }}
+                    <template v-if="job.progress_detail.model"> · {{ job.progress_detail.model }}</template>
+                  </div>
+                  <div
+                    v-if="(job.progress_detail.retries ?? 0) > 0 || job.progress_detail.last_error"
+                    class="asb__detail-line asb__detail-line--warn"
+                  >
+                    <template v-if="(job.progress_detail.retries ?? 0) > 0">
+                      重试 {{ job.progress_detail.retries }} 次
+                    </template>
+                    <template v-if="job.progress_detail.last_error">
+                      · 最近错误 {{ job.progress_detail.last_error }}
+                    </template>
+                  </div>
+                </template>
+              </td>
               <td>{{ statusLabel(job.status) }}</td>
               <td>{{ formatDuration(job.duration_seconds) }}</td>
               <td>{{ job.retry_count }}</td>
@@ -968,6 +1054,19 @@ onMounted(refresh);
 .asb__err-cell {
   color: var(--c-text-faint);
   font-size: var(--fs-xs);
+}
+
+/* v2.0.1：阶段列细进度行。 */
+.asb__stage-cell {
+  min-width: 180px;
+}
+.asb__detail-line {
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
+  line-height: 1.6;
+}
+.asb__detail-line--warn {
+  color: var(--c-warning, #d48806);
 }
 
 /* 1.2.1 任务A：上传文件列与下载按钮。 */

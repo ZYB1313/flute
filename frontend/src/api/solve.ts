@@ -92,6 +92,75 @@ export type SolveExplainEvent =
   | { type: "usage"; tokens: number }
   | { type: "done" };
 
+/** V2.0.1 大题陪写：AI 生成大题的步骤骨架（key=学生写的关键步，routine=AI 补写）。 */
+export type SolveGenStepKind = "key" | "routine";
+
+export interface SolveGenStep {
+  ordinal: number;
+  kind: SolveGenStepKind;
+  step_md: string;
+}
+
+/** POST /solve/spaces/{slug}/generate 的响应（跨组契约，V2.0.1）。 */
+export interface SolveGenerateResult {
+  problem_id: string;
+  title: string;
+  statement_md: string;
+  steps: SolveGenStep[];
+  quota: SolveTrialQuota;
+}
+
+/** 多层次提示：重复调用 level 递增到 max_level，越来越直白。 */
+export interface SolveHintResult {
+  level: number;
+  max_level: number;
+  hint_md: string;
+}
+
+/** reveal 返回的 routine 步（用户写对 key 步后 AI 补写到下一个 key 步之前）。 */
+export interface SolveRevealedStep {
+  ordinal: number;
+  kind: "routine";
+  step_md: string;
+}
+
+/**
+ * AI 生成一道与知识应用相关的大题（计算/证明应用题）。
+ *
+ * 试用超额 40313（SOLVE_TRIAL_LIMIT）：store 复用既有 quotaBlocked 通路。
+ */
+export function generateSolveProblem(
+  slug: string,
+  mode: "solve" | "correct",
+): Promise<SolveGenerateResult> {
+  return apiPost<SolveGenerateResult>(
+    `/solve/spaces/${encodeURIComponent(slug)}/generate`,
+    { mode },
+  );
+}
+
+/** 请求某关键步的下一层提示（level 递增到 max_level）。 */
+export function fetchSolveHint(
+  attemptId: string,
+  stepOrdinal: number,
+): Promise<SolveHintResult> {
+  return apiPost<SolveHintResult>(
+    `/solve/attempts/${encodeURIComponent(attemptId)}/hint`,
+    { step_ordinal: stepOrdinal },
+  );
+}
+
+/** 用户写对某 key 步后，AI 补写该步之后到下一个 key 步之前的 routine 步。 */
+export function revealSolveSteps(
+  attemptId: string,
+  uptoOrdinal: number,
+): Promise<{ steps: SolveRevealedStep[] }> {
+  return apiPost<{ steps: SolveRevealedStep[] }>(
+    `/solve/attempts/${encodeURIComponent(attemptId)}/reveal`,
+    { upto_ordinal: uptoOrdinal },
+  );
+}
+
 /** 列出本书已发布题目（仅 published；来源节点软删后自动隐藏）。 */
 export function fetchSolveProblems(slug: string): Promise<{ problems: SolveProblem[] }> {
   return apiGet<{ problems: SolveProblem[] }>(

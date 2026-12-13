@@ -40,10 +40,17 @@ vi.mock("vue-router", () => ({
   useRouter: () => ({ push }),
 }));
 
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import HomeView from "@/views/HomeView.vue";
 import * as contentApi from "@/api/content";
 import { fetchAccess } from "@/api/auth";
 import { useReaderStore } from "@/stores/reader";
+
+function src(rel: string): string {
+  return readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf-8");
+}
 
 const MINE = {
   id: "s-mine",
@@ -191,9 +198,19 @@ describe("删除：二次确认 + 刷新", () => {
     await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
     await wrapper.findAll(".space-card")[1]!.trigger("click");
     await wrapper.find('[data-test="home-manage-delete"]').trigger("click");
+    // 删除动画用 setTimeout(240ms)：先装假钟再触发，动画期间可精确断言。
+    vi.useFakeTimers();
     await wrapper.find('[data-test="home-manage-confirm-delete"]').trigger("click");
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0); // 让 delete 接口的微任务落地
     expect(contentApi.deleteManagedSpaces).toHaveBeenCalledWith(["s-mine"]);
+    // V2.0.1 需求1：被删卡片先播「非线性缩小消失」（removing 类），期间仍在列表。
+    const removing = wrapper.find('[data-space-id="s-mine"]');
+    expect(removing.classes()).toContain("home__cell--removing");
+    expect(contentApi.listSpaces).not.toHaveBeenCalled();
+    // 动画时长（240ms）走完才刷新列表并 FLIP 补齐。
+    await vi.advanceTimersByTimeAsync(300);
+    vi.useRealTimers();
+    await flushPromises();
     expect(contentApi.listSpaces).toHaveBeenCalled();
     expect(store.spaces.map((s) => s.id)).toEqual(["s-mine2", "s-op"]);
     expect(wrapper.find('[data-test="home-manage-bar"]').exists()).toBe(false);
@@ -220,5 +237,43 @@ describe("删除：二次确认 + 刷新", () => {
     const all = wrapper.find('[data-test="home-manage-select-all"]');
     expect((all.element as HTMLInputElement).disabled).toBe(true);
     wrapper.unmount();
+  });
+});
+
+describe("V2.0.1 需求1：管理态动效（happy-dom 只断类名/状态机，不断坐标）", () => {
+  it("进入管理态图标挂 wiggle 类且错相位；退出即摘除", async () => {
+    const wrapper = mountHome();
+    expect(wrapper.findAll(".home__icon-wiggle--on").length).toBe(0);
+    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
+    const wiggles = wrapper.findAll(".home__icon-wiggle--on");
+    expect(wiggles.length).toBe(3); // 每张书卡一个（自建入口卡不抖）
+    // 错相位：各卡 --wiggle-delay 不全相同。
+    const delays = wrapper
+      .findAll("[data-space-id]")
+      .map((cell) => cell.attributes("style") ?? "");
+    // index 0/1/2 → 0/-70/-140ms：三种相位。
+    expect(new Set(delays.map((s) => s.match(/--wiggle-delay:\s*([^;]+)/)?.[1])).size).toBe(3);
+    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
+    expect(wrapper.findAll(".home__icon-wiggle--on").length).toBe(0);
+    wrapper.unmount();
+  });
+
+  it("源码契约：加速缩小曲线、FLIP 反演、操作条 Transition 滑入", () => {
+    const home = src("../views/HomeView.vue");
+    // 被删卡片：非线性加速 cubic-bezier 迅速缩小消失。
+    expect(home).toContain("home-card-out 240ms cubic-bezier(0.55, 0, 0.85, 0.36) forwards");
+    // 其余卡片 FLIP：删除前记 rect，更新后反演过渡到 0。
+    expect(home).toContain("captureCardRects");
+    expect(home).toContain("playFlip(before)");
+    expect(home).toContain("getBoundingClientRect");
+    // 管理操作条：Transition 从上往下推进出现，不再是 v-if 硬切。
+    expect(home).toContain('<Transition name="manage-bar-slide">');
+    expect(home).toContain("manage-bar-slide-enter-from");
+    expect(home).toContain("translateY(-14px)");
+    // iOS 式 wiggle 关键帧与错相位注入。
+    expect(home).toContain("@keyframes home-icon-wiggle");
+    expect(home).toContain("--wiggle-delay");
+    // reduced-motion 降级。
+    expect(home).toContain("prefers-reduced-motion");
   });
 });

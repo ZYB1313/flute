@@ -54,8 +54,11 @@ class SolveProblem(UUIDPkMixin, TimestampMixin, Base):
 
     Attributes:
         space_id: 归属书。删书级联删除（与 nodes 同口径）。
-        node_id: 来源练习页节点。节点软删后题目对学生隐藏（查询层过滤）。
-        ordinal: 页内题号（1-based），与 node_id 联合唯一，抽取幂等键。
+        node_id: 来源练习页节点（AI 生成题为 NULL）。节点软删后抽取题对学生
+            隐藏（查询层过滤）。
+        source: ``extract``（练习页抽取）或 ``ai``（V2.0.1 统一网关自动命制）。
+        ordinal: 抽取题=页内题号（与 node_id 联合唯一，抽取幂等键）；
+            AI 题=空间内 ai 序号（部分唯一索引兜幂等）。均 1-based。
         title: 题目标题（切题启发式产出，可空串）。
         statement_md: 题面 markdown。
         answer_md: 原始答案块 markdown（审核参考，学生端不下发全文）。
@@ -69,14 +72,30 @@ class SolveProblem(UUIDPkMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("node_id", "ordinal", name="uq_solve_problems_node_ordinal"),
         Index("ix_solve_problems_space_status", "space_id", "status"),
-        {"comment": "V2 抽取大题（内容态，审核后可见）；不进检索/图谱/缓存/版本"},
+        # V2.0.1：AI 生成题没有来源节点（node_id 为 NULL），上面的 (node_id,ordinal)
+        # 唯一键对 NULL 不生效（PG 视 NULL 互不相等）。AI 题改用「空间内 ai 序号」
+        # 部分唯一索引兜住幂等，只约束 source='ai' 的行，抽取题不受影响。
+        Index(
+            "uq_solve_problems_ai_space_ordinal",
+            "space_id",
+            "ordinal",
+            unique=True,
+            postgresql_where=text("source = 'ai'"),
+        ),
+        {"comment": "V2 抽取/AI 大题（内容态，审核后可见）；不进检索/图谱/缓存/版本"},
     )
 
     space_id: Mapped[uuid.UUID] = mapped_column(
         Guid, ForeignKey("spaces.id", ondelete="CASCADE"), nullable=False
     )
-    node_id: Mapped[uuid.UUID] = mapped_column(
-        Guid, ForeignKey("nodes.id", ondelete="CASCADE"), nullable=False
+    # V2.0.1：AI 生成题 node_id 为 NULL（不来自任何练习页）；抽取题仍非空。
+    node_id: Mapped[uuid.UUID | None] = mapped_column(
+        Guid, ForeignKey("nodes.id", ondelete="CASCADE"), nullable=True
+    )
+    # 来源：'extract'=练习页抽取；'ai'=统一网关自动命制。普通 VARCHAR 不加 CHECK
+    # （与 solve_ref_steps.kind 同一理由：取值来自服务层，集合外值只降级不炸请求）。
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="extract", server_default=text("'extract'")
     )
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     title: Mapped[str] = mapped_column(String(400), nullable=False, default="")

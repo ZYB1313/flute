@@ -93,12 +93,24 @@ describe("FeynmanTree：渲染与交互", () => {
     node(3, { concept: "电子流向", is_followup: true, parent_index: 2 }),
   ];
 
-  it("每个节点渲染概念名，顶部操作提示行就位", () => {
+  it("v2.0.1：节点标签只显示「第x题」（1-based），不再显示概念长文本", () => {
     const wrapper = mount(FeynmanTree, { props: { nodes: NODES, chapter: "原电池" } });
-    const text = wrapper.text();
-    expect(text).toContain("氧化数");
-    expect(text).toContain("正负极");
-    expect(text).toContain("点 ★ 分叉继续追问");
+    const labels = wrapper.findAll(".feynman-tree__label").map((n) => n.text());
+    // node2 判定 wrong → 分叉节点，标签可加 ★。
+    expect(labels).toEqual(["第1题", "第2题 ★", "第3题"]);
+    // 概念长文本不再上屏（悬停提示未开时全组件无概念名）。
+    expect(wrapper.text()).not.toContain("氧化数");
+    expect(wrapper.text()).not.toContain("正负极");
+    expect(wrapper.text()).toContain("点 ★ 分叉继续追问");
+    wrapper.unmount();
+  });
+
+  it("v2.0.1：默认缩放 0.75，滚轮范围 0.5–2.5 保留", () => {
+    const wrapper = mount(FeynmanTree, { props: { nodes: NODES, chapter: "原电池" } });
+    const g = wrapper.find("svg > g");
+    expect(g.attributes("transform")).toContain("scale(0.75)");
+    const source = src("../components/ai/FeynmanTree.vue");
+    expect(source).toContain("Math.min(2.5, Math.max(0.5");
     wrapper.unmount();
   });
 
@@ -139,20 +151,149 @@ describe("FeynmanTree：渲染与交互", () => {
     wrapper.unmount();
   });
 
-  it("悬停节点显示当时问答摘要", async () => {
-    const wrapper = mount(FeynmanTree, { props: { nodes: NODES, chapter: "原电池" } });
+  it("悬停节点显示完整问答，且走 markdown/KaTeX 渲染（不是裸文本）", async () => {
+    const nodes = [
+      node(1, {
+        concept: "氧化数",
+        question: "**氧化数**是什么？$x^2$ 怎么算？",
+        answer: "就是化合价，例如 $H_2O$ 中氧为 -2",
+      }),
+      ...NODES.slice(1),
+    ];
+    const wrapper = mount(FeynmanTree, { props: { nodes, chapter: "原电池" } });
     await wrapper.find("[data-test='tree-node-1']").trigger("mouseenter");
-    const tip = wrapper.find(".feynman-tree__tip");
+    const tip = wrapper.find("[data-test='tree-tip']");
     expect(tip.exists()).toBe(true);
-    expect(tip.text()).toContain("氧化数是什么");
-    expect(tip.text()).toContain("就是化合价");
+    // v-html 内容不在 wrapper.text()，断言 element.textContent。
+    const text = tip.element.textContent ?? "";
+    expect(text).toContain("氧化数");
+    expect(text).toContain("就是化合价");
+    // markdown 加粗真的渲染成 <strong>，公式真的渲染成 katex。
+    expect(tip.find(".feynman-tree__tip-q strong").exists()).toBe(true);
+    expect(tip.find(".feynman-tree__tip-q .katex").exists()).toBe(true);
+    expect(tip.find(".feynman-tree__tip-a .katex").exists()).toBe(true);
+    // 裸 markdown 源码不得原样上屏。
+    expect(text).not.toContain("**");
+    expect(text).not.toContain("$x^2$");
     wrapper.unmount();
+  });
+
+  it("触屏点按节点切换提示：点开出问答，再点收起", async () => {
+    const wrapper = mount(FeynmanTree, { props: { nodes: NODES, chapter: "原电池" } });
+    expect(wrapper.find("[data-test='tree-tip']").exists()).toBe(false);
+    await wrapper.find("[data-test='tree-node-1']").trigger("click");
+    const tip = wrapper.find("[data-test='tree-tip']");
+    expect(tip.exists()).toBe(true);
+    expect(tip.element.textContent).toContain("氧化数是什么");
+    // 再点同一节点收起。
+    await wrapper.find("[data-test='tree-node-1']").trigger("click");
+    expect(wrapper.find("[data-test='tree-tip']").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("提示限宽+限高滚动（样式源契约），触屏可滚动看全", () => {
+    const css = src("../components/ai/FeynmanTree.vue");
+    expect(css).toContain("max-width: min(340px");
+    expect(css).toContain("max-height:");
+    expect(css).toContain("overflow-y: auto");
   });
 
   it("一键收起 emit toggle(false)；收起态由父层控制", async () => {
     const wrapper = mount(FeynmanTree, { props: { nodes: NODES, chapter: "原电池" } });
     await wrapper.find("[data-test='tree-collapse']").trigger("click");
     expect(wrapper.emitted("toggle")![0]).toEqual([false]);
+    wrapper.unmount();
+  });
+});
+
+describe("FeynmanTree：浮窗标题栏拖动（v2.0.1 需求3）", () => {
+  const NODES: FeynmanTreeNodeData[] = [node(1), node(2)];
+
+  /** 造带 clientX/clientY 的 pointer 事件（happy-dom 不布局，只验状态/样式）。 */
+  function pointerInit(x: number, y: number): Record<string, unknown> {
+    return { clientX: x, clientY: y, pointerId: 1 };
+  }
+
+  it("标题栏 pointerdown→move 拖动整个浮窗：left/top 随位移更新", async () => {
+    const wrapper = mount(FeynmanTree, {
+      props: { nodes: NODES, chapter: "原电池" },
+      attachTo: document.body,
+    });
+    const root = wrapper.find(".feynman-tree");
+    // 未拖动时不写行内定位（保持 CSS 默认锚点）。
+    expect(root.attributes("style") ?? "").not.toContain("left:");
+
+    const head = wrapper.find("[data-test='tree-head']");
+    await head.trigger("pointerdown", pointerInit(500, 100));
+    expect(root.classes()).toContain("feynman-tree--dragging");
+    await head.trigger("pointermove", pointerInit(420, 160));
+    const style = root.attributes("style") ?? "";
+    // 位移 (-80, +60)：从 rect(0,0) 起算 → left=-80 被 clamp 到 8；top=60。
+    expect(style).toContain("left: 8px");
+    expect(style).toContain("top: 60px");
+    expect(style).toContain("right: auto");
+
+    await head.trigger("pointerup", pointerInit(420, 160));
+    expect(root.classes()).not.toContain("feynman-tree--dragging");
+    // 松手后再 move 不再移动。
+    await head.trigger("pointermove", pointerInit(100, 100));
+    expect(root.attributes("style")).toContain("top: 60px");
+    wrapper.unmount();
+  });
+
+  it("拖动位置 clamp 在视口内（≥8px 边距）", async () => {
+    const wrapper = mount(FeynmanTree, {
+      props: { nodes: NODES, chapter: "原电池" },
+      attachTo: document.body,
+    });
+    const head = wrapper.find("[data-test='tree-head']");
+    // 往左上拖出视口 → 夹到 8px。
+    await head.trigger("pointerdown", pointerInit(500, 300));
+    await head.trigger("pointermove", pointerInit(-3000, -3000));
+    let style = wrapper.find(".feynman-tree").attributes("style") ?? "";
+    expect(style).toContain("left: 8px");
+    expect(style).toContain("top: 8px");
+    await head.trigger("pointerup", pointerInit(-3000, -3000));
+    // 往右下拖出视口 → 夹到视口内（happy-dom 元素宽高为 0，右/下界=视口-8）。
+    await head.trigger("pointerdown", pointerInit(0, 0));
+    await head.trigger("pointermove", pointerInit(99999, 99999));
+    style = wrapper.find(".feynman-tree").attributes("style") ?? "";
+    expect(style).toContain(`left: ${Math.max(8, window.innerWidth - 8)}px`);
+    expect(style).toContain(`top: ${Math.max(8, window.innerHeight - 8)}px`);
+    wrapper.unmount();
+  });
+
+  it("收起按钮不触发拖窗；画布内拖动只平移不动浮窗", async () => {
+    const wrapper = mount(FeynmanTree, {
+      props: { nodes: NODES, chapter: "原电池" },
+      attachTo: document.body,
+    });
+    const root = wrapper.find(".feynman-tree");
+    // 从收起按钮上按下：不进入拖动态。
+    await wrapper.find("[data-test='tree-collapse']").trigger("pointerdown", pointerInit(500, 100));
+    expect(root.classes()).not.toContain("feynman-tree--dragging");
+
+    // 画布内 pointerdown/move：SVG 平移变换更新，浮窗行内定位不出现。
+    const svg = wrapper.find(".feynman-tree__svg");
+    await svg.trigger("pointerdown", pointerInit(200, 200));
+    await svg.trigger("pointermove", pointerInit(240, 230));
+    const g = wrapper.find("svg > g");
+    expect(g.attributes("transform")).not.toBe("translate(0 0) scale(0.75)");
+    expect(root.attributes("style") ?? "").not.toContain("left:");
+    await svg.trigger("pointerup", pointerInit(240, 230));
+    wrapper.unmount();
+  });
+
+  it("全屏覆盖态（expanded/≤900）不拖窗", async () => {
+    const wrapper = mount(FeynmanTree, {
+      props: { nodes: NODES, chapter: "原电池", expanded: true },
+      attachTo: document.body,
+    });
+    const head = wrapper.find("[data-test='tree-head']");
+    await head.trigger("pointerdown", pointerInit(500, 100));
+    await head.trigger("pointermove", pointerInit(400, 200));
+    expect(wrapper.find(".feynman-tree").classes()).not.toContain("feynman-tree--dragging");
+    expect(wrapper.find(".feynman-tree").attributes("style") ?? "").not.toContain("left:");
     wrapper.unmount();
   });
 });

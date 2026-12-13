@@ -33,6 +33,7 @@ E6 的单题校验（4 选项 / 越界 / 泄题特征 / 水问题）看到**一�
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -596,7 +597,10 @@ async def start_quiz(
             stream_failed = False
             try:
                 async for event in gateway.stream(
-                    mode=RoutingMode.QUIZ, messages=attempt_messages, request_id=request_id
+                    mode=RoutingMode.QUIZ, messages=attempt_messages, request_id=request_id,
+                    # v2.0.1 需求7a：命题是结构化 JSON 输出，思考模式只烧
+                    # reasoning tokens 拖慢首字（先例 self_build_service）。
+                    enable_thinking=False,
                 ):
                     if event.kind is GatewayEventKind.QUEUED:
                         yield _frame({"type": "queued", "position": event.position})
@@ -625,6 +629,17 @@ async def start_quiz(
                         break
                     elif event.kind is GatewayEventKind.DONE:
                         break
+            except asyncio.CancelledError:
+                # v2.0.1 需求7c：客户端断开/放弃叫停 → Starlette 取消 body 生成器。
+                # 显式记日志后 re-raise（禁 request.is_disconnected 轮询：它在
+                # StreamingResponse 下恒 False）。网关侧会清排队残留并归还槽。
+                logger.info(
+                    "命题流被取消（客户端断开/叫停） user=%s request=%s attempt=%s",
+                    current.user.id,
+                    request_id,
+                    attempt,
+                )
+                raise
             except Exception:
                 logger.exception(
                     "命题出题流异常 user=%s request=%s attempt=%s",
@@ -692,6 +707,14 @@ async def start_quiz(
                     break
                 elif event.kind is GatewayEventKind.DONE:
                     break
+        except asyncio.CancelledError:
+            # 同主生成循环：取消必须传播，不吞成 error 帧继续占着连接。
+            logger.info(
+                "降级对话流被取消（客户端断开/叫停） user=%s request=%s",
+                current.user.id,
+                request_id,
+            )
+            raise
         except Exception:
             logger.exception("降级对话流异常 user=%s request=%s", current.user.id, request_id)
             yield _frame({"type": "error", "text": "普通对话也没有回答成功，请稍后重试"})

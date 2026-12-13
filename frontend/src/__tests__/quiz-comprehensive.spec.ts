@@ -23,7 +23,7 @@ import {
   type QuizQuestion,
   type QuizStreamEvent,
 } from "@/api/quiz";
-import { useQuizStore } from "@/stores/quiz";
+import { __resetQuizSessionCacheForTests, useQuizStore } from "@/stores/quiz";
 import { bodyChapters, isMetaPage } from "@/utils/metaPage";
 
 const mockedStreamQuiz = vi.mocked(streamQuiz);
@@ -55,6 +55,7 @@ function fakeStream(events: QuizStreamEvent[]): AsyncGenerator<QuizStreamEvent> 
 }
 
 beforeEach(() => {
+  __resetQuizSessionCacheForTests(); // 模块级缓存跨用例隔离
   setActivePinia(createPinia());
   vi.clearAllMocks();
 });
@@ -110,7 +111,9 @@ describe("综合测试 store", () => {
     store.open("book-a", "极限", undefined, "comprehensive", ["极限", "导数"]);
     store.choose("diagnostic");
     await store.start();
-    store.close(); // 终态 active 写缓存
+    store.close(); // v2.0.1：只隐藏，active 会话写缓存且状态保留
+    expect(store.visible).toBe(false);
+    expect(store.status).toBe("active");
     expect(mockedStreamQuiz).toHaveBeenCalledTimes(1);
 
     // 乱序重开同模式 → 恢复缓存，不再出题。

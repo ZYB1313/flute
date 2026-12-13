@@ -1,23 +1,28 @@
 <script setup lang="ts">
 /**
- * V2.0.0 大题刷题（V-A1）：选书 → 题列表 → 分步作答 → 收尾汇总。
+ * V2.0.1 大题陪写：选书 → AI 生成大题 → 只写关键步（1-3 步）→ AI 补常规过程。
  *
- * 判定纪律（V-D2）：correct 绿 / incorrect 红 / uncertain 灰「待确认」。
- * uncertain 不扣分、不进错题队列，徽标旁给「申诉复核」出口。
+ * 新语义（用户判定旧「全步骤填空」不达标）：
+ * * 「生成一道大题」调 generate(mode=solve)，题面 AiMarkdown 渲染；
+ * * 步骤区只铺 key 步输入槽；写对 → 鼓励胶囊 → reveal 补 routine（只读渲染）
+ *   → 推进下一 key 槽；写错 → 指出/提示文案，停留本槽直到写对或等价；
+ * * 每个 key 槽旁「提示」按钮：level 递增越来越直白，到 max 后禁用；
+ * * uncertain 仍是诚实态（V-D2）：不扣分，保留申诉复核出口。
  *
- * 防泄露（V-F3）：页面只渲染后端投影的题面与公开参考步骤；类型里没有
- * first_error_idx / 标准错因 / 标准答案，DOM 自然写不进去。参考步骤默认
- * 折叠（details），学生先自己写，写完才展开对照 —— 答案不预先糊在脸上。
+ * 既有题列表通路保留（AI 题自动 published 会出现在列表里，全步骤作答）。
  *
- * 平板/电脑适配：tokens.css 变量 + useViewport 断点；触控目标 ≥44px；
- * ≤900 单列，≤640 工具条换行。
+ * 防泄露（V-F3）：generate 返回的 key 步 step_md 是参考答案，只取
+ * ordinal/kind 做骨架，绝不预先渲染；routine 步只在写对后由 reveal 下发。
+ *
+ * 平板/电脑适配：≤900 单列、触控 ≥44px；做题区底部留白，不被胶囊遮挡。
  */
 import { NButton, NSelect, NSpin } from "naive-ui";
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import { renderMarkdown } from "@/composables/useMarkdown";
 import { useViewport } from "@/composables/useViewport";
+import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
@@ -67,6 +72,71 @@ async function onStart(problemId: string): Promise<void> {
   await store.startProblem(problemId);
 }
 
+// ---- V2.0.1 陪写流程 --------------------------------------------------------
+
+async function onGenerate(): Promise<void> {
+  if (!slug.value) return;
+  store.slug = slug.value;
+  await store.generateSolving();
+}
+
+async function onHint(ordinal: number): Promise<void> {
+  await store.requestHint(ordinal);
+}
+
+/** 做题时间线：key 槽 + 已揭晓 routine 按 ordinal 合并（只读块插在两 key 之间）。 */
+type TimelineRow =
+  | { type: "key"; ordinal: number }
+  | { type: "routine"; ordinal: number; step_md: string };
+
+const timeline = computed<TimelineRow[]>(() => {
+  const rows: TimelineRow[] = [
+    ...store.solvingSteps.map((s): TimelineRow => ({ type: "key", ordinal: s.ordinal })),
+    ...store.revealedSteps.map(
+      (s): TimelineRow => ({ type: "routine", ordinal: s.ordinal, step_md: s.step_md }),
+    ),
+  ];
+  return rows.sort((a, b) => a.ordinal - b.ordinal);
+});
+
+/** key 槽在关键步序列里的展示序（第几个关键步，从 1 起）。 */
+function keyIndex(ordinal: number): number {
+  return store.keyOrdinals.indexOf(ordinal) + 1;
+}
+
+function solvingStep(ordinal: number) {
+  return store.solvingSteps.find((s) => s.ordinal === ordinal) ?? null;
+}
+
+/** 提示按钮态：到 max_level 后禁用并改文案。 */
+function hintMaxed(ordinal: number): boolean {
+  const h = store.hints[ordinal];
+  return !!h && h.max_level > 0 && h.level >= h.max_level;
+}
+
+/** 鼓励胶囊：写对关键步弹出，2.4s 自动收起（液态玻璃视觉，不挡滚动）。 */
+const cheerVisible = ref(false);
+let cheerTimer: ReturnType<typeof setTimeout> | null = null;
+watch(
+  () => store.cheerSeq,
+  (seq) => {
+    if (seq === 0) return;
+    cheerVisible.value = true;
+    if (cheerTimer !== null) clearTimeout(cheerTimer);
+    cheerTimer = setTimeout(() => {
+      cheerVisible.value = false;
+    }, 2400);
+  },
+);
+onBeforeUnmount(() => {
+  if (cheerTimer !== null) clearTimeout(cheerTimer);
+});
+
+/** routine 只读块渲染（AiMarkdown 同管线：KaTeX 数学式/化学式正确显示）。 */
+function routineHtml(md: string): string {
+  return renderMarkdown(md);
+}
+
 async function onSubmitStep(ordinal: number): Promise<void> {
   await store.submitStep(ordinal);
 }
@@ -86,10 +156,15 @@ function goCorrect(): void {
 /** 申诉复核：把该步与参考答案再查一次（uncertain 的出口，不扣分）。 */
 const appealing = ref<number | null>(null);
 async function onAppeal(ordinal: number): Promise<void> {
-  const step = store.steps.find((s) => s.ordinal === ordinal);
-  const problem = store.currentProblem;
-  if (!step || !problem) return;
-  const refStep = problem.ref_steps.find((r) => r.ordinal === ordinal);
+  const step =
+    store.solvingSteps.find((s) => s.ordinal === ordinal) ??
+    store.steps.find((s) => s.ordinal === ordinal);
+  if (!step) return;
+  // 陪写题用 generate 投影里的同序参考步；列表题用公开参考步骤。
+  // 参考文本只进 /solve/check 请求体，绝不渲染到 DOM（V-F3）。
+  const refStep =
+    store.solvingProblem?.steps.find((r) => r.ordinal === ordinal) ??
+    store.currentProblem?.ref_steps.find((r) => r.ordinal === ordinal);
   if (!refStep) return;
   appealing.value = ordinal;
   try {
@@ -129,9 +204,32 @@ onMounted(async () => {
       <SolveModeTabs />
 
       <p class="solve__intro">
-        按步骤写出你的推导，每一步即时判定。<strong>「待确认」不是错误</strong>：
+        选定一本书，让 AI 生成一道知识应用大题：<strong>你只写关键步骤</strong>（1-3 步），
+        常规计算由 AI 补写。写错会指出提示，卡住可点「提示」。<strong>「待确认」不是错误</strong>：
         判不了的步骤不扣分，可以申诉复核。
       </p>
+
+      <!-- 陪写入口：AI 生成一道知识应用大题（独立于下方互斥链，列表照常显示） -->
+      <div
+        v-if="!store.attemptId && !store.featureDisabled && !store.problemsError && !store.problemsLoading"
+        class="solve__generate-bar"
+      >
+        <NButton
+          type="primary"
+          :loading="store.solvingGenerating"
+          :disabled="store.solvingGenerating || !slug"
+          data-test="solve-generate"
+          @click="onGenerate"
+        >
+          {{ store.solvingGenerating ? "AI 出题中…" : "生成一道大题" }}
+        </NButton>
+        <span class="solve__generate-hint">
+          AI 结合本书知识出计算/证明应用题；你只写关键步骤，其余 AI 补写。
+        </span>
+        <p v-if="store.solvingGenerateError" class="solve__error" role="alert">
+          {{ store.solvingGenerateError }}
+        </p>
+      </div>
 
       <!-- 功能未开放 / 加载失败 -->
       <EmptyState
@@ -149,7 +247,195 @@ onMounted(async () => {
 
       <NSpin v-else-if="store.problemsLoading" class="solve__spin" />
 
-      <!-- 题列表 -->
+      <!-- 陪写做题区（generate 进入） -->
+      <template v-else-if="store.solvingProblem">
+        <div class="solve__attempt-head">
+          <h2 class="solve__attempt-title">{{ store.solvingProblem.title }}</h2>
+          <NButton size="small" secondary data-test="solve-leave" @click="onLeave">
+            返回题列表
+          </NButton>
+        </div>
+
+        <!-- 模式说明卡：进入做题界面先讲清玩法 -->
+        <div class="solve__mode-card" data-test="solve-mode-card">
+          <h3 class="solve__mode-card-title">大题陪写怎么玩</h3>
+          <ul class="solve__mode-card-list">
+            <li>你只写 <strong>{{ store.solvingSteps.length }} 个关键步骤</strong>（定理/方程的应用与重要变形）。</li>
+            <li>关键步写对后，AI 自动补写中间的常规计算与变形。</li>
+            <li>写错会指出问题，改到写对或等价为止；卡住点「提示」，提示会越来越直白。</li>
+          </ul>
+        </div>
+
+        <!-- 题面：AiMarkdown 渲染（KaTeX 本地） -->
+        <AiMarkdown
+          class="solve__statement"
+          :text="store.solvingProblem.statement_md"
+          data-test="solve-statement"
+        />
+
+        <p v-if="store.attemptError" class="solve__error" role="alert">
+          {{ store.attemptError }}
+        </p>
+
+        <!-- 做题时间线：key 槽 + reveal 补写的只读 routine 块 -->
+        <ol class="solve__steps solve__steps--scroll" data-test="solve-steps">
+          <template v-for="row in timeline" :key="`${row.type}-${row.ordinal}`">
+            <li v-if="row.type === 'routine'" class="solve__routine" :data-test="`solve-routine-${row.ordinal}`">
+              <span class="solve__routine-badge">AI 补写 · 步骤 {{ row.ordinal }}</span>
+              <div class="solve__routine-body" v-html="routineHtml(row.step_md)" />
+            </li>
+            <li
+              v-else-if="solvingStep(row.ordinal)"
+              class="solve__step"
+              :class="{ 'solve__step--active': store.activeKeyStep?.ordinal === row.ordinal }"
+            >
+              <div class="solve__step-head">
+                <span class="solve__step-ordinal">
+                  关键步 {{ keyIndex(row.ordinal) }}/{{ store.solvingSteps.length }}
+                  <span class="solve__step-sub">（步骤 {{ row.ordinal }}）</span>
+                </span>
+                <span
+                  v-if="solvingStep(row.ordinal)?.verdict"
+                  class="solve__verdict"
+                  :class="verdictClass(solvingStep(row.ordinal)?.verdict ?? null)"
+                  :data-test="`solve-verdict-${row.ordinal}`"
+                >
+                  {{ VERDICT_LABEL[solvingStep(row.ordinal)!.verdict!] }}
+                </span>
+                <NButton
+                  v-if="solvingStep(row.ordinal)?.verdict === 'uncertain'"
+                  size="tiny"
+                  quaternary
+                  :disabled="appealing === row.ordinal"
+                  :data-test="`solve-appeal-${row.ordinal}`"
+                  @click="onAppeal(row.ordinal)"
+                >
+                  申诉复核
+                </NButton>
+                <NButton
+                  v-if="solvingStep(row.ordinal)?.verdict !== 'correct'"
+                  size="small"
+                  secondary
+                  class="solve__hint-btn"
+                  :disabled="store.hints[row.ordinal]?.busy || hintMaxed(row.ordinal)"
+                  :data-test="`solve-hint-${row.ordinal}`"
+                  @click="onHint(row.ordinal)"
+                >
+                  {{
+                    hintMaxed(row.ordinal)
+                      ? "已是最直白提示"
+                      : store.hints[row.ordinal]?.busy
+                        ? "提示生成中…"
+                        : store.hints[row.ordinal]?.level
+                          ? `提示 ${store.hints[row.ordinal]?.level}/${store.hints[row.ordinal]?.max_level} · 再直白一点`
+                          : "提示"
+                  }}
+                </NButton>
+              </div>
+
+              <!-- 提示层：level 递增展示，越来越直白 -->
+              <div
+                v-if="store.hints[row.ordinal]?.hint_md"
+                class="solve__hint"
+                :data-test="`solve-hint-md-${row.ordinal}`"
+              >
+                <span class="solve__hint-level">
+                  提示 {{ store.hints[row.ordinal]?.level }}/{{ store.hints[row.ordinal]?.max_level }}
+                </span>
+                <AiMarkdown :text="store.hints[row.ordinal]?.hint_md ?? ''" />
+              </div>
+              <p v-if="store.hints[row.ordinal]?.error" class="solve__hint-error" role="alert">
+                {{ store.hints[row.ordinal]?.error }}
+              </p>
+
+              <!-- 写错：后端指出/提示文案，停留本槽直到写对或等价 -->
+              <div
+                v-if="solvingStep(row.ordinal)?.verdict === 'incorrect' && solvingStep(row.ordinal)?.feedbackMd"
+                class="solve__feedback"
+                :data-test="`solve-feedback-${row.ordinal}`"
+              >
+                <AiMarkdown :text="solvingStep(row.ordinal)?.feedbackMd ?? ''" />
+              </div>
+              <p
+                v-else-if="solvingStep(row.ordinal)?.verdict === 'incorrect'"
+                class="solve__feedback-note"
+                :data-test="`solve-feedback-${row.ordinal}`"
+              >
+                这一步还不对，看看提示再改一改；等价写法也算对。
+              </p>
+
+              <LatexStepEditor
+                :model-value="solvingStep(row.ordinal)?.latex ?? ''"
+                :disabled="
+                  solvingStep(row.ordinal)?.busy ||
+                  solvingStep(row.ordinal)?.verdict === 'correct' ||
+                  !!store.summary
+                "
+                placeholder="写出这一步关键式（可口述中文公式，如：括号a方加5减b立方除以3）…"
+                @update:model-value="(v: string) => store.setStepLatex(row.ordinal, v)"
+              />
+              <div class="solve__step-actions">
+                <NButton
+                  size="small"
+                  type="primary"
+                  :disabled="
+                    solvingStep(row.ordinal)?.busy ||
+                    !solvingStep(row.ordinal)?.latex.trim() ||
+                    solvingStep(row.ordinal)?.verdict === 'correct' ||
+                    !!store.summary
+                  "
+                  :data-test="`solve-submit-${row.ordinal}`"
+                  @click="onSubmitStep(row.ordinal)"
+                >
+                  {{
+                    solvingStep(row.ordinal)?.verdict === "correct"
+                      ? "已写对"
+                      : solvingStep(row.ordinal)?.busy
+                        ? "判定中…"
+                        : "提交关键步"
+                  }}
+                </NButton>
+              </div>
+            </li>
+          </template>
+        </ol>
+
+        <div class="solve__footer">
+          <NButton
+            size="small"
+            type="primary"
+            :disabled="store.completing || !!store.summary || !!store.activeKeyStep"
+            data-test="solve-complete"
+            @click="onComplete"
+          >
+            {{ store.completing ? "收尾中…" : store.activeKeyStep ? "先写对全部关键步" : "完成本题" }}
+          </NButton>
+        </div>
+
+        <!-- 收尾汇总：uncertain 单列，绝不并入错误数 -->
+        <div v-if="store.summary" class="solve__summary" data-test="solve-summary">
+          <h3 class="solve__summary-title">本题完成</h3>
+          <p class="solve__summary-line">
+            共 {{ store.summary.steps_total }} 步：
+            <span class="solve__verdict solve__verdict--correct">
+              正确 {{ store.summary.correct }}
+            </span>
+            <span class="solve__verdict solve__verdict--incorrect">
+              错误 {{ store.summary.incorrect }}
+            </span>
+            <span class="solve__verdict solve__verdict--uncertain">
+              待确认 {{ store.summary.uncertain }}
+            </span>
+          </p>
+          <p v-if="store.summary.incorrect > 0" class="solve__summary-note">
+            错误步骤已进入改错队列。
+            <button type="button" class="solve__link" @click="goCorrect">去改错题</button>
+          </p>
+          <p v-else class="solve__summary-note">没有需要订正的步骤，继续保持。</p>
+        </div>
+      </template>
+
+      <!-- 题列表（列表题保留全步骤作答通路；AI 题自动 published 出现在这里） -->
       <template v-else-if="!store.attemptId">
         <EmptyState
           v-if="store.problems.length === 0"
@@ -299,6 +585,21 @@ onMounted(async () => {
         平板模式：编辑器单列排布，符号面板按钮已加大触控区。
       </p>
     </div>
+
+    <!-- 鼓励胶囊：写对关键步弹出（液态玻璃视觉沿用 AiCapsule 配方，本地实现）。
+         pointer-events:none + 顶部居中，不遮挡做题区滚动与点击。 -->
+    <Transition name="solve-cheer">
+      <div
+        v-if="cheerVisible"
+        class="solve__cheer"
+        role="status"
+        aria-live="polite"
+        data-test="solve-cheer"
+      >
+        <span class="solve__cheer-mark" aria-hidden="true">✓</span>
+        {{ store.cheerText }}
+      </div>
+    </Transition>
 
     <SolveQuotaModal />
   </section>
@@ -562,6 +863,189 @@ onMounted(async () => {
   color: var(--c-text-faint);
 }
 
+/* ---- V2.0.1 陪写 ---- */
+.solve__generate-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.solve__generate-bar :deep(.n-button) {
+  min-height: 44px;
+}
+
+.solve__generate-hint {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.solve__generate-bar .solve__error {
+  flex-basis: 100%;
+}
+
+.solve__mode-card {
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid color-mix(in srgb, var(--c-accent) 35%, transparent);
+  border-radius: var(--r-lg);
+  background: var(--c-accent-soft);
+}
+
+.solve__mode-card-title {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-base);
+  font-weight: 650;
+}
+
+.solve__mode-card-list {
+  margin: 0;
+  padding-left: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-prose);
+}
+
+/* 做题区滚动容器：底部留出胶囊高度，滚动到底不被胶囊遮挡。 */
+.solve__steps--scroll {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+}
+
+.solve__step--active {
+  border-color: var(--c-accent);
+  box-shadow: var(--shadow-1);
+}
+
+.solve__step-sub {
+  font-weight: 400;
+  color: var(--c-text-faint);
+}
+
+.solve__hint-btn {
+  margin-left: auto;
+  min-height: 44px;
+}
+
+.solve__hint {
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--co-hint-bg);
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+}
+
+.solve__hint-level {
+  display: inline-block;
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  color: var(--co-hint-title);
+}
+
+.solve__hint-error {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--co-danger-title);
+}
+
+.solve__feedback {
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--co-danger-bg);
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+}
+
+.solve__feedback-note {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--co-danger-title);
+}
+
+/* AI 补写的 routine 只读块：与 key 槽视觉区分（虚线 + AI 徽标）。 */
+.solve__routine {
+  padding: var(--sp-3);
+  border: 1px dashed color-mix(in srgb, var(--c-accent) 45%, transparent);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--c-accent-soft) 45%, var(--c-bg-elev));
+}
+
+.solve__routine-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+}
+
+.solve__routine-body {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-prose);
+  overflow-wrap: break-word;
+}
+
+/* 鼓励胶囊：液态玻璃配方沿用 AiCapsule（blur(28px) saturate(1.6)）。 */
+.solve__cheer {
+  position: fixed;
+  top: calc(var(--sp-5) + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: calc(var(--z-header) + 6);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: min(88vw, 480px);
+  padding: var(--sp-2) var(--sp-4);
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--c-success, var(--c-accent)) 45%, transparent);
+  background: color-mix(in srgb, var(--c-bg-elev) 62%, transparent);
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  box-shadow: var(--shadow-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--c-text);
+  pointer-events: none;
+}
+
+.solve__cheer-mark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--co-answer-bg);
+  color: var(--co-answer-title);
+  font-size: var(--fs-xs);
+}
+
+.solve-cheer-enter-active {
+  transition: opacity 200ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.solve-cheer-leave-active {
+  transition: opacity 260ms ease, transform 260ms ease;
+}
+
+.solve-cheer-enter-from,
+.solve-cheer-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-10px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .solve-cheer-enter-active,
+  .solve-cheer-leave-active {
+    transition: none;
+  }
+}
+
 @media (max-width: 900px) {
   .solve {
     padding: var(--sp-4) var(--sp-3);
@@ -569,6 +1053,20 @@ onMounted(async () => {
 
   .solve__space {
     max-width: none;
+  }
+
+  /* 平板单列：生成条与步骤头竖排，触控目标 ≥44px。 */
+  .solve__generate-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .solve__generate-bar :deep(.n-button) {
+    width: 100%;
+  }
+
+  .solve__hint-btn {
+    min-height: 44px;
   }
 }
 
@@ -586,6 +1084,10 @@ onMounted(async () => {
   .solve__step-actions :deep(.n-button) {
     min-height: 44px;
     flex: 1;
+  }
+
+  .solve__step-head :deep(.n-button) {
+    min-height: 44px;
   }
 }
 </style>

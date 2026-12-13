@@ -25,9 +25,12 @@ import {
   completeSolveAttempt,
   createSolveAttempt,
   fetchSolveErrorItems,
+  fetchSolveHint,
   fetchSolveProblems,
   fetchSolveTrialQuota,
   generateSolveCorrection,
+  generateSolveProblem,
+  revealSolveSteps,
   solveErrorStep1,
   solveErrorStep3,
   streamSolveExplanation,
@@ -35,7 +38,9 @@ import {
   type SolveCompleteSummary,
   type SolveErrorItem,
   type SolveErrorStage,
+  type SolveGenerateResult,
   type SolveProblem,
+  type SolveRevealedStep,
   type SolveTrialQuota,
   type SolveVerdict,
 } from "@/api/solve";
@@ -47,7 +52,30 @@ export interface SolveStepState {
   verdict: SolveVerdict | null;
   /** 提交中（防连点）。 */
   busy: boolean;
+  /** 后端随判定下发的指出/提示文案（可选；缺省时用 hint 通路兜底）。 */
+  feedbackMd: string | null;
 }
+
+/** 某个关键步的多层次提示状态（level 递增到 max_level）。 */
+export interface SolveHintState {
+  level: number;
+  max_level: number;
+  hint_md: string;
+  busy: boolean;
+  error: string | null;
+}
+
+/** 写对关键步后的随机鼓励语（胶囊文案）。 */
+const CHEER_PHRASES = [
+  "关键步写对了，漂亮！",
+  "这一步抓得很准，继续！",
+  "对啦！思路完全正确。",
+  "很好，关键变形一次到位！",
+  "正确！剩下的常规计算交给 AI。",
+  "稳！这一步等价形式也认。",
+  "写对了，离结论又近一步！",
+  "漂亮的关键步，保持这个节奏！",
+];
 
 /** 改错三台阶的本地进度（stage 以后端为准，本地只记 UI 态）。 */
 export interface ErrorItemProgress {
@@ -107,10 +135,43 @@ export const useSolveStore = defineStore("solve", () => {
   /** 自动命制失败的人话原因（无题可命/网络等），与额度弹窗互斥展示。 */
   const generateError = ref<string | null>(null);
 
+  // ---- V2.0.1 大题陪写：AI 生成 + 只写关键步 + 提示 + AI 补写 ---------------
+  /** generate(mode=solve) 进行中（按钮 loading 态）。 */
+  const solvingGenerating = ref(false);
+  /** 生成失败的人话原因（与额度弹窗互斥展示）。 */
+  const solvingGenerateError = ref<string | null>(null);
+  /** 当前陪写题（generate 响应投影；与列表题分开持有）。 */
+  const solvingProblem = ref<SolveGenerateResult | null>(null);
+  /** 陪写模式的关键步槽位（只铺 key 步；ordinal 与后端步骤序一致）。 */
+  const solvingSteps = ref<SolveStepState[]>([]);
+  /** 已揭晓的 routine 步（reveal 返回，只读渲染）。 */
+  const revealedSteps = ref<SolveRevealedStep[]>([]);
+  /** 各关键步的提示状态（key=ordinal）。 */
+  const hints = ref<Record<number, SolveHintState>>({});
+  /** 最近一次鼓励文案与流水号（同文案连发也能重新触发胶囊）。 */
+  const cheerText = ref("");
+  const cheerSeq = ref(0);
+
   /** 当前题目对象（列表里找，找不到为 null）。 */
   const currentProblem = computed(
     () => problems.value.find((p) => p.id === currentProblemId.value) ?? null,
   );
+
+  /** 关键步 ordinal 升序清单。 */
+  const keyOrdinals = computed(() =>
+    (solvingProblem.value?.steps ?? [])
+      .filter((s) => s.kind === "key")
+      .map((s) => s.ordinal)
+      .sort((a, b) => a - b),
+  );
+
+  /** 当前待写关键步槽位：第一个未判 correct/uncertain 的 key 槽；全过为 null。 */
+  const activeKeyStep = computed(() => {
+    for (const step of solvingSteps.value) {
+      if (step.verdict !== "correct" && step.verdict !== "uncertain") return step;
+    }
+    return null;
+  });
 
   /** 当前改错条目。 */
   const currentItem = computed(
@@ -198,6 +259,16 @@ export const useSolveStore = defineStore("solve", () => {
     steps.value = [];
     summary.value = null;
     attemptError.value = null;
+    resetSolving();
+  }
+
+  /** 陪写态清空（切书/离开/登出共用）。 */
+  function resetSolving(): void {
+    solvingProblem.value = null;
+    solvingSteps.value = [];
+    revealedSteps.value = [];
+    hints.value = {};
+    solvingGenerateError.value = null;
   }
 
   /** 选题开答：创建/续用 attempt，并按参考步骤数铺好输入行。 */
@@ -212,6 +283,7 @@ export const useSolveStore = defineStore("solve", () => {
       currentProblemId.value = problemId;
       attemptId.value = out.attempt_id;
       summary.value = null;
+      resetSolving();
       // 参考步骤数是公开的步数骨架；每一步的内容仍由学生自己写。
       const count = Math.max(problem.ref_steps.length, 1);
       steps.value = Array.from({ length: count }, (_, i) => ({
@@ -219,6 +291,7 @@ export const useSolveStore = defineStore("solve", () => {
         latex: "",
         verdict: null,
         busy: false,
+        feedbackMd: null,
       }));
     } catch (err) {
       const api = toApiError(err);
@@ -233,32 +306,162 @@ export const useSolveStore = defineStore("solve", () => {
     }
   }
 
-  /** 编辑某步输入（不提交）。 */
+  // ---- V2.0.1 陪写：生成 → 只写关键步 → AI 补常规 ---------------------------
+
+  /** 40313 统一闸口：置 quotaBlocked 并刷新额度（后端是唯一的锁）。 */
+  function handleQuotaBlock(api: ReturnType<typeof toApiError>): boolean {
+    if (api.code !== ErrCode.SOLVE_TRIAL_LIMIT) return false;
+    quotaBlocked.value = true;
+    void loadQuota();
+    return true;
+  }
+
+  /**
+   * AI 生成一道大题并直接开答（V2.0.1 新语义）。
+   *
+   * 只铺 key 步输入槽；routine 步等学生写对关键步后由 reveal 补写。
+   * 40313 走既有购买弹窗；其余失败给人话降级，不白屏。
+   */
+  async function generateSolving(): Promise<void> {
+    if (!slug.value || solvingGenerating.value) return;
+    solvingGenerating.value = true;
+    solvingGenerateError.value = null;
+    attemptError.value = null;
+    try {
+      const out = await generateSolveProblem(slug.value, "solve");
+      const attempt = await createSolveAttempt(slug.value, out.problem_id);
+      currentProblemId.value = out.problem_id;
+      attemptId.value = attempt.attempt_id;
+      summary.value = null;
+      steps.value = [];
+      solvingProblem.value = out;
+      revealedSteps.value = [];
+      hints.value = {};
+      const keySteps = (Array.isArray(out.steps) ? out.steps : [])
+        .filter((s) => s.kind === "key")
+        .sort((a, b) => a.ordinal - b.ordinal);
+      solvingSteps.value = keySteps.map((s) => ({
+        ordinal: s.ordinal,
+        latex: "",
+        verdict: null,
+        busy: false,
+        feedbackMd: null,
+      }));
+      // generate 直接带回最新额度；失败静默兜底。
+      if (out.quota) quota.value = out.quota;
+      else void loadQuota();
+    } catch (err) {
+      const api = toApiError(err);
+      if (!handleQuotaBlock(api)) {
+        solvingGenerateError.value =
+          api.httpStatus === 404
+            ? "本书暂时生成不了大题，稍后再试或先去题列表练几道。"
+            : api.message;
+      }
+    } finally {
+      solvingGenerating.value = false;
+    }
+  }
+
+  /** 编辑关键步输入（陪写与列表题共用入口）。 */
   function setStepLatex(ordinal: number, latex: string): void {
-    const step = steps.value.find((s) => s.ordinal === ordinal);
+    const step =
+      solvingSteps.value.find((s) => s.ordinal === ordinal) ??
+      steps.value.find((s) => s.ordinal === ordinal);
     if (step) step.latex = latex;
   }
 
-  /** 追加一行（学生想多写几步时）。 */
+  /** 追加一行（学生想多写几步时；仅列表题模式）。 */
   function addStep(): void {
     const next = steps.value.length + 1;
-    steps.value.push({ ordinal: next, latex: "", verdict: null, busy: false });
+    steps.value.push({ ordinal: next, latex: "", verdict: null, busy: false, feedbackMd: null });
   }
 
-  /** 提交一步：确定性判定，uncertain 原样保留不扣分。 */
+  /** 随机鼓励胶囊：写对关键步时触发（流水号保证重复文案也能重新弹出）。 */
+  function cheer(): void {
+    cheerText.value = CHEER_PHRASES[Math.floor(Math.random() * CHEER_PHRASES.length)] ?? "写对了！";
+    cheerSeq.value += 1;
+  }
+
+  /**
+   * 提交一步：确定性判定，uncertain 原样保留不扣分。
+   *
+   * 陪写模式下写对 key 步：弹鼓励胶囊 → reveal 补 routine → 推进下一 key 槽；
+   * 写错：展示后端指出/提示文案（缺省时自动取第一层 hint），停留本槽直到写对。
+   */
   async function submitStep(ordinal: number): Promise<void> {
     if (!attemptId.value) return;
-    const step = steps.value.find((s) => s.ordinal === ordinal);
+    const solving = solvingProblem.value !== null;
+    const step = (solving ? solvingSteps.value : steps.value).find(
+      (s) => s.ordinal === ordinal,
+    );
     if (!step || step.busy || !step.latex.trim()) return;
     step.busy = true;
     attemptError.value = null;
     try {
-      const out = await submitSolveStep(attemptId.value, ordinal, step.latex.trim());
-      step.verdict = out.verdict;
+      const raw = await submitSolveStep(attemptId.value, ordinal, step.latex.trim());
+      step.verdict = raw.verdict;
+      // 契约主体只有 verdict/reason；后端增强后可能带指出文案，防御性读取。
+      const feedback = (raw as { feedback_md?: unknown }).feedback_md;
+      step.feedbackMd = typeof feedback === "string" && feedback.trim() ? feedback : null;
+      if (!solving) return;
+      if (raw.verdict === "correct") {
+        cheer();
+        await revealAfter(ordinal);
+      } else if (raw.verdict === "incorrect" && !step.feedbackMd) {
+        // 后端没给指出文案时，取第一层提示兜底（不阻塞提交流程）。
+        void requestHint(ordinal);
+      }
     } catch (err) {
       attemptError.value = toApiError(err).message;
     } finally {
       step.busy = false;
+    }
+  }
+
+  /** 写对 key 步后请 AI 补写 routine；失败不挡推进，人话提示可重试。 */
+  async function revealAfter(ordinal: number): Promise<void> {
+    if (!attemptId.value) return;
+    try {
+      const out = await revealSolveSteps(attemptId.value, ordinal);
+      const fresh = Array.isArray(out.steps) ? out.steps : [];
+      const seen = new Set(revealedSteps.value.map((s) => s.ordinal));
+      for (const s of fresh) {
+        if (!seen.has(s.ordinal)) revealedSteps.value.push(s);
+      }
+      revealedSteps.value.sort((a, b) => a.ordinal - b.ordinal);
+    } catch (err) {
+      attemptError.value = `常规过程补写失败：${toApiError(err).message}（不影响继续作答）`;
+    }
+  }
+
+  /** 某关键步的提示状态（不存在时给空态）。
+   *  必须返回 reactive 代理（重读一次），否则对原始对象的后续赋值
+   *  不触发视图更新 —— 提示文案会停在「生成中」。 */
+  function hintFor(ordinal: number): SolveHintState {
+    if (!hints.value[ordinal]) {
+      hints.value[ordinal] = { level: 0, max_level: 0, hint_md: "", busy: false, error: null };
+    }
+    return hints.value[ordinal]!;
+  }
+
+  /** 点「提示」：level 递增到 max_level；到顶后视图禁用按钮。 */
+  async function requestHint(ordinal: number): Promise<void> {
+    if (!attemptId.value) return;
+    const entry = hintFor(ordinal);
+    if (entry.busy) return;
+    if (entry.max_level > 0 && entry.level >= entry.max_level) return;
+    entry.busy = true;
+    entry.error = null;
+    try {
+      const out = await fetchSolveHint(attemptId.value, ordinal);
+      entry.level = out.level;
+      entry.max_level = out.max_level;
+      entry.hint_md = out.hint_md;
+    } catch (err) {
+      entry.error = toApiError(err).message;
+    } finally {
+      entry.busy = false;
     }
   }
 
@@ -452,6 +655,8 @@ export const useSolveStore = defineStore("solve", () => {
     problemsError.value = null;
     featureDisabled.value = false;
     resetAttempt();
+    solvingGenerating.value = false;
+    cheerText.value = "";
     errorItems.value = [];
     errorListError.value = null;
     currentItemId.value = null;
@@ -500,6 +705,20 @@ export const useSolveStore = defineStore("solve", () => {
     submitStep,
     completeAttempt,
     leaveProblem,
+    solvingGenerating,
+    solvingGenerateError,
+    solvingProblem,
+    solvingSteps,
+    revealedSteps,
+    hints,
+    hintFor,
+    cheerText,
+    cheerSeq,
+    keyOrdinals,
+    activeKeyStep,
+    generateSolving,
+    requestHint,
+    revealAfter,
     loadErrorItems,
     openErrorItem,
     closeErrorItem,

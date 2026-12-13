@@ -99,6 +99,7 @@ from app.models.ai_channel import ModelChannel
 
 __all__ = [
     "INFLIGHT_LEASE_SECONDS",
+    "QUEUE_TTL_SECONDS",
     "SAFETY_HEADROOM",
     "AdmissionDecision",
     "AdmissionGate",
@@ -118,6 +119,13 @@ SAFETY_HEADROOM: Final[float] = 0.8
 
 #: 在途记录的租约，见模块 docstring。
 INFLIGHT_LEASE_SECONDS: Final[int] = 120
+
+#: 排队条目的租约（秒）。v2.0.1 需求7b：客户端断开/放弃时若没走到 cancel_queue
+#: （例如进程被 kill），排队 list 里的 rid 就成幽灵，后面所有人位次虚高。与在途
+#: 租约同一手法：enqueue 时把入队时刻写进伴随 sorted set，每次判定前剪掉超时条目
+#: 并从 list 里 LREM —— 自清理，不依赖 beat 周期任务。取 120s：比排队等待预算
+#: （默认 30s）宽裕得多，正常排队者每 0.5s 轮询会刷新自己的时间戳，绝不会撞上。
+QUEUE_TTL_SECONDS: Final[int] = 120
 
 #: rpm / tpm 的窗口长度（秒）。上游的 rpm、tpm 都是「每分钟」口径。
 _WINDOW_SECONDS: Final[int] = 60
@@ -155,11 +163,12 @@ _DEFAULT_DEGRADED_QUIET_SECONDS: Final[float] = 5.0
 
 
 class _Keys(NamedTuple):
-    """一条通道的五个 Redis 键（具名，见 :meth:`AdmissionGate._keys`）。
+    """一条通道的六个 Redis 键（具名，见 :meth:`AdmissionGate._keys`）。
 
     字段顺序**就是** Lua 脚本里 ``KEYS`` 的顺序：``keys`` 作为 list 传给
     ``script(keys=...)`` 时，NamedTuple 会按其定义顺序展开成 ``[inflight, rpm, qps,
-    tpm, queue]``，对应 Lua 的 ``KEYS[1..5]``。改字段顺序必须同步改 Lua，反之亦然。
+    tpm, queue, queue_ts]``，对应 Lua 的 ``KEYS[1..6]``。改字段顺序必须同步改 Lua，
+    反之亦然。
 
     Attributes:
         inflight: 在途并发（sorted set，member=request_id，score=取槽时刻）。
@@ -167,6 +176,8 @@ class _Keys(NamedTuple):
         qps: 每秒请求窗口（sorted set，按 1s 剪枝）。**门禁 2 的 qps_limit 维度**。
         tpm: 每分钟 token（hash，field=时间桶，value=累计 token）。
         queue: 排队队列（list，用于算「前面约 N 个请求」）。
+        queue_ts: 排队时间戳（sorted set，member=request_id，score=最近入队/轮询
+            时刻）。v2.0.1 需求7b：list 本身没有时间戳，靠它按租约剪掉幽灵条目。
     """
 
     inflight: str
@@ -174,6 +185,7 @@ class _Keys(NamedTuple):
     qps: str
     tpm: str
     queue: str
+    queue_ts: str
 
 
 class _RegisteredScript(Protocol):
@@ -293,8 +305,8 @@ class Alert:
 
 #: 准入脚本：四个限流维度（在途 / rpm / qps / tpm）的原子判定与占槽。
 #:
-#: KEYS 与 :class:`_Keys` 的字段顺序严格对应（inflight, rpm, qps, tpm, queue），
-#: 改任一侧的顺序都必须同步改另一侧。返回值 ``{admitted, position}``。
+#: KEYS 与 :class:`_Keys` 的字段顺序严格对应（inflight, rpm, qps, tpm, queue,
+#: queue_ts），改任一侧的顺序都必须同步改另一侧。返回值 ``{admitted, position}``。
 #:
 #: 顺序是刻意的：**先剪枝再判定，四个维度全查完才占槽**。任一维度超限就走排队分支
 #: 且一个计数键都不写（除了队列本身），所以不存在「占了并发槽却因 qps 不够而排队」
@@ -305,6 +317,7 @@ local rpm_key      = KEYS[2]
 local qps_key      = KEYS[3]
 local tpm_key      = KEYS[4]
 local queue_key    = KEYS[5]
+local queue_ts_key = KEYS[6]
 
 local now         = tonumber(ARGV[1])
 local lease       = tonumber(ARGV[2])
@@ -315,6 +328,16 @@ local qps_budget  = tonumber(ARGV[6])
 local window      = tonumber(ARGV[7])
 local qps_window  = tonumber(ARGV[8])
 local request_id  = ARGV[9]
+local queue_ttl   = tonumber(ARGV[10])
+
+-- 0) 排队自清理（v2.0.1 需求7b）：客户端断开/进程被 kill 时 cancel_queue 可能
+--    没执行，list 里留下幽灵 rid 让后面所有人位次虚高。按伴随时间戳剪掉超过
+--    租约的条目；活着的排队者每轮轮询都会刷新时间戳，不会被误剪。
+local stale = redis.call('ZRANGEBYSCORE', queue_ts_key, '-inf', now - queue_ttl)
+for i = 1, #stale do
+  redis.call('LREM', queue_key, 0, stale[i])
+  redis.call('ZREM', queue_ts_key, stale[i])
+end
 
 -- 1) 在途维度。先剪掉超过租约的死条目（进程被 kill 时 release 不会执行）。
 redis.call('ZREMRANGEBYSCORE', inflight_key, '-inf', now - lease)
@@ -366,6 +389,8 @@ local function enqueue()
   if not existing then
     redis.call('RPUSH', queue_key, request_id)
   end
+  -- 入队/每轮轮询都刷新时间戳：活着的排队者不会被上面的租约剪枝误伤。
+  redis.call('ZADD', queue_ts_key, now, request_id)
   -- 位次 = 排在我前面的请求数 = 占着槽的在途数 + 队列里在我之前的人数。
   return {0, inflight + ahead_of_me(queue_key, request_id)}
 end
@@ -385,6 +410,7 @@ if qps_budget >= 0 then
   redis.call('ZADD', qps_key, now, request_id)
 end
 redis.call('LREM', queue_key, 0, request_id)
+redis.call('ZREM', queue_ts_key, request_id)
 return {1, 0}
 """
 
@@ -515,7 +541,7 @@ class AdmissionGate:
         # 但它确实是个 async 方法，仍走 _awaited 等待并断言形状。返回的是 Lua 的
         # {admitted, position} 两元素表。
         #
-        # args 的顺序必须与 Lua 的 ARGV[1..9] 严格对应（见 _LUA_TRY_ACQUIRE 顶部）。
+        # args 的顺序必须与 Lua 的 ARGV[1..10] 严格对应（见 _LUA_TRY_ACQUIRE 顶部）。
         raw = await _awaited(
             script(
                 keys=keys,
@@ -529,6 +555,7 @@ class AdmissionGate:
                     _WINDOW_SECONDS,
                     _QPS_WINDOW_SECONDS,
                     request_id,
+                    QUEUE_TTL_SECONDS,
                 ],
             )
         )
@@ -624,6 +651,7 @@ class AdmissionGate:
             # 用户会看到「回答完成但请求失败」。租约会兜底回收。
             await _awaited(self._client.zrem(keys.inflight, request_id))
             await _awaited(self._client.lrem(keys.queue, 0, request_id))
+            await _awaited(self._client.zrem(keys.queue_ts, request_id))
         except RedisError as exc:
             logger.warning("释放通道槽失败 channel=%s err=%s", channel.name, exc.__class__.__name__)
 
@@ -711,6 +739,10 @@ class AdmissionGate:
     async def cancel_queue(self, channel: ModelChannel, *, request_id: str) -> None:
         """取消排队（K2 的「可取消按钮」），把位次让给后面的人。
 
+        v2.0.1 需求7b 起也挂在 :meth:`AIGateway.stream` 的拿槽前取消路径上：
+        客户端断开/放弃叫停时清掉 list 里的 rid，不留幽灵位次。LREM/ZREM 都
+        幂等，没入过队也无害。
+
         Args:
             channel: 通道。
             request_id: 请求标识。
@@ -718,6 +750,7 @@ class AdmissionGate:
         keys = self._keys(channel)
         try:
             await _awaited(self._client.lrem(keys.queue, 0, request_id))
+            await _awaited(self._client.zrem(keys.queue_ts, request_id))
         except RedisError as exc:
             logger.warning("取消排队失败 channel=%s err=%s", channel.name, exc.__class__.__name__)
 
@@ -780,6 +813,7 @@ class AdmissionGate:
             qps=f"{_KEY_PREFIX}:qps:{cid}",
             tpm=f"{_KEY_PREFIX}:tpm:{cid}",
             queue=f"{_KEY_PREFIX}:queue:{cid}",
+            queue_ts=f"{_KEY_PREFIX}:queue_ts:{cid}",
         )
 
     @staticmethod

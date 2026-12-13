@@ -36,12 +36,14 @@ export interface TreeLayout {
   height: number;
 }
 
-const TRUNK_X = 48;
-const TOP_Y = 56;
-const ROW_GAP = 76;
-const BRANCH_INDENT = 72;
-const NODE_R = 18;
-const PAD = 48;
+// v2.0.1 需求3：整体协调缩小（默认 zoom 0.75 下节点/连线/字号成比例收紧）。
+// 只改常量不改规则：主干纵排、追问缩进、related 命中等几何关系原样保留。
+const TRUNK_X = 36;
+const TOP_Y = 40;
+const ROW_GAP = 56;
+const BRANCH_INDENT = 54;
+const NODE_R = 13;
+const PAD = 36;
 
 /**
  * 计算树布局。

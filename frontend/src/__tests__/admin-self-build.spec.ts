@@ -295,6 +295,53 @@ describe("自建库控制台", () => {
     wrapper.unmount();
   });
 
+  it("v2.0.1：任务行显示中文阶段＋页/批细进度＋最近活动＋重试/错误", async () => {
+    const detailed = {
+      ...SUMMARY,
+      jobs: [
+        {
+          ...SUMMARY.jobs[0],
+          progress_detail: {
+            stage: "parsing",
+            stage_label: "解析",
+            pages_done: 180,
+            pages_total: 450,
+            batches_done: 45,
+            batches_total: 113,
+            current_batch: 46,
+            retries: 3,
+            last_error: "rate_limited",
+            model: "qwen3.8-flash",
+            last_progress_at: new Date(Date.now() - 90 * 1000).toISOString(),
+          },
+        },
+      ],
+    };
+    vi.mocked(api.listSelfBuildJobs).mockResolvedValue(detailed as never);
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const cell = wrapper.find('[data-test="job-stage-j1"]');
+    expect(cell.exists()).toBe(true);
+    expect(cell.text()).toContain("解析（40%）");
+    expect(cell.text()).toContain("页 180/450");
+    expect(cell.text()).toContain("批 45/113");
+    expect(cell.text()).toContain("当前第 46 批");
+    expect(cell.text()).toContain("最近活动 1分钟前");
+    expect(cell.text()).toContain("qwen3.8-flash");
+    expect(cell.text()).toContain("重试 3 次");
+    expect(cell.text()).toContain("最近错误 rate_limited");
+    wrapper.unmount();
+  });
+
+  it("v2.0.1：旧任务无细进度时回退中文粗阶段，不报错", async () => {
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    const cell = wrapper.find('[data-test="job-stage-j1"]');
+    expect(cell.text()).toContain("解析（40%）");
+    expect(cell.text()).not.toContain("页 ");
+    wrapper.unmount();
+  });
+
   it("调整赠额调用接口", async () => {
     vi.mocked(api.patchSelfBuildQuota).mockResolvedValue({
       user_id: "u1",

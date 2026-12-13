@@ -39,7 +39,7 @@ import {
   type StreamQuizParams,
 } from "@/api/quiz";
 import { useAiStore } from "@/stores/ai";
-import { useQuizStore } from "@/stores/quiz";
+import { __resetQuizSessionCacheForTests, useQuizStore } from "@/stores/quiz";
 
 const mockedStreamQuiz = vi.mocked(streamQuiz);
 const mockedSubmit = vi.mocked(submitQuizAttempt);
@@ -105,6 +105,7 @@ async function reachActive(store: ReturnType<typeof useQuizStore>): Promise<void
 }
 
 beforeEach(() => {
+  __resetQuizSessionCacheForTests(); // 模块级缓存跨用例隔离
   setActivePinia(createPinia());
   vi.clearAllMocks();
 });
@@ -248,23 +249,25 @@ describe("quiz store：降级与错误路径（E6 / A9）", () => {
   });
 });
 
-describe("quiz store：关闭浮窗即中断（E5）", () => {
-  it("generating 中 close()：abort 在途请求、清空会话、不动 ai store 的输入", async () => {
+describe("quiz store：关闭浮窗只隐藏（v2.0.1 需求7a）", () => {
+  it("generating 中 close()/hideWindow()：不 abort、SSE 继续生成、不动 ai store 的输入", async () => {
     const ai = useAiStore();
     ai.setInput("我的草稿不能丢");
     const store = useQuizStore();
-    // 一个永远不结束的流：只能靠 abort 退出。resolve 句柄放在对象属性里而不是
-    // 裸 let —— TS 看不出 Promise executor 已经执行过，裸 let 会被收窄成 never。
+    // 门后流：关闭浮窗后放行，验证生成在隐藏期间继续跑完。
     const gate: { release: () => void } = { release: () => {} };
     const opened = new Promise<void>((resolve) => {
       gate.release = resolve;
     });
+    let capturedSignal: AbortSignal | undefined;
     mockedStreamQuiz.mockImplementation((params: StreamQuizParams) =>
       (async function* () {
+        capturedSignal = params.signal;
         await opened;
         if (params.signal?.aborted) {
           return;
         }
+        yield { type: "questions", questions: FOUR } as QuizStreamEvent;
         yield { type: "done" } as QuizStreamEvent;
       })(),
     );
@@ -273,13 +276,19 @@ describe("quiz store：关闭浮窗即中断（E5）", () => {
     const running = store.start();
     await flushPromises();
     expect(store.status).toBe("generating");
-    store.close();
+    expect(store.visible).toBe(true);
+    store.close(); // 兼容别名：语义 = hideWindow
+    expect(store.visible).toBe(false);
+    expect(capturedSignal?.aborted).toBe(false); // 隐藏 ≠ 放弃命题
+    expect(store.status).toBe("generating"); // 会话保留，不复位
     gate.release();
     await running;
-    expect(store.status).toBe("idle");
-    expect(store.questions).toHaveLength(0);
-    expect(store.chapter).toBe("极限与连续"); // 章节上下文保留，重开即用
+    // 隐藏期间流继续跑完：题目照常收齐。
+    expect(store.status).toBe("active");
+    expect(store.questions).toHaveLength(4);
+    expect(store.chapter).toBe("极限与连续");
     expect(ai.input).toBe("我的草稿不能丢"); // 输入与草稿不受浮窗关闭影响（E5/K1）
+    expect(mockedStreamQuiz).toHaveBeenCalledTimes(1);
   });
 
   it("D8：aiStore.setMode 清空命题状态机与对话上下文", async () => {
@@ -308,9 +317,65 @@ describe("quiz store：关闭浮窗即中断（E5）", () => {
     expect(store.status).toBe("idle");
     expect(store.spaceSlug).toBeNull();
   });
+
+  it("需求9：切书（setSpace→reset）真 abort 在途 generating 流并隐藏浮窗", async () => {
+    const ai = useAiStore();
+    const store = useQuizStore();
+    const gate: { release: () => void } = { release: () => {} };
+    const opened = new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+    let capturedSignal: AbortSignal | undefined;
+    mockedStreamQuiz.mockImplementation((params: StreamQuizParams) =>
+      (async function* () {
+        capturedSignal = params.signal;
+        await opened;
+        yield { type: "done" } as QuizStreamEvent;
+      })(),
+    );
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    expect(store.status).toBe("generating");
+    ai.setSpace("book-b");
+    expect(capturedSignal?.aborted).toBe(true); // 被放弃的工作及时叫停
+    expect(store.status).toBe("idle");
+    expect(store.visible).toBe(false);
+    gate.release();
+    await running;
+    expect(store.status).toBe("idle"); // 取消收尾不得改写成 error
+  });
+
+  it("需求9：切模式（setMode→reset）同样 abort 在途流", async () => {
+    const ai = useAiStore();
+    const store = useQuizStore();
+    const gate: { release: () => void } = { release: () => {} };
+    const opened = new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+    let capturedSignal: AbortSignal | undefined;
+    mockedStreamQuiz.mockImplementation((params: StreamQuizParams) =>
+      (async function* () {
+        capturedSignal = params.signal;
+        await opened;
+        yield { type: "done" } as QuizStreamEvent;
+      })(),
+    );
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    ai.setMode("feynman");
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(store.status).toBe("idle");
+    gate.release();
+    await running;
+    expect(store.status).toBe("idle");
+  });
 });
 
-describe("quiz store：v1.6 关闭重开恢复与命制进度", () => {
+describe("quiz store：v1.6 关闭重开恢复与命制进度（v2.0.1 只隐藏）", () => {
   it("active 态 close 后重开同章节同模式：恢复题目与作答，不重新请求", async () => {
     const store = useQuizStore();
     await reachActive(store);
@@ -318,10 +383,13 @@ describe("quiz store：v1.6 关闭重开恢复与命制进度", () => {
     store.next();
     store.select(1);
     store.close();
-    expect(store.status).toBe("idle");
+    // v2.0.1 需求7a：关闭只隐藏——会话状态保留，不再复位 idle。
+    expect(store.visible).toBe(false);
+    expect(store.status).toBe("active");
     expect(mockedStreamQuiz).toHaveBeenCalledTimes(1);
 
     store.open("book-a", "极限与连续");
+    expect(store.visible).toBe(true);
     expect(store.status).toBe("active");
     expect(store.questions).toHaveLength(4);
     expect(store.answers).toEqual([2, 1, null, null]);
@@ -512,6 +580,269 @@ describe("quiz store：逐题展示（边收边答）", () => {
     expect(mockedStreamQuiz).toHaveBeenCalledTimes(1);
     expect(store.status).toBe("error");
     expect(store.error).toBe("出题中断，请重试");
+  });
+});
+
+describe("quiz store：v2.0.1 需求7a——关闭不中断，generating 活会话可恢复", () => {
+  /** 受控门流：测试逐段放行，signal 供断言 abort。 */
+  function gatedQuizStream() {
+    const gates: Array<() => void> = [];
+    const state: { signal: AbortSignal | undefined } = { signal: undefined };
+    const gen = (async function* () {
+      yield { type: "queued", position: 2 } as QuizStreamEvent;
+      await new Promise<void>((resolve) => gates.push(resolve));
+      yield { type: "question", index: 1, question: FOUR[0] } as QuizStreamEvent;
+      await new Promise<void>((resolve) => gates.push(resolve));
+      yield { type: "question", index: 2, question: FOUR[1] } as QuizStreamEvent;
+      await new Promise<void>((resolve) => gates.push(resolve));
+      yield { type: "questions", questions: FOUR.slice(0, 2) } as QuizStreamEvent;
+      yield { type: "done" } as QuizStreamEvent;
+    })();
+    async function release(): Promise<void> {
+      gates.shift()?.();
+      await flushPromises();
+    }
+    return { gen, release, state };
+  }
+
+  it("generating 中隐藏后重开：恢复 generating 状态与排队位次，controller 不 abort、流不重建", async () => {
+    const store = useQuizStore();
+    const { gen, release, state } = gatedQuizStream();
+    mockedStreamQuiz.mockImplementation((params: StreamQuizParams) => {
+      state.signal = params.signal;
+      return gen;
+    });
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    expect(store.status).toBe("generating");
+    expect(store.queuePosition).toBe(2);
+
+    store.hideWindow();
+    expect(store.visible).toBe(false);
+    expect(state.signal?.aborted).toBe(false);
+    expect(store.status).toBe("generating");
+
+    store.showWindow();
+    expect(store.visible).toBe(true);
+    expect(store.status).toBe("generating");
+    expect(store.queuePosition).toBe(2);
+    expect(mockedStreamQuiz).toHaveBeenCalledTimes(1); // 不重建流
+
+    await release(); // 第 1 题在显示状态下到达
+    expect(store.status).toBe("active");
+    expect(store.questions).toHaveLength(1);
+    await release();
+    await release();
+    await running;
+    expect(store.questions).toHaveLength(2);
+    expect(store.isGenerating).toBe(false);
+  });
+
+  it("隐藏期间生成继续：重开时已收题目与 active 状态原样恢复", async () => {
+    const store = useQuizStore();
+    const { gen, release } = gatedQuizStream();
+    mockedStreamQuiz.mockImplementation(() => gen);
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    store.hideWindow();
+    await release(); // 隐藏中收到第 1 题
+    await release(); // 隐藏中收到第 2 题
+    expect(store.questions).toHaveLength(2); // SSE 没有被叫停
+    store.showWindow();
+    expect(store.status).toBe("active");
+    expect(store.questions).toHaveLength(2);
+    expect(store.generatedCount).toBe(2);
+    expect(mockedStreamQuiz).toHaveBeenCalledTimes(1);
+    await release();
+    await running;
+    expect(store.isGenerating).toBe(false);
+  });
+
+  it("restart 是唯一主动中断入口：generating 中 restart 真 abort 并回前置条", async () => {
+    const store = useQuizStore();
+    const gate: { release: () => void } = { release: () => {} };
+    const opened = new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+    let capturedSignal: AbortSignal | undefined;
+    mockedStreamQuiz.mockImplementation((params: StreamQuizParams) =>
+      (async function* () {
+        capturedSignal = params.signal;
+        await opened;
+        yield { type: "done" } as QuizStreamEvent;
+      })(),
+    );
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    store.restart();
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(store.status).toBe("choosing");
+    expect(store.visible).toBe(true);
+    gate.release();
+    await running;
+    expect(store.status).toBe("choosing"); // 取消收尾不改写状态
+    // 缓存已清：重开同模式不再恢复旧会话。
+    store.open("book-a", "极限与连续", "diagnostic");
+    expect(store.status).toBe("choosing");
+  });
+
+  it("换章节开新会话：旧 generating 流脱离后继续写缓存，切回原章节恢复活会话", async () => {
+    const store = useQuizStore();
+    const { gen, release, state } = gatedQuizStream();
+    mockedStreamQuiz.mockImplementation((params: StreamQuizParams) => {
+      state.signal = params.signal;
+      return gen;
+    });
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    expect(store.status).toBe("generating");
+
+    // 切到另一章节：旧流不 abort，继续跑。
+    store.open("book-a", "导数与微分");
+    expect(store.status).toBe("choosing");
+    expect(state.signal?.aborted).toBe(false);
+    await release(); // 旧章节第 1 题在脱离状态下到达
+    expect(store.questions).toHaveLength(0); // 不污染新章节会话
+
+    // 切回原章节：恢复活会话（含已收题目），controller 随会话接回。
+    store.open("book-a", "极限与连续");
+    expect(store.status).toBe("active");
+    expect(store.questions).toHaveLength(1);
+    expect(mockedStreamQuiz).toHaveBeenCalledTimes(1);
+    await release(); // 第 2 题：恢复后应实时上屏
+    expect(store.questions).toHaveLength(2);
+    await release();
+    await running;
+    expect(store.isGenerating).toBe(false);
+  });
+});
+
+describe("quiz store：v2.0.1 需求7b——占位题导航与提交闸", () => {
+  it("只收到第 1 题：答完可 next 到占位题位；占位不可作答；收齐并全答才可提交", async () => {
+    const store = useQuizStore();
+    const gates: Array<() => void> = [];
+    mockedStreamQuiz.mockImplementation(() =>
+      (async function* () {
+        yield { type: "question", index: 1, question: FOUR[0] } as QuizStreamEvent;
+        await new Promise<void>((resolve) => gates.push(resolve));
+        yield { type: "question", index: 2, question: FOUR[1] } as QuizStreamEvent;
+        await new Promise<void>((resolve) => gates.push(resolve));
+        yield { type: "question", index: 3, question: FOUR[2] } as QuizStreamEvent;
+        await new Promise<void>((resolve) => gates.push(resolve));
+        yield { type: "question", index: 4, question: FOUR[3] } as QuizStreamEvent;
+        yield { type: "questions", questions: FOUR } as QuizStreamEvent;
+        yield { type: "done" } as QuizStreamEvent;
+      })(),
+    );
+    const release = async (): Promise<void> => {
+      gates.shift()?.();
+      await flushPromises();
+    };
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    expect(store.total).toBe(4);
+    expect(store.questions).toHaveLength(1);
+    expect(store.pendingCount).toBe(3);
+
+    store.select(2); // 答完第 1 题
+    store.next(); // 上限按常量 4，而不是 questions.length
+    expect(store.currentIndex).toBe(1);
+    expect(store.progressLabel).toBe("第 2/4 题");
+    store.select(0); // 占位题位不可作答（不写出 answers 空洞）
+    expect(store.answers).toEqual([2]);
+    store.next();
+    store.next();
+    expect(store.currentIndex).toBe(3);
+    store.next(); // 越界即停
+    expect(store.currentIndex).toBe(3);
+    expect(store.allAnswered).toBe(false);
+    await store.submit(); // 未收齐：不发请求
+    expect(mockedSubmit).not.toHaveBeenCalled();
+
+    await release(); // 第 2 题到达：占位自动变可答
+    store.prev();
+    store.prev();
+    expect(store.currentIndex).toBe(1);
+    store.select(1);
+    expect(store.answers[1]).toBe(1);
+    await release(); // 第 3 题
+    await release(); // 第 4 题 + 终帧
+    await running;
+    expect(store.pendingCount).toBe(0);
+    store.next();
+    store.select(2);
+    store.next();
+    store.select(3);
+    expect(store.allAnswered).toBe(true);
+    mockedSubmit.mockResolvedValue({ entry_ids: ["a"], mastery: MASTERY });
+    await store.submit();
+    expect(store.status).toBe("submitted");
+  });
+
+  it("收齐 4 题但有未作答：allAnswered 仍为 false（提交闸不放松）", async () => {
+    const store = useQuizStore();
+    await reachActive(store);
+    store.select(0);
+    store.next();
+    store.select(1);
+    store.next();
+    store.select(2);
+    // 第 4 题留空
+    expect(store.pendingCount).toBe(0);
+    expect(store.allAnswered).toBe(false);
+  });
+});
+
+describe("quiz store：v2.0.1 需求7d——visible/showWindow/hideWindow 跨组契约", () => {
+  it("open 显示并进入前置条；hideWindow 只藏不清；showWindow 原样恢复", async () => {
+    const store = useQuizStore();
+    expect(store.visible).toBe(false);
+    store.open("book-a", "极限与连续");
+    expect(store.visible).toBe(true);
+    expect(store.status).toBe("choosing");
+    store.choose("diagnostic");
+    store.hideWindow();
+    expect(store.visible).toBe(false);
+    expect(store.status).toBe("choosing");
+    expect(store.sessionType).toBe("diagnostic");
+    store.showWindow();
+    expect(store.visible).toBe(true);
+    expect(store.status).toBe("choosing");
+    expect(store.sessionType).toBe("diagnostic");
+    expect(mockedStreamQuiz).not.toHaveBeenCalled();
+  });
+
+  it("showWindow 无会话时走 open 流程（用当前上下文），无上下文则不显示空窗", async () => {
+    const store = useQuizStore();
+    store.showWindow(); // 无会话无上下文
+    expect(store.visible).toBe(false);
+    expect(store.status).toBe("idle");
+    store.open("book-a", "极限与连续");
+    store.hideWindow();
+    store.showWindow();
+    expect(store.visible).toBe(true);
+    expect(store.status).toBe("choosing");
+    expect(store.spaceSlug).toBe("book-a");
+    expect(store.chapter).toBe("极限与连续");
+  });
+
+  it("reset 隐藏浮窗并清空 visible 相关状态", async () => {
+    const store = useQuizStore();
+    await reachActive(store);
+    expect(store.visible).toBe(true);
+    store.reset();
+    expect(store.visible).toBe(false);
+    expect(store.status).toBe("idle");
   });
 });
 

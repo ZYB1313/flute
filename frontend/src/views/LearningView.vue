@@ -57,8 +57,6 @@ const loading = ref(false);
 const errorMsg = ref<string | null>(null);
 /** 清空进行中标记（防连点造成两次删除请求）。 */
 const purging = ref(false);
-/** 清空结果提示（成功条数，让用户知道到底清掉了什么）。 */
-const purgeNotice = ref<string | null>(null);
 /** 二次确认框的显隐。 */
 const confirming = ref(false);
 
@@ -270,7 +268,6 @@ async function load(): Promise<void> {
   }
   loading.value = true;
   errorMsg.value = null;
-  purgeNotice.value = null;
   selectedTrack.value = null;
   try {
     const [board, due] = await Promise.all([
@@ -346,15 +343,14 @@ async function doPurge(): Promise<void> {
   purging.value = true;
   errorMsg.value = null;
   try {
-    const result = await purgeLearningData(current);
-    const notice = `已清空学习记录 ${result.learning_entries} 条、画线 ${result.highlights} 条。账号与激活码未受影响。`;
-    // 先重新聚合，**再**设提示：load() 开头会清掉 purgeNotice（它要清掉上一次的
-    // 旧提示），所以反过来写会让这条成功提示在同一个 tick 内被自己抹掉 ——
-    // 用户点了不可逆的清空却看不到任何反馈。顺序由 learning-view.spec.ts 钉住。
+    // V2.0.1 需求12：不再展示「已清空 X 条…」通知，只消费成功与否。
+    // 删除范围＝学习记录（含刷题用户态）；划线保留不受影响，确认框已如实告知。
+    await purgeLearningData(current);
+    // 先按书重新聚合（看板应立刻归零），再刷新跨书总数。
+    // 顺序由 learning-view.spec.ts 钉住：load() → loadOverall()。
     await load();
     // 跨书总数也要跟着归零，否则用户清完还看着旧数字（v1.2.4）。
     await loadOverall();
-    purgeNotice.value = notice;
   } catch (err) {
     errorMsg.value = toApiError(err).message;
   } finally {
@@ -499,7 +495,7 @@ onMounted(async () => {
     <!-- 二次确认：说清删什么、不删什么（假设⑧）。 -->
     <div v-if="confirming" class="learning__confirm" role="alertdialog">
       <p class="learning__confirm-text">
-        将永久删除这本书的全部学习记录与画线，无法恢复。账号、授权与激活码不受影响。确定继续吗？
+        将永久删除这本书的全部学习记录（含刷题作答与错题），无法恢复；划线保留，不受影响。账号、授权与激活码不受影响。确定继续吗？
       </p>
       <div class="learning__confirm-actions">
         <NButton size="small" secondary @click="cancelPurge">取消</NButton>
@@ -507,7 +503,6 @@ onMounted(async () => {
       </div>
     </div>
 
-    <p v-if="purgeNotice" class="learning__notice">{{ purgeNotice }}</p>
     <p v-if="errorMsg" class="learning__error" role="alert">{{ errorMsg }}</p>
 
     <NSpin v-if="loading" class="learning__spin" />
@@ -873,12 +868,6 @@ onMounted(async () => {
   display: flex;
   justify-content: flex-end;
   gap: var(--sp-2);
-}
-
-.learning__notice {
-  margin: 0;
-  font-size: var(--fs-sm);
-  color: var(--c-text-muted);
 }
 
 .learning__error {

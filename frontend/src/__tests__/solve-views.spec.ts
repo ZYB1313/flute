@@ -27,6 +27,9 @@ vi.mock("@/api/solve", () => ({
   streamSolveExplanation: vi.fn(),
   fetchSolveTrialQuota: vi.fn(),
   generateSolveCorrection: vi.fn(),
+  generateSolveProblem: vi.fn(),
+  fetchSolveHint: vi.fn(),
+  revealSolveSteps: vi.fn(),
 }));
 
 // 购买流程组件桩：额度弹窗用例只验证「弹出来/收回去」，真实支付链路
@@ -79,12 +82,16 @@ vi.mock("naive-ui", () => ({
 import {
   createSolveAttempt,
   fetchSolveErrorItems,
+  fetchSolveHint,
   fetchSolveProblems,
   fetchSolveTrialQuota,
   generateSolveCorrection,
+  generateSolveProblem,
+  revealSolveSteps,
   solveErrorStep1,
   streamSolveExplanation,
   submitSolveStep,
+  type SolveGenerateResult,
 } from "@/api/solve";
 import { router as appRouter } from "@/router";
 import { useReaderStore } from "@/stores/reader";
@@ -428,6 +435,180 @@ describe("刷题大模式：小模式切换、试用额度与自动命制（补�
     await flushPromises();
     expect(wrapper.find('[data-test="solve-quota-modal"]').exists()).toBe(false);
     expect(wrapper.text()).toContain("暂无可自动命制");
+    wrapper.unmount();
+  });
+});
+
+describe("SolveView：V2.0.1 大题陪写流程", () => {
+  const mockedGenSolve = vi.mocked(generateSolveProblem);
+  const mockedHint = vi.mocked(fetchSolveHint);
+  const mockedReveal = vi.mocked(revealSolveSteps);
+
+  const GEN: SolveGenerateResult = {
+    problem_id: "gp1",
+    title: "拉格朗日中值定理应用",
+    statement_md: "证明存在 $\\xi$ 使 $f'(\\xi)=1$",
+    steps: [
+      { ordinal: 1, kind: "key", step_md: "秘密关键步参考一" },
+      { ordinal: 2, kind: "routine", step_md: "$f(b)-f(a)=2$" },
+      { ordinal: 3, kind: "key", step_md: "秘密关键步参考二" },
+    ],
+    quota: { trial: false, limit: 5, practice_used: 0, correction_used: 0 },
+  };
+
+  beforeEach(() => {
+    mockedGenSolve.mockImplementation(async () => structuredClone(GEN));
+    mockedReveal.mockResolvedValue({
+      steps: [{ ordinal: 2, kind: "routine", step_md: "$f(b)-f(a)=2$" }],
+    });
+    mockedHint.mockResolvedValue({ level: 1, max_level: 2, hint_md: "想想**中值定理**" });
+    mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "correct" });
+  });
+
+  async function mountAndGenerate() {
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find('[data-test="solve-generate"]').trigger("click");
+    await flushPromises();
+    return wrapper;
+  }
+
+  it("生成按钮进入做题界面：说明卡 + 题面 + 只铺 key 槽；参考答案不进 DOM", async () => {
+    const wrapper = await mountAndGenerate();
+    expect(mockedGenSolve).toHaveBeenCalledWith("book-a", "solve");
+    expect(wrapper.find('[data-test="solve-mode-card"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="solve-mode-card"]').text()).toContain("关键步骤");
+    expect(wrapper.find('[data-test="solve-statement"]').exists()).toBe(true);
+    // 两个 key 槽、零个 routine 块。
+    expect(wrapper.findAll('[data-test="solve-latex-input"]')).toHaveLength(2);
+    expect(wrapper.find('[data-test="solve-routine-2"]').exists()).toBe(false);
+    // V-F3：generate 返回的 key 步参考文本绝不预先渲染。
+    const html = wrapper.html();
+    expect(html).not.toContain("秘密关键步参考一");
+    expect(html).not.toContain("秘密关键步参考二");
+    wrapper.unmount();
+  });
+
+  it("写对关键步：鼓励胶囊弹出 + routine 只读块插入 + 推进下一槽", async () => {
+    const wrapper = await mountAndGenerate();
+    await wrapper.findAll('[data-test="solve-latex-input"]')[0]!.setValue("f'(\\xi)=1");
+    await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-cheer"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="solve-cheer"]').text().length).toBeGreaterThan(0);
+    const routine = wrapper.find('[data-test="solve-routine-2"]');
+    expect(routine.exists()).toBe(true);
+    // routine 是只读渲染块（KaTeX 产物），不是输入槽。
+    expect(routine.find("textarea").exists()).toBe(false);
+    expect(routine.element.querySelector(".katex")).not.toBeNull();
+    expect(wrapper.find('[data-test="solve-verdict-1"]').text()).toBe("正确");
+    // 第一槽编辑器锁定，第二槽可写。
+    const inputs = wrapper.findAll('[data-test="solve-latex-input"]');
+    expect(inputs[0]!.attributes("disabled")).toBeDefined();
+    expect(inputs[1]!.attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("写错关键步：指出文案渲染（AiMarkdown），停留本槽", async () => {
+    mockedSubmit.mockResolvedValue({
+      ordinal: 1,
+      verdict: "incorrect",
+      feedback_md: "这里应当用**拉格朗日**中值定理",
+    } as never);
+    const wrapper = await mountAndGenerate();
+    await wrapper.findAll('[data-test="solve-latex-input"]')[0]!.setValue("x");
+    await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
+    await flushPromises();
+    const feedback = wrapper.find('[data-test="solve-feedback-1"]');
+    expect(feedback.exists()).toBe(true);
+    expect(feedback.element.textContent).toContain("拉格朗日");
+    // 加粗真的渲染成 <strong>，不是裸文本。
+    expect(feedback.element.querySelector("strong")).not.toBeNull();
+    expect(wrapper.find('[data-test="solve-verdict-1"]').text()).toBe("错误");
+    expect(wrapper.find('[data-test="solve-routine-2"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="solve-cheer"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("提示按钮：level/max 展示，到 max 后禁用并改文案", async () => {
+    const wrapper = await mountAndGenerate();
+    const hintBtn = wrapper.find('[data-test="solve-hint-1"]');
+    expect(hintBtn.text()).toBe("提示");
+    await hintBtn.trigger("click");
+    await flushPromises();
+    const hintMd = wrapper.find('[data-test="solve-hint-md-1"]');
+    expect(hintMd.exists()).toBe(true);
+    expect(hintMd.element.textContent).toContain("中值定理");
+    expect(hintMd.text()).toContain("1/2");
+    expect(wrapper.find('[data-test="solve-hint-1"]').text()).toContain("再直白一点");
+
+    mockedHint.mockResolvedValue({ level: 2, max_level: 2, hint_md: "直接写 $f'(\\xi)=1$" });
+    await wrapper.find('[data-test="solve-hint-1"]').trigger("click");
+    await flushPromises();
+    const maxedBtn = wrapper.find('[data-test="solve-hint-1"]');
+    expect(maxedBtn.text()).toBe("已是最直白提示");
+    expect(maxedBtn.attributes("disabled")).toBeDefined();
+    wrapper.unmount();
+  });
+
+  it("uncertain 渲染「待确认」并保留申诉出口（V-D2）", async () => {
+    mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "uncertain" });
+    const wrapper = await mountAndGenerate();
+    await wrapper.findAll('[data-test="solve-latex-input"]')[0]!.setValue("x");
+    await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-verdict-1"]').text()).toBe("待确认");
+    expect(wrapper.find('[data-test="solve-appeal-1"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("生成遇 40313 弹既有购买弹窗（SolveQuotaModal 通路）", async () => {
+    const { ApiError } = await import("@/api/client");
+    mockedGenSolve.mockRejectedValue(new ApiError("试用额度已用完", 40313, null, 403));
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find('[data-test="solve-generate"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-quota-modal"]').exists()).toBe(true);
+    await wrapper.find('[data-test="solve-quota-later"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-quota-modal"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("旧列表题通路保留：开始作答仍按参考步数铺全步骤", async () => {
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-problem-list"]').exists()).toBe(true);
+    await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-steps"]').exists()).toBe(true);
+    expect(mockedGenSolve).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});
+
+describe("CorrectView：错因解释走 AiMarkdown", () => {
+  it("解释里的公式与加粗被渲染，不是裸文本", async () => {
+    mockedStep1.mockResolvedValue({ accepted: true });
+    mockedStream.mockReturnValue(
+      (async function* () {
+        yield { type: "delta", text: "这一步 $\\sin x$ 用错了，应当**等价替换**。" };
+        yield { type: "done" };
+      })(),
+    );
+    const wrapper = mount(CorrectView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find('[data-test="correct-open-e1"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="correct-guess-0"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="correct-explain"]').trigger("click");
+    await flushPromises();
+    const box = wrapper.find('[data-test="correct-explanation"]');
+    expect(box.element.querySelector(".katex")).not.toBeNull();
+    expect(box.element.querySelector("strong")).not.toBeNull();
+    expect(box.element.textContent).toContain("等价替换");
     wrapper.unmount();
   });
 });

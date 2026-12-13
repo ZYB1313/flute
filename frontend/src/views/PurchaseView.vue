@@ -342,7 +342,7 @@ function goLogin(): void {
         </div>
 
         <p v-if="qrExpired" class="purchase__warn">
-          二维码可能已过期（有效期约 5 分钟）。请刷新后重新生成。
+          二维码可能已过期。请刷新后重新生成。
         </p>
         <p v-else class="purchase__hint purchase__hint--center">
           请使用微信 / 支付宝扫描二维码完成支付，本页会自动确认。

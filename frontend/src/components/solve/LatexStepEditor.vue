@@ -10,7 +10,10 @@
  * 与 useMarkdown 同口径；写错的公式就地显示红色源码，不抛异常不白屏。
  */
 import katex from "katex";
-import { computed, ref } from "vue";
+import { computed, ref, toRef } from "vue";
+
+import FormulaSuggest from "@/components/solve/FormulaSuggest.vue";
+import { useFormulaParse } from "@/composables/useFormulaParse";
 
 const props = withDefaults(
   defineProps<{
@@ -110,12 +113,53 @@ function insertSymbol(insert: string): void {
   panelOpen.value = false;
 }
 
+// ---- V2.0.1 口述公式候选（纯本地解析，debounce≤120ms） ----------------------
+const { candidates } = useFormulaParse(toRef(props, "modelValue"));
+const suggestIndex = ref(-1);
+
+/** 点选/回车选中候选：整体替换输入（口述串 → LaTeX）。 */
+function pickCandidate(tex: string): void {
+  emit("update:modelValue", tex);
+  suggestIndex.value = -1;
+  const el = textarea.value;
+  requestAnimationFrame(() => {
+    el?.focus();
+    const pos = tex.length;
+    el?.setSelectionRange(pos, pos);
+  });
+}
+
 /**
  * 「/」快捷分数：在光标处把前一个「项」包进 \frac{}{}。
  * 项的取法：光标前连续的字母数字/括号块；取不到就放空的分子位。
+ * 候选框开着时 ↑↓/Enter/Escape 优先走候选选择。
  */
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== "/" || props.disabled) return;
+  if (props.disabled) return;
+  if (candidates.value.length > 0) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      suggestIndex.value = (suggestIndex.value + 1) % candidates.value.length;
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      suggestIndex.value =
+        suggestIndex.value <= 0 ? candidates.value.length - 1 : suggestIndex.value - 1;
+      return;
+    }
+    if (event.key === "Enter" && suggestIndex.value >= 0 && !event.isComposing) {
+      event.preventDefault();
+      const tex = candidates.value[suggestIndex.value];
+      if (tex) pickCandidate(tex);
+      return;
+    }
+    if (event.key === "Escape") {
+      suggestIndex.value = -1;
+      return;
+    }
+  }
+  if (event.key !== "/") return;
   const el = textarea.value;
   if (!el) return;
   event.preventDefault();
@@ -139,6 +183,13 @@ function onKeydown(event: KeyboardEvent): void {
 
 <template>
   <div class="solve-editor" :class="{ 'solve-editor--compact': compact }">
+    <!-- 口述公式候选：输入区上方拉出，无候选时不渲染、不占位。 -->
+    <FormulaSuggest
+      v-if="!disabled"
+      :candidates="candidates"
+      :active-index="suggestIndex"
+      @pick="pickCandidate"
+    />
     <textarea
       ref="textarea"
       class="solve-editor__input"
@@ -161,7 +212,7 @@ function onKeydown(event: KeyboardEvent): void {
       >
         符号面板
       </button>
-      <span class="solve-editor__hint">「/」快捷输入分数</span>
+      <span class="solve-editor__hint">可直接口述中文公式 ·「/」快捷分数</span>
     </div>
     <div v-if="panelOpen" class="solve-editor__panel" data-test="solve-symbol-panel">
       <button

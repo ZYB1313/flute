@@ -23,6 +23,9 @@ vi.mock("@/api/solve", () => ({
   streamSolveExplanation: vi.fn(),
   fetchSolveTrialQuota: vi.fn(),
   generateSolveCorrection: vi.fn(),
+  generateSolveProblem: vi.fn(),
+  fetchSolveHint: vi.fn(),
+  revealSolveSteps: vi.fn(),
 }));
 
 import {
@@ -30,15 +33,19 @@ import {
   completeSolveAttempt,
   createSolveAttempt,
   fetchSolveErrorItems,
+  fetchSolveHint,
   fetchSolveProblems,
   fetchSolveTrialQuota,
   generateSolveCorrection,
+  generateSolveProblem,
+  revealSolveSteps,
   solveErrorStep1,
   solveErrorStep3,
   streamSolveExplanation,
   submitSolveStep,
   type SolveErrorItem,
   type SolveExplainEvent,
+  type SolveGenerateResult,
   type SolveProblem,
 } from "@/api/solve";
 import { ApiError } from "@/api/client";
@@ -336,3 +343,170 @@ async function flushQuota(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
 }
+
+describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）", () => {
+  const mockedGenSolve = vi.mocked(generateSolveProblem);
+  const mockedHint = vi.mocked(fetchSolveHint);
+  const mockedReveal = vi.mocked(revealSolveSteps);
+
+  const GEN: SolveGenerateResult = {
+    problem_id: "gp1",
+    title: "柯西中值定理应用",
+    statement_md: "设 $f(x)=x^2$…",
+    steps: [
+      { ordinal: 1, kind: "key", step_md: "应用柯西中值定理（秘密参考，不该被渲染）" },
+      { ordinal: 2, kind: "routine", step_md: "$2x$" },
+      { ordinal: 3, kind: "key", step_md: "第二个关键步（秘密参考）" },
+    ],
+    quota: { trial: true, limit: 5, practice_used: 1, correction_used: 0 },
+  };
+
+  beforeEach(() => {
+    mockedGenSolve.mockResolvedValue(structuredClone(GEN));
+    mockedReveal.mockResolvedValue({ steps: [{ ordinal: 2, kind: "routine", step_md: "$2x$" }] });
+    mockedHint.mockResolvedValue({ level: 1, max_level: 3, hint_md: "想想中值定理" });
+    mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "correct" });
+  });
+
+  it("generate 只铺 key 步槽；routine 不预铺；额度随响应更新", async () => {
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    expect(mockedGenSolve).toHaveBeenCalledWith("book-a", "solve");
+    expect(store.attemptId).toBe("a1");
+    expect(store.solvingProblem?.problem_id).toBe("gp1");
+    expect(store.solvingSteps.map((s) => s.ordinal)).toEqual([1, 3]);
+    expect(store.revealedSteps).toHaveLength(0);
+    expect(store.keyOrdinals).toEqual([1, 3]);
+    expect(store.activeKeyStep?.ordinal).toBe(1);
+    expect(store.quota?.practice_used).toBe(1);
+    expect(store.solvingGenerating).toBe(false);
+  });
+
+  it("写对关键步：鼓励胶囊 + reveal 补 routine + 推进下一 key 槽", async () => {
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    store.setStepLatex(1, "\\frac{f(b)-f(a)}{g(b)-g(a)}");
+    await store.submitStep(1);
+    expect(store.solvingSteps[0]!.verdict).toBe("correct");
+    expect(store.cheerText.length).toBeGreaterThan(0);
+    expect(store.cheerSeq).toBe(1);
+    expect(mockedReveal).toHaveBeenCalledWith("a1", 1);
+    expect(store.revealedSteps.map((s) => s.ordinal)).toEqual([2]);
+    expect(store.activeKeyStep?.ordinal).toBe(3);
+    // 重复 reveal 不产生重复 routine 块。
+    await store.revealAfter(1);
+    expect(store.revealedSteps).toHaveLength(1);
+  });
+
+  it("写错关键步：停留本槽；后端无指出文案时自动取第一层提示兜底", async () => {
+    mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "incorrect" });
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    store.setStepLatex(1, "x");
+    await store.submitStep(1);
+    await flushQuota();
+    expect(store.solvingSteps[0]!.verdict).toBe("incorrect");
+    expect(store.activeKeyStep?.ordinal).toBe(1);
+    expect(store.cheerSeq).toBe(0);
+    expect(mockedReveal).not.toHaveBeenCalled();
+    expect(mockedHint).toHaveBeenCalledWith("a1", 1);
+    expect(store.hints[1]?.hint_md).toBe("想想中值定理");
+  });
+
+  it("后端带指出文案时直接展示，不再重复请求提示", async () => {
+    mockedSubmit.mockResolvedValue({
+      ordinal: 1,
+      verdict: "incorrect",
+      feedback_md: "这里应当用**柯西**中值定理",
+    } as never);
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    store.setStepLatex(1, "x");
+    await store.submitStep(1);
+    expect(store.solvingSteps[0]!.feedbackMd).toContain("柯西");
+    expect(mockedHint).not.toHaveBeenCalled();
+  });
+
+  it("uncertain 保持诚实态：不推进不扣分，不算写对", async () => {
+    mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "uncertain" });
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    store.setStepLatex(1, "x");
+    await store.submitStep(1);
+    expect(store.solvingSteps[0]!.verdict).toBe("uncertain");
+    expect(store.cheerSeq).toBe(0);
+    expect(mockedReveal).not.toHaveBeenCalled();
+    // uncertain 是诚实态：不触发补写、不弹鼓励；槽位视为已处理（申诉通路
+    // 负责复核），学生可继续下一关键步，不被一次判不了卡死。
+    expect(store.activeKeyStep?.ordinal).toBe(3);
+  });
+
+  it("提示 level 递增到 max 后不再请求", async () => {
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    await store.requestHint(1);
+    expect(store.hints[1]?.level).toBe(1);
+    mockedHint.mockResolvedValue({ level: 3, max_level: 3, hint_md: "直接写出定理式" });
+    await store.requestHint(1);
+    expect(store.hints[1]?.level).toBe(3);
+    const calls = mockedHint.mock.calls.length;
+    await store.requestHint(1);
+    expect(mockedHint.mock.calls.length).toBe(calls);
+  });
+
+  it("提示失败给人话错误，不抛异常", async () => {
+    mockedHint.mockRejectedValue(new ApiError("网络失败", -1, null, null));
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    await store.requestHint(1);
+    expect(store.hints[1]?.error).toBe("网络失败");
+    expect(store.hints[1]?.level).toBe(0);
+  });
+
+  it("生成遇 40313 走既有购买弹窗通路；其余失败人话降级", async () => {
+    mockedGenSolve.mockRejectedValue(new ApiError("试用额度已用完", 40313, null, 403));
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    expect(store.quotaBlocked).toBe(true);
+    expect(store.solvingProblem).toBeNull();
+    expect(store.solvingGenerateError).toBeNull();
+
+    store.dismissQuotaModal();
+    mockedGenSolve.mockRejectedValue(new ApiError("服务繁忙", 50000, null, 500));
+    await store.generateSolving();
+    expect(store.quotaBlocked).toBe(false);
+    expect(store.solvingGenerateError).toBe("服务繁忙");
+  });
+
+  it("reveal 失败不挡推进：给人话提示，下一 key 槽照常激活", async () => {
+    mockedReveal.mockRejectedValue(new ApiError("网络失败", -1, null, null));
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    store.setStepLatex(1, "x");
+    await store.submitStep(1);
+    expect(store.solvingSteps[0]!.verdict).toBe("correct");
+    expect(store.activeKeyStep?.ordinal).toBe(3);
+    expect(store.attemptError).toContain("补写失败");
+  });
+
+  it("切书清陪写态：另一本书的生成题不跟过来", async () => {
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    expect(store.solvingProblem).not.toBeNull();
+    await store.loadProblems("book-b");
+    expect(store.solvingProblem).toBeNull();
+    expect(store.solvingSteps).toHaveLength(0);
+    expect(store.revealedSteps).toHaveLength(0);
+    expect(store.attemptId).toBeNull();
+  });
+});

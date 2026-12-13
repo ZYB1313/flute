@@ -157,6 +157,8 @@ class _ScriptedGateway:
         self.available = available
         self.scripts: list[list[GatewayEvent]] = list(scripts or [])
         self.calls: list[tuple[RoutingMode, list[dict[str, str]]]] = []
+        #: v2.0.1：每次 stream 调用收到的 enable_thinking（装配断言用）。
+        self.thinking: list[bool | None] = []
 
     async def ensure_available(self, mode: RoutingMode) -> None:
         """Mirror the real pre-stream check (A11).
@@ -173,7 +175,12 @@ class _ScriptedGateway:
             raise NoChannelAvailable
 
     async def stream(
-        self, *, mode: RoutingMode, messages: Any, request_id: str | None = None
+        self,
+        *,
+        mode: RoutingMode,
+        messages: Any,
+        request_id: str | None = None,
+        enable_thinking: bool | None = None,
     ) -> AsyncIterator[GatewayEvent]:
         """Record the call and play the next script.
 
@@ -181,11 +188,13 @@ class _ScriptedGateway:
             mode: routing mode.
             messages: the assembled context.
             request_id: request id.
+            enable_thinking: v2.0.1 命题提速开关，逐次记录供装配断言。
 
         Yields:
             AsyncIterator[GatewayEvent]: scripted events.
         """
         self.calls.append((mode, [dict(m) for m in messages]))
+        self.thinking.append(enable_thinking)
         events = self.scripts.pop(0) if self.scripts else [
             GatewayEvent(GatewayEventKind.DELTA, text=""),
             GatewayEvent(GatewayEventKind.DONE),

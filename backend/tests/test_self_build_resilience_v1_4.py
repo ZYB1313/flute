@@ -228,19 +228,22 @@ async def test_watchdog_spares_a_job_still_making_progress(session: AsyncSession
 
 
 @pytest.mark.asyncio
-async def test_watchdog_threshold_exceeds_the_hard_time_limit() -> None:
-    """Otherwise the watchdog would kill tasks the scheduler still considers alive."""
+async def test_watchdog_is_progress_aware_not_absolute() -> None:
+    """v2.0.1：看门狗按进度心跳判停滞，不再用绝对墙钟阈值误杀慢任务。
+
+    默认窗口由 selfbuild_stall_minutes 配置（缺省 30 分钟），且任务签名不再
+    硬编码一个必须大于硬时限的绝对分钟数——活着但慢的任务只要持续心跳就不被回收。
+    """
     import inspect
 
-    from app.tasks.celery_app import app as celery
+    from app.services.self_build_service import _STALL_MINUTES_DEFAULT
     from app.tasks.maintenance_tasks import reap_stale_parse_jobs
 
-    ann = celery.conf.task_annotations["app.tasks.self_build_tasks.run_self_build"]
-    hard_minutes = ann["time_limit"] / 60
     default_minutes = inspect.signature(reap_stale_parse_jobs).parameters[
         "minutes"
     ].default
-    assert default_minutes > hard_minutes
+    assert default_minutes is None, "默认走可配停滞窗口，而非硬编码绝对阈值"
+    assert _STALL_MINUTES_DEFAULT == 30
 
 
 @pytest.mark.asyncio

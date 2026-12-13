@@ -1,0 +1,20 @@
+app\services\ppt_legacy.py:220: note: (or run "mypy --install-types" to install all missing stub packages)
+app\services\ppt_legacy.py:220: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports
+app\models\credit.py:145: error: Missing type arguments for generic type "dict"  [type-arg]
+app\models\self_build.py:227: error: Missing type arguments for generic type "list"  [type-arg]
+app\models\self_build.py:233: error: Missing type arguments for generic type "list"  [type-arg]
+app\models\self_build.py:236: error: Missing type arguments for generic type "dict"  [type-arg]
+app\services\access_service.py:578: error: "Result[Any]" has no attribute "rowcount"  [attr-defined]
+app\services\auth.py:64: error: Module "app.models.afdian" does not explicitly export attribute "AfdianOrderStatus"  [attr-defined]
+app\services\auth.py:1018: error: Item "None" of "datetime | None" has no attribute "isoformat"  [union-attr]
+app\services\highlight_service.py:190: error: Returning Any from function declared to return "Highlight"  [no-any-return]
+app\tasks\self_build_tasks.py:816: error: Argument "messages" to "call_build_model" has incompatible type "list[object]"; expected "list[dict[str, Any]]"  [arg-type]
+app\tasks\self_build_tasks.py:1125: error: Argument 1 to "get" of "AsyncSession" has incompatible type "type[Space]"; expected "type[UUID] | type[None] | Mapper[UUID | None]"  [arg-type]
+app\tasks\self_build_tasks.py:1127: error: Incompatible types in assignment (expression has type "Space", variable has type "UUID | None")  [assignment]
+app\tasks\self_build_tasks.py:1133: error: Item "UUID" of "UUID | None" has no attribute "id"  [union-attr]
+app\tasks\self_build_tasks.py:1133: error: Item "None" of "UUID | None" has no attribute "id"  [union-attr]
+app\tasks\self_build_tasks.py:1181: error: Item "UUID" of "UUID | None" has no attribute "id"  [union-attr]
+app\tasks\self_build_tasks.py:1181: error: Item "None" of "UUID | None" has no attribute "id"  [union-attr]
+app\api\v1\self_build.py:188: error: Argument 2 to "_slugs_for" has incompatible type "Sequence[ParseJob]"; expected "list[ParseJob]"  [arg-type]
+app\api\v1\self_build.py:440: error: Argument 1 to "dict" has incompatible type "Sequence[Row[tuple[UUID, str]]]"; expected "Iterable[tuple[Any, str]]"  [arg-type]
+Found 18 errors in 8 files (checked 4 source files)

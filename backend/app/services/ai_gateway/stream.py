@@ -514,6 +514,7 @@ class UpstreamClient:
         max_tokens: int | None = None,
         request_id: str | None = None,
         enable_search: bool = False,
+        enable_thinking: bool | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """向上游发一次流式请求，逐 chunk 产出事件（A1）。
 
@@ -532,6 +533,10 @@ class UpstreamClient:
             enable_search: v1.2.4 适度联网。True 时在请求体注入智谱官方
                 ``web_search`` 工具（服务端执行搜索并把结果融进回答，无需
                 工具循环）。默认 False：请求体与旧版逐字节一致。
+            enable_thinking: v2.0.1 命题提速。``None``（默认）不写该字段，
+                请求体与旧版逐字节一致；非 None 时透传 ``enable_thinking``
+                （先例：self_build_service 的非流式建库路径实测默认开思考
+                会多烧 reasoning tokens、拖慢首字）。False 关思考、True 显式开。
 
         Yields:
             AsyncIterator[StreamEvent]: DELTA / USAGE / DONE 事件。
@@ -558,6 +563,9 @@ class UpstreamClient:
             payload["temperature"] = temperature
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        if enable_thinking is not None:
+            # v2.0.1：思考模式按调用方显式开关透传；None 不写字段（旧行为不变）。
+            payload["enable_thinking"] = enable_thinking
         if enable_search:
             # 智谱官方联网参数：服务端执行搜索、把结果融进回答并标注来源，
             # 不需要客户端工具循环。search_result=True 让回答附带来源信息。

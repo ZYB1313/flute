@@ -13,8 +13,9 @@
  * 本组件是纯展示 + 交互 emit：不接 store，数据由父层（AiDock/FeynmanPanel）注入，
  * 点 ★ emit fork(node) 由父层驱动分叉快照回溯（步4）。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import { useViewport } from "@/composables/useViewport";
 import {
   isForkNode,
@@ -53,10 +54,12 @@ const selected = ref<number | null>(null);
 const focusIndex = computed(() => hovered.value ?? selected.value);
 
 const tipNode = computed<FeynmanTreeNodeData | null>(() => {
-  if (hovered.value === null) {
+  // v2.0.1 需求3：悬停优先；触屏点按（selected）也能看提示。
+  const idx = focusIndex.value;
+  if (idx === null) {
     return null;
   }
-  return props.nodes.find((n) => n.index === hovered.value) ?? null;
+  return props.nodes.find((n) => n.index === idx) ?? null;
 });
 
 function nodeClass(p: LaidOutNode): Record<string, boolean> {
@@ -112,18 +115,149 @@ function edgePath(edge: LaidOutEdge): string {
 }
 
 function onNodeClick(node: FeynmanTreeNodeData): void {
-  selected.value = node.index;
+  // v2.0.1 需求3：点按切换提示（触屏没有悬停）；再点同一节点收起。
+  selected.value = selected.value === node.index ? null : node.index;
   if (isForkNode(node)) {
     emit("fork", node);
   }
 }
 
+/** 节点下方短标签：只显示「第x题」（1-based，与面板题号一致），分叉加 ★。 */
+function nodeLabel(node: FeynmanTreeNodeData): string {
+  return `第${node.index}题${isForkNode(node) ? " ★" : ""}`;
+}
+
 // ---- 缩放/平移（GraphView 同款交互，确定性布局下仅作视图变换） ----
 const svgRef = ref<SVGSVGElement | null>(null);
-const zoom = ref(1);
+// v2.0.1 需求3：默认倍率 0.75（原 1 太大）；滚轮范围 0.5–2.5 保留。
+const zoom = ref(0.75);
 const pan = ref({ x: 0, y: 0 });
 let dragging = false;
 let dragStart = { x: 0, y: 0, panX: 0, panY: 0 };
+
+// ---- v2.0.1 需求3：浮窗标题栏拖动（整个浮窗随标题栏移动） ----
+// 位置只记在本次会话（组件实例 ref，不持久化）。拖动只发生在标题栏；
+// 画布内 pointerdown 仍走 onPanStart 平移，两者互不冲突。
+const rootRef = ref<HTMLElement | null>(null);
+const winPos = ref<{ x: number; y: number } | null>(null);
+const winDragging = ref(false);
+let winDragStart = { x: 0, y: 0, winX: 0, winY: 0 };
+
+/** 视口边距：浮窗任何时刻至少留 8px。 */
+const WIN_MARGIN = 8;
+
+/** 把浮窗位置夹在视口内（宽高未知时按 0 处理，happy-dom 不布局）。 */
+function clampWinPos(x: number, y: number): { x: number; y: number } {
+  const el = rootRef.value;
+  const w = el?.offsetWidth ?? 0;
+  const h = el?.offsetHeight ?? 0;
+  const maxX = Math.max(WIN_MARGIN, window.innerWidth - w - WIN_MARGIN);
+  const maxY = Math.max(WIN_MARGIN, window.innerHeight - h - WIN_MARGIN);
+  return {
+    x: Math.min(Math.max(x, WIN_MARGIN), maxX),
+    y: Math.min(Math.max(y, WIN_MARGIN), maxY),
+  };
+}
+
+/** 全屏覆盖态（≤900 抽屉）不拖窗：inset:0 铺满，没有可移动语义。 */
+const isFullCover = computed(() => props.expanded || isCompact.value);
+
+const winStyle = computed((): Record<string, string> => {
+  if (winPos.value === null || isFullCover.value) {
+    return {};
+  }
+  return {
+    left: `${winPos.value.x}px`,
+    top: `${winPos.value.y}px`,
+    right: "auto",
+  };
+});
+
+function onWinDragStart(event: PointerEvent): void {
+  if (isFullCover.value) {
+    return;
+  }
+  // 收起按钮等控件不触发拖窗（否则点收起会先拖一下）。
+  const target = event.target as HTMLElement | null;
+  if (target !== null && typeof target.closest === "function" && target.closest("button") !== null) {
+    return;
+  }
+  const el = rootRef.value;
+  if (el === null) {
+    return;
+  }
+  const rect = el.getBoundingClientRect();
+  const base = winPos.value ?? { x: rect.left, y: rect.top };
+  winDragging.value = true;
+  winDragStart = { x: event.clientX, y: event.clientY, winX: base.x, winY: base.y };
+  if (typeof el.setPointerCapture === "function") {
+    el.setPointerCapture(event.pointerId);
+  }
+  event.preventDefault();
+}
+
+function onWinDragMove(event: PointerEvent): void {
+  if (!winDragging.value) {
+    return;
+  }
+  winPos.value = clampWinPos(
+    winDragStart.winX + (event.clientX - winDragStart.x),
+    winDragStart.winY + (event.clientY - winDragStart.y),
+  );
+}
+
+function onWinDragEnd(): void {
+  winDragging.value = false;
+}
+
+// ---- v2.0.1 需求3：提示跟随节点 + clamp 视口 ----
+const TIP_WIDTH = 340;
+const tipPos = ref<{ x: number; y: number } | null>(null);
+
+/** 按焦点节点的屏幕位置更新提示坐标（无布局环境退回浮窗左下角兜底样式）。 */
+function updateTipPos(): void {
+  const idx = focusIndex.value;
+  const svg = svgRef.value;
+  if (idx === null || svg === null) {
+    tipPos.value = null;
+    return;
+  }
+  const p = layout.value.nodes.find((n) => n.data.index === idx);
+  if (p === undefined) {
+    tipPos.value = null;
+    return;
+  }
+  const rect = svg.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) {
+    // happy-dom / 未布局：不产出坐标，CSS 兜底位置生效。
+    tipPos.value = null;
+    return;
+  }
+  const vb = svg.viewBox.baseVal;
+  const sx = rect.width / Math.max(vb.width, 1);
+  const sy = rect.height / Math.max(vb.height, 1);
+  const nodeX = rect.left + (pan.value.x + zoom.value * p.x) * sx;
+  const nodeY = rect.top + (pan.value.y + zoom.value * p.y) * sy;
+  const maxX = Math.max(WIN_MARGIN, window.innerWidth - TIP_WIDTH - WIN_MARGIN);
+  const maxY = Math.max(WIN_MARGIN, window.innerHeight - 120 - WIN_MARGIN);
+  tipPos.value = {
+    x: Math.min(Math.max(nodeX + 14, WIN_MARGIN), maxX),
+    y: Math.min(Math.max(nodeY + 14, WIN_MARGIN), maxY),
+  };
+}
+
+const tipStyle = computed((): Record<string, string> => {
+  if (tipPos.value === null) {
+    return {};
+  }
+  return {
+    position: "fixed",
+    left: `${tipPos.value.x}px`,
+    top: `${tipPos.value.y}px`,
+    right: "auto",
+    bottom: "auto",
+  };
+});
 
 function onWheel(event: WheelEvent): void {
   event.preventDefault();
@@ -143,6 +277,7 @@ function onWheel(event: WheelEvent): void {
     y: py - (next / old) * (py - pan.value.y),
   };
   zoom.value = next;
+  updateTipPos();
 }
 
 function onPanStart(event: PointerEvent): void {
@@ -170,11 +305,16 @@ function onPanMove(event: PointerEvent): void {
     x: dragStart.panX + (event.clientX - dragStart.x) * sx,
     y: dragStart.panY + (event.clientY - dragStart.y) * sy,
   };
+  updateTipPos();
 }
 
 function onPanEnd(): void {
   dragging = false;
 }
+
+watch([focusIndex, () => props.nodes], () => {
+  updateTipPos();
+});
 
 onMounted(() => {
   svgRef.value?.addEventListener("wheel", onWheel, { passive: false });
@@ -190,15 +330,25 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 
 <template>
   <section
+    ref="rootRef"
     class="feynman-tree"
     :class="{
       'feynman-tree--expanded': expanded || isCompact,
       'feynman-tree--narrow': isNarrow,
+      'feynman-tree--dragging': winDragging,
     }"
+    :style="winStyle"
     role="complementary"
     aria-label="费曼对话树"
   >
-    <header class="feynman-tree__head">
+    <header
+      class="feynman-tree__head"
+      data-test="tree-head"
+      @pointerdown="onWinDragStart"
+      @pointermove="onWinDragMove"
+      @pointerup="onWinDragEnd"
+      @pointercancel="onWinDragEnd"
+    >
       <span class="feynman-tree__title">对话树 · {{ chapter }}</span>
       <button
         type="button"
@@ -210,7 +360,7 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
         收起 ✕
       </button>
     </header>
-    <p class="feynman-tree__hint">点 ★ 分叉继续追问 · 悬停看当时问答 · 滚轮缩放</p>
+    <p class="feynman-tree__hint">点 ★ 分叉继续追问 · 悬停/点按看当时问答 · 滚轮缩放 · 拖标题栏移动</p>
     <div class="feynman-tree__stage">
       <p v-if="layout.nodes.length === 0" class="feynman-tree__empty">
         本轮还没有轨迹，答题后这里会长出对话树。
@@ -255,13 +405,14 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
             @mouseenter="hovered = p.data.index"
             @mouseleave="hovered = null"
           >
-            <circle class="feynman-tree__hit" r="16" />
-            <circle class="feynman-tree__disc" r="10" />
-            <text class="feynman-tree__glyph" text-anchor="middle" dy="4">
+            <circle class="feynman-tree__hit" r="13" />
+            <circle class="feynman-tree__disc" r="8" />
+            <text class="feynman-tree__glyph" text-anchor="middle" dy="3">
               {{ verdictGlyph(p.data.verdict) }}
             </text>
-            <text class="feynman-tree__label" text-anchor="middle" y="26">
-              {{ p.data.concept }}
+            <!-- v2.0.1 需求3：只显示「第x题」（与面板题号一致），不再显示概念长文本。 -->
+            <text class="feynman-tree__label" text-anchor="middle" y="21">
+              {{ nodeLabel(p.data) }}
             </text>
             <text
               v-if="isForkNode(p.data)"
@@ -283,12 +434,26 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
           </g>
         </g>
       </svg>
-      <div v-if="tipNode !== null" class="feynman-tree__tip" role="tooltip">
+      <!-- v2.0.1 需求3：完整问答走 markdown/KaTeX 渲染；限宽+限高滚动；
+           位置跟随节点并 clamp 视口（无布局环境退回左下角兜底）。 -->
+      <div
+        v-if="tipNode !== null"
+        class="feynman-tree__tip"
+        :style="tipStyle"
+        role="tooltip"
+        data-test="tree-tip"
+      >
         <p class="feynman-tree__tip-concept">
           {{ tipNode.concept }} · {{ verdictLabel(tipNode.verdict) }}
         </p>
-        <p v-if="tipNode.question" class="feynman-tree__tip-q">问：{{ tipNode.question }}</p>
-        <p v-if="tipNode.answer" class="feynman-tree__tip-a">答：{{ tipNode.answer }}</p>
+        <div v-if="tipNode.question" class="feynman-tree__tip-q">
+          <span class="feynman-tree__tip-tag">问：</span>
+          <AiMarkdown :text="tipNode.question" />
+        </div>
+        <div v-if="tipNode.answer" class="feynman-tree__tip-a">
+          <span class="feynman-tree__tip-tag">答：</span>
+          <AiMarkdown :text="tipNode.answer" />
+        </div>
         <p v-if="tipNode.drift" class="feynman-tree__tip-drift">这一问偏出了本章范围</p>
       </div>
     </div>
@@ -334,6 +499,14 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  /* v2.0.1 需求3：标题栏是拖窗把手（touch-action:none 让平板 pointer 事件不被滚动吃掉）。 */
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.feynman-tree--dragging .feynman-tree__head {
+  cursor: grabbing;
 }
 
 .feynman-tree__title {
@@ -381,13 +554,13 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 
 /* ---- 霓虹连线：双层描边（halo 宽晕 + 细亮线），站内冷色先例 ---- */
 .feynman-tree__edge-halo {
-  stroke-width: 7;
+  stroke-width: 5;
   opacity: 0.28;
   filter: blur(3px);
 }
 
 .feynman-tree__edge {
-  stroke-width: 1.8;
+  stroke-width: 1.4;
   opacity: 0.9;
 }
 
@@ -410,11 +583,11 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 
 .feynman-tree__edge--active {
   opacity: 1;
-  stroke-width: 2.6;
+  stroke-width: 2;
 }
 
 .feynman-tree__edge-halo.feynman-tree__edge--active {
-  stroke-width: 9;
+  stroke-width: 7;
 }
 
 .feynman-tree__edge--dim {
@@ -455,13 +628,13 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 }
 
 .feynman-tree__glyph {
-  font-size: 10px;
+  font-size: 8px;
   fill: currentColor;
   pointer-events: none;
 }
 
 .feynman-tree__label {
-  font-size: 11px;
+  font-size: 9px;
   fill: currentColor;
   opacity: 0.85;
   pointer-events: none;
@@ -509,23 +682,37 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
   }
 }
 
-/* ---- 悬停问答提示 ---- */
+/* ---- 悬停问答提示（v2.0.1：限宽 340px + 限高滚动，完整问答可看全） ----
+   兜底位置在浮窗左下角（无布局环境/未定位时）；有坐标时由 tipStyle 切
+   position:fixed 跟随节点。允许指针事件：长内容可滚动。 */
 .feynman-tree__tip {
   position: absolute;
   left: 8px;
   bottom: 8px;
-  max-width: calc(100% - 16px);
+  width: max-content;
+  max-width: min(340px, calc(100vw - 16px));
+  max-height: min(320px, 55vh);
+  overflow-y: auto;
   padding: 8px 10px;
   border-radius: 12px;
   border: 1px solid rgba(15, 19, 33, 0.12);
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(12px);
   font-size: 12px;
-  pointer-events: none;
+  z-index: 2;
 }
 
 .feynman-tree__tip p {
   margin: 2px 0;
+}
+
+.feynman-tree__tip-q,
+.feynman-tree__tip-a {
+  margin: 4px 0;
+}
+
+.feynman-tree__tip-tag {
+  font-weight: 600;
 }
 
 .feynman-tree__tip-concept {

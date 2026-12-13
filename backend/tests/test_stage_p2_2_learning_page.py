@@ -10,9 +10,9 @@ asserted here:
   calls. Text matching was tried on an earlier stage and produced a false
   positive on a docstring that merely *mentioned* a filename, so this parses.
 
-Also covers 假设⑧ (purge deletes learning_entries + highlights for that user
-only, never the account or the licence) and 假设⑨ (export streams, never lands a
-file).
+Also covers 假设⑧ (purge deletes learning_entries for that user only, never the
+account or the licence; v2.0.1 需求12 起 highlights 保留不删) and 假设⑨ (export
+streams, never lands a file).
 """
 
 from __future__ import annotations
@@ -312,10 +312,14 @@ async def test_export_is_incremental_not_one_buffered_blob(session: AsyncSession
 # ---------------------------------------------------------------------------
 
 
-async def test_purge_removes_learning_and_highlights_but_not_the_account(
+async def test_purge_removes_learning_but_keeps_highlights_and_account(
     session: AsyncSession,
 ) -> None:
-    """一键清空删两表该用户的行，不动账号与授权（C8 / 假设⑧）。"""
+    """一键清空删学习记录、**保留划线**、不动账号与授权（v2.0.1 需求12 有意变更）。
+
+    旧语义连划线一起删；v2.0.1 起划线是读者对原文的标注，不随清空删除。
+    返回字典 highlights 键恒 0（用户授权的行为变更）。
+    """
     from app.services.mastery_service import purge_learning_data
 
     user = await _user(session, "purge@example.com")
@@ -342,14 +346,16 @@ async def test_purge_removes_learning_and_highlights_but_not_the_account(
     result = await purge_learning_data(session, user_id=user.id, space_id=space.id)
     await session.flush()
     assert result["learning_entries"] == 2
-    assert result["highlights"] == 1
+    # v2.0.1 需求12：划线保留，恒报 0。
+    assert result["highlights"] == 0
 
     assert await session.scalar(
         select(func.count()).select_from(LearningEntry).where(LearningEntry.user_id == user.id)
     ) == 0
+    # 划线仍在（正对照：上面先建了 1 条，证明不是检测写坏恒 0）。
     assert await session.scalar(
         select(func.count()).select_from(Highlight).where(Highlight.user_id == user.id)
-    ) == 0
+    ) == 1
     # The account survives: purging learning data is not deleting the user.
     assert await session.scalar(select(User.id).where(User.id == user.id)) == user.id
 

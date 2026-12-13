@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import re
 import time
@@ -44,6 +45,7 @@ import uuid
 import zipfile
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import httpx
@@ -61,12 +63,15 @@ from app.services.setup_service import BuildPayload
 logger = logging.getLogger("kbsite.selfbuild")
 
 __all__ = [
+    "PROGRESS_STAGE_LABELS",
     "SPLIT_PAGES",
     "STAGE_WEIGHTS",
     "PdfPart",
+    "build_progress_detail",
     "call_build_model",
     "call_pooled_model",
     "chunk_markdown",
+    "clear_progress_heartbeat",
     "count_pages",
     "count_ppt_slides",
     "count_slides",
@@ -76,8 +81,11 @@ __all__ = [
     "pptx_to_markdown",
     "progress_for",
     "progress_for_fraction",
+    "progress_key",
+    "read_progress_heartbeat",
     "reset_pool_state",
     "split_pdf",
+    "write_progress_heartbeat",
 ]
 
 #: Pages per MinerU part (operator-ratified; official docs quote 200 and 600).
@@ -155,6 +163,35 @@ _MAX_CONCURRENCY_CEILING: Final[int] = 8
 #: hundreds of MB of PNGs and blew the 256M worker-selfbuild limit; rendering in
 #: small batches and releasing each after use bounds peak memory to one batch.
 _RENDER_BATCH_PAGES: Final[int] = 8
+
+# ---------------------------------------------------------------------------
+# v2.0.1: fine-grained progress heartbeat + progress-aware stall window
+# ---------------------------------------------------------------------------
+
+#: Default stall window (minutes). The watchdog reaps a job only after this much
+#: silence on its progress heartbeat — NOT after an absolute wall-clock ceiling,
+#: so a slow-but-alive book (dense pages, a throttled model) is never killed.
+#: Overridable from the console via the ``selfbuild_stall_minutes`` config row.
+_STALL_MINUTES_DEFAULT: Final[int] = 30
+
+#: Config key the watchdog reads directly (bypassing the write whitelist, which
+#: this iteration does not extend). A row may be seeded by the operator; absent
+#: row falls back to ``_STALL_MINUTES_DEFAULT``.
+_STALL_CONFIG_KEY: Final[str] = "selfbuild_stall_minutes"
+
+#: Redis key parts for the per-job progress heartbeat. The DB ``report_json``
+#: mirror is the source of truth for the UI; this key is a low-latency copy the
+#: watchdog can read without a JSON parse, and it expires so a dead job's
+#: heartbeat cannot outlive it.
+_PROGRESS_KEY_PARTS: Final[tuple[str, ...]] = ("selfbuild", "progress")
+
+#: Heartbeat TTL: comfortably longer than the stall window so a live job's key
+#: never expires mid-flight, but a crashed worker's key self-clears.
+_PROGRESS_TTL: Final[int] = 7200
+
+#: How often (seconds) the heartbeat is refreshed while a batch is in flight, so
+#: a slow model call still counts as "alive" between batch completions.
+_HEARTBEAT_INTERVAL: Final[float] = 15.0
 
 #: Output ceiling for one transcription batch (4 dense pages fit comfortably).
 _VISION_MAX_TOKENS: Final[int] = 8000
@@ -1081,10 +1118,16 @@ async def _acquire_slot(
     while True:
         try:
             count = int(await asyncio.wait_for(client.incr(key), timeout=5.0))
-            # Refresh the TTL on EVERY acquire: a leaked counter (worker killed
-            # between incr and decr) must expire even when it never hits 1.
-            await asyncio.wait_for(client.expire(key, _SLOT_TTL), timeout=5.0)
             if count <= limit:
+                # v2.0.1: refresh the TTL ONLY when a slot is actually HELD.
+                # The old code refreshed it on every probe — including the
+                # over-limit INCR/DECR pairs of waiters — so a counter leaked by
+                # a hard-killed worker was kept alive forever by the very jobs
+                # waiting on it: every later call burned the full 600s wait and
+                # then ran ungated, which is the "all jobs wedge / occasionally
+                # one slips through" report. Now a leaked counter expires within
+                # _SLOT_TTL of the last real holder, and waiters never extend it.
+                await asyncio.wait_for(client.expire(key, _SLOT_TTL), timeout=5.0)
                 return True
             await asyncio.wait_for(client.decr(key), timeout=5.0)
         except Exception:
@@ -1213,6 +1256,150 @@ def progress_for_fraction(stage: str, *, fraction: float) -> int:
     if stage == "done":
         return 100
     return int(start + (end - start) * min(1.0, max(0.0, fraction)))
+
+
+# ---------------------------------------------------------------------------
+# v2.0.1: fine-grained progress detail + heartbeat
+# ---------------------------------------------------------------------------
+
+#: 阶段中文名（管理端/用户端细进度文案；与任务层 _STAGE_LABELS 同口径）。
+PROGRESS_STAGE_LABELS: Final[dict[str, str]] = {
+    "uploaded": "上传",
+    "splitting": "拆分",
+    "parsing": "解析",
+    "merging": "合并",
+    "building": "建库",
+    "importing": "入库",
+    "done": "完成",
+}
+
+
+def progress_key(job_id: uuid.UUID | str) -> str:
+    """Return the Redis heartbeat key for one job's fine-grained progress.
+
+    Args:
+        job_id: the parse job id.
+
+    Returns:
+        str: namespaced key, e.g. ``kbsite:selfbuild:progress:{id}``.
+    """
+    return get_cache().key(*_PROGRESS_KEY_PARTS, str(job_id))
+
+
+def build_progress_detail(
+    *,
+    stage: str,
+    pages_done: int = 0,
+    pages_total: int = 0,
+    batches_done: int = 0,
+    batches_total: int = 0,
+    current_batch: int = 0,
+    retries: int = 0,
+    last_error: str = "",
+    model: str = "",
+    last_progress_at: str | None = None,
+) -> dict[str, Any]:
+    """Assemble the fine-grained progress payload persisted on the job row.
+
+    The coarse ``progress`` percentage is derived from page completion inside the
+    parsing stage so the user bar advances after every batch instead of freezing
+    at the 6% floor. ``last_progress_at`` is the heartbeat the watchdog reads.
+
+    Args:
+        stage: coarse pipeline stage.
+        pages_done: pages transcribed/finished so far (whole job).
+        pages_total: total pages of the job.
+        batches_done: transcription batches finished so far.
+        batches_total: total transcription batches expected.
+        current_batch: 1-based index of the batch in flight (0 when idle).
+        retries: cumulative transient retries observed.
+        last_error: last transient error code ("" when healthy).
+        model: model label currently serving the call.
+        last_progress_at: ISO heartbeat timestamp; defaults to now (UTC).
+
+    Returns:
+        dict[str, Any]: the ``progress_detail`` payload.
+    """
+    now = last_progress_at or datetime.now(UTC).isoformat()
+    return {
+        "stage": stage,
+        "stage_label": PROGRESS_STAGE_LABELS.get(stage, stage),
+        "pages_done": int(pages_done),
+        "pages_total": int(pages_total),
+        "batches_done": int(batches_done),
+        "batches_total": int(batches_total),
+        "current_batch": int(current_batch),
+        "retries": int(retries),
+        "last_error": last_error,
+        "model": model,
+        "last_progress_at": now,
+    }
+
+
+async def write_progress_heartbeat(job_id: uuid.UUID | str, detail: dict[str, Any]) -> None:
+    """Best-effort mirror of the progress detail into Redis (low-latency copy).
+
+    The DB ``report_json.progress_detail`` is the source of truth; this key lets
+    the watchdog read a fresh heartbeat without parsing JSON, and it expires so a
+    dead job's heartbeat cannot outlive it. Never raises: a cache outage must not
+    fail the pipeline.
+
+    Args:
+        job_id: the parse job id.
+        detail: the progress payload to mirror.
+    """
+    try:
+        cache = get_cache()
+        client = cache.client
+        if client is None:
+            return
+        await asyncio.wait_for(
+            client.set(
+                progress_key(job_id), json.dumps(detail, ensure_ascii=False), ex=_PROGRESS_TTL
+            ),
+            timeout=5.0,
+        )
+    except Exception:
+        logger.debug("selfbuild: progress heartbeat write failed", exc_info=True)
+
+
+async def read_progress_heartbeat(job_id: uuid.UUID | str) -> dict[str, Any] | None:
+    """Read the Redis progress heartbeat, or None on miss/outage.
+
+    Args:
+        job_id: the parse job id.
+
+    Returns:
+        dict | None: the mirrored progress payload, or None.
+    """
+    try:
+        cache = get_cache()
+        client = cache.client
+        if client is None:
+            return None
+        raw = await asyncio.wait_for(client.get(progress_key(job_id)), timeout=5.0)
+        if not raw:
+            return None
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        logger.debug("selfbuild: progress heartbeat read failed", exc_info=True)
+        return None
+
+
+async def clear_progress_heartbeat(job_id: uuid.UUID | str) -> None:
+    """Drop a job's Redis heartbeat on terminal state (best effort).
+
+    Args:
+        job_id: the parse job id.
+    """
+    try:
+        cache = get_cache()
+        client = cache.client
+        if client is not None:
+            await asyncio.wait_for(client.delete(progress_key(job_id)), timeout=5.0)
+    except Exception:
+        logger.debug("selfbuild: progress heartbeat clear failed", exc_info=True)
 
 
 async def build_config(session: AsyncSession) -> dict[str, Any]:

@@ -940,17 +940,21 @@ async def purge_learning_data(
     user_id: uuid.UUID,
     space_id: uuid.UUID,
 ) -> dict[str, int]:
-    """Delete this user's learning entries and highlights in one book (C8 / 假设⑧).
+    """Delete this user's learning entries in one book, KEEPING highlights (C8).
 
     The one deliberate exception to C1's append-only rule, and it is narrow: C1
     constrains the BUSINESS FLOW from rewriting history, while C8 grants the user
     a one-click erasure right. Without this exception C8 could not be implemented
     at all. Nothing else may delete these rows.
 
-    Scoped to ``(user_id, space_id)`` and to these two tables only. The account,
-    its licence and its activation records are untouched -- erasing study history
-    is not deleting an account, and conflating the two would be destructive far
-    beyond what the user asked for.
+    v2.0.1 需求12：**划线（highlights）不再随清空删除** —— 划线是读者对原文的
+    标注而非做题记录，站主要求「清空学习数据不删划线」。返回字典仍带
+    ``highlights`` 键但恒为 0（前端契约键形不变，文案接缝由前端组处理）。
+
+    Scoped to ``(user_id, space_id)``. The account, its licence and its
+    activation records are untouched -- erasing study history is not deleting an
+    account, and conflating the two would be destructive far beyond what the
+    user asked for.
 
     Args:
         session: database session. The caller owns the commit boundary.
@@ -958,8 +962,9 @@ async def purge_learning_data(
         space_id: book.
 
     Returns:
-        dict[str, int]: rows removed per table. A second call returns zeros, so
-        the UI can report honestly rather than erroring.
+        dict[str, int]: rows removed per table (``highlights`` is always 0).
+        A second call returns zeros, so the UI can report honestly rather than
+        erroring.
     """
     # ``rowcount`` only exists on ``CursorResult``, which is what a DELETE really
     # returns at runtime. SQLAlchemy's ``execute`` is annotated as the base
@@ -976,14 +981,7 @@ async def purge_learning_data(
             .where(LearningEntry.space_id == space_id)
         ),
     )
-    highlight_result = cast(
-        "CursorResult[Any]",
-        await session.execute(
-            delete(Highlight)
-            .where(Highlight.user_id == user_id)
-            .where(Highlight.space_id == space_id)
-        ),
-    )
+    # v2.0.1 需求12：划线保留，不删（见 docstring）。highlights 键恒 0。
     # V2.0.0（V-C1）：solve 用户态数据同属「学习数据」，一键清空一并覆盖。
     # 子表（steps/events）先删——FK 指向 attempts；error_items 的 attempt_id
     # 是 SET NULL，但整行删除更干净。
@@ -1018,7 +1016,8 @@ async def purge_learning_data(
     )
     removed = {
         "learning_entries": int(entry_result.rowcount or 0),
-        "highlights": int(highlight_result.rowcount or 0),
+        # v2.0.1 需求12：划线保留，恒报 0（键保留以兼容前端契约形状）。
+        "highlights": 0,
         "solve_attempts": int(attempt_result.rowcount or 0),
         "solve_steps": int(step_result.rowcount or 0),
         "solve_events": int(event_result.rowcount or 0),

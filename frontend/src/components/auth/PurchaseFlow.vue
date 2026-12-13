@@ -465,7 +465,7 @@ async function lookupAfdianCode(): Promise<void> {
           </div>
 
           <div v-else class="pf__pay">
-            <p class="pf__hint">用微信或支付宝扫码支付。二维码约 5 分钟有效。</p>
+            <p class="pf__hint">用微信或支付宝扫码支付。二维码过期后可重新生成。</p>
             <div class="pf__qr">
               <iframe
                 v-if="qrcodeUrl"

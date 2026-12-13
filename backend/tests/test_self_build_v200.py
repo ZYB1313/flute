@@ -237,19 +237,26 @@ async def test_run_precharge_after_refund_charges_on_success(
 
 
 @pytest.mark.asyncio
-async def test_slot_gate_refreshes_ttl_on_every_acquire(
+async def test_slot_gate_refreshes_ttl_only_when_held(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """v2.0.1：TTL 只在真正持有槽位时刷新。
+
+    旧实现每次 INCR（含超限被拒的探测）都续 TTL，泄漏计数被等待者永久续命，
+    后续调用全部烧满等待上限再裸奔——「全卡死、极偶然成功」的根因之一。
+    现在等待者不再续命，泄漏计数会在最后一个真实持有者之后 _SLOT_TTL 内过期。
+    """
     fake = _CountingRedis()
     monkeypatch.setattr(
         self_build_service, "get_cache", lambda: _FakeCache(fake), raising=False
     )
     assert await self_build_service._acquire_slot(1) is True
+    assert fake.expire_calls == 1, "持有槽位时刷新一次 TTL"
     # 不释放，模拟占满；第二次 acquire 超限 decr 后因取消立即返回。
     assert (
         await self_build_service._acquire_slot(1, should_cancel=_always_cancel) is False
     )
-    assert fake.expire_calls >= 2, "每次 INCR 后都必须刷新 TTL（泄漏计数自愈）"
+    assert fake.expire_calls == 1, "超限被拒的探测不得刷新 TTL（否则泄漏计数永不失效）"
     assert int(fake.store[_GATE_KEY]) == 1, "超限的 INCR 必须归还"
 
 

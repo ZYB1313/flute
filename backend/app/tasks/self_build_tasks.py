@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import math
 import uuid
 import zipfile
 from collections.abc import Awaitable, Callable
@@ -37,6 +38,7 @@ from typing import Any
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.enums import SpaceVisibility
 from app.models.self_build import ParseJob
@@ -94,6 +96,21 @@ _BUILD_TRANSIENT_CODES = frozenset(
     {"network", "timeout", "rate_limited", "upstream_error", "model_error"}
 )
 
+#: v2.0.1: total attempts for ONE transcription batch on a transient failure
+#: (network/timeout/429/5xx/empty reply). Bounded so a flaky upstream cannot spin
+#: a batch forever; the old code retried the whole PART once, re-transcribing
+#: finished batches and compounding pool cooldowns into hour-long stalls.
+_VISION_BATCH_ATTEMPTS = 3
+#: Base backoff (seconds) between batch attempts; grows exponentially, capped.
+_VISION_BATCH_BACKOFF = 2.0
+_VISION_BATCH_BACKOFF_CAP = 8.0
+#: Transient codes worth retrying at the batch level. ``output_truncated`` is
+#: handled by halving (never same-parameter retry); ``contract_failed`` and
+#: credential/quota faults are not transient.
+_VISION_BATCH_RETRYABLE = frozenset(
+    {"network", "timeout", "model_error", "rate_limited", "upstream_error"}
+)
+
 #: 阶段中文名（失败详情里告诉用户/运维死在哪一步；与前端 STAGE_LABELS 同口径）。
 _STAGE_LABELS: dict[str, str] = {
     "uploaded": "上传",
@@ -120,12 +137,93 @@ async def _set_stage(
     ``fraction`` (v2.0.0) overrides the part-count math with a 0-1 completion
     within the stage, so batch-level progress moves inside a long part instead
     of freezing at the parsing floor (the "stuck at 6%" report).
+
+    v2.0.1: every stage write also refreshes the progress heartbeat
+    (``report_json.progress_detail.last_progress_at`` + a Redis mirror), so the
+    progress-aware watchdog can tell a slow-but-alive job from a dead one.
     """
     job.stage = stage
     if fraction is not None:
         job.progress = self_build_service.progress_for_fraction(stage, fraction=fraction)
     else:
         job.progress = self_build_service.progress_for(stage, done=done, total=total)
+    detail = dict((job.report_json or {}).get("progress_detail") or {})
+    detail.setdefault("pages_total", int(job.page_count or 0))
+    detail["stage"] = stage
+    detail["stage_label"] = self_build_service.PROGRESS_STAGE_LABELS.get(stage, stage)
+    detail["last_progress_at"] = datetime.now(UTC).isoformat()
+    await _persist_progress(session, job, detail)
+    await session.commit()
+
+
+async def _persist_progress(
+    session: AsyncSession, job: ParseJob, detail: dict[str, Any]
+) -> None:
+    """Store the fine-grained progress detail on the row + mirror to Redis.
+
+    The detail lives in the existing ``report_json`` JSON column (no migration):
+    the admin list and the reader poll both read it from there. The Redis copy is
+    a best-effort low-latency heartbeat for the watchdog.
+
+    Args:
+        session: database session (caller commits).
+        job: the job row.
+        detail: the progress payload to persist.
+    """
+    report = dict(job.report_json or {})
+    report["progress_detail"] = detail
+    job.report_json = report
+    flag_modified(job, "report_json")
+    await self_build_service.write_progress_heartbeat(job.id, detail)
+
+
+async def _record_batch_progress(
+    session: AsyncSession,
+    job: ParseJob,
+    *,
+    pages_done: int,
+    pages_total: int,
+    batches_done: int,
+    batches_total: int,
+    current_batch: int,
+    retries: int,
+    last_error: str,
+    model: str,
+    fraction: float,
+) -> None:
+    """Write one batch-level progress update + heartbeat, then commit.
+
+    Called after every transcribed batch (and at batch start) so the user bar and
+    the admin detail move continuously and the watchdog sees a fresh heartbeat
+    even while a long batch is in flight.
+
+    Args:
+        session: database session.
+        job: the job row.
+        pages_done: pages finished across the whole job.
+        pages_total: total pages of the job.
+        batches_done: batches finished across the whole job.
+        batches_total: total batches expected across the whole job.
+        current_batch: 1-based index of the batch in flight.
+        retries: cumulative transient retries.
+        last_error: last transient error code ("" when healthy).
+        model: model label serving the call.
+        fraction: 0-1 completion within the parsing stage for the coarse bar.
+    """
+    detail = self_build_service.build_progress_detail(
+        stage="parsing",
+        pages_done=pages_done,
+        pages_total=pages_total,
+        batches_done=batches_done,
+        batches_total=batches_total,
+        current_batch=current_batch,
+        retries=retries,
+        last_error=last_error,
+        model=model,
+    )
+    job.stage = "parsing"
+    job.progress = self_build_service.progress_for_fraction("parsing", fraction=fraction)
+    await _persist_progress(session, job, detail)
     await session.commit()
 
 
@@ -163,6 +261,7 @@ async def _fail(
     job.error_detail = detail
     job.finished_at = datetime.now(UTC)
     await session.commit()
+    await self_build_service.clear_progress_heartbeat(job.id)
     logger.info("selfbuild job=%s failed code=%s refunded=%s", job.id, info.code, refunded)
 
 
@@ -409,8 +508,61 @@ async def _vision_parse_parts_for_file(
 
     storage = get_storage()
 
+    # v2.0.1: concurrency-safe cancel probe. Several batches run at once and each
+    # forwards this predicate to the pool gate; a raw DB read per call would race
+    # on the single asyncpg connection ("another operation is in progress"). Cache
+    # the answer briefly and serialise the refresh behind a lock so concurrent
+    # batches share one read instead of colliding.
+    cancel_lock = asyncio.Lock()
+    cancel_cache: dict[str, float | bool] = {"at": 0.0, "val": False}
+
     async def _cancelled() -> bool:
-        return await _is_cancelled(session, job)
+        import time as _time
+
+        now = _time.monotonic()
+        if now - float(cancel_cache["at"]) < 1.0:
+            return bool(cancel_cache["val"])
+        async with cancel_lock:
+            now = _time.monotonic()
+            if now - float(cancel_cache["at"]) < 1.0:
+                return bool(cancel_cache["val"])
+            val = await _is_cancelled(session, job)
+            cancel_cache["at"] = now
+            cancel_cache["val"] = val
+            return val
+
+    # v2.0.1: fan batches out across the operator-set concurrency ceiling. The
+    # Redis slot gate (call_pooled_model) is the cross-job bound; this wave size
+    # lets ONE part run up to max_concurrency batches at once instead of strictly
+    # serial (the old loop never used the ceiling within a job). Waves are drained
+    # in page order so the resume contract (texts = ordered prefix) always holds.
+    concurrency = max(1, int(config.get("max_concurrency") or 1))
+    batch_size = self_build_service._VISION_BATCH_PAGES
+    pages_total = int(job.page_count or 0) or sum(p.pages for p in parts)
+    batches_total = sum(max(1, math.ceil(p.pages / batch_size)) for p in parts)
+    # Shared counters mutated only between awaits (asyncio is single-threaded, so
+    # ``x += 1`` with no intervening await is atomic).
+    counters = {"retries": 0, "batches_done": 0, "pages_done": 0}
+    last_error_box = [""]
+    model_label = str(config.get("model") or "")
+    if config.get("pool"):
+        model_label = str(config["pool"][0].get("model") or model_label)
+
+    async def _heartbeat(current_batch: int) -> None:
+        """Refresh the progress heartbeat without touching the coarse bar."""
+        detail = self_build_service.build_progress_detail(
+            stage="parsing",
+            pages_done=counters["pages_done"],
+            pages_total=pages_total,
+            batches_done=counters["batches_done"],
+            batches_total=batches_total,
+            current_batch=current_batch,
+            retries=counters["retries"],
+            last_error=last_error_box[0],
+            model=model_label,
+        )
+        await _persist_progress(session, job, detail)
+        await session.commit()
 
     async def _transcribe_halving(
         pngs: list[bytes], first_page: int
@@ -420,7 +572,7 @@ async def _vision_parse_parts_for_file(
         v1.2.4: a truncated batch re-run with the SAME pages/tokens is doomed.
         Mirroring the build step's chunk-halving, split the batch in half and
         recurse; only a single page that still truncates fails. Non-truncation
-        errors propagate unchanged so the part-level transient retry handles them.
+        errors propagate unchanged so the batch-level transient retry handles them.
         """
         markdowns, _used, err = await self_build_service.vision_transcribe_batch(
             client,
@@ -442,54 +594,147 @@ async def _vision_parse_parts_for_file(
             return (left or []) + (right or []), None
         return None, err
 
-    async def _flush_batch(
-        pngs: list[bytes],
-        start: int,
-        *,
-        index: int,
-        part: self_build_service.PdfPart,
-        texts: list[str],
-    ) -> mineru_client.ParseErrorInfo | None:
-        """Transcribe one pending batch (halving on truncation) and persist it."""
-        from sqlalchemy.orm.attributes import flag_modified
+    async def _transcribe_with_retry(
+        pngs: list[bytes], first_page: int
+    ) -> tuple[list[str] | None, mineru_client.ParseErrorInfo | None]:
+        """One batch with bounded transient retry + halving on truncation.
 
-        markdowns, err = await _transcribe_halving(pngs, part.first_page + start)
+        v2.0.1: transient blips (network/timeout/429/5xx/empty) get a few backoff
+        retries HERE, at batch granularity, so a flaky upstream never re-transcribes
+        finished batches (the old part-level retry did) and never spins forever.
+        """
+        err: mineru_client.ParseErrorInfo | None = None
+        for attempt in range(_VISION_BATCH_ATTEMPTS):
+            if await _cancelled():
+                return None, mineru_client.PARSE_ERRORS["cancelled"]
+            markdowns, err = await _transcribe_halving(pngs, first_page)
+            if err is None:
+                return markdowns, None
+            if err.code not in _VISION_BATCH_RETRYABLE:
+                return None, err
+            counters["retries"] += 1
+            last_error_box[0] = err.code
+            if attempt < _VISION_BATCH_ATTEMPTS - 1:
+                await _heartbeat(0)
+                delay = min(
+                    _VISION_BATCH_BACKOFF_CAP, _VISION_BATCH_BACKOFF * (2**attempt)
+                )
+                await asyncio.sleep(delay)
+        return None, err
+
+    async def _transcribe_one(
+        pngs: list[bytes], first_page: int, batch_no: int
+    ) -> tuple[list[str] | None, mineru_client.ParseErrorInfo | None]:
+        """Transcribe one batch (bounded retry + halving), no DB writes.
+
+        Concurrency-safe: only the in-memory retry/last_error counters are touched
+        here; all DB persistence happens in page order in :func:`_attempt_part`.
+        """
+        markdowns, err = await _transcribe_with_retry(pngs, first_page)
         if err is not None:
-            state[index]["error"] = err.code
-            state[index]["texts"] = texts
-            flag_modified(job, "parts_json")
-            flag_modified(job, "files_json")
-            await session.commit()
-            return err
-        texts.extend(markdowns or [])
-        state[index]["texts"] = texts
-        flag_modified(job, "parts_json")
-        flag_modified(job, "files_json")
-        # v2.0.0: batch-level fractional progress — the bar moves after every
-        # transcribed batch instead of freezing until the whole part finishes.
-        within = min(1.0, len(texts) / max(1, part.pages))
-        await _set_stage(
-            session,
-            job,
-            "parsing",
-            fraction=(progress_base + index + within) / max(1, total),
-        )
-        return None
+            last_error_box[0] = err.code
+        return markdowns, err
 
     async def _attempt_part(index: int) -> mineru_client.ParseErrorInfo | None:
-        """Render → transcribe → pack → charge one part once."""
+        """Render → transcribe (ordered concurrent waves) → pack → charge a part."""
         part = parts[index]
         # v1.2.4: batch-level resume. Transcribed pages live in state["texts"],
         # so a retry (or a soft-limit restart) re-pays only for the batches that
         # never finished instead of re-transcribing the whole part.
         texts: list[str] = list(state[index].get("texts") or [])
         start_offset = len(texts)
-        batch = self_build_service._VISION_BATCH_PAGES
-        # Render lazily in bounded batches (OOM fix): only one batch of PNGs is
-        # alive at a time. Already-transcribed pages are skipped without rendering.
+        # Render lazily in bounded batches (OOM fix): only a few batches of PNGs
+        # are alive at once. Already-transcribed pages are skipped without rendering.
         rendered = 0
         pending: list[bytes] = []
         pending_start = start_offset
+        batch_no = start_offset // batch_size
+        # A wave holds up to ``concurrency`` batches; transcribe them concurrently,
+        # then persist results in page order so texts stays an ordered prefix.
+        wave: list[tuple[list[bytes], int, int]] = []
+
+        async def _drain_wave() -> mineru_client.ParseErrorInfo | None:
+            if not wave:
+                return None
+            await _heartbeat(wave[0][2])
+            # v2.0.1: keep the heartbeat fresh WHILE the wave is in flight. A slow
+            # batch (dense pages, a throttled model) can outlast the stall window;
+            # without this refresher the progress-aware watchdog would reap a live
+            # job. The refresher writes ONLY the Redis mirror — never the session:
+            # a concurrent DB commit from a background task would expire/unload the
+            # caller's aliased parts_json/files_json state. The watchdog takes the
+            # fresher of the DB detail and this Redis beat, so Redis-only is enough.
+
+            async def _refresh_inflight() -> None:
+                interval = self_build_service._HEARTBEAT_INTERVAL
+                while True:
+                    # Event-based timer, NOT asyncio.sleep: tests stub sleep to a
+                    # no-op to skip retry backoff, which would turn a sleep loop
+                    # here into a busy spin. wait_for on an unset event always
+                    # yields to the loop and fires after ``interval``.
+                    try:
+                        await asyncio.wait_for(asyncio.Event().wait(), timeout=interval)
+                    except TimeoutError:
+                        pass
+                    detail = self_build_service.build_progress_detail(
+                        stage="parsing",
+                        pages_done=counters["pages_done"],
+                        pages_total=pages_total,
+                        batches_done=counters["batches_done"],
+                        batches_total=batches_total,
+                        current_batch=wave[0][2],
+                        retries=counters["retries"],
+                        last_error=last_error_box[0],
+                        model=model_label,
+                    )
+                    await self_build_service.write_progress_heartbeat(job.id, detail)
+
+            refresher = asyncio.create_task(_refresh_inflight())
+            try:
+                results = await asyncio.gather(
+                    *[
+                        _transcribe_one(pngs, part.first_page + start, bno)
+                        for pngs, start, bno in wave
+                    ]
+                )
+            finally:
+                refresher.cancel()
+                try:
+                    await refresher
+                except asyncio.CancelledError:
+                    pass
+            for (pngs, _start, bno), (markdowns, err) in zip(wave, results, strict=True):
+                if err is not None:
+                    state[index]["error"] = err.code
+                    state[index]["texts"] = texts
+                    flag_modified(job, "parts_json")
+                    flag_modified(job, "files_json")
+                    await _heartbeat(bno)
+                    return err
+                texts.extend(markdowns or [])
+                state[index]["texts"] = texts
+                flag_modified(job, "parts_json")
+                flag_modified(job, "files_json")
+                counters["batches_done"] += 1
+                counters["pages_done"] += len(pngs)
+                last_error_box[0] = ""
+                fraction = min(1.0, counters["pages_done"] / max(1, pages_total))
+                await _record_batch_progress(
+                    session,
+                    job,
+                    pages_done=counters["pages_done"],
+                    pages_total=pages_total,
+                    batches_done=counters["batches_done"],
+                    batches_total=batches_total,
+                    current_batch=bno,
+                    retries=counters["retries"],
+                    last_error="",
+                    model=model_label,
+                    fraction=fraction,
+                )
+            wave.clear()
+            return None
+
         try:
             for png_batch in self_build_service.iter_pdf_page_batches(part.data):
                 if await _is_cancelled(session, job):
@@ -501,24 +746,21 @@ async def _vision_parse_parts_for_file(
                         if not pending:
                             pending_start = rendered
                         pending.append(png)
-                        if len(pending) >= batch:
-                            err = await _flush_batch(
-                                pending,
-                                pending_start,
-                                index=index,
-                                part=part,
-                                texts=texts,
-                            )
-                            if err is not None:
-                                return err
+                        if len(pending) >= batch_size:
+                            batch_no += 1
+                            wave.append((pending, pending_start, batch_no))
                             pending = []
+                            if len(wave) >= concurrency:
+                                err = await _drain_wave()
+                                if err is not None:
+                                    return err
                     rendered += 1
             if pending:
-                err = await _flush_batch(
-                    pending, pending_start, index=index, part=part, texts=texts
-                )
-                if err is not None:
-                    return err
+                batch_no += 1
+                wave.append((pending, pending_start, batch_no))
+            err = await _drain_wave()
+            if err is not None:
+                return err
         except ValueError:
             state[index]["error"] = "bad_file"
             return mineru_client.PARSE_ERRORS["bad_file"]
@@ -577,27 +819,18 @@ async def _vision_parse_parts_for_file(
         await _set_stage(session, job, "parsing", done=progress_base + index + 1, total=total)
         return None
 
-    retryable = {
-        "network",
-        "timeout",
-        "model_error",
-        "rate_limited",
-        "contract_failed",
-        # v1.2.4: output_truncated is NOT retried here with the same parameters
-        # (that is doomed). _transcribe_halving shrinks the batch instead; only a
-        # single page that still truncates fails the part.
-    }
+    # v2.0.1: transient retry now lives at BATCH granularity (_transcribe_with_retry,
+    # bounded). The old whole-part retry re-transcribed finished batches and stacked
+    # pool cooldowns into hour-long stalls; it is gone. A part that still fails after
+    # its batches exhausted their budget surfaces its real error for the user to retry.
     for index in [i for i, item in enumerate(state) if not item.get("done")]:
         if await _is_cancelled(session, job):
             first_error = first_error or mineru_client.PARSE_ERRORS["cancelled"]
             break
         err = await _attempt_part(index)
-        if err is not None and err.code in retryable:
-            await asyncio.sleep(3.0)
-            err = await _attempt_part(index)
         if err is not None:
             first_error = first_error or err
-            if err.code == "model_key":
+            if err.code in ("model_key", "cancelled"):
                 break
 
     # Re-read parts finished on an earlier attempt so the merge sees everything.
@@ -1523,6 +1756,7 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
         except Exception:
             logger.warning("invite reward failed job=%s", job.id, exc_info=True)
         await session.commit()
+        await self_build_service.clear_progress_heartbeat(job.id)
         # V2.0.0（V-D4）：建库成功后离线抽取练习页大题，供管理端审核。
         # 尽力而为：派发失败只记日志，绝不把已完成的建库翻成失败。
         try:
@@ -1565,6 +1799,7 @@ async def _mark_aborted(job_id: uuid.UUID, info: mineru_client.ParseErrorInfo) -
             job.error_detail = detail
             job.finished_at = datetime.now(UTC)
             await session.commit()
+            await self_build_service.clear_progress_heartbeat(job.id)
     except Exception:
         logger.exception("selfbuild: could not mark job=%s aborted", job_id)
     # v2.0.0: an interrupted pipeline may have leaked model-pool cooldowns and

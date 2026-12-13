@@ -56,15 +56,23 @@ watch(
   [open, isCompact],
   ([isOpen, compact]) => {
     ui.setAiRailOpen(isOpen && !compact);
+    // V2.0.1 需求10：广播容器开合，胶囊据此渐隐收起（开）/渐显返回（关）。
+    // 小屏底部抽屉不写 aiRailOpen，但同样要让胶囊收起，故用独立事件。
+    window.dispatchEvent(new CustomEvent("kbsite:dock-open", { detail: { open: isOpen } }));
   },
   { immediate: true },
 );
-onBeforeUnmount(() => ui.setAiRailOpen(false));
+onBeforeUnmount(() => {
+  ui.setAiRailOpen(false);
+  window.dispatchEvent(new CustomEvent("kbsite:dock-open", { detail: { open: false } }));
+});
 /** 当前标签页。 */
 const tab = ref<"chat" | "feynman">("chat");
 
-/** 命题浮窗独立于坞站：E1 要求它是居中 modal，不是右栏的一个标签。 */
-const quizOpen = computed(() => quiz.status !== "idle");
+/** 命题浮窗独立于坞站：E1 要求它是居中 modal，不是右栏的一个标签。
+ *  V2.0.1 跨组契约：渲染条件接 quiz.visible（不再看 status）——hideWindow 后
+ *  会话仍在（status!=='idle'），但浮窗必须真正收起；showWindow 再原样恢复。 */
+const quizOpen = computed(() => quiz.visible);
 
 const title = computed(() => (tab.value === "chat" ? "AI 问答" : "费曼讲解"));
 
@@ -75,7 +83,13 @@ function openTab(next: "chat" | "feynman"): void {
   if (next === "chat") {
     ai.setSpace(props.slug);
     ai.setMode("chat");
-  } else {
+  } else if (
+    feynman.spaceSlug !== props.slug ||
+    feynman.status === "idle" ||
+    feynman.status === "closed"
+  ) {
+    // 只在无本书活轮时进 setup：resumeRound 恢复的轮次经胶囊事件重开边栏，
+    // 不能被 open() 重置回 setup（V2.0.1 需求10）。
     feynman.open(props.slug, props.chapter ?? "");
   }
 }
@@ -94,7 +108,8 @@ function onSheetToggle(value: boolean): void {
 }
 
 function onQuizClose(): void {
-  quiz.close();
+  // V2.0.1 需求7a：关闭只隐藏（会话与在途 SSE 保留），重开走 showWindow。
+  quiz.hideWindow();
 }
 
 // 费曼自身进入 idle（面板内点了关闭）时，把容器也收起，避免留一个空壳。
@@ -145,36 +160,9 @@ defineExpose({ openTab, openQuiz, open });
 
 <template>
   <div class="ai-dock">
-    <!-- 入口条：三个按钮，触控区由 base.css 的 coarse 基线保证 ≥44px。 -->
-    <div class="ai-dock__launchers">
-      <button
-        class="ai-dock__launch"
-        type="button"
-        data-test="dock-chat"
-        :disabled="!slug"
-        @click="openTab('chat')"
-      >
-        <span class="ai-dock__launch-mark" aria-hidden="true">问</span> AI 问答
-      </button>
-      <button
-        class="ai-dock__launch"
-        type="button"
-        data-test="dock-feynman"
-        :disabled="!slug"
-        @click="openTab('feynman')"
-      >
-        <span class="ai-dock__launch-mark" aria-hidden="true">讲</span> 费曼讲解
-      </button>
-      <button
-        class="ai-dock__launch"
-        type="button"
-        data-test="dock-quiz"
-        :disabled="!slug"
-        @click="openQuiz"
-      >
-        <span class="ai-dock__launch-mark" aria-hidden="true">测</span> 命题测验
-      </button>
-    </div>
+    <!-- V2.0.1 需求2：文档头部的「AI 问答 / 费曼讲解 / 命题测验」三入口按钮已移除，
+         模式统一改由底部 AI 胶囊抽屉进入（AiCapsule 广播事件 / 直调 store）。
+         边栏与浮窗容器原样保留：openTab / openQuiz 仍由胶囊与既有测试驱动。 -->
 
     <!-- 小屏：底部抽屉。安全区与滚动锁由 BottomSheet 统一处理。 -->
     <BottomSheet
@@ -353,64 +341,6 @@ defineExpose({ openTab, openQuiz, open });
   .quiz-pop-enter-active :deep(.quiz-modal__body) {
     animation: none;
   }
-}
-
-.ai-dock__launchers {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-}
-
-.ai-dock__launch {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  min-height: 44px;
-  padding: 0 var(--sp-3);
-  font: inherit;
-  font-size: var(--fs-sm);
-  color: var(--c-text);
-  cursor: pointer;
-  background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-}
-
-.ai-dock__launch {
-  transition:
-    border-color 220ms ease,
-    background-color 220ms ease,
-    transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.ai-dock__launch:hover:not(:disabled) {
-  border-color: var(--c-accent);
-  background: var(--c-accent-soft);
-  transform: translateY(-1px);
-}
-
-/* 文本标签取代 emoji：单字方块，继承主题色，跨平台一致。 */
-.ai-dock__launch-mark {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  background: var(--c-accent-soft);
-  color: var(--c-accent);
-  font-size: var(--fs-xs);
-  font-weight: 680;
-  line-height: 1;
-}
-
-.ai-dock__launch:disabled .ai-dock__launch-mark {
-  background: var(--c-bg-sunken);
-  color: var(--c-text-faint);
-}
-
-.ai-dock__launch:disabled {
-  color: var(--c-text-faint);
-  cursor: not-allowed;
 }
 
 .ai-dock__tabs {

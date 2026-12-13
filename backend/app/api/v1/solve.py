@@ -22,12 +22,12 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.api.deps import CurrentUser
 from app.api.isolation import RequestScope, ResolvedSpace, space_isolation
@@ -56,6 +56,7 @@ from app.schemas.common import ok
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import NoChannelAvailable, RoutingMode
 from app.services.isolation import UserScopedRepository
+from app.services.solve import ai_problem
 from app.services.solve.symbolic import check_expressions
 from app.services.solve_service import (
     SOLVE_TRIAL_LIMIT,
@@ -146,6 +147,30 @@ class ErrorStep3Request(BaseModel):
     corrected_latex: str = Field(min_length=1, max_length=_MAX_LATEX_LEN)
 
 
+class GenerateRequest(BaseModel):
+    """V2.0.1: ask the AI to compose one application problem of this book."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["solve", "correct"]
+
+
+class HintRequest(BaseModel):
+    """Ask for the next leveled hint on one key step (1-based ordinal)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step_ordinal: int = Field(ge=1, le=_MAX_STEPS_PER_ATTEMPT)
+
+
+class RevealRequest(BaseModel):
+    """Reveal the routine window after a correctly-written key step."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    upto_ordinal: int = Field(ge=1, le=_MAX_STEPS_PER_ATTEMPT)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -209,6 +234,42 @@ async def _append_event(
     await session.flush()
 
 
+async def _quota_payload(session: DbSession, user: Any) -> dict[str, Any]:
+    """The trial-quota projection (same shape as GET /solve/trial-quota)."""
+    from app.services.access_service import STATE_TRIAL, get_access
+
+    info = await get_access(session, user)
+    if info.state != STATE_TRIAL:
+        return {
+            "trial": False,
+            "limit": SOLVE_TRIAL_LIMIT,
+            "practice_used": 0,
+            "correction_used": 0,
+        }
+    usage = await solve_trial_usage(session, user.id)
+    return {"trial": True, "limit": SOLVE_TRIAL_LIMIT, **usage}
+
+
+async def _latest_attempt_problem(session: DbSession, user_id: uuid.UUID) -> SolveProblem | None:
+    """The problem of the caller's most recent attempt (any status).
+
+    /check 的多解法短判定需要题目语境；请求体只有两个表达式（契约钉死），
+    所以取「最近一次作答的题」作为语境。没有作答记录时返回 None——
+    纯符号判定照旧，零模型调用。
+    """
+    attempt = (
+        await session.execute(
+            select(SolveAttempt)
+            .where(SolveAttempt.user_id == user_id, SolveAttempt.deleted_at.is_(None))
+            .order_by(SolveAttempt.created_at.desc(), SolveAttempt.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if attempt is None:
+        return None
+    return await session.get(SolveProblem, attempt.problem_id)
+
+
 # ---------------------------------------------------------------------------
 # Problems
 # ---------------------------------------------------------------------------
@@ -221,10 +282,30 @@ async def list_problems(
     scope: RequestScope,
     space: ResolvedSpaceDep,
 ) -> dict[str, Any]:
-    """Published problems of one book whose source page the caller may read."""
+    """Published problems of one book whose source page the caller may read.
+
+    V2.0.1：AI 生成题（source='ai'，node_id=NULL）没有来源节点，
+    书可读即可见；抽取题仍走节点可见性过滤。
+    """
     await require_solve_enabled(session)
     pairs = await visible_published_problems(session, scope=scope, space_id=space.space_id)
     items = [await problem_student_projection(session, problem) for problem, _node in pairs]
+    ai_rows = (
+        (
+            await session.execute(
+                select(SolveProblem)
+                .where(
+                    SolveProblem.space_id == space.space_id,
+                    SolveProblem.status == SolveProblemStatus.PUBLISHED,
+                    SolveProblem.source == "ai",
+                )
+                .order_by(SolveProblem.ordinal)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    items.extend([await problem_student_projection(session, problem) for problem in ai_rows])
     return ok({"problems": items})
 
 
@@ -238,14 +319,35 @@ async def check(
     current: CurrentUser,
     body: CheckRequest,
     request: Request,
+    gateway: Gateway,
     session: DbSession,
 ) -> dict[str, Any]:
-    """Compare two step expressions in the sandboxed symbolic subprocess."""
+    """Compare two expressions; symbolic first, model only as a rescue.
+
+    V2.0.1 多解法：符号判定给出 incorrect/uncertain 且调用者最近作答的题
+    带等价解法要点/标准解答时，做一次模型短判定 {accept, reason}——
+    accept 才改判 correct（reason=alternative_accepted）。超时/失败回退
+    符号结果，不阻塞；三态与 uncertain 不扣分纪律不变。无题目语境时
+    零模型调用（V-D4 的确定性层原样保留）。
+    """
     await require_solve_enabled(session)
     await check_rate(
         "solve_check", request, "rate_limit_solve_check", identifier=str(current.user.id)
     )
     result = await check_expressions(body.latex_a, body.latex_b)
+    if result["verdict"] in ("incorrect", "uncertain"):
+        problem = await _latest_attempt_problem(session, current.user.id)
+        if problem is not None:
+            accepted = await ai_problem.alternative_accepts(
+                gateway,
+                problem=problem,
+                ref_step_md=problem.statement_md,
+                student_latex=body.latex_a,
+                reference_latex=body.latex_b,
+                request_id=uuid.uuid4().hex,
+            )
+            if accepted:
+                result = {"verdict": "correct", "reason": "alternative_accepted"}
     return ok(result)
 
 
@@ -282,6 +384,204 @@ async def create_attempt(
     )
     await session.commit()
     return ok({"attempt_id": str(attempt_id), "resumed": False})
+
+
+# ---------------------------------------------------------------------------
+# V2.0.1: AI composition, leveled hints, routine reveal
+# ---------------------------------------------------------------------------
+
+
+@router.post("/spaces/{slug}/generate")
+async def generate_problem(
+    current: CurrentUser,
+    body: GenerateRequest,
+    gateway: Gateway,
+    session: DbSession,
+    scope: RequestScope,
+    space: ResolvedSpaceDep,
+) -> dict[str, Any]:
+    """AI-compose one application problem of this book (unified gateway).
+
+    mode=solve：落 source='ai' 的已发布题（node_id=NULL，空间内 ai 序号），
+    返回 {problem_id, title, statement_md, steps, quota}。
+    mode=correct：生成后注入 1-2 处概念性错步（优先 concept_perturb 规则），
+    steps 为含错步展示版，附加 error_item_id，落 SolveErrorItem(source='auto')。
+    试用第 6 道 40313（额度闸口与陪写/改错同口径）。
+    """
+    await require_solve_enabled(session)
+    if body.mode == "solve":
+        problem = await ai_problem.generate_ai_problem(
+            session,
+            gateway=gateway,
+            user=current.user,
+            scope=scope,
+            space_id=space.space_id,
+        )
+        refs = await _ref_steps(session, problem.id)
+        steps: list[dict[str, Any]] = [
+            {"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md} for ref in refs
+        ]
+        payload: dict[str, Any] = {
+            "problem_id": str(problem.id),
+            "title": problem.title,
+            "statement_md": problem.statement_md,
+            "steps": steps,
+        }
+    else:
+        problem = await ai_problem.generate_ai_problem(
+            session,
+            gateway=gateway,
+            user=current.user,
+            scope=scope,
+            space_id=space.space_id,
+            quota_mode="correction",
+        )
+        refs = await _ref_steps(session, problem.id)
+        steps = [
+            {"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md} for ref in refs
+        ]
+        item = await ai_problem.create_ai_error_item(
+            session,
+            user_id=current.user.id,
+            space_id=space.space_id,
+            problem=problem,
+            steps=steps,
+        )
+        # V-F3：学生拿到的是 latex 展示快照（含错步），不是参考 step_md 原文。
+        steps = [dict(row) for row in item.wrong_steps]
+        payload = {
+            "problem_id": str(problem.id),
+            "title": problem.title,
+            "statement_md": problem.statement_md,
+            "steps": steps,
+            "error_item_id": str(item.id),
+        }
+    payload["quota"] = await _quota_payload(session, current.user)
+    await session.commit()
+    return ok(payload)
+
+
+@router.post("/attempts/{attempt_id}/hint")
+async def attempt_hint(
+    attempt_id: str,
+    current: CurrentUser,
+    body: HintRequest,
+    gateway: Gateway,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Next leveled hint on one key step: direction → formula name → formula.
+
+    三级越来越直白（max_level=3）。同 step 同 level 幂等缓存：命中缓存
+    直接返回，不重复付费；每级一次短生成（攒段），落 SolveEvent 留痕。
+    """
+    await require_solve_enabled(session)
+    aid = parse_uuid_param(attempt_id, what="attempt_id")
+    attempt = await load_owned_attempt(session, user_id=current.user.id, attempt_id=aid)
+    refs = await _ref_steps(session, attempt.problem_id)
+    ref = next(
+        (step for step in refs if step.ordinal == body.step_ordinal and step.kind == "key"),
+        None,
+    )
+    if ref is None:
+        raise NotFound("该步骤不存在或不是关键步")
+    events = (
+        (
+            await session.execute(
+                select(SolveEvent)
+                .where(SolveEvent.attempt_id == attempt.id, SolveEvent.kind == "hint_given")
+                .order_by(SolveEvent.created_at, SolveEvent.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    cached = [
+        event.payload
+        for event in events
+        if event.payload.get("step_ordinal") == body.step_ordinal
+    ]
+    level = min(len(cached) + 1, ai_problem.HINT_MAX_LEVEL)
+    hit = next((p for p in cached if p.get("level") == level), None)
+    if hit is not None:
+        # 幂等：同 step 同 level 直接回放缓存，不再调模型。
+        return ok(
+            {
+                "level": level,
+                "max_level": ai_problem.HINT_MAX_LEVEL,
+                "hint_md": str(hit.get("hint_md", "")),
+            }
+        )
+    problem = await session.get(SolveProblem, attempt.problem_id)
+    hint_md = await ai_problem.request_hint_text(
+        gateway,
+        statement_md=problem.statement_md if problem is not None else "",
+        step_md=ref.step_md,
+        level=level,
+        request_id=uuid.uuid4().hex,
+    )
+    await _append_event(
+        session,
+        attempt_id=attempt.id,
+        kind="hint_given",
+        payload={"step_ordinal": body.step_ordinal, "level": level, "hint_md": hint_md},
+    )
+    await session.commit()
+    return ok({"level": level, "max_level": ai_problem.HINT_MAX_LEVEL, "hint_md": hint_md})
+
+
+@router.post("/attempts/{attempt_id}/reveal")
+async def attempt_reveal(
+    attempt_id: str,
+    current: CurrentUser,
+    body: RevealRequest,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Reveal the routine window after a correctly-written key step.
+
+    取该 key 步后到下一 key 步前的参考 routine 直接返回（零模型调用——
+    参考步骤在生成时已产出）；落 SolveStep（verdict=correct）并在事件
+    payload 标记 ai_written。
+    """
+    await require_solve_enabled(session)
+    aid = parse_uuid_param(attempt_id, what="attempt_id")
+    attempt = await load_owned_attempt(session, user_id=current.user.id, attempt_id=aid)
+    refs = await _ref_steps(session, attempt.problem_id)
+    window = ai_problem.routine_window(refs, upto_ordinal=body.upto_ordinal)
+    out: list[dict[str, Any]] = []
+    for ref in window:
+        existing = (
+            await session.execute(
+                select(SolveStep).where(
+                    SolveStep.attempt_id == attempt.id, SolveStep.ordinal == ref.ordinal
+                )
+            )
+        ).scalar_one_or_none()
+        latex = step_latex_from_md(ref.step_md)
+        if existing is not None:
+            existing.latex = latex
+            existing.verdict = SolveVerdict.CORRECT
+        else:
+            session.add(
+                SolveStep(
+                    attempt_id=attempt.id,
+                    ordinal=ref.ordinal,
+                    latex=latex,
+                    verdict=SolveVerdict.CORRECT,
+                )
+            )
+        out.append({"ordinal": ref.ordinal, "kind": "routine", "step_md": ref.step_md})
+    await _append_event(
+        session,
+        attempt_id=attempt.id,
+        kind="steps_revealed",
+        payload={
+            "upto_ordinal": body.upto_ordinal,
+            "ai_written": True,
+            "ordinals": [row["ordinal"] for row in out],
+        },
+    )
+    await session.commit()
+    return ok({"steps": out})
 
 
 @router.post("/attempts/{attempt_id}/steps")
@@ -440,22 +740,22 @@ async def trial_quota(current: CurrentUser, session: DbSession) -> dict[str, Any
 @router.post("/spaces/{slug}/corrections/generate")
 async def generate_correction(
     current: CurrentUser,
+    gateway: Gateway,
     session: DbSession,
     scope: RequestScope,
     space: ResolvedSpaceDep,
 ) -> dict[str, Any]:
     """Auto-compose one conceptual-error correction problem of this book.
 
-    Zero model calls (V-D4): a key reference step is deterministically
-    perturbed. Trial accounts get 5 auto items lifetime; the 6th request
-    answers 40313 so the frontend shows the purchase modal. An existing
-    active auto item on the chosen problem is returned without consuming
-    quota (idempotent). 404 when no visible problem admits a mutation.
+    有可用抽取题时保持零模型规则扰动（V-D4）；**无可用抽取题时走
+    AI generate(correct)**（V2.0.1：统一网关命制后注入 1-2 处错步）。
+    Trial accounts get 5 auto items lifetime; the 6th request answers
+    40313 so the frontend shows the purchase modal. An existing active
+    auto item on the chosen problem is returned without consuming quota
+    (idempotent).
     """
     await require_solve_enabled(session)
     pairs = await visible_published_problems(session, scope=scope, space_id=space.space_id)
-    if not pairs:
-        raise NotFound("本书暂无可自动命制的题目")
     repo = UserScopedRepository(session, SolveErrorItem, user_id=current.user.id)
     used_problem_ids = {
         item.problem_id for item in await repo.list(space_id=space.space_id, source="auto")
@@ -478,7 +778,36 @@ async def generate_correction(
             chosen = (problem, refs)
             break
     if chosen is None:
-        raise NotFound("本书暂无可自动命制的题目")
+        # V2.0.1：无可用抽取题 → AI 命制一道再注入错步（correction 额度闸口）。
+        ai_generated = await ai_problem.generate_ai_problem(
+            session,
+            gateway=gateway,
+            user=current.user,
+            scope=scope,
+            space_id=space.space_id,
+            quota_mode="correction",
+        )
+        ai_refs = await _ref_steps(session, ai_generated.id)
+        ai_item = await ai_problem.create_ai_error_item(
+            session,
+            user_id=current.user.id,
+            space_id=space.space_id,
+            problem=ai_generated,
+            steps=[
+                {"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md}
+                for ref in ai_refs
+            ],
+        )
+        await session.commit()
+        return ok(
+            {
+                "item": error_item_student_projection(
+                    ai_item,
+                    title=ai_generated.title,
+                    statement_md=ai_generated.statement_md,
+                )
+            }
+        )
     problem, refs = chosen
     if problem.id not in used_problem_ids:
         await enforce_solve_trial_quota(session, current.user, mode="correction")
@@ -526,11 +855,15 @@ async def list_error_items(
     statements: dict[uuid.UUID, str] = {}
     if problem_ids:
         # 来源节点软删后题目隐藏（I13 同口径）：错题列表也不得回显其题面。
+        # V2.0.1：AI 题 node_id=NULL，外连接保留（书可读即题面可见）。
         rows = (
             await session.execute(
                 select(SolveProblem, Node)
-                .join(Node, Node.id == SolveProblem.node_id)
-                .where(SolveProblem.id.in_(problem_ids), Node.deleted_at.is_(None))
+                .outerjoin(Node, Node.id == SolveProblem.node_id)
+                .where(
+                    SolveProblem.id.in_(problem_ids),
+                    or_(SolveProblem.node_id.is_(None), Node.deleted_at.is_(None)),
+                )
             )
         ).all()
         for problem, _node in rows:

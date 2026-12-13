@@ -96,19 +96,31 @@ def _record(
 
 
 def test_unanswered_regex_matches_refusals_only() -> None:
-    """拒答话术命中；有实质解释的回答绝不命中（误判根因的确定性闸）。"""
+    """整句拒答命中；含拒答字样的实质解释绝不命中（v2.0.1 需求14 有意变更）。
+
+    v2.0.1 起 UNANSWERED_RE 从无锚点子串改为**整句锚定**：旧版把「我不清楚
+    边界，但核心是…」也判未作答（站主反馈的误判根因）。旧断言里的裸「直接
+    告诉」「答案吧」不再是完整拒答句，按新语义有意移除（用户授权的行为变更）。
+    """
+    from app.services.feynman_service import _is_unanswered
+
     for refusal in (
         "不知道", "我不会", "不清楚", "没头绪", "直接告诉我",
-        "直接告诉", "答案吧", "跳过", "下一题", "下一个",
+        "跳过", "下一题", "下一个", "直接告诉我答案吧", "不知道。",
     ):
         assert UNANSWERED_RE.search(refusal), refusal
+        assert _is_unanswered(refusal), refusal
     for substantive in (
         "密度计漂浮时浮力等于重力",
         "浮力等于重力，所以排开液体体积随密度变化",
         "我觉得是因为刻度上小下大",
         "极限是无限接近但不到达",
+        # v2.0.1 误判根因回归：含拒答字样但附实质解释。
+        "我不清楚边界，但核心是夹逼",
+        "不知道严格定义，但极限就是无限接近",
     ):
         assert UNANSWERED_RE.search(substantive) is None, substantive
+        assert not _is_unanswered(substantive), substantive
 
 
 def test_verdict_to_severity_mapping_covers_non_correct_domain() -> None:

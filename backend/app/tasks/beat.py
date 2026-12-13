@@ -91,12 +91,14 @@ beat_schedule = {
         "schedule": crontab(minute="*/10"),
         "options": {"queue": "maintenance"},
     },
-    # v1.4 self-build watchdog. A hard time limit KILLS the worker child, and an
-    # OOM kill or container restart does the same -- in those cases no Python
-    # handler runs, so the job row stays "running" forever: the UI polls a frozen
-    # progress bar and the retry endpoint refuses because the job "is running".
-    # Ten minutes keeps that exposure short; the 150-minute silence threshold is
-    # above the task's 130-minute hard limit so a live build is never reaped.
+    # v1.4 self-build watchdog (v2.0.1: progress-aware). A hard time limit KILLS
+    # the worker child, and an OOM kill or container restart does the same -- in
+    # those cases no Python handler runs, so the job row stays "running" forever:
+    # the UI polls a frozen progress bar and the retry endpoint refuses because the
+    # job "is running". Ten minutes keeps that exposure short. The reap is now
+    # driven by the per-batch progress heartbeat (selfbuild_stall_minutes, default
+    # 30) rather than an absolute wall-clock ceiling, so a slow-but-alive book that
+    # keeps heartbeating is never killed; only genuinely silent jobs are freed.
     "reap-stale-parse-jobs": {
         "task": "app.tasks.maintenance_tasks.reap_stale_parse_jobs",
         "schedule": crontab(minute="*/10"),

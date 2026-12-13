@@ -109,6 +109,10 @@ def _job_out(
         "part_count": job.part_count,
         "stage": job.stage,
         "progress": job.progress,
+        # v2.0.1: fine-grained progress (stage label, page/batch counts, retries,
+        # last error, model, heartbeat). The reader bar advances per batch and the
+        # UI can show "转写第 x/y 页·第 n/m 批" + an honest stall hint.
+        "progress_detail": (job.report_json or {}).get("progress_detail") or {},
         "status": job.status,
         "error_code": job.error_code,
         "error_detail": job.error_detail,

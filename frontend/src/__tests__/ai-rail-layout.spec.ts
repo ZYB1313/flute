@@ -102,6 +102,7 @@ vi.mock("@/api/quiz", () => ({
   streamQuiz: vi.fn(),
   submitQuizAttempt: vi.fn(),
   addToReviewQueue: vi.fn(),
+  fetchMastery: vi.fn(),
   newSubmissionId: vi.fn(() => "sub-1"),
 }));
 vi.mock("naive-ui", () => ({
@@ -150,7 +151,10 @@ describe("边栏加宽与让位（1.2.1 任务七）", () => {
     const ui = useUiStore();
     expect(ui.aiRailOpen).toBe(false);
 
-    await wrapper.find("[data-test='dock-chat']").trigger("click");
+    // V2.0.1 需求2：头部三入口按钮已移除，模式改由胶囊抽屉进入；
+    // 这里直接调暴露的 openTab（胶囊广播事件的落点）驱动开合。
+    wrapper.vm.openTab("chat");
+    await nextTick();
     expect(ui.aiRailOpen).toBe(true);
 
     await wrapper.find("[data-test='dock-rail-close']").trigger("click");
@@ -164,9 +168,60 @@ describe("边栏加宽与让位（1.2.1 任务七）", () => {
     const AiDock = (await import("@/components/ai/AiDock.vue")).default;
     const wrapper = mount(AiDock, { props: { slug: "book-a", chapter: "极限" } });
     const ui = useUiStore();
-    await wrapper.find("[data-test='dock-chat']").trigger("click");
+    wrapper.vm.openTab("chat");
+    await nextTick();
     expect(ui.aiRailOpen).toBe(false);
     wrapper.unmount();
+  });
+
+  it("V2.0.1 需求2：头部三入口按钮已删除，边栏/浮窗容器保留", async () => {
+    await setCompact(false);
+    const AiDock = (await import("@/components/ai/AiDock.vue")).default;
+    const wrapper = mount(AiDock, { props: { slug: "book-a", chapter: "极限" } });
+    expect(wrapper.find("[data-test='dock-chat']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='dock-feynman']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='dock-quiz']").exists()).toBe(false);
+    // 容器仍在：openTab 展开右栏。
+    wrapper.vm.openTab("chat");
+    await nextTick();
+    expect(wrapper.find("[data-test='ai-rail']").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("V2.0.1 契约接缝：命题浮窗渲染接 quiz.visible——hideWindow 真收起，showWindow 恢复", async () => {
+    await setCompact(false);
+    const AiDock = (await import("@/components/ai/AiDock.vue")).default;
+    const { useQuizStore, __resetQuizSessionCacheForTests } = await import("@/stores/quiz");
+    __resetQuizSessionCacheForTests();
+    const quiz = useQuizStore();
+    const wrapper = mount(AiDock, { props: { slug: "book-a", chapter: "极限" } });
+    expect(wrapper.find(".quiz-modal").exists()).toBe(false);
+
+    quiz.open("book-a", "极限");
+    await nextTick();
+    expect(quiz.status).not.toBe("idle");
+    expect(wrapper.find(".quiz-modal").exists()).toBe(true);
+
+    // 隐藏：会话仍在（status!=='idle'），但浮窗必须真正收起。
+    quiz.hideWindow();
+    await nextTick();
+    expect(quiz.status).not.toBe("idle");
+    expect(wrapper.find(".quiz-modal").exists()).toBe(false);
+
+    // 重开：原样恢复，不重建会话。
+    quiz.showWindow();
+    await nextTick();
+    expect(wrapper.find(".quiz-modal").exists()).toBe(true);
+
+    // 浮窗关闭按钮 → 只隐藏（不 abort、不清会话）。
+    await wrapper.find(".quiz-modal__close").trigger("click");
+    await nextTick();
+    expect(quiz.visible).toBe(false);
+    expect(quiz.status).not.toBe("idle");
+    expect(wrapper.find(".quiz-modal").exists()).toBe(false);
+    wrapper.unmount();
+    quiz.reset();
+    __resetQuizSessionCacheForTests();
   });
 });
 

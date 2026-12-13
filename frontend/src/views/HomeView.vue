@@ -8,7 +8,7 @@
  * state worth explaining rather than a blank page.
  */
 import { NSpin } from "naive-ui";
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { deleteManagedSpaces } from "@/api/content";
@@ -37,6 +37,86 @@ const deleting = ref(false);
 const manageError = ref<string | null>(null);
 /** 二次确认气泡：先问再删，绝不一点即删。 */
 const confirmOpen = ref(false);
+
+/* ------------------------------------------------------------------ */
+/* V2.0.1 需求1：管理态动效（wiggle / 删除 shrink-out / FLIP 补齐）       */
+/* ------------------------------------------------------------------ */
+
+/** 被删卡片的缩小消失时长（ms），与 CSS home-card-out 保持一致。 */
+const REMOVE_ANIM_MS = 240;
+/** FLIP 补齐的过渡时长（ms）。 */
+const FLIP_MS = 320;
+/** FLIP 补齐用的减速曲线。 */
+const FLIP_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+
+/** 正在播放「缩小消失」的卡片 id（删除动画期间仍留在列表里）。 */
+const removingIds = ref<string[]>([]);
+
+/** 网格容器：FLIP 需要按 data-space-id 找到存活卡片。 */
+const gridRef = ref<HTMLElement | null>(null);
+
+/** 尊重系统「减少动态效果」：开了就不播位移/缩放动画，直接更新。 */
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 删除前记录每张存活卡片的屏幕位置（FLIP 的 First）。
+ * happy-dom 不布局，getBoundingClientRect 恒 0，反演位移自然为 0，
+ * 测试只断言类名/状态机，不断言坐标。
+ */
+function captureCardRects(): Map<string, DOMRect> {
+  const map = new Map<string, DOMRect>();
+  const grid = gridRef.value;
+  if (!grid) return map;
+  grid.querySelectorAll<HTMLElement>("[data-space-id]").forEach((el) => {
+    const id = el.dataset.spaceId;
+    if (id) map.set(id, el.getBoundingClientRect());
+  });
+  return map;
+}
+
+/**
+ * DOM 更新后把存活卡片「反演」回旧位置再过渡到 0（FLIP 的 Last/Invert/Play），
+ * 视觉上就是其余卡片向上/向前补齐被删卡片留下的空位。
+ */
+function playFlip(before: Map<string, DOMRect>): void {
+  const grid = gridRef.value;
+  if (!grid || prefersReducedMotion()) return;
+  grid.querySelectorAll<HTMLElement>("[data-space-id]").forEach((el) => {
+    const id = el.dataset.spaceId;
+    const first = id ? before.get(id) : undefined;
+    if (!first) return;
+    const last = el.getBoundingClientRect();
+    const dx = first.left - last.left;
+    const dy = first.top - last.top;
+    if (dx === 0 && dy === 0) return;
+    // Invert：先无过渡地摆回旧位置。
+    el.style.transition = "none";
+    el.style.transform = `translate(${dx}px, ${dy}px)`;
+    // Play：下一帧过渡到 0，卡片滑向新位置（向上/向前补齐）。
+    requestAnimationFrame(() => {
+      el.style.transition = `transform ${FLIP_MS}ms ${FLIP_EASING}`;
+      el.style.transform = "";
+      window.setTimeout(() => {
+        el.style.transition = "";
+      }, FLIP_MS + 40);
+    });
+  });
+}
+
+/** 该卡片是否正在播放删除缩小动画。 */
+function isRemoving(id: string): boolean {
+  return removingIds.value.includes(id);
+}
 
 /** 只有「我拥有的」库可勾选——服务端 is_owner 按访问者计算。 */
 const manageableSpaces = computed(() =>
@@ -109,14 +189,25 @@ async function confirmDelete(): Promise<void> {
   if (!selectedIds.value.length || deleting.value) return;
   deleting.value = true;
   manageError.value = null;
+  const ids = [...selectedIds.value];
   try {
-    await deleteManagedSpaces([...selectedIds.value]);
+    await deleteManagedSpaces(ids);
     confirmOpen.value = false;
+    // FLIP 的 First：在列表变化前记录所有卡片位置。
+    const before = captureCardRects();
+    // 被删卡片先播「非线性缩小消失」，期间仍留在列表里。
+    removingIds.value = ids;
+    if (!prefersReducedMotion()) await sleep(REMOVE_ANIM_MS);
     exitManage();
     await store.loadSpaces();
+    removingIds.value = [];
+    await nextTick();
+    // DOM 更新后反演存活卡片并过渡到 0：其余卡片向上/向前补齐。
+    playFlip(before);
   } catch (err) {
     manageError.value = toApiError(err).message;
     confirmOpen.value = false;
+    removingIds.value = [];
   } finally {
     deleting.value = false;
   }
@@ -188,34 +279,37 @@ function openSelfBuild(): void {
         </button>
       </header>
 
-      <!-- 管理态操作条：全选 / 已选计数 / 删除（二次确认）。 -->
-      <div v-if="manageMode" class="home__manage-bar" data-test="home-manage-bar">
-        <label class="home__manage-all">
-          <input
-            type="checkbox"
-            :checked="allSelected"
-            :disabled="!manageableSpaces.length"
-            data-test="home-manage-select-all"
-            @change="toggleSelectAll"
-          />
-          <span>全选</span>
-        </label>
-        <span class="home__manage-count" data-test="home-manage-count">
-          已选 {{ selectedIds.length }} 个
-        </span>
-        <span v-if="!manageableSpaces.length" class="home__manage-empty">
-          暂无可管理的自建知识库
-        </span>
-        <button
-          class="home__manage-delete"
-          type="button"
-          :disabled="!selectedIds.length || deleting"
-          data-test="home-manage-delete"
-          @click="requestDelete"
-        >
-          {{ deleting ? "删除中…" : "删除" }}
-        </button>
-      </div>
+      <!-- 管理态操作条：全选 / 已选计数 / 删除（二次确认）。
+           V2.0.1 需求1：从上往下推进出现（slide-down 过渡），不再 v-if 硬切。 -->
+      <Transition name="manage-bar-slide">
+        <div v-if="manageMode" class="home__manage-bar" data-test="home-manage-bar">
+          <label class="home__manage-all">
+            <input
+              type="checkbox"
+              :checked="allSelected"
+              :disabled="!manageableSpaces.length"
+              data-test="home-manage-select-all"
+              @change="toggleSelectAll"
+            />
+            <span>全选</span>
+          </label>
+          <span class="home__manage-count" data-test="home-manage-count">
+            已选 {{ selectedIds.length }} 个
+          </span>
+          <span v-if="!manageableSpaces.length" class="home__manage-empty">
+            暂无可管理的自建知识库
+          </span>
+          <button
+            class="home__manage-delete"
+            type="button"
+            :disabled="!selectedIds.length || deleting"
+            data-test="home-manage-delete"
+            @click="requestDelete"
+          >
+            {{ deleting ? "删除中…" : "删除" }}
+          </button>
+        </div>
+      </Transition>
 
       <!-- 二次确认：删除不可恢复，必须明确确认。 -->
       <div v-if="confirmOpen" class="home__manage-confirm" data-test="home-manage-confirm">
@@ -253,7 +347,7 @@ function openSelfBuild(): void {
 
       <!-- 没有授权书时也要能自建库：这正是自建库对新用户的价值，所以空态只作为
            列表下方的提示，不再整页替换掉入口。 -->
-      <ul v-else class="home__grid">
+      <ul v-else ref="gridRef" class="home__grid">
         <!-- 自建库入口：始终排在列表最前，与其他书卡片同形状同尺寸。
              刻意不用 GlassIcon（站主要求不加液态玻璃效果），改用朴素加号图标。 -->
         <li class="home__cell" :style="{ '--enter-delay': '0ms' }">
@@ -302,7 +396,12 @@ function openSelfBuild(): void {
           v-for="(space, index) in store.spaces ?? []"
           :key="space.id"
           class="home__cell"
-          :style="{ '--enter-delay': `${(index + 1) * 55}ms` }"
+          :data-space-id="space.id"
+          :class="{ 'home__cell--removing': isRemoving(space.id) }"
+          :style="{
+            '--enter-delay': `${(index + 1) * 55}ms`,
+            '--wiggle-delay': `${(index % 4) * -70}ms`,
+          }"
         >
           <button
             class="space-card"
@@ -310,6 +409,7 @@ function openSelfBuild(): void {
               'space-card--selectable': manageMode && space.is_owner === true,
               'space-card--selected': manageMode && isSelected(space.id),
               'space-card--locked': manageMode && space.is_owner !== true,
+              'space-card--removing': isRemoving(space.id),
             }"
             type="button"
             :style="cardVars(index)"
@@ -337,12 +437,18 @@ function openSelfBuild(): void {
                 />
               </svg>
             </span>
-            <GlassIcon
-              :hue="spacePaletteByIndex(index).hue"
-              :hue2="spacePaletteByIndex(index).hue2"
-              :label="spaceInitials(space.name)"
-              :size="56"
-            />
+            <span
+              class="home__icon-wiggle"
+              :class="{ 'home__icon-wiggle--on': manageMode && !isRemoving(space.id) }"
+              data-test="home-icon-wiggle"
+            >
+              <GlassIcon
+                :hue="spacePaletteByIndex(index).hue"
+                :hue2="spacePaletteByIndex(index).hue2"
+                :label="spaceInitials(space.name)"
+                :size="56"
+              />
+            </span>
             <span class="space-card__body">
               <span class="space-card__name">{{ space.name }}</span>
               <span class="space-card__desc">
@@ -485,6 +591,59 @@ function openSelfBuild(): void {
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+/* V2.0.1 需求1：删除知识库——被删卡片以非线性加速曲线迅速缩小消失。
+   动画期间卡片仍在列表里（removingIds），播完才真正从 store 移除并 FLIP 补齐。 */
+.home__cell--removing {
+  animation: home-card-out 240ms cubic-bezier(0.55, 0, 0.85, 0.36) forwards;
+  pointer-events: none;
+}
+
+@keyframes home-card-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+}
+
+.space-card--removing {
+  pointer-events: none;
+}
+
+/* V2.0.1 需求1：管理态图标轻微抖动（iOS 卸载应用式 wiggle）。
+   小幅 rotate/translate，错相位由列表项上的 --wiggle-delay 注入。 */
+.home__icon-wiggle {
+  display: inline-grid;
+  flex: none;
+}
+
+.home__icon-wiggle--on {
+  animation: home-icon-wiggle 320ms ease-in-out infinite;
+  animation-delay: var(--wiggle-delay, 0ms);
+  transform-origin: 50% 50%;
+}
+
+@keyframes home-icon-wiggle {
+  0% {
+    transform: rotate(0deg) translate(0, 0);
+  }
+  25% {
+    transform: rotate(-2.4deg) translate(-0.6px, 0.4px);
+  }
+  50% {
+    transform: rotate(0deg) translate(0.4px, -0.4px);
+  }
+  75% {
+    transform: rotate(2.4deg) translate(0.6px, 0.4px);
+  }
+  100% {
+    transform: rotate(0deg) translate(0, 0);
   }
 }
 
@@ -653,6 +812,25 @@ function openSelfBuild(): void {
   border: 1px solid var(--c-border);
   border-radius: 14px;
   background: var(--c-bg-elev);
+}
+
+/* V2.0.1 需求1：管理操作条从上往下推进出现（slide-down），收起时反向滑出。 */
+.manage-bar-slide-enter-active {
+  transition:
+    opacity 220ms ease,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.manage-bar-slide-leave-active {
+  transition:
+    opacity 160ms ease,
+    transform 180ms cubic-bezier(0.55, 0, 0.85, 0.36);
+}
+
+.manage-bar-slide-enter-from,
+.manage-bar-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-14px);
 }
 
 .home__manage-all {
@@ -836,6 +1014,17 @@ function openSelfBuild(): void {
 @media (prefers-reduced-motion: reduce) {
   .home__cell {
     animation: none;
+  }
+  .home__cell--removing {
+    animation: none;
+    opacity: 0;
+  }
+  .home__icon-wiggle--on {
+    animation: none;
+  }
+  .manage-bar-slide-enter-active,
+  .manage-bar-slide-leave-active {
+    transition: none;
   }
   .space-card,
   .space-card__arrow {

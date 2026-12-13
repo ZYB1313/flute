@@ -70,6 +70,7 @@ vi.mock("@/api/quiz", () => ({
 
 import { streamChat } from "@/api/aiStream";
 import AiCapsule from "@/components/ai/AiCapsule.vue";
+import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import { useAiStore } from "@/stores/ai";
 import { useFeynmanStore } from "@/stores/feynman";
 import { useQuizStore } from "@/stores/quiz";
@@ -185,14 +186,16 @@ describe("问答模式", () => {
 });
 
 describe("费曼模式", () => {
-  it("选费曼出 chip「费曼模式」，进入 setup 态", async () => {
+  it("选费曼进入 setup 态并自动展开边栏，胶囊条渐隐收起（需求10）", async () => {
     const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
     await wrapper.find("[data-test='capsule-bar']").trigger("click");
     await wrapper.find("[data-test='capsule-mode-feynman']").trigger("click");
-    expect(wrapper.find("[data-test='capsule-chip']").text()).toContain("费曼模式");
     const feynman = useFeynmanStore();
     expect(feynman.status).toBe("setup");
     expect(feynman.spaceSlug).toBe("book-a");
+    // 宽屏：展开费曼边栏写让位旗标，胶囊条收起（不占交互）。
+    expect(useUiStore().aiRailOpen).toBe(true);
+    expect(wrapper.find("[data-test='capsule-bar']").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -210,6 +213,12 @@ describe("费曼模式", () => {
     await nextTick();
     await wrapper.find("[data-test='capsule-bar']").trigger("click");
     await wrapper.find("[data-test='capsule-mode-feynman']").trigger("click");
+    // 需求10：选费曼即展开边栏，胶囊条渐隐收起——输入改在边栏进行。
+    // submit 通路本身不变：边栏关闭胶囊返回后，setup 态首输仍触发开轮。
+    expect(wrapper.find("[data-test='capsule-input']").exists()).toBe(false);
+    useUiStore().setAiRailOpen(false);
+    window.dispatchEvent(new CustomEvent("kbsite:dock-open", { detail: { open: false } }));
+    await nextTick();
     await wrapper.find("[data-test='capsule-input']").setValue("我来讲讲");
     await wrapper.find("[data-test='capsule-input']").trigger("keydown", { key: "Enter" });
     expect(vi.mocked(streamFeynmanTurn)).toHaveBeenCalledTimes(1);
@@ -224,6 +233,10 @@ describe("费曼模式", () => {
     const spy = vi.spyOn(feynman, "submitAnswer").mockResolvedValue(undefined);
     // 直接摆到 awaiting：状态机本身由 feynman-store.spec 钉住。
     feynman.status = "awaiting";
+    // 需求10：选费曼后胶囊收起；边栏关闭（dock-open:false）胶囊渐显返回。
+    useUiStore().setAiRailOpen(false);
+    window.dispatchEvent(new CustomEvent("kbsite:dock-open", { detail: { open: false } }));
+    await nextTick();
     await wrapper.find("[data-test='capsule-input']").setValue("我的讲述");
     await wrapper.find("[data-test='capsule-input']").trigger("keydown", { key: "Enter" });
     expect(spy).toHaveBeenCalledWith("我的讲述");
@@ -244,6 +257,89 @@ describe("命题测验模式", () => {
       true,
     );
     wrapper.unmount();
+    quiz.reset();
+  });
+
+  it("需求7：会话存在时显示「答题窗口」，隐藏后点击 showWindow 恢复", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    const quiz = useQuizStore();
+    expect(wrapper.find("[data-test='capsule-quiz-window']").exists()).toBe(false);
+    quiz.open("book-a", "极限");
+    await nextTick();
+    const btn = wrapper.find("[data-test='capsule-quiz-window']");
+    expect(btn.exists()).toBe(true);
+    // 隐藏浮窗（会话保留）：按钮仍在，点击走 showWindow。
+    quiz.hideWindow();
+    await nextTick();
+    expect(quiz.visible).toBe(false);
+    const spy = vi.spyOn(quiz, "showWindow");
+    await wrapper.find("[data-test='capsule-quiz-window']").trigger("click");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(quiz.visible).toBe(true);
+    wrapper.unmount();
+    quiz.reset();
+  });
+});
+
+describe("V2.0.1 需求10：费曼边栏开合与胶囊收放", () => {
+  it("关闭边栏胶囊渐显返回；有可恢复轮次时显示「回到费曼模式」并 resumeRound", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    await wrapper.find("[data-test='capsule-bar']").trigger("click");
+    await wrapper.find("[data-test='capsule-mode-feynman']").trigger("click");
+    const feynman = useFeynmanStore();
+    // 摆一个有内容的 awaiting 轮：close 会留快照（hasResumableRound）。
+    feynman.history.push({ role: "assistant", content: "第一题" });
+    feynman.status = "awaiting";
+    feynman.close();
+    expect(feynman.hasResumableRound).toBe(true);
+    // 边栏关闭：dock-open:false + 旗标复位 → 胶囊返回 + 恢复按钮出现。
+    useUiStore().setAiRailOpen(false);
+    window.dispatchEvent(new CustomEvent("kbsite:dock-open", { detail: { open: false } }));
+    await nextTick();
+    expect(wrapper.find("[data-test='capsule-bar']").exists()).toBe(true);
+    const resume = wrapper.find("[data-test='capsule-resume-feynman']");
+    expect(resume.exists()).toBe(true);
+    // 点击：resumeRound 恢复轮次并广播既有开面板事件；胶囊再次收起。
+    const events: string[] = [];
+    window.addEventListener("kbsite:capsule-open-panel", () => events.push("expand"));
+    await resume.trigger("click");
+    expect(feynman.status).toBe("awaiting");
+    expect(feynman.hasResumableRound).toBe(false);
+    expect(events).toEqual(["expand"]);
+    expect(useUiStore().aiRailOpen).toBe(true);
+    expect(wrapper.find("[data-test='capsule-bar']").exists()).toBe(false);
+    wrapper.unmount();
+    feynman.reset();
+  });
+
+  it("需求9：切书真中止在途 SSE（ai.cancel + feynman.close + quiz.reset）", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    const ai = useAiStore();
+    const feynman = useFeynmanStore();
+    const quiz = useQuizStore();
+    const cancelSpy = vi.spyOn(ai, "cancel");
+    const closeSpy = vi.spyOn(feynman, "close");
+    const resetSpy = vi.spyOn(quiz, "reset");
+    await wrapper.setProps({ slug: "book-b" });
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    // quiz.close 已改为只隐藏——切书必须 reset 真中止。
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it("需求9：从命题切走模式时 quiz.reset 真中止（close 只隐藏不够）", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    const quiz = useQuizStore();
+    await wrapper.find("[data-test='capsule-bar']").trigger("click");
+    await wrapper.find("[data-test='capsule-mode-quiz']").trigger("click");
+    const resetSpy = vi.spyOn(quiz, "reset");
+    // 胶囊已选命题：chip 重开抽屉换问答。
+    await wrapper.find("[data-test='capsule-chip']").trigger("click");
+    await wrapper.find("[data-test='capsule-mode-chat']").trigger("click");
+    expect(resetSpy).toHaveBeenCalled();
+    wrapper.unmount();
+    quiz.reset();
   });
 });
 
@@ -270,12 +366,17 @@ describe("气泡渐隐与笔记可读性", () => {
     wrapper.unmount();
   });
 
-  it("气泡容器带渐隐 mask 与穿透滚动样式（源码契约）", () => {
+  it("气泡容器可滚动、仅顶部小条渐隐、底色加深（源码契约，需求4）", () => {
     const capsule = src("../components/ai/AiCapsule.vue");
     expect(capsule).toContain("mask-image: linear-gradient");
-    expect(capsule).toContain("pointer-events: none");
+    // 只有最顶部一小条渐隐（12% 即全显），其余清晰。
+    expect(capsule).toContain("transparent 0%, #000 12%");
+    // 浮层可上下滚动，滚轮不再穿透到笔记。
+    expect(capsule).toContain("overflow-y: auto");
     expect(capsule).toContain("pointer-events: auto");
     expect(capsule).toContain("max-height: 40vh");
+    // 气泡底色加深提高可读性（58% → 82%）。
+    expect(capsule).toContain("var(--c-bg-elev) 82%, transparent");
     // 液态玻璃配方与项目既有一致。
     expect(capsule).toContain("backdrop-filter: blur(28px) saturate(1.6)");
   });
@@ -292,6 +393,30 @@ describe("气泡渐隐与笔记可读性", () => {
     await wrapper.find("[data-test='capsule-bubble-assistant']").trigger("click");
     expect(events).toEqual(["expand"]);
     expect(useUiStore().aiRailOpen).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("需求5：助手气泡渲染 markdown/公式，用户气泡保持纯文本", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    await wrapper.find("[data-test='capsule-bar']").trigger("click");
+    await wrapper.find("[data-test='capsule-mode-chat']").trigger("click");
+    const ai = useAiStore();
+    ai.messages.push(
+      { role: "user", content: "什么是 $x^2$？" },
+      { role: "assistant", content: "公式 $x^2$ 与 **重点**" },
+    );
+    await nextTick();
+    // 流式渲染节流 ~100ms，等一拍再断言净化后的 HTML。
+    await new Promise((r) => setTimeout(r, 180));
+    await nextTick();
+    const md = wrapper.find("[data-test='capsule-bubble-assistant']").findComponent(AiMarkdown);
+    expect(md.exists()).toBe(true);
+    expect(md.find(".katex").exists()).toBe(true);
+    expect(md.find("strong").exists()).toBe(true);
+    // 用户输入不做 markdown 解析（与面板同纪律），原文直显。
+    const userText = wrapper.find("[data-test='capsule-bubble-user']").find(".ai-capsule__bubble-text");
+    expect(userText.text()).toContain("$x^2$");
+    expect(userText.find(".katex").exists()).toBe(false);
     wrapper.unmount();
   });
 });
@@ -327,6 +452,7 @@ describe("平板 / 窄屏适配", () => {
     await wrapper.find("[data-test='capsule-mode-chat']").trigger("click");
     expect(wrapper.find("[data-test='capsule-chip']").exists()).toBe(true);
     await wrapper.setProps({ slug: "book-b" });
+    await nextTick();
     expect(wrapper.find("[data-test='capsule-chip']").exists()).toBe(false);
     expect((wrapper.find("[data-test='capsule-input']").element as HTMLInputElement).disabled).toBe(
       true,

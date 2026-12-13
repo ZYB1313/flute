@@ -202,7 +202,7 @@ function openAfdian(): void {
           <img v-if="order?.qrcode_url" :src="order.qrcode_url" alt="支付二维码" />
           <NSpin v-else />
         </div>
-        <p class="tp__hint">二维码约五分钟有效。支付成功后本页会自动更新。</p>
+        <p class="tp__hint">二维码过期后可重新生成。支付成功后本页会自动更新。</p>
         <div class="tp__actions">
           <n-button size="small" secondary @click="close">关闭</n-button>
           <n-button

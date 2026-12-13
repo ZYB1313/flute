@@ -65,9 +65,10 @@ export interface FeynmanMessage {
 /**
  * 1.2.1 任务六：关闭边栏时保留的「最近一轮」快照。
  *
- * 仅保留最近一轮（单槽覆盖）：关闭再打开，上一轮以可展开抽屉呈现，
- * 展开后问答记录与收尾清单完整。开新轮（start）即清——抽屉是「上一轮」，
- * 不是历史档案。
+ * v2.0.1 需求10：语义升级为「仅本轮、可恢复」——close 保留**当前轮**的完整
+ * 上下文（history/turnIndex/roundId/待答状态），resumeRound 原样恢复继续作答；
+ * 更早轮次一律丢弃（单槽覆盖）。开新轮（start）/停止本轮（stopRound）/reset
+ * 即清。旧快照缺新键→按默认值兜底，不报错（硬红线）。
  */
 export interface FeynmanRoundSnapshot {
   slug: string;
@@ -80,6 +81,33 @@ export interface FeynmanRoundSnapshot {
   questionCount: number;
   /** v1.8：本轮对话树轨迹。旧快照无此键→按空树处理，不报错（硬红线）。 */
   tree?: FeynmanTreeNodeData[];
+  /** v2.0.1 需求10：本轮会话 id（恢复后落库/追溯仍挂同一轮）。 */
+  roundId?: string;
+  /** v2.0.1 需求10：关闭时的状态；streaming 恢复时降为 awaiting（流已中止）。 */
+  status?: FeynmanStatus;
+  /** v2.0.1 需求10：整轮参数（恢复后继续用同一套参数发请求）。 */
+  level?: FeynmanLevel;
+  persona?: FeynmanPersona;
+  guide?: FeynmanGuide;
+  mode?: "single" | "comprehensive";
+  chapters?: string[];
+  /** v2.0.1 需求10：待答状态（复测待答/待回填回答的节点号）。 */
+  retestPending?: boolean;
+  pendingAnswerIndex?: number | null;
+  coverage?: FeynmanCoverage | null;
+  /** v2.0.1 需求10：分叉快照序列化（恢复后点 ★ 仍能回溯分叉时刻语境）。 */
+  forks?: { index: number; history: FeynmanMessage[]; turnIndex: number; roundId: string }[];
+  /** v2.0.1 需求10：追问态（关闭时正在追问则原样恢复）。 */
+  followupActive?: boolean;
+  followupConcept?: string;
+  followupParentIndex?: number | null;
+  mainlineBackup?: {
+    history: FeynmanMessage[];
+    turnIndex: number;
+    status: FeynmanStatus;
+    assistantText: string;
+    pendingAnswerIndex: number | null;
+  } | null;
 }
 
 /** 讲解草稿的存储键（K1）。与 ai store 的草稿分开，两种模式的输入互不覆盖。 */
@@ -197,6 +225,12 @@ export const useFeynmanStore = defineStore("feynman", () => {
     () => status.value !== "idle" && status.value !== "setup",
   );
 
+  /**
+   * v2.0.1 需求10：是否存在可恢复的本轮上下文（A 组胶囊入口消费，名字是契约）。
+   * close 保留本轮时为 true；resumeRound/start/stopRound/reset 后为 false。
+   */
+  const hasResumableRound = computed(() => lastRound.value !== null);
+
   /** 可点 ★ 分叉数（AiDock 收起态角标徽标）。 */
   const forkCount = computed(() => treeNodes.value.filter(isForkNode).length);
 
@@ -217,7 +251,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
    *   text: 助手正文（node 帧到达时的当轮累计文本或历史消息）。
    *
    * Returns:
-   *   string | undefined: 截到 80 字的问句；无正文时 undefined。
+   *   string | undefined: 完整问句（v2.0.1：不再截 80 字，提示限宽+滚动兜底）；
+   *   无正文时 undefined。
    */
   function extractQuestion(text: string): string | undefined {
     const lines = text
@@ -228,10 +263,10 @@ export const useFeynmanStore = defineStore("feynman", () => {
       const line = lines[i];
       if (/[？?]/.test(line)) {
         const at = Math.max(line.lastIndexOf("？"), line.lastIndexOf("?"));
-        return line.slice(0, at + 1).slice(0, 80);
+        return line.slice(0, at + 1);
       }
     }
-    return lines[0]?.slice(0, 80);
+    return lines[0];
   }
 
   /** upsert 一个树节点（按 index 去重，保留已有问答上下文）。 */
@@ -395,7 +430,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
     roundId.value = newRoundId();
     turnIndex.value = 0;
     history.value = [];
-    // 1.2.1 任务六：开新轮即清「上一轮」抽屉（它只属于上一轮）。
+    // v2.0.1 需求10：开新轮即清旧可恢复态（可恢复上下文只属于被保留的那一轮）。
     lastRound.value = null;
     await runTurn("", false);
   }
@@ -865,6 +900,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
     queuePosition.value = null;
     // v2.0.0：停止后本轮覆盖统计作废（此路径保留已答数据，不走 clearRound）。
     coverage.value = null;
+    // v2.0.1 需求10：停止=结束本轮，可恢复态一并清除（与 close 的保留语义相反）。
+    lastRound.value = null;
     if (followupActive.value) {
       followupActive.value = false;
       followupConcept.value = "";
@@ -885,10 +922,15 @@ export const useFeynmanStore = defineStore("feynman", () => {
     driftHintVisible.value = false;
   }
 
-  /** 关闭面板：真中止在途请求 + 清空本轮（不动 ai store 的输入草稿）。 */
+  /**
+   * 关闭面板：真中止在途请求 + **保留本轮为可恢复上下文**（v2.0.1 需求10）。
+   *
+   * 单槽覆盖=仅本轮：更早轮次的旧快照直接被丢弃。resumeRound 可原样恢复继续
+   * 作答；stopRound/start/reset 才清可恢复态。不动 ai store 的输入草稿。
+   */
   function close(): void {
-    // 1.2.1 任务六：有实质内容的一轮在关闭前留快照（单槽覆盖=仅最近一轮）。
-    // 空轮（setup 刚打开就关）不留，避免抽屉里出现空壳。
+    // 有实质内容的一轮在关闭前留快照。空轮（setup 刚打开就关）不留，
+    // 避免抽屉里出现空壳。
     const hasContent =
       history.value.length > 0 ||
       assistantText.value.trim() !== "" ||
@@ -904,6 +946,28 @@ export const useFeynmanStore = defineStore("feynman", () => {
         turnIndex: turnIndex.value,
         questionCount: questionCount.value,
         tree: [...treeNodes.value],
+        roundId: roundId.value,
+        status: status.value,
+        level: level.value,
+        persona: persona.value,
+        guide: guide.value,
+        mode: mode.value,
+        chapters: [...chapters.value],
+        retestPending: retestPending.value,
+        pendingAnswerIndex,
+        coverage: coverage.value,
+        forks: [...forkSnapshots.entries()].map(([index, snap]) => ({
+          index,
+          history: [...snap.history],
+          turnIndex: snap.turnIndex,
+          roundId: snap.roundId,
+        })),
+        followupActive: followupActive.value,
+        followupConcept: followupConcept.value,
+        followupParentIndex: followupParentIndex.value,
+        mainlineBackup: mainlineBackup
+          ? { ...mainlineBackup, history: [...mainlineBackup.history] }
+          : null,
       };
     }
     activeController?.abort();
@@ -911,6 +975,64 @@ export const useFeynmanStore = defineStore("feynman", () => {
     inFlight.value = false;
     clearRound();
     status.value = "idle";
+  }
+
+  /**
+   * v2.0.1 需求10：恢复被保留的本轮上下文并重新打开边栏（A 组契约名）。
+   *
+   * awaiting 原样恢复可继续作答；关闭时流还在跑（streaming）则降为 awaiting
+   * ——流已中止，本轮问题已完整送达，等用户讲述即可。恢复即消费快照（清
+   * 可恢复态），继续作答后再次 close 会重新保留。更早轮次不存在（单槽）。
+   */
+  function resumeRound(): void {
+    const snap = lastRound.value;
+    if (snap === null) {
+      return;
+    }
+    lastRound.value = null;
+    spaceSlug.value = snap.slug;
+    chapter.value = snap.chapter;
+    history.value = [...snap.history];
+    assistantText.value = snap.assistantText;
+    weaknesses.value = [...snap.weaknesses];
+    passed.value = [...snap.passed];
+    turnIndex.value = snap.turnIndex;
+    questionCount.value = snap.questionCount;
+    treeNodes.value = [...(snap.tree ?? [])];
+    roundId.value = snap.roundId ?? "";
+    level.value = snap.level ?? "beginner";
+    persona.value = snap.persona ?? DEFAULT_PERSONA;
+    guide.value = snap.guide ?? DEFAULT_GUIDE;
+    mode.value = snap.mode ?? "single";
+    chapters.value = [...(snap.chapters ?? [])];
+    retestPending.value = snap.retestPending ?? false;
+    pendingAnswerIndex = snap.pendingAnswerIndex ?? null;
+    coverage.value = snap.coverage ?? null;
+    forkSnapshots.clear();
+    for (const fork of snap.forks ?? []) {
+      forkSnapshots.set(fork.index, {
+        history: [...fork.history],
+        turnIndex: fork.turnIndex,
+        roundId: fork.roundId,
+      });
+    }
+    followupActive.value = snap.followupActive ?? false;
+    followupConcept.value = snap.followupConcept ?? "";
+    followupParentIndex.value = snap.followupParentIndex ?? null;
+    mainlineBackup = snap.mainlineBackup
+      ? { ...snap.mainlineBackup, history: [...snap.mainlineBackup.history] }
+      : null;
+    error.value = null;
+    queuePosition.value = null;
+    inFlight.value = false;
+    treeVisible.value = true;
+    status.value = snap.status === "streaming" ? "awaiting" : (snap.status ?? "awaiting");
+    // 重新打开边栏：沿用胶囊→DocView→AiDock 的既有开面板通路（不改坞站文件）。
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("kbsite:capsule-open-panel", { detail: { tab: "feynman" } }),
+      );
+    }
   }
 
   /** 清空轮次内状态（保留 slug 与参数，供 close 复用）。 */
@@ -987,6 +1109,8 @@ export const useFeynmanStore = defineStore("feynman", () => {
     draft,
     setDraft,
     lastRound,
+    hasResumableRound,
+    resumeRound,
     treeNodes,
     treeVisible,
     coverage,

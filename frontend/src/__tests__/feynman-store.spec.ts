@@ -298,6 +298,7 @@ describe("feynman store：A10 按轮开关流（本阶段核心门禁）", () =>
     store.open("book-a", "极限与连续");
     store.close();
     expect(store.lastRound).toBeNull();
+    expect(store.hasResumableRound).toBe(false);
   });
 
   it("思考期 close 不会留下在途请求（没有流可中断也不报错）", async () => {
@@ -332,6 +333,209 @@ describe("feynman store：A10 按轮开关流（本阶段核心门禁）", () =>
     // 取消不能被改写成 error（与 ai/quiz store 同一纪律）。
     expect(store.status).toBe("idle");
     expect(store.error).toBeNull();
+  });
+});
+
+describe("feynman store：v2.0.1 需求10 轮次恢复契约（hasResumableRound/resumeRound）", () => {
+  it("close 保留本轮：hasResumableRound=true，快照带 roundId/turnIndex/待答状态", async () => {
+    const store = useFeynmanStore();
+    await reachAwaiting(store);
+    await store.submitAnswer("我用自己的话讲了一遍");
+    const roundId = store.roundId;
+    const turnIndex = store.turnIndex;
+    expect(store.hasResumableRound).toBe(false); // 还没关
+
+    store.close();
+    expect(store.status).toBe("idle");
+    expect(store.hasResumableRound).toBe(true);
+    expect(store.lastRound!.roundId).toBe(roundId);
+    expect(store.lastRound!.turnIndex).toBe(turnIndex);
+    expect(store.lastRound!.history.some((m) => m.content.includes("我用自己的话讲了一遍"))).toBe(true);
+  });
+
+  it("resumeRound 恢复本轮上下文：awaiting 可继续作答，roundId/history/turnIndex 原样", async () => {
+    const store = useFeynmanStore();
+    await reachAwaiting(store);
+    await store.submitAnswer("第一题的回答");
+    const roundId = store.roundId;
+    const turnIndex = store.turnIndex;
+    const historyLen = store.history.length;
+    store.close();
+
+    store.resumeRound();
+    expect(store.status).toBe("awaiting");
+    expect(store.hasResumableRound).toBe(false); // 恢复即消费快照
+    expect(store.roundId).toBe(roundId);
+    expect(store.turnIndex).toBe(turnIndex);
+    expect(store.history.length).toBe(historyLen);
+    expect(store.spaceSlug).toBe("book-a");
+    expect(store.inFlight).toBe(false);
+
+    // 恢复后真的能继续作答：下一轮请求带同一 roundId 与此前 history。
+    mockedStream.mockImplementation(() =>
+      fakeStream([{ type: "delta", text: "第 3 题" }, { type: "done", turn_index: 2 }]),
+    );
+    await store.submitAnswer("第二题的回答");
+    const calls = mockedStream.mock.calls;
+    const next = calls[calls.length - 1][0] as FeynmanTurnParams;
+    expect(next.roundId).toBe(roundId);
+    expect(next.turnIndex).toBe(turnIndex + 1);
+    expect(next.history.some((m) => m.content.includes("第一题的回答"))).toBe(true);
+  });
+
+  it("resumeRound 广播开面板事件（重新打开边栏走既有胶囊通路）", async () => {
+    const store = useFeynmanStore();
+    await reachAwaiting(store);
+    store.close();
+    const events: CustomEvent[] = [];
+    const listener = (e: Event): void => {
+      events.push(e as CustomEvent);
+    };
+    window.addEventListener("kbsite:capsule-open-panel", listener);
+    try {
+      store.resumeRound();
+    } finally {
+      window.removeEventListener("kbsite:capsule-open-panel", listener);
+    }
+    expect(events).toHaveLength(1);
+    expect(events[0].detail).toEqual({ tab: "feynman" });
+  });
+
+  it("关闭时流还在跑：恢复降为 awaiting（流已中止，问题已送达可继续）", async () => {
+    const store = useFeynmanStore();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mockedStream.mockImplementation(() =>
+      (async function* () {
+        yield { type: "delta", text: "第 1 题：什么是极限？" } as FeynmanStreamEvent;
+        await gate; // 挂住，模拟用户中途关闭浮窗。
+      })(),
+    );
+    store.open("book-a", "极限与连续");
+    const running = store.start();
+    // 等首帧正文落地（微任务链走完），再在流挂着时关闭。
+    for (let i = 0; i < 10 && store.assistantText === ""; i += 1) {
+      await Promise.resolve();
+    }
+    expect(store.assistantText).toContain("什么是极限");
+    store.close();
+    release();
+    await running;
+    expect(store.hasResumableRound).toBe(true);
+
+    store.resumeRound();
+    expect(store.status).toBe("awaiting");
+    expect(store.assistantText).toContain("什么是极限");
+    expect(store.inFlight).toBe(false);
+  });
+
+  it("stopRound 结束本轮：清可恢复态（与 close 的保留语义相反）", async () => {
+    const store = useFeynmanStore();
+    await reachAwaiting(store);
+    // 场景：上一轮被 close 保留（未走 resume，直接 open 开新轮前手动摆回
+    // 可恢复态等价于「胶囊入口还没点」），此时用户停止本轮 → 旧快照必须被清。
+    store.close();
+    expect(store.hasResumableRound).toBe(true);
+    // 不走 resume（它会消费快照），直接恢复运行态模拟新一轮已在跑：
+    store.status = "awaiting";
+    store.history = [{ role: "assistant", content: "新一轮的问题" }];
+    expect(store.hasResumableRound).toBe(true); // 旧快照仍挂着
+    store.stopRound();
+    expect(store.status).toBe("closed");
+    expect(store.hasResumableRound).toBe(false);
+    expect(store.lastRound).toBeNull();
+    // 已答数据保留（stopRound 语义不变）。
+    expect(store.history.length).toBeGreaterThan(0);
+  });
+
+  it("更早轮次被丢弃：关→恢复→开新轮→再关，快照只含最新一轮", async () => {
+    const store = useFeynmanStore();
+    await reachAwaiting(store);
+    await store.submitAnswer("旧轮的回答");
+    store.close();
+    store.resumeRound();
+
+    // 开新轮（open+start）清旧可恢复态。
+    store.open("book-a", "极限与连续");
+    expect(store.hasResumableRound).toBe(false);
+    await store.start();
+    await store.submitAnswer("新轮的回答");
+    store.close();
+    expect(store.hasResumableRound).toBe(true);
+    expect(store.lastRound!.history.some((m) => m.content.includes("新轮的回答"))).toBe(true);
+    expect(store.lastRound!.history.some((m) => m.content.includes("旧轮的回答"))).toBe(false);
+  });
+
+  it("start 开新轮清旧可恢复态；reset 全量复位也清", async () => {
+    const store = useFeynmanStore();
+    await reachAwaiting(store);
+    store.close();
+    expect(store.hasResumableRound).toBe(true);
+    store.open("book-a", "极限与连续");
+    await store.start();
+    expect(store.hasResumableRound).toBe(false);
+
+    store.close();
+    expect(store.hasResumableRound).toBe(true);
+    store.reset();
+    expect(store.hasResumableRound).toBe(false);
+    expect(store.lastRound).toBeNull();
+  });
+
+  it("没有可恢复上下文时 resumeRound 是无操作（不广播、不改状态）", () => {
+    const store = useFeynmanStore();
+    const events: Event[] = [];
+    const listener = (e: Event): void => {
+      events.push(e);
+    };
+    window.addEventListener("kbsite:capsule-open-panel", listener);
+    try {
+      store.resumeRound();
+    } finally {
+      window.removeEventListener("kbsite:capsule-open-panel", listener);
+    }
+    expect(store.status).toBe("idle");
+    expect(events).toHaveLength(0);
+  });
+
+  it("恢复后点 ★ 分叉仍用分叉时刻快照（forkSnapshots 随 close 序列化往返）", async () => {
+    const store = useFeynmanStore();
+    mockedStream.mockImplementation((params: FeynmanTurnParams) => {
+      if (params.followupConcept) {
+        return fakeStream([
+          { type: "delta", text: "追问讲解" },
+          { type: "done", turn_index: params.turnIndex },
+        ]);
+      }
+      return fakeStream([
+        { type: "delta", text: "第 1 题：什么是极限？" },
+        {
+          type: "node",
+          turn_index: 0,
+          index: 1,
+          concept: "极限的定义",
+          verdict: "wrong",
+          is_followup: false,
+          parent_index: null,
+          related: [],
+          drift: false,
+        },
+        { type: "done", turn_index: 0 },
+      ]);
+    });
+    store.open("book-a", "极限与连续");
+    await store.start();
+    store.close();
+    store.resumeRound();
+
+    const forkNode = store.treeNodes.find((n) => n.index === 1)!;
+    expect(forkNode.verdict).toBe("wrong");
+    await store.startFollowup(forkNode);
+    expect(store.followupActive).toBe(true);
+    // 分叉快照命中：history 截到分叉时刻（含本轮问句），不是恢复后的空树。
+    expect(store.history.some((m) => m.content.includes("什么是极限"))).toBe(true);
   });
 });
 

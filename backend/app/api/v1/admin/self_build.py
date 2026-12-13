@@ -377,6 +377,10 @@ async def list_jobs(
                     "part_count": j.part_count,
                     "stage": j.stage,
                     "progress": j.progress,
+                    # v2.0.1: fine-grained progress for the operator console —
+                    # stage label, page/batch counts, current batch, retries,
+                    # last error, model and the last-progress heartbeat.
+                    "progress_detail": (j.report_json or {}).get("progress_detail") or {},
                     "status": j.status,
                     "error_code": j.error_code,
                     "error_detail": j.error_detail,

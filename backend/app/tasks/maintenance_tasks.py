@@ -678,11 +678,62 @@ def run_daily_maintenance() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _parse_heartbeat(detail: dict[str, Any]) -> datetime | None:
+    """Parse a progress detail's ``last_progress_at`` into an aware datetime.
+
+    Args:
+        detail: the ``progress_detail`` payload (may be empty/legacy).
+
+    Returns:
+        datetime | None: the heartbeat, or None when absent/unparseable.
+    """
+    raw = detail.get("last_progress_at")
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw))
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt
+
+
+async def _stall_window_minutes(session: AsyncSession, override: int | None) -> int:
+    """Resolve the stall window: explicit override > config row > default 30.
+
+    The config key is read DIRECTLY from ``site_configs`` (not via ``get_config``)
+    so it works without extending the admin write whitelist this iteration. An
+    absent or invalid row falls back to the 30-minute default.
+
+    Args:
+        session: database session.
+        override: explicit minutes from the caller, or None to consult config.
+
+    Returns:
+        int: the stall window in minutes (>= 1).
+    """
+    from app.models.site_config import SiteConfig
+    from app.services.self_build_service import _STALL_CONFIG_KEY, _STALL_MINUTES_DEFAULT
+
+    if override is not None:
+        return max(1, int(override))
+    row = await session.scalar(
+        select(SiteConfig.value_json).where(SiteConfig.key == _STALL_CONFIG_KEY)
+    )
+    try:
+        if row is not None:
+            return max(1, int(row))
+    except (TypeError, ValueError):
+        logger.debug("selfbuild: invalid stall config value %r, using default", row)
+    return _STALL_MINUTES_DEFAULT
+
+
 async def _reap_stale_parse_jobs_async(
-    minutes: int,
+    minutes: int | None = None,
     session: AsyncSession | None = None,
 ) -> dict[str, Any]:
-    """Free parse jobs whose worker died without writing a terminal state.
+    """Free parse jobs whose progress heartbeat went silent (progress-aware).
 
     Why this exists even though the task has soft/hard time limits and a crash
     handler: a hard time limit KILLS the child process, and a container restart or
@@ -691,26 +742,33 @@ async def _reap_stale_parse_jobs_async(
     move, and the retry endpoint refuses because the job "is still running" — the
     user is stuck with no way out.
 
-    ``updated_at`` is the heartbeat: TimestampMixin gives it ``onupdate=now()``, and
-    the pipeline commits on every stage change and every finished part, so a live
-    job refreshes it regularly. A job silent for longer than the ceiling is dead.
+    v2.0.1 — progress-aware, NOT an absolute wall-clock guillotine. The pipeline
+    writes a ``last_progress_at`` heartbeat on every batch and stage change (DB
+    ``report_json.progress_detail`` + a Redis mirror). A job is reaped only when its
+    heartbeat is older than the stall window AND its row ``updated_at`` is also
+    silent — so a slow-but-alive book (dense pages, a throttled model) that keeps
+    heartbeating is NEVER killed, while a genuinely dead worker is freed promptly.
+    The window defaults to 30 minutes and is tunable via ``selfbuild_stall_minutes``.
 
     The job is marked FAILED (not cancelled) with a retryable explanation, so the
     user keeps the retry button. Finished parts stay finished, so retrying costs
     nothing for work already done.
 
     Args:
-        minutes: silence threshold. Must exceed the task's hard time limit so a
-            legitimately long build is never reaped mid-flight.
+        minutes: optional explicit silence threshold; None consults the config row
+            and falls back to the 30-minute default.
         session: optional session for tests.
 
     Returns:
-        dict[str, Any]: how many jobs were freed.
+        dict[str, Any]: how many jobs were freed and the window used.
     """
     from app.models.self_build import ParseJob
+    from app.services import self_build_service
 
-    cutoff = datetime.now(UTC) - timedelta(minutes=minutes)
     async with task_session(session) as db:
+        window = await _stall_window_minutes(db, minutes)
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(minutes=window)
         rows = (
             await db.execute(
                 select(ParseJob).where(
@@ -721,12 +779,27 @@ async def _reap_stale_parse_jobs_async(
         ).scalars().all()
         from app.services.credit_service import refund_job_parse
 
+        reaped = 0
         for job in rows:
+            # Progress-aware guard: a fresh heartbeat means the worker is still
+            # alive — spare it even if the row's updated_at looks old. Take the
+            # FRESHER of the DB detail and the Redis mirror: the in-flight refresher
+            # writes Redis only (no concurrent DB commit), so a slow batch whose DB
+            # detail is a few minutes old is still spared by its fresh Redis beat.
+            detail = dict((job.report_json or {}).get("progress_detail") or {})
+            heartbeat = _parse_heartbeat(detail)
+            mirrored = await self_build_service.read_progress_heartbeat(job.id)
+            if mirrored:
+                mirror_hb = _parse_heartbeat(mirrored)
+                if mirror_hb is not None and (heartbeat is None or mirror_hb > heartbeat):
+                    heartbeat = mirror_hb
+            if heartbeat is not None and heartbeat >= cutoff:
+                continue
             job.status = "failed"
             job.error_code = "stalled"
             job.error_detail = (
-                "任务长时间没有进展（可能是解析服务排队过久或后台重启），已停止等待。"
-                "可以重试，已完成的分片不会重复计费。"
+                f"任务超过 {window} 分钟没有任何新进展（可能是后台重启或解析服务长时间无响应），"
+                "已停止等待。可以重试，已完成的分片不会重复计费。"
             )
             # v2.0.0: same "失败不扣" promise as the task failure path — a
             # reaped job must not keep the Credits it already charged.
@@ -736,21 +809,24 @@ async def _reap_stale_parse_jobs_async(
             if refunded:
                 job.charged_pages = 0
                 job.error_detail += "已退还本次解析扣除的 Credits。"
-        if rows:
+            await self_build_service.clear_progress_heartbeat(job.id)
+            reaped += 1
+        if reaped:
             await db.commit()
-            logger.warning("reaped %d stalled self-build jobs", len(rows))
-        return {"reaped_count": len(rows)}
+            logger.warning("reaped %d stalled self-build jobs (window=%dmin)", reaped, window)
+        return {"reaped_count": reaped, "stall_minutes": window}
 
 
 @app.task(name="app.tasks.maintenance_tasks.reap_stale_parse_jobs")
-def reap_stale_parse_jobs(minutes: int = 150) -> dict[str, Any]:
-    """Free self-build jobs that stopped making progress.
+def reap_stale_parse_jobs(minutes: int | None = None) -> dict[str, Any]:
+    """Free self-build jobs whose progress heartbeat went silent.
 
     Args:
-        minutes: silence threshold; default 150 exceeds the 130-minute hard
-            limit (v1.2.4 large-book envelope).
+        minutes: optional explicit silence threshold; None uses the configurable
+            ``selfbuild_stall_minutes`` window (default 30). Progress-aware: a job
+            that keeps heartbeating is never reaped, however long it runs.
 
     Returns:
-        dict[str, Any]: how many jobs were freed.
+        dict[str, Any]: how many jobs were freed and the window used.
     """
     return run_async(_reap_stale_parse_jobs_async(minutes))

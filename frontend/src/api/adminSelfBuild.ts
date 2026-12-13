@@ -56,6 +56,21 @@ export interface AdminJobFile {
   done: boolean;
 }
 
+/** v2.0.1：任务细进度（阶段中文＋页/批＋重试/错误＋最近活动心跳）。 */
+export interface AdminProgressDetail {
+  stage?: string;
+  stage_label?: string;
+  pages_done?: number;
+  pages_total?: number;
+  batches_done?: number;
+  batches_total?: number;
+  current_batch?: number;
+  retries?: number;
+  last_error?: string;
+  model?: string;
+  last_progress_at?: string;
+}
+
 /** 解析任务监控行。 */
 export interface AdminJobRow {
   id: string;
@@ -67,6 +82,8 @@ export interface AdminJobRow {
   part_count: number;
   stage: string;
   progress: number;
+  /** v2.0.1：细进度；旧任务可能为空对象或缺省。 */
+  progress_detail?: AdminProgressDetail | null;
   status: string;
   error_code: string;
   error_detail: string;

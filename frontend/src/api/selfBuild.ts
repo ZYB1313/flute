@@ -58,6 +58,21 @@ export interface JobReport {
   vision_enabled?: boolean;
 }
 
+/** v2.0.1：细进度（每批完成即更新；last_progress_at 是看门狗读的心跳）。 */
+export interface ProgressDetail {
+  stage?: string;
+  stage_label?: string;
+  pages_done?: number;
+  pages_total?: number;
+  batches_done?: number;
+  batches_total?: number;
+  current_batch?: number;
+  retries?: number;
+  last_error?: string;
+  model?: string;
+  last_progress_at?: string;
+}
+
 /** 一个自建库任务。 */
 export interface SelfBuildJob {
   id: string;
@@ -74,6 +89,8 @@ export interface SelfBuildJob {
   part_count: number;
   stage: string;
   progress: number;
+  /** v2.0.1：细进度；旧后端/旧任务可能为空对象或缺省。 */
+  progress_detail?: ProgressDetail | null;
   status: "pending" | "running" | "success" | "failed" | "cancelled";
   error_code: string;
   error_detail: string;

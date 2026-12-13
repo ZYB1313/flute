@@ -16,11 +16,13 @@
  * 4 题平铺：移动端全屏抽屉里 4 题连排要滚很久，且「第 2/4 题」这种当前题指示
  * 只有逐屏才有意义（与 K3 费曼模式的「第 3/6 题」同一形状）。
  *
- * 关闭浮窗（E5）= 中断本次会话且不丢输入
- * --------------------------------
- * 点关闭调 `store.close()`：真 abort 在途请求 + 清空本次会话状态。降级态关闭时
- * 先把通知与对话正文转给对话面板（`aiStore.receiveNotice`），再关闭——「降级为
- * 普通对话」的会话延续发生在对话面板里，输入框与草稿始终在 ai store，不受影响。
+ * 关闭浮窗（v2.0.1 需求7a）= 只隐藏，不中断
+ * --------------------------------------
+ * 点关闭调 `store.hideWindow()`：SSE 继续生成、会话保留（含 generating 活会话），
+ * 再次打开直接恢复，不重建流。只有「重新命题」（store.restart）与切书/切模式
+ * 才真 abort。降级态关闭时先把通知与对话正文转给对话面板（`aiStore.receiveNotice`），
+ * 再隐藏——「降级为普通对话」的会话延续发生在对话面板里，输入框与草稿始终在
+ * ai store，不受影响。
  */
 import { computed, ref } from "vue";
 
@@ -41,6 +43,21 @@ const SESSION_ORDER: QuizSessionType[] = ["diagnostic", "specialized", "review"]
 /** 当前题（active 态渲染的唯一定制数据源：刻意只取题干与选项两个字段）。 */
 const currentStem = computed(() => store.questions[store.currentIndex]?.stem ?? "");
 const currentOptions = computed(() => store.questions[store.currentIndex]?.options ?? []);
+
+/** v2.0.1 需求7b：当前题位尚未命制到 → 显示「第 x 题命制中…」占位。 */
+const isPlaceholder = computed(() => store.currentIndex >= store.questions.length);
+
+/** 提交按钮禁用原因（需求7b：命制未完/未答完，文案要说清楚）。 */
+const submitHint = computed(() => {
+  if (store.pendingCount > 0) {
+    return `还有 ${store.pendingCount} 题命制中，收齐并全部作答后可提交`;
+  }
+  const unanswered = store.answers.filter((a) => a === null).length;
+  if (unanswered > 0) {
+    return `还有 ${unanswered} 题未作答`;
+  }
+  return "";
+});
 
 /** 1.2.1 需求5：切题滑动方向（下一题向左滑、上一题向右滑）。 */
 const slideName = ref("quiz-slide-left");
@@ -64,7 +81,7 @@ const generatingLabel = computed(() => {
     return `正在排队…前面约 ${store.queuePosition} 个请求`;
   }
   if (store.generatedCount > 0) {
-    return `正在命制第 ${Math.min(store.generatedCount + 1, 4)} 题（已命制 ${store.generatedCount}/4）`;
+    return `正在命制第 ${Math.min(store.generatedCount + 1, store.total)} 题（已命制 ${store.generatedCount}/${store.total}）`;
   }
   return "正在命制第 1 题…";
 });
@@ -77,8 +94,9 @@ const DIFFICULTY_LABELS: Record<string, string> = {
 };
 
 /**
- * 关闭浮窗：降级态先把通知转给对话面板（E6「降级为普通对话并提示用户」的落点），
- * 其余状态直接中断复位。输入框与草稿在 ai store 里，这里从不触碰。
+ * 关闭浮窗（v2.0.1 需求7a）：只隐藏，不 abort——SSE 继续生成、会话保留。
+ * 降级态先把通知转给对话面板（E6「降级为普通对话并提示用户」的落点）。
+ * 输入框与草稿在 ai store 里，这里从不触碰。
  */
 function onClose(): void {
   if (store.status === "degraded") {
@@ -87,7 +105,7 @@ function onClose(): void {
       aiStore.receiveNotice(parts.join("\n\n"));
     }
   }
-  store.close();
+  store.hideWindow();
   emit("close");
 }
 
@@ -133,7 +151,7 @@ function onAddReview(index: number): void {
       <button
         class="quiz-modal__close"
         type="button"
-        aria-label="关闭并中断本次测验"
+        aria-label="隐藏测验浮窗（命题继续，可再次打开）"
         @click="onClose"
       >
         关闭
@@ -199,13 +217,16 @@ function onAddReview(index: number): void {
       </button>
     </section>
 
-    <!-- 出题中：排队动效 + 逐题命制进度（v1.6 需求1），绝不静态死文字。 -->
+    <!-- 出题中：排队动效 + 逐题命制进度（v1.6 需求1），绝不静态死文字。
+         v2.0.1 需求8：spinner 在文案右边行内排列，不再居中独占一行。 -->
     <section v-else-if="store.status === 'generating'" class="quiz-modal__body">
-      <span class="quiz-modal__spinner" aria-hidden="true" />
-      <p class="quiz-modal__hint" data-test="quiz-generating-label">{{ generatingLabel }}</p>
+      <div class="quiz-modal__generating-row">
+        <p class="quiz-modal__hint" data-test="quiz-generating-label">{{ generatingLabel }}</p>
+        <span class="quiz-modal__spinner" aria-hidden="true" />
+      </div>
       <div class="quiz-modal__dots" aria-hidden="true">
         <span
-          v-for="n in 4"
+          v-for="n in store.total"
           :key="n"
           class="quiz-modal__dot"
           :class="{ 'quiz-modal__dot--answered': n <= store.generatedCount }"
@@ -215,14 +236,15 @@ function onAddReview(index: number): void {
 
     <!-- 作答态：只有题干与选项文本；答案位置、讲解、考点名一律不渲染（E3）。 -->
     <section v-else-if="store.status === 'active'" class="quiz-modal__body">
+      <!-- v2.0.1 需求7b：圆点按总题数渲染（含尚未命制到的占位题位）。 -->
       <div class="quiz-modal__dots" aria-hidden="true">
         <span
-          v-for="(answer, index) in store.answers"
+          v-for="index in store.total"
           :key="index"
           class="quiz-modal__dot"
           :class="{
-            'quiz-modal__dot--current': index === store.currentIndex,
-            'quiz-modal__dot--answered': answer !== null,
+            'quiz-modal__dot--current': index - 1 === store.currentIndex,
+            'quiz-modal__dot--answered': store.answers[index - 1] != null,
           }"
         />
       </div>
@@ -231,21 +253,33 @@ function onAddReview(index: number): void {
       <div class="quiz-modal__slide">
         <transition :name="slideName">
           <div :key="store.currentIndex" class="quiz-modal__q">
-            <div class="quiz-modal__stem"><AiMarkdown inline :text="currentStem" /></div>
-            <div class="quiz-modal__options">
-              <button
-                v-for="(option, optionIndex) in currentOptions"
-                :key="optionIndex"
-                type="button"
-                class="quiz-modal__option"
-                :class="{
-                  'quiz-modal__option--selected': store.answers[store.currentIndex] === optionIndex,
-                }"
-                @click="store.select(optionIndex)"
-              >
-                <AiMarkdown inline :text="option" />
-              </button>
+            <!-- v2.0.1 需求7b：未命制到的题位显示占位（含小 spinner），到达后自动可答。 -->
+            <div
+              v-if="isPlaceholder"
+              class="quiz-modal__pending"
+              data-test="quiz-pending-placeholder"
+              role="status"
+            >
+              <span>第 {{ store.currentIndex + 1 }} 题命制中…</span>
+              <span class="quiz-modal__spinner quiz-modal__spinner--sm" aria-hidden="true" />
             </div>
+            <template v-else>
+              <div class="quiz-modal__stem"><AiMarkdown inline :text="currentStem" /></div>
+              <div class="quiz-modal__options">
+                <button
+                  v-for="(option, optionIndex) in currentOptions"
+                  :key="optionIndex"
+                  type="button"
+                  class="quiz-modal__option"
+                  :class="{
+                    'quiz-modal__option--selected': store.answers[store.currentIndex] === optionIndex,
+                  }"
+                  @click="store.select(optionIndex)"
+                >
+                  <AiMarkdown inline :text="option" />
+                </button>
+              </div>
+            </template>
           </div>
         </transition>
       </div>
@@ -256,7 +290,7 @@ function onAddReview(index: number): void {
         data-test="quiz-more-coming"
         role="status"
       >
-        已命制 {{ store.generatedCount }}/4 题，其余题目命制中，可先作答…
+        已命制 {{ store.generatedCount }}/{{ store.total }} 题，其余题目命制中，可先作答…
       </p>
       <div class="quiz-modal__nav">
         <button
@@ -267,8 +301,9 @@ function onAddReview(index: number): void {
         >
           上一题
         </button>
+        <!-- v2.0.1 需求7b：导航上限按总题数常量，答完第 1 题即可进占位题位。 -->
         <button
-          v-if="store.currentIndex < store.questions.length - 1"
+          v-if="store.currentIndex < store.total - 1"
           type="button"
           class="quiz-modal__navbtn"
           @click="goNext()"
@@ -285,6 +320,15 @@ function onAddReview(index: number): void {
           提交批改
         </button>
       </div>
+      <!-- 提交禁用原因说清楚（需求7b）：还有几题命制中 / 还有几题未作答。 -->
+      <p
+        v-if="submitHint"
+        class="quiz-modal__hint quiz-modal__hint--sub"
+        data-test="quiz-submit-hint"
+        role="status"
+      >
+        {{ submitHint }}
+      </p>
       <button
         type="button"
         class="quiz-modal__regen"
@@ -367,7 +411,8 @@ function onAddReview(index: number): void {
     <!-- 降级态：E6 的人话通知 + 普通对话正文（关闭时转给对话面板）。 -->
     <section v-else-if="store.status === 'degraded'" class="quiz-modal__body">
       <p class="quiz-modal__notice">{{ store.notice }}</p>
-      <p class="quiz-modal__degraded-reply">{{ store.degradedReply }}</p>
+      <!-- V2.0.1 需求5/14：降级对话正文走统一渲染管线（markdown+KaTeX+净化）。 -->
+      <AiMarkdown class="quiz-modal__degraded-reply" :text="store.degradedReply" />
       <button type="button" class="quiz-modal__primary" @click="onClose">
         回到对话
       </button>
@@ -502,14 +547,38 @@ function onAddReview(index: number): void {
   cursor: not-allowed;
 }
 
+/* v2.0.1 需求8：spinner 行内排在命制文案右边（inline-flex），不再居中。 */
+.quiz-modal__generating-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
 .quiz-modal__spinner {
+  flex: none;
   width: 18px;
   height: 18px;
-  margin: 0 auto;
   border: 2px solid var(--c-border);
   border-top-color: var(--c-text-muted);
   border-radius: 50%;
   animation: quiz-modal-spin 0.8s linear infinite;
+}
+
+.quiz-modal__spinner--sm {
+  width: 14px;
+  height: 14px;
+}
+
+/* v2.0.1 需求7b：未命制题位的占位行（文案 + 小 spinner 行内排列）。 */
+.quiz-modal__pending {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
 }
 
 @keyframes quiz-modal-spin {

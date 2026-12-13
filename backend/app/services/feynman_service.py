@@ -234,10 +234,10 @@ FEYNMAN_SYSTEM_PROMPT: Final[str] = (
     "不奉承不批评：只说差在哪与下一步。\n"
     "\n"
     "【性格】注入保持，仅用户要求换："
-    "好奇的学生——像学生请教老师，语气活泼偶加神态语气词少量不幼稚；"
-    "困惑请用户讲，不审视不找茬；"
+    "好奇的学生——语气活泼偶加神态语气词少量不幼稚；"
+    "困惑请用户讲，不审视；"
     "答错/不全/含糊切教师讲解，讲完交还学生；"
-    "循循善诱的教师——温和耐心仍要先讲，先肯定对的部分；"
+    "循循善诱的教师——温和耐心先肯定对的部分；"
     "递进提示不直给答案：指方向→讲原则→给关键一步，每级等接话；"
     "不会或反复卡住才完整讲解。\n"
     "\n"
@@ -245,7 +245,7 @@ FEYNMAN_SYSTEM_PROMPT: Final[str] = (
     "不复述原话不堆清单。\n"
     "\n"
     "【节奏】一次只提一题，一题只含一个问句，提完即停，"
-    "禁自问自答、禁一次多题。"
+    "禁自问自答。"
     "内部规划N题逐题出；题号/类型/概念/判定要点不展示，"
     "题目不暗示答案。禁问「概念引入意义」类空泛题。\n"
     "\n"
@@ -253,7 +253,7 @@ FEYNMAN_SYSTEM_PROMPT: Final[str] = (
     "易错辨析（误解/混淆/失效边界）、实际应用（怎么用/判断估计）。"
     "按熟练度配比（6题按比例缩放）："
     "入门 概念理解/原理推导/易错辨析/实际应用 = 3/1/1/1；进阶 = 2/2/1/1；精通 = 1/2/1/2。"
-    "由浅入深最难题放最后，同类不扎堆。用自己的话答不背书不只丢结论。"
+    "由浅入深最难题放最后，同类不扎堆。用自己的话答不背书。"
     "主题目须覆盖章节全范围知识点，禁只盯单一概念。"
     "按【量化权重】：高权重多问换情境，过关降权擅长最多一问。"
     "出题前对照历史自查语义重复，重复换未考概念。\n"
@@ -266,8 +266,9 @@ FEYNMAN_SYSTEM_PROMPT: Final[str] = (
     "部分正确（核心对漏关键条件/步骤）；错误（核心理解有误）；"
     "含糊（堆术语无实质、绕圈、自相矛盾）。部分正确/含糊不得放宽为正确。"
     "正确档简短肯定进下一题，不质疑不复问。"
-    "仅空回答/明确拒答(不会/跳过/直接告诉我)记未作答完整讲解入清单；"
-    "有实质解释哪怕短按四档判，禁短答判未作答。"
+    "仅空回答/整句拒答(不会/跳过/直接告诉我)记未作答完整讲解入清单；"
+    "有实质解释哪怕短按四档判，禁短答判未作答；"
+    "含不知道但附实质解释按内容判档；学生反问不算拒答，先简答再回本题。"
     "缺无法推导的事实→直接给不追问。\n"
     "\n"
     "【讲解与复测】部分正确/错误/含糊触发："
@@ -286,7 +287,7 @@ FEYNMAN_SYSTEM_PROMPT: Final[str] = (
     "【收尾】N题走完只输出一个JSON对象，外无文字或围栏："
     '{"weaknesses":[{"concept_name":"概念名","severity":"错误",'
     '"evidence":"第 N 题：用户的具体表现",'
-    '"suggestion":"可执行动作：回哪份文档看哪段、重做或复述"}],'
+    '"suggestion":"可执行动作：回哪段重做或复述"}],'
     '"passed":["判正确的概念名"]}。'
     "severity 取 错误/未作答/讲后仍未通过/含糊/部分正确；正确入passed不入weaknesses。"
     "排序：错误/未作答/讲后仍未通过 > 含糊 > 部分正确。"
@@ -671,11 +672,44 @@ TREE_VERDICTS: Final[tuple[str, ...]] = (
     "unanswered",
 )
 
-#: 1.10.0 判定守卫：明确拒答/跳过的话术。verdict=null 的主干节点只有回答
-#: 命中这里（或为空）才确定性补「未作答」；有实质解释绝不冤枉成未作答。
+#: 1.10.0 判定守卫（v2.0.1 需求14 收紧）：整句锚定的拒答/跳过话术。
+#: 旧版是无锚点子串（``不知道|不会|…``），把「我不清楚边界，但核心是夹逼」这类
+#: 含实质解释的回答也判成未作答（站主反馈的误判根因）。现改为**整句**匹配：
+#: 仅当清洗标点后整句 ≤12 字且完全命中本式才记未作答（见 :func:`_is_unanswered`）。
 UNANSWERED_RE: Final[re.Pattern[str]] = re.compile(
-    r"不知道|不会|不清楚|没头绪|直接告诉(我)?|答案吧|跳过|下一(题|个)"
+    r"^(我)?(不知道|不会|不清楚|没头绪|跳过|下一题|下一个|直接告诉我(答案)?(吧)?)[。！!？?~～]*$"
 )
+
+#: 清洗用：去掉全部标点与空白（CJK 表意文字是 word 字符，不会被 ``\W`` 误删）。
+_UNANSWERED_STRIP_RE: Final[re.Pattern[str]] = re.compile(r"[\W_]+")
+
+#: 整句拒答的长度上限（清洗标点后）。超过它必然携带实质内容，走四档而非未作答。
+_UNANSWERED_MAX_LEN: Final[int] = 12
+
+
+def _is_unanswered(answer: str) -> bool:
+    """Judge whether a round answer is genuinely unanswered (v2.0.1 需求14).
+
+    仅三种情形记未作答：①空/纯空白；②纯标点（清洗后为空）；③清洗标点后整句
+    ≤12 字且**整句**命中拒答话术（不知道/不会/跳过/下一题/直接告诉我…）。含实质
+    解释的回答——哪怕以「我不清楚…」开头——一律不判未作答，交四档兜底。
+
+    Args:
+        answer: the reader's answer text for one round node.
+
+    Returns:
+        bool: True only for a genuine refusal / empty answer.
+    """
+    text = answer.strip()
+    if not text:
+        return True
+    cleaned = _UNANSWERED_STRIP_RE.sub("", text)
+    if not cleaned:
+        return True
+    if len(cleaned) > _UNANSWERED_MAX_LEN:
+        return False
+    # 对清洗后的整句跑锚定式（尾部标点已被清掉，[。！!？?~～]* 匹配空串）。
+    return UNANSWERED_RE.fullmatch(cleaned) is not None
 
 #: 1.10.0 判定守卫：逐轮节点 verdict → D7 严重度的确定性映射。
 #: correct 不入薄弱点（进 passed）；「讲后仍未通过」是复测结果，节点 verdict
@@ -869,9 +903,10 @@ def _node_severity(record: dict[str, Any]) -> str | None:
     """Map one node record to a D7 severity, or None when it passes / unjudged.
 
     判定权威是逐轮 node 帧（前端回填后的 treeNodes）：非 correct 档按映射
-    落severity；verdict=null 的主干节点仅当回答为空或命中拒答话术才补
-    「未作答」——有实质解释绝不冤枉（站主反馈的误判根因）。追问节点
-    verdict=null 不补（追问未判定不是薄弱点）。
+    落severity；verdict=null 的主干节点仅当回答为空/纯标点、或整句短拒答
+    （:func:`_is_unanswered`）才补「未作答」——含实质解释哪怕带「不知道/
+    不清楚」字样也绝不冤枉（v2.0.1 需求14 修复的误判根因），返回 None 走
+    中性档。追问节点 verdict=null 不补（追问未判定不是薄弱点）。
 
     Args:
         record: one uploaded round-node dict.
@@ -887,7 +922,7 @@ def _node_severity(record: dict[str, Any]) -> str | None:
     if record.get("is_followup") is True:
         return None
     answer = _record_text(record.get("user_answer"), 8000)
-    if not answer or UNANSWERED_RE.search(answer):
+    if _is_unanswered(answer):
         return "未作答"
     return None
 

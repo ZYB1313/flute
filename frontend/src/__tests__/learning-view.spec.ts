@@ -240,6 +240,8 @@ describe("LearningView：一键清空的两道闸（不可逆操作）", () => {
 
     await wrapper.find(".learning__purge").trigger("click");
     await flushPromises();
+    // V2.0.1 需求12：确认框必须如实告知划线保留（后端 purge 不再删 Highlight）。
+    expect(wrapper.find(".learning__confirm-text").text()).toContain("划线保留");
     const buttons = wrapper.find(".learning__confirm-actions").findAll(".stub-button");
     await buttons[1].trigger("click"); // 确认清空
     await flushPromises();
@@ -247,8 +249,13 @@ describe("LearningView：一键清空的两道闸（不可逆操作）", () => {
     expect(mockedPurge).toHaveBeenCalledWith("book-a");
     // 清完必须重新聚合，否则用户还看着旧数字。
     expect(mockedDashboard).toHaveBeenCalledWith("book-a");
-    expect(wrapper.find(".learning__notice").text()).toContain("9");
-    expect(wrapper.find(".learning__notice").text()).toContain("4");
+    // V2.0.1 需求12：不再显示「已清空 X 条、画线 X 条」通知。
+    expect(wrapper.find(".learning__notice").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("已清空");
+    // 顺序钉住：先按书聚合（load），再刷新跨书总数（loadOverall）。
+    const dashboardOrder = mockedDashboard.mock.invocationCallOrder.at(-1)!;
+    const overallOrder = mockedOverall.mock.invocationCallOrder.at(-1)!;
+    expect(overallOrder).toBeGreaterThan(dashboardOrder);
   });
 
   it("清空失败显示人话错误，不静默吞掉", async () => {

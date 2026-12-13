@@ -25,8 +25,9 @@
  *
  * 本组件刻意不用 naive-ui：纯 HTML/CSS + 既有 store，测试无需 mock 工厂连锁。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Transition, computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import { useViewport } from "@/composables/useViewport";
 import { useAiStore } from "@/stores/ai";
 import { useFeynmanStore } from "@/stores/feynman";
@@ -61,6 +62,35 @@ const CHIP_LABEL: Record<"chat" | "feynman" | "quiz", string> = {
 };
 
 const chipLabel = computed(() => (mode.value ? CHIP_LABEL[mode.value] : ""));
+
+/**
+ * AI 边栏/底部抽屉是否展开（V2.0.1 需求10）。
+ * AiDock 在 open 变化（含小屏抽屉）时广播此旗标；宽屏另由 ui.aiRailOpen 表达。
+ * 胶囊据此渐隐收起，边栏关闭后渐显返回。
+ */
+const dockOpen = ref(false);
+
+/** 收起胶囊条与气泡：边栏/抽屉开着，或用户点气泡展开了完整面板。 */
+const capsuleRetracted = ref(false);
+
+/** 胶囊条是否隐藏（渐隐收起后不占交互）。 */
+const barHidden = computed(() => dockOpen.value || ui.aiRailOpen || capsuleRetracted.value);
+
+/** 气泡浮层是否渲染（可见且未收起）。 */
+const showBubbles = computed(() => bubblesVisible.value && !capsuleRetracted.value && !dockOpen.value);
+
+/** 命题会话是否存在（无论浮窗是否隐藏）——决定「答题窗口」按钮显隐（需求7）。 */
+const quizSessionActive = computed(
+  () => quiz.status !== "idle" || quiz.questions.length > 0,
+);
+
+/** 是否存在可恢复的费曼轮次（需求10，B 组契约已落地）。 */
+const feynmanResumable = computed(() => feynman.hasResumableRound);
+
+/** 边栏关闭后是否展示「回到费曼模式」按钮。 */
+const showResumeFeynman = computed(
+  () => !barHidden.value && mode.value === "feynman" && feynmanResumable.value,
+);
 
 /** 费曼是否已开轮（setup/idle 之外才算有会话）。 */
 const feynmanActive = computed(
@@ -141,12 +171,6 @@ function bubbleOpacity(index: number): number {
   return Math.max(0.3, 1 - age * 0.16);
 }
 
-/** 单行截断展示，保住笔记可读性；完整内容去面板看。 */
-function bubblePreview(content: string): string {
-  const flat = content.replace(/\s+/g, " ").trim();
-  return flat.length > 88 ? `${flat.slice(0, 88)}…` : flat;
-}
-
 function toggleDrawer(): void {
   drawerOpen.value = !drawerOpen.value;
 }
@@ -162,9 +186,19 @@ function onCapsuleClick(): void {
 
 /** 选定模式并接通对应 store（只调既有 action，不改 store 逻辑）。 */
 function selectMode(next: "chat" | "feynman" | "quiz"): void {
+  const prev = mode.value;
+  // 需求9：切换模式即叫停被放弃模式的在途 SSE，避免旧流继续排队输出。
+  // ai.cancel / feynman.close / quiz.reset 都会真 abort 底层 fetch（释放通道槽）。
+  if (prev && prev !== next) {
+    if (prev === "chat") ai.cancel();
+    if (prev === "feynman") feynman.close();
+    // quiz.close 在 V2.0.1 已改为「只隐藏」；放弃命题模式必须 reset 真中止。
+    if (prev === "quiz") quiz.reset();
+  }
   mode.value = next;
   drawerOpen.value = false;
   text.value = "";
+  capsuleRetracted.value = false;
   if (next === "chat") {
     ai.setSpace(props.slug);
     ai.setMode("chat");
@@ -176,7 +210,8 @@ function selectMode(next: "chat" | "feynman" | "quiz"): void {
     if (!feynmanActive.value) {
       feynman.open(props.slug, chapterHint.value);
     }
-    void inputRef.value?.focus();
+    // 需求10：选费曼即展开费曼边栏（沿用 openTab 通路），胶囊条随之渐隐收起。
+    expandPanel("feynman");
     return;
   }
   // 命题测验：既有全屏浮窗，答题在浮窗内。
@@ -218,11 +253,35 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-/** 气泡点击 → 展开完整面板（广播给 DocView 的 AiDock，旗标供布局让位）。 */
-function expandPanel(): void {
-  const tab = mode.value === "feynman" ? "feynman" : "chat";
+/** 展开完整面板（广播给 DocView 的 AiDock，旗标供布局让位）。 */
+function expandPanel(tab?: "chat" | "feynman"): void {
+  const target = tab ?? (mode.value === "feynman" ? "feynman" : "chat");
+  // 需求4/10：展开边栏时气泡层与胶囊条都以渐隐动画收起，收起后不占交互。
+  capsuleRetracted.value = true;
   ui.setAiRailOpen(!isCompact.value);
-  window.dispatchEvent(new CustomEvent("kbsite:capsule-open-panel", { detail: { tab } }));
+  window.dispatchEvent(new CustomEvent("kbsite:capsule-open-panel", { detail: { tab: target } }));
+}
+
+/** 需求7：命题会话存在时点「答题窗口」→ 重新显示命题浮窗（B 组契约 showWindow）。 */
+function openQuizWindow(): void {
+  quiz.showWindow();
+}
+
+/** 需求10：关闭费曼边栏后点「回到费曼模式」→ 恢复轮次并重新展开边栏。
+ *  resumeRound 内部广播 kbsite:capsule-open-panel 重开边栏（既有通路），
+ *  这里只同步模式 chip 与胶囊收起态，不再重复广播。 */
+function resumeFeynman(): void {
+  mode.value = "feynman";
+  capsuleRetracted.value = true;
+  ui.setAiRailOpen(!isCompact.value);
+  feynman.resumeRound();
+}
+
+/** AiDock 广播的容器开合：开着→胶囊渐隐收起；关闭→渐显返回。 */
+function onDockOpen(event: Event): void {
+  const detail = (event as CustomEvent<{ open?: boolean }>).detail;
+  dockOpen.value = detail?.open === true;
+  if (!dockOpen.value) capsuleRetracted.value = false;
 }
 
 /** 抽屉外点击收起（不铺遮罩，不吞笔记区的滚动与点击）。 */
@@ -244,9 +303,16 @@ function onChapterHint(event: Event): void {
 watch(
   () => props.slug,
   () => {
+    // 需求9：切书即叫停旧书在途 SSE（ai/feynman/quiz 各自真 abort）。
+    // quiz.close 在 V2.0.1 已改为「只隐藏」，切书必须 reset（真中止+清缓存）。
+    ai.cancel();
+    feynman.close();
+    quiz.reset();
     mode.value = null;
     drawerOpen.value = false;
     text.value = "";
+    capsuleRetracted.value = false;
+    dockOpen.value = false;
   },
 );
 
@@ -255,14 +321,16 @@ watch(
 onMounted(() => {
   document.addEventListener("pointerdown", onDocumentPointerDown);
   window.addEventListener("kbsite:doc-chapter", onChapterHint);
+  window.addEventListener("kbsite:dock-open", onDockOpen);
 });
 
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onDocumentPointerDown);
   window.removeEventListener("kbsite:doc-chapter", onChapterHint);
+  window.removeEventListener("kbsite:dock-open", onDockOpen);
 });
 
-defineExpose({ mode, drawerOpen, selectMode, submit });
+defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow, resumeFeynman });
 </script>
 
 <template>
@@ -317,91 +385,129 @@ defineExpose({ mode, drawerOpen, selectMode, submit });
       </div>
     </Transition>
 
-    <!-- 对话气泡：半透明玻璃 + 按龄渐隐，笔记可读性优先。 -->
-    <div
-      v-if="bubblesVisible"
-      class="ai-capsule__bubbles"
-      data-test="capsule-bubbles"
-      aria-live="polite"
-    >
-      <button
-        v-for="(bubble, i) in bubbles"
-        :key="`${i}-${bubble.role}`"
-        type="button"
-        class="ai-capsule__bubble"
-        :class="`ai-capsule__bubble--${bubble.role}`"
-        :style="{ opacity: bubbleOpacity(i) }"
-        :data-test="`capsule-bubble-${bubble.role}`"
-        :title="bubble.content"
-        @click="expandPanel"
+    <!-- 对话气泡：半透明玻璃 + 顶部小条渐隐，可上下滚动（需求4）。
+         展开完整面板时整层以渐隐+下移动画收起，收起后不占交互。 -->
+    <Transition name="capsule-fade">
+      <div
+        v-if="showBubbles"
+        class="ai-capsule__bubbles"
+        data-test="capsule-bubbles"
+        aria-live="polite"
       >
-        <span class="ai-capsule__bubble-role">{{ bubble.role === "user" ? "我" : "AI" }}</span>
-        <span class="ai-capsule__bubble-text">{{ bubblePreview(bubble.content) }}</span>
-      </button>
-    </div>
+        <button
+          v-for="(bubble, i) in bubbles"
+          :key="`${i}-${bubble.role}`"
+          type="button"
+          class="ai-capsule__bubble"
+          :class="`ai-capsule__bubble--${bubble.role}`"
+          :style="{ opacity: bubbleOpacity(i) }"
+          :data-test="`capsule-bubble-${bubble.role}`"
+          :title="bubble.content"
+          @click="expandPanel()"
+        >
+          <span class="ai-capsule__bubble-role">{{ bubble.role === "user" ? "我" : "AI" }}</span>
+          <!-- V2.0.1 需求5：助手气泡走统一渲染管线（markdown+KaTeX+净化）；
+               用户输入与面板同纪律保持纯文本。限高+浮层滚动保证显示全。 -->
+          <AiMarkdown
+            v-if="bubble.role === 'assistant'"
+            class="ai-capsule__bubble-text"
+            :text="bubble.content"
+          />
+          <span v-else class="ai-capsule__bubble-text ai-capsule__bubble-text--plain">{{
+            bubble.content
+          }}</span>
+        </button>
+      </div>
+    </Transition>
 
-    <!-- 胶囊本体：长条胶囊形，液态玻璃。 -->
-    <div class="ai-capsule__bar" data-test="capsule-bar" @click="onCapsuleClick">
+    <!-- 胶囊本体：长条胶囊形，液态玻璃。边栏/抽屉开着时渐隐收起（需求10）。 -->
+    <Transition name="capsule-fade">
+      <div v-if="!barHidden" class="ai-capsule__bar" data-test="capsule-bar" @click="onCapsuleClick">
+        <button
+          v-if="mode"
+          type="button"
+          class="ai-capsule__chip"
+          data-test="capsule-chip"
+          :aria-label="`当前模式：${chipLabel}，点击更换`"
+          @click.stop="toggleDrawer"
+        >
+          {{ chipLabel }}
+          <svg viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true">
+            <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button
+          v-else
+          type="button"
+          class="ai-capsule__spark"
+          data-test="capsule-spark"
+          aria-label="选择 AI 模式"
+          @click.stop="toggleDrawer"
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+            <path
+              d="M8 1.5l1.6 4.2L14 7.3l-4.4 1.6L8 13.1 6.4 8.9 2 7.3l4.4-1.6L8 1.5z"
+              fill="currentColor"
+            />
+          </svg>
+        </button>
+        <input
+          ref="inputRef"
+          v-model="text"
+          class="ai-capsule__input"
+          data-test="capsule-input"
+          type="text"
+          :disabled="!canInput"
+          :placeholder="placeholder"
+          autocomplete="off"
+          enterkeyhint="send"
+          @keydown="onKeydown"
+          @click.stop
+        />
+        <!-- 需求7：命题会话存在（无论浮窗是否隐藏）时显示，点击重开答题浮窗。 -->
+        <button
+          v-if="quizSessionActive"
+          type="button"
+          class="ai-capsule__quiz-window"
+          data-test="capsule-quiz-window"
+          aria-label="打开答题窗口"
+          @click.stop="openQuizWindow"
+        >
+          答题窗口
+        </button>
+        <button
+          type="button"
+          class="ai-capsule__send"
+          data-test="capsule-send"
+          :disabled="!canInput || text.trim() === ''"
+          aria-label="发送"
+          @click.stop="submit"
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+            <path
+              d="M2.5 8h10M8.5 4l4 4-4 4"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+      </div>
+    </Transition>
+
+    <!-- 需求10：关闭费曼边栏后若存在可恢复轮次，显示「回到费曼模式」按钮。 -->
+    <Transition name="capsule-fade">
       <button
-        v-if="mode"
+        v-if="showResumeFeynman"
         type="button"
-        class="ai-capsule__chip"
-        data-test="capsule-chip"
-        :aria-label="`当前模式：${chipLabel}，点击更换`"
-        @click.stop="toggleDrawer"
+        class="ai-capsule__resume"
+        data-test="capsule-resume-feynman"
+        @click="resumeFeynman"
       >
-        {{ chipLabel }}
-        <svg viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true">
-          <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-        </svg>
+        回到费曼模式
       </button>
-      <button
-        v-else
-        type="button"
-        class="ai-capsule__spark"
-        data-test="capsule-spark"
-        aria-label="选择 AI 模式"
-        @click.stop="toggleDrawer"
-      >
-        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
-          <path
-            d="M8 1.5l1.6 4.2L14 7.3l-4.4 1.6L8 13.1 6.4 8.9 2 7.3l4.4-1.6L8 1.5z"
-            fill="currentColor"
-          />
-        </svg>
-      </button>
-      <input
-        ref="inputRef"
-        v-model="text"
-        class="ai-capsule__input"
-        data-test="capsule-input"
-        type="text"
-        :disabled="!canInput"
-        :placeholder="placeholder"
-        autocomplete="off"
-        enterkeyhint="send"
-        @keydown="onKeydown"
-        @click.stop
-      />
-      <button
-        type="button"
-        class="ai-capsule__send"
-        data-test="capsule-send"
-        :disabled="!canInput || text.trim() === ''"
-        aria-label="发送"
-        @click.stop="submit"
-      >
-        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
-          <path
-            d="M2.5 8h10M8.5 4l4 4-4 4"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
-    </div>
+    </Transition>
   </div>
 </template>
 
@@ -516,8 +622,63 @@ defineExpose({ mode, drawerOpen, selectMode, submit });
   cursor: not-allowed;
 }
 
-/* ---- 模式抽屉 ---- */
+/* 需求7：答题窗口按钮——命题会话存在时显示，点击重开浮窗。 */
+.ai-capsule__quiz-window {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-accent);
+  border-radius: 999px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+
+.ai-capsule__quiz-window:hover {
+  background: var(--c-accent);
+  color: var(--c-text-inverse);
+}
+
+/* 需求10：回到费曼模式按钮——关闭边栏后存在可恢复轮次时显示。 */
+.ai-capsule__resume {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  min-height: 44px;
+  padding: 0 var(--sp-5);
+  border: 1px solid var(--c-accent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-bg-elev) 82%, transparent);
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  color: var(--c-accent);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  box-shadow: var(--shadow-2);
+  transition: background var(--t-fast), color var(--t-fast);
+}
+
+.ai-capsule__resume:hover {
+  background: var(--c-accent);
+  color: var(--c-text-inverse);
+}
+
+/* ---- 模式抽屉 ----
+   需求6：抽屉悬浮在气泡内容上边、与原显示位置相同。relative + z-index
+   保证它盖在气泡浮层之上（气泡无独立层叠上下文），不被气泡遮住。 */
 .ai-capsule__drawer {
+  position: relative;
+  z-index: 3;
   border-radius: var(--r-lg);
   border: 1px solid var(--c-border);
   background: color-mix(in srgb, var(--c-bg-elev) 78%, transparent);
@@ -595,26 +756,38 @@ defineExpose({ mode, drawerOpen, selectMode, submit });
   transform: translateY(10px);
 }
 
-/* ---- 气泡浮层：渐变渐隐，保住笔记可读性 ----
-   容器 pointer-events:none——滚轮/触摸直接穿透到笔记；
-   只有气泡本体可点（展开完整面板）。mask-image 让整列上缘渐隐，
-   逐条 opacity 再按年龄叠加一层「旧消息淡出」。 */
+/* 需求4/10：胶囊条与气泡浮层的渐隐收起/渐显返回（opacity + translateY）。
+   收起后 v-if 移除元素，不占交互。 */
+.capsule-fade-enter-active {
+  transition: opacity 200ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.capsule-fade-leave-active {
+  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.55, 0, 0.85, 0.36);
+}
+
+.capsule-fade-enter-from,
+.capsule-fade-leave-to {
+  opacity: 0;
+  transform: translateY(12px);
+}
+
+/* ---- 气泡浮层（V2.0.1 需求4）----
+   只有最顶部一小条渐隐（transparent 0 → #000 12%），其余清晰；
+   容器可上下滚动（overflow-y:auto + pointer-events:auto），滚轮不再穿透到笔记；
+   最大高度保留约 40vh。逐条 opacity 仍按年龄叠加一层「旧消息淡出」。 */
 .ai-capsule__bubbles {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: var(--sp-1);
   max-height: 40vh;
-  overflow: hidden;
-  pointer-events: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
   padding: 0 var(--sp-2);
-  mask-image: linear-gradient(to bottom, transparent 0%, rgb(0 0 0 / 55%) 26%, #000 62%);
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent 0%,
-    rgb(0 0 0 / 55%) 26%,
-    #000 62%
-  );
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 12%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 12%);
 }
 
 .ai-capsule__bubble {
@@ -626,7 +799,7 @@ defineExpose({ mode, drawerOpen, selectMode, submit });
   padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-lg);
   border: 1px solid var(--c-border);
-  background: color-mix(in srgb, var(--c-bg-elev) 58%, transparent);
+  background: color-mix(in srgb, var(--c-bg-elev) 82%, transparent);
   backdrop-filter: blur(18px) saturate(1.4);
   -webkit-backdrop-filter: blur(18px) saturate(1.4);
   color: var(--c-text);
@@ -639,7 +812,7 @@ defineExpose({ mode, drawerOpen, selectMode, submit });
 
 .ai-capsule__bubble--user {
   align-self: flex-start;
-  background: color-mix(in srgb, var(--c-accent-soft) 66%, transparent);
+  background: color-mix(in srgb, var(--c-accent-soft) 82%, transparent);
 }
 
 .ai-capsule__bubble-role {
@@ -649,11 +822,24 @@ defineExpose({ mode, drawerOpen, selectMode, submit });
   color: var(--c-accent);
 }
 
+/* V2.0.1 需求5：不再两行截断——限高 + 自身可滚，配合浮层滚动保证显示全；
+   公式/代码块横向可滚，避免撑破气泡。 */
 .ai-capsule__bubble-text {
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  min-width: 0;
+  max-height: 32vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ai-capsule__bubble-text--plain {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai-capsule__bubble-text :deep(pre),
+.ai-capsule__bubble-text :deep(.katex-display) {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 /* ---- 平板 / 窄屏适配 ---- */
@@ -699,6 +885,8 @@ defineExpose({ mode, drawerOpen, selectMode, submit });
 @media (prefers-reduced-motion: reduce) {
   .capsule-drawer-enter-active,
   .capsule-drawer-leave-active,
+  .capsule-fade-enter-active,
+  .capsule-fade-leave-active,
   .ai-capsule__bar,
   .ai-capsule__bubble {
     transition: none;

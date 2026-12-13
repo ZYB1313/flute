@@ -386,6 +386,63 @@ describe("FeynmanPanel：A10 思考期不显示进行中动效", () => {
   });
 });
 
+describe("FeynmanPanel：v2.0.1 需求10/14 关闭保留本轮与 markdown 核对", () => {
+  it("关闭按钮走 close：本轮成为可恢复上下文（hasResumableRound=true）", async () => {
+    const store = useFeynmanStore();
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        { type: "delta", text: "第 1 题：什么是极限？" },
+        { type: "done", turn_index: 0 },
+      ]),
+    );
+    store.open("book-a", "极限与连续");
+    await store.start();
+    const wrapper = mount(FeynmanPanel);
+    await flushPromises();
+
+    await wrapper.find(".feynman__close").trigger("click");
+    expect(store.status).toBe("idle");
+    expect(store.hasResumableRound).toBe(true);
+    expect(store.lastRound!.history.some((m) => m.content.includes("什么是极限"))).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("清单证据/建议里的 markdown 与公式真的渲染（不再是裸文本）", async () => {
+    mockedStream.mockImplementation(() =>
+      fakeStream([
+        {
+          type: "weaknesses",
+          round_id: "r1",
+          weaknesses: [
+            {
+              concept_name: "极限的唯一性",
+              severity: "错误",
+              evidence: "第 2 题：**唯一性**判断错误，$\\varepsilon$ 取值不当",
+              suggestion: "重述 $\\varepsilon$-$\\delta$ 定义",
+            },
+          ],
+          passed: [],
+        },
+        { type: "done", turn_index: 6 },
+      ]),
+    );
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续");
+    store.status = "awaiting";
+    store.turnIndex = store.questionCount - 1;
+    await store.requestClosing();
+    const wrapper = mount(FeynmanPanel);
+    await flushPromises();
+
+    const evidence = wrapper.find(".feynman__evidence");
+    expect(evidence.find("strong").exists()).toBe(true);
+    expect(evidence.find(".katex").exists()).toBe(true);
+    expect(evidence.element.textContent).not.toContain("**");
+    expect(wrapper.find(".feynman__suggestion .katex").exists()).toBe(true);
+    wrapper.unmount();
+  });
+});
+
 describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
   it("清单四字段全部上屏", async () => {
     mockedStream.mockImplementation(() =>
@@ -406,8 +463,11 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
     const item = wrapper.find(".feynman__weak");
     expect(item.find(".feynman__concept").text()).toBe("极限的唯一性");
     expect(item.find(".feynman__severity").text()).toBe("错误");
-    expect(item.find(".feynman__evidence").text()).toContain("第 2 题");
-    expect(item.find(".feynman__suggestion").text()).toContain("量词顺序");
+    // v2.0.1 需求14：证据/建议走 AiMarkdown（v-html 内容不在 wrapper.text()）。
+    expect(item.find(".feynman__evidence").element.textContent).toContain("第 2 题");
+    expect(item.find(".feynman__suggestion").element.textContent).toContain("量词顺序");
+    expect(item.find(".feynman__evidence").classes()).toContain("ai-md");
+    expect(item.find(".feynman__suggestion").classes()).toContain("ai-md");
   });
 
   it("解析失败显式告知并给重试按钮，绝不显示成「没有薄弱点」", async () => {

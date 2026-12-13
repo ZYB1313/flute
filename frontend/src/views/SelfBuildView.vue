@@ -76,21 +76,43 @@ const stageText = computed(() => {
   return STAGE_LABELS[job.stage] ?? job.stage;
 });
 
+/** v2.0.1：后端细进度（旧后端/旧任务无此字段时为 null，页面回退粗进度）。 */
+const detail = computed(() => activeJob.value?.progress_detail ?? null);
+
+const hasDetail = computed(() => {
+  const d = detail.value;
+  return !!d && ((d.pages_total ?? 0) > 0 || (d.batches_total ?? 0) > 0);
+});
+
+/** 按页百分比：解析阶段最诚实的口径（每批完成即前进，不再冻结在 6% 地板）。 */
+const pagePercent = computed(() => {
+  const d = detail.value;
+  if (!d || !d.pages_total) return null;
+  return Math.min(100, Math.round(((d.pages_done ?? 0) / d.pages_total) * 100));
+});
+
 /**
  * 进度停滞了多少分钟。
  *
- * 进度条长时间不动时，用户最想知道的是「还在跑吗」。这里不猜上游状态，只如实报告
- * 「多久没有新进展」，并说明系统会在 150 分钟无进展后自动停止并允许重试（与后端
- * 看门狗 reap_stale_parse_jobs 的阈值一致）—— 比一根不动的进度条诚实得多。
- * 任何进度变化都会重置计时。
+ * v2.0.1：以后端心跳 last_progress_at 为准（每批完成＋在途定期刷新），本地计时只在
+ * 旧后端没有心跳时兜底。不猜上游状态，只如实报告「多久没有新进展」；真停滞时给出
+ * 取消入口，看门狗也会按 selfbuild_stall_minutes（默认 30 分钟）自动停止并退 Credits。
  */
 const lastProgressAt = ref<number>(Date.now());
 const lastProgressSeen = ref<string>("");
 const nowTick = ref<number>(Date.now());
 
+const heartbeatMs = computed(() => {
+  const raw = detail.value?.last_progress_at;
+  if (!raw) return null;
+  const t = Date.parse(raw);
+  return Number.isNaN(t) ? null : t;
+});
+
 const stalledMinutes = computed(() => {
   if (!activeJob.value) return 0;
-  return Math.floor((nowTick.value - lastProgressAt.value) / 60000);
+  const base = heartbeatMs.value ?? lastProgressAt.value;
+  return Math.max(0, Math.floor((nowTick.value - base) / 60000));
 });
 
 /** 拥堵类错误：不是用户的错，文案要引导等待而不是责怪。 */
@@ -223,7 +245,7 @@ async function startUpload(): Promise<void> {
     jobs.value = [job, ...jobs.value];
     pickedFiles.value = [];
     bookTitle.value = "";
-    noticeMsg.value = "已开始解析。这一步可能需要几分钟到几十分钟，页面可以离开，回来还能看到进度。";
+    noticeMsg.value = "已开始解析。大文件解析需要一些时间，页面可以离开，回来还能看到进度。";
     startPolling();
     void refresh();
   } catch (err) {
@@ -289,8 +311,8 @@ async function tick(): Promise<void> {
     try {
       const fresh = await fetchJob(job.id);
       jobs.value = jobs.value.map((j) => (j.id === fresh.id ? fresh : j));
-      // 进度或阶段一变就重置停滞计时；否则如实累计，让用户看到「多久没动」。
-      const signature = `${fresh.id}:${fresh.stage}:${fresh.progress}`;
+      // 进度、阶段或后端心跳一变就重置本地兜底计时；否则如实累计「多久没动」。
+      const signature = `${fresh.id}:${fresh.stage}:${fresh.progress}:${fresh.progress_detail?.last_progress_at ?? ""}`;
       if (signature !== lastProgressSeen.value) {
         lastProgressSeen.value = signature;
         lastProgressAt.value = Date.now();
@@ -496,6 +518,27 @@ onBeforeUnmount(stopPolling);
           <h2 class="sb__block-title">{{ activeJob.title }}</h2>
           <p class="sb__stage">{{ stageText }}</p>
           <NProgress type="line" :percentage="activeJob.progress" :height="10" processing />
+          <!-- v2.0.1：解析阶段按页细进度——每批完成即前进，不冻结在 6%。 -->
+          <template v-if="hasDetail">
+            <p class="sb__detail" data-test="sb-progress-detail">
+              <template v-if="(detail?.pages_total ?? 0) > 0">
+                已解析 {{ detail?.pages_done ?? 0 }}/{{ detail?.pages_total }} 页<template v-if="pagePercent !== null">（{{ pagePercent }}%）</template>
+              </template>
+              <template v-if="(detail?.batches_total ?? 0) > 0">
+                · 第 {{ Math.min((detail?.batches_done ?? 0) + 1, detail?.batches_total ?? 1) }}/{{ detail?.batches_total }} 批
+              </template>
+              <template v-if="(detail?.retries ?? 0) > 0">
+                · 上游波动已自动重试 {{ detail?.retries }} 次
+              </template>
+            </p>
+            <NProgress
+              v-if="activeJob.stage === 'parsing' && pagePercent !== null"
+              type="line"
+              :percentage="pagePercent"
+              :height="6"
+              processing
+            />
+          </template>
           <p class="sb__hint">
             共 {{ activeJob.page_count }} 页
             <template v-if="activeJob.part_count > 1">
@@ -511,9 +554,10 @@ onBeforeUnmount(stopPolling);
           <p v-else-if="(activeJob.queue_ahead ?? 0) > 0" class="sb__waiting" role="status">
             你前面还有 {{ activeJob.queue_ahead }} 个任务在处理，本页任务会依次开始。
           </p>
-          <p v-if="stalledMinutes >= 5" class="sb__waiting" role="status">
-            已 {{ stalledMinutes }} 分钟没有新进展。大文件与上游排队都可能这样，任务仍在进行；
-            若超过 150 分钟仍无进展，系统会自动停止并允许你重试（已完成部分不重复计费）。
+          <p v-if="stalledMinutes >= 5" class="sb__waiting" role="status" data-test="sb-stall-hint">
+            已 {{ stalledMinutes }} 分钟没有新进展。大文件与上游排队都可能这样；
+            若持续停滞，系统会自动停止并退还本次已扣 Credits，你也可以点下方「取消任务」后重试
+            （已完成部分不重复计费）。
           </p>
           <ul v-if="activeJob.parts.length > 1" class="sb__parts">
             <li v-for="part in activeJob.parts" :key="part.index" class="sb__part">
@@ -620,7 +664,7 @@ onBeforeUnmount(stopPolling);
 
         <h3>要等多久</h3>
         <p>
-          几十页通常几分钟；上百页可能要十几分钟到半小时。超过
+          页数越多、文件越大，解析需要的时间越长。超过
           {{ quota?.split_pages ?? 200 }} 页会自动拆成几段分别解析，再合并成一本书。
           等待期间可以离开本页，回来看进度就行。
         </p>
@@ -957,6 +1001,14 @@ onBeforeUnmount(stopPolling);
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--c-text-faint);
+  line-height: 1.7;
+}
+
+/* v2.0.1：页/批细进度行。 */
+.sb__detail {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
   line-height: 1.7;
 }
 

@@ -25,6 +25,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
 
 vi.mock("@/api/quiz", () => ({
   SESSION_TYPE_LABELS: {
@@ -48,7 +49,7 @@ import {
   type QuizStreamEvent,
 } from "@/api/quiz";
 import QuizModal from "@/components/ai/QuizModal.vue";
-import { useQuizStore } from "@/stores/quiz";
+import { __resetQuizSessionCacheForTests, useQuizStore } from "@/stores/quiz";
 
 const mockedStreamQuiz = vi.mocked(streamQuiz);
 const mockedSubmit = vi.mocked(submitQuizAttempt);
@@ -142,6 +143,7 @@ function assertDomClean(wrapper: ReturnType<typeof mount>): void {
 }
 
 beforeEach(() => {
+  __resetQuizSessionCacheForTests(); // 模块级缓存跨用例隔离
   setActivePinia(createPinia());
   vi.clearAllMocks();
 });
@@ -255,7 +257,7 @@ describe("门禁二对照面：提交后讲解/正确答案才渲染（E3 第三
     expect(mockedReview.mock.calls[0][1].concept_name).toContain(CONCEPT_CANARY);
   });
 
-  it("降级态不渲染任何题目内容；关闭浮窗把通知转给对话面板并复位（E6/E5）", async () => {
+  it("降级态不渲染任何题目内容；关闭浮窗把通知转给对话面板并隐藏（E6 + v2.0.1 需求7a）", async () => {
     const store = useQuizStore();
     mockedStreamQuiz.mockImplementation(() =>
       fakeStream([
@@ -279,6 +281,140 @@ describe("门禁二对照面：提交后讲解/正确答案才渲染（E3 第三
     await close?.trigger("click");
     expect(ai.messages).toHaveLength(1);
     expect(ai.messages[0].content).toContain("已切换为普通对话");
-    expect(store.status).toBe("idle");
+    // v2.0.1 需求7a：关闭只隐藏——会话保留（degraded），不再复位 idle。
+    expect(store.visible).toBe(false);
+    expect(store.status).toBe("degraded");
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+});
+
+describe("v2.0.1 需求7b/8：占位题与行内 spinner 的组件接线", () => {
+  it("只收到第 1 题：下一题可进占位题位，占位显示「第 x 题命制中…」与小 spinner", async () => {
+    const store = useQuizStore();
+    const questions = canaryQuestions();
+    const gate: { release: () => void } = { release: () => {} };
+    const opened = new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+    mockedStreamQuiz.mockImplementation(() =>
+      (async function* () {
+        yield { type: "question", index: 1, question: questions[0] } as QuizStreamEvent;
+        await opened;
+        yield { type: "question", index: 2, question: questions[1] } as QuizStreamEvent;
+        yield { type: "question", index: 3, question: questions[2] } as QuizStreamEvent;
+        yield { type: "question", index: 4, question: questions[3] } as QuizStreamEvent;
+        yield { type: "questions", questions } as QuizStreamEvent;
+        yield { type: "done" } as QuizStreamEvent;
+      })(),
+    );
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    const wrapper = mount(QuizModal);
+    // 答完第 1 题即可点「下一题」（上限按总题数常量 4）。
+    store.select(0);
+    const nextBtn = wrapper.findAll("button").find((b) => b.text() === "下一题");
+    expect(nextBtn).toBeDefined();
+    await nextBtn?.trigger("click");
+    expect(store.currentIndex).toBe(1);
+    const placeholder = wrapper.find("[data-test='quiz-pending-placeholder']");
+    expect(placeholder.exists()).toBe(true);
+    expect(placeholder.text()).toContain("第 2 题命制中");
+    expect(placeholder.find(".quiz-modal__spinner").exists()).toBe(true);
+    // 占位题位没有选项按钮（不可作答），DOM 仍无金丝雀。
+    expect(wrapper.findAll("button.quiz-modal__option").length).toBe(0);
+    expect(wrapper.html()).not.toContain(EXPLAIN_CANARY);
+    expect(wrapper.html()).not.toContain(CONCEPT_CANARY);
+    // 圆点按总题数渲染 4 个（含未命制到的题位）。
+    expect(wrapper.findAll(".quiz-modal__dot").length).toBe(4);
+    // 提交禁用原因文案：还有 3 题命制中。
+    expect(wrapper.find("[data-test='quiz-submit-hint']").text()).toContain("还有 3 题命制中");
+
+    gate.release();
+    await running;
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+    // 第 2 题到达后占位自动消失、题目可答。happy-dom 不跑真实过渡计时，
+    // 切题 transition 的离场节点可能滞留 DOM——排除离场克隆后断言。
+    const livePlaceholders = wrapper
+      .findAll("[data-test='quiz-pending-placeholder']")
+      .filter((el) => !el.classes().some((c) => c.endsWith("-leave-active") || c.endsWith("-leave-to")));
+    expect(livePlaceholders.length).toBe(0);
+    expect(wrapper.findAll("button.quiz-modal__option").length).toBe(4);
+    wrapper.unmount();
+  });
+
+  it("generating 态：spinner 与命制文案同一行内排列（inline-flex，不再 margin:0 auto 居中）", async () => {
+    const store = useQuizStore();
+    const gate: { release: () => void } = { release: () => {} };
+    const opened = new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+    mockedStreamQuiz.mockImplementation(() =>
+      (async function* () {
+        await opened;
+        yield { type: "questions", questions: canaryQuestions() } as QuizStreamEvent;
+        yield { type: "done" } as QuizStreamEvent;
+      })(),
+    );
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    const wrapper = mount(QuizModal);
+    // happy-dom 不布局：断言 DOM 结构（同一行容器）而非坐标。
+    const row = wrapper.find(".quiz-modal__generating-row");
+    expect(row.exists()).toBe(true);
+    expect(row.find("[data-test='quiz-generating-label']").exists()).toBe(true);
+    expect(row.find(".quiz-modal__spinner").exists()).toBe(true);
+    // 文案在 spinner 之前（spinner 在文字右边）。
+    const children = row.element.children;
+    expect(children[0].getAttribute("data-test")).toBe("quiz-generating-label");
+    expect(children[1].classList.contains("quiz-modal__spinner")).toBe(true);
+    // 4 圆点进度保留。
+    expect(wrapper.findAll(".quiz-modal__dot").length).toBe(4);
+    gate.release();
+    await running;
+    wrapper.unmount();
+  });
+
+  it("关闭按钮只隐藏：generating 会话保留，重开（showWindow）恢复 generating", async () => {
+    const store = useQuizStore();
+    const gate: { release: () => void } = { release: () => {} };
+    const opened = new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+    let capturedSignal: AbortSignal | undefined;
+    mockedStreamQuiz.mockImplementation((params) =>
+      (async function* () {
+        capturedSignal = params.signal;
+        await opened;
+        yield { type: "questions", questions: canaryQuestions() } as QuizStreamEvent;
+        yield { type: "done" } as QuizStreamEvent;
+      })(),
+    );
+    store.open("book-a", "极限与连续");
+    store.choose("diagnostic");
+    const running = store.start();
+    await flushPromises();
+    const wrapper = mount(QuizModal);
+    const closeBtn = wrapper.find("button.quiz-modal__close");
+    await closeBtn.trigger("click");
+    expect(store.visible).toBe(false);
+    expect(capturedSignal?.aborted).toBe(false);
+    expect(store.status).toBe("generating");
+    expect(wrapper.emitted("close")).toHaveLength(1);
+    store.showWindow();
+    expect(store.visible).toBe(true);
+    expect(store.status).toBe("generating");
+    expect(mockedStreamQuiz).toHaveBeenCalledTimes(1);
+    gate.release();
+    await running;
+    await flushPromises();
+    expect(store.status).toBe("active");
+    expect(wrapper.text()).toContain("第 1 题：数列极限的定义要求什么？");
+    wrapper.unmount();
   });
 });

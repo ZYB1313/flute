@@ -352,8 +352,9 @@ function onKeydown(event: KeyboardEvent): void {
                   <span class="feynman__concept">{{ item.concept_name }}</span>
                   <span class="feynman__severity" :data-severity="item.severity">{{ item.severity }}</span>
                 </div>
-                <p class="feynman__evidence">{{ item.evidence }}</p>
-                <p class="feynman__suggestion">{{ item.suggestion }}</p>
+                <!-- v2.0.1 需求14：AI 产出的证据/建议走 markdown/公式渲染。 -->
+                <AiMarkdown class="feynman__evidence" :text="item.evidence" />
+                <AiMarkdown class="feynman__suggestion" :text="item.suggestion" />
               </li>
             </ol>
           </div>
@@ -483,8 +484,9 @@ function onKeydown(event: KeyboardEvent): void {
                   {{ item.severity }}
                 </span>
               </div>
-              <p class="feynman__evidence">{{ item.evidence }}</p>
-              <p class="feynman__suggestion">{{ item.suggestion }}</p>
+              <!-- v2.0.1 需求14：AI 产出的证据/建议走 markdown/公式渲染。 -->
+              <AiMarkdown class="feynman__evidence" :text="item.evidence" />
+              <AiMarkdown class="feynman__suggestion" :text="item.suggestion" />
             </li>
           </ol>
         </div>

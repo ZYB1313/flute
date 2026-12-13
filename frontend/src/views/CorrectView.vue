@@ -13,6 +13,7 @@ import { NButton, NSelect, NSpin } from "naive-ui";
 import { computed, onMounted, ref } from "vue";
 
 import type { SolveVerdict } from "@/api/solve";
+import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
@@ -76,7 +77,13 @@ async function onCorrect(): Promise<void> {
   await store.submitStep3(store.currentItemId);
 }
 
-/** 自动命制一道改错题（概念性错误，非低级计算错误）。 */
+/**
+ * 自动命制一道改错题（概念性错误，非低级计算错误）。
+ *
+ * V2.0.1 契约二选一：保留既有 POST /solve/corrections/generate 通路，
+ * 不切 generate(mode=correct)——改错三台阶依赖 error-item 投影（错步/
+ * stage），corrections/generate 直接返回 item，语义零改动。
+ */
 async function onGenerate(): Promise<void> {
   await store.generateCorrection();
 }
@@ -260,12 +267,13 @@ onMounted(async () => {
           >
             {{ entry.explaining ? "解释生成中…" : entry.explanation ? "重新生成解释" : "生成错因解释" }}
           </NButton>
+          <!-- 错因解释含公式/加粗：走 AiMarkdown（KaTeX + DOMPurify）而非裸文本。 -->
           <div
             v-if="entry.explanation"
             class="correct__explanation"
             data-test="correct-explanation"
           >
-            {{ entry.explanation }}
+            <AiMarkdown :text="entry.explanation" />
           </div>
         </section>
 

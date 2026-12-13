@@ -273,13 +273,6 @@ const nextDoc = computed(() =>
     : null,
 );
 
-const readingMinutes = computed(() => {
-  const words = doc.value?.word_count ?? 0;
-  // ~350 CJK characters per minute is a common reading-rate estimate; guard
-  // against a zero-length body producing "0 分钟".
-  return Math.max(1, Math.round(words / 350));
-});
-
 function formatDateTime(iso: string | null): string {
   if (!iso) return "";
   const date = new Date(iso);
@@ -539,9 +532,7 @@ watch(
               <h1 class="doc-view__title">{{ doc.title }}</h1>
               <div class="doc-view__meta">
                 <span v-if="doc.updated_at">更新于 {{ formatDateTime(doc.updated_at) }}</span>
-                <span class="doc-view__dot" aria-hidden="true">·</span>
-                <span>约 {{ readingMinutes }} 分钟</span>
-                <span v-if="doc.word_count" class="doc-view__dot" aria-hidden="true">·</span>
+                <span v-if="doc.updated_at && doc.word_count" class="doc-view__dot" aria-hidden="true">·</span>
                 <span v-if="doc.word_count">{{ doc.word_count }} 字</span>
               </div>
 

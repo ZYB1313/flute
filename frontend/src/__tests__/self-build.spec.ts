@@ -480,7 +480,7 @@ describe("自建库页：进度与失败重试", () => {
     wrapper.unmount();
   });
 
-  it("v1.2.4：停滞提示与看门狗一致说 150 分钟，不再说一小时", async () => {
+  it("v2.0.1：停滞提示诚实报告并指向取消/重试，不再承诺绝对 150 分钟", async () => {
     vi.useFakeTimers();
     try {
       vi.mocked(api.fetchJobs).mockResolvedValue([job()] as never);
@@ -493,9 +493,97 @@ describe("自建库页：进度与失败重试", () => {
       await vi.advanceTimersByTimeAsync(5 * 60000 + 2000);
       const waiting = wrapper.findAll(".sb__waiting").map((w) => w.text()).join("\n");
       expect(waiting).toContain("没有新进展");
-      expect(waiting).toContain("150 分钟");
-      expect(waiting).not.toContain("一小时");
+      expect(waiting).toContain("取消任务");
+      expect(waiting).not.toContain("150 分钟");
+      // 真停滞时取消入口就在同一区块，用户不必干等。
+      expect(wrapper.find('[data-test="sb-cancel"]').exists()).toBe(true);
       wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("v2.0.1：解析中显示页/批细进度与按页百分比，不冻结在 6%", async () => {
+    vi.mocked(api.fetchJobs).mockResolvedValue([
+      job({
+        progress: 25,
+        progress_detail: {
+          stage: "parsing",
+          stage_label: "解析",
+          pages_done: 30,
+          pages_total: 120,
+          batches_done: 7,
+          batches_total: 30,
+          current_batch: 8,
+          retries: 2,
+          last_error: "",
+          model: "qwen3.8-flash",
+          last_progress_at: new Date().toISOString(),
+        },
+      }),
+    ] as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    const line = wrapper.find('[data-test="sb-progress-detail"]');
+    expect(line.exists()).toBe(true);
+    expect(line.text()).toContain("30/120 页");
+    expect(line.text()).toContain("25%");
+    expect(line.text()).toContain("第 8/30 批");
+    expect(line.text()).toContain("重试 2 次");
+    // 两条进度：粗条（后端 progress）＋按页细条。
+    const bars = wrapper.findAll(".stub-progress");
+    expect(bars.length).toBe(2);
+    expect(bars[1]!.attributes("data-percentage")).toBe("25");
+    wrapper.unmount();
+  });
+
+  it("v2.0.1：后端心跳新鲜时不误报停滞；心跳陈旧时如实累计", async () => {
+    vi.useFakeTimers();
+    try {
+      const fresh = job({
+        progress_detail: {
+          pages_done: 10,
+          pages_total: 120,
+          last_progress_at: new Date().toISOString(),
+        },
+      });
+      vi.mocked(api.fetchJobs).mockResolvedValue([fresh] as never);
+      vi.mocked(api.fetchJob).mockResolvedValue(fresh as never);
+      const wrapper = mount(SelfBuildView);
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(2000);
+      // 粗进度 6 分钟没动，但心跳一直新鲜（模拟慢批在途续心跳）→ 不报停滞。
+      for (let i = 0; i < 3; i++) {
+        await vi.advanceTimersByTimeAsync(2 * 60000);
+        const beating = job({
+          progress_detail: {
+            pages_done: 10,
+            pages_total: 120,
+            last_progress_at: new Date().toISOString(),
+          },
+        });
+        vi.mocked(api.fetchJob).mockResolvedValue(beating as never);
+        await vi.advanceTimersByTimeAsync(2000);
+      }
+      expect(wrapper.find('[data-test="sb-stall-hint"]').exists()).toBe(false);
+      wrapper.unmount();
+
+      // 心跳停在 10 分钟前 → 如实报「10 分钟没有新进展」。
+      const stale = job({
+        progress_detail: {
+          pages_done: 10,
+          pages_total: 120,
+          last_progress_at: new Date(Date.now() - 10 * 60000).toISOString(),
+        },
+      });
+      vi.mocked(api.fetchJobs).mockResolvedValue([stale] as never);
+      vi.mocked(api.fetchJob).mockResolvedValue(stale as never);
+      const w2 = mount(SelfBuildView);
+      await flushPromises();
+      const hint = w2.find('[data-test="sb-stall-hint"]');
+      expect(hint.exists()).toBe(true);
+      expect(hint.text()).toContain("10 分钟没有新进展");
+      w2.unmount();
     } finally {
       vi.useRealTimers();
     }

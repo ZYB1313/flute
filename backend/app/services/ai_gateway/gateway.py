@@ -392,6 +392,7 @@ class AIGateway:
         messages: Sequence[dict[str, str]],
         request_id: str | None = None,
         enable_search: bool = False,
+        enable_thinking: bool | None = None,
     ) -> AsyncIterator[GatewayEvent]:
         """跑一个用户请求，产出事件流（A1）。
 
@@ -401,6 +402,9 @@ class AIGateway:
             request_id: 请求标识，贯穿日志与准入闸。
             enable_search: v1.2.4 适度联网：True 时透传给上游客户端，在请求体
                 注入智谱官方 web_search 工具。默认 False，既有路径零变化。
+            enable_thinking: v2.0.1 命题提速：非 None 时透传给上游客户端的
+                ``enable_thinking``（False 关思考省 reasoning tokens）。默认
+                None 不传该参数，既有调用形状与请求体零变化。
 
         Yields:
             AsyncIterator[GatewayEvent]: DELTA / USAGE / QUEUED / DONE / ERROR。
@@ -438,21 +442,33 @@ class AIGateway:
             got_slot = False
             deadline = _now() + self._queue_wait
             last_position: int | None = -1
-            while True:
-                decision = await self._gate.try_acquire(
-                    channel, slots=slots_map[channel.id], request_id=rid
+            try:
+                while True:
+                    decision = await self._gate.try_acquire(
+                        channel, slots=slots_map[channel.id], request_id=rid
+                    )
+                    if decision.outcome is Outcome.ADMITTED:
+                        got_slot = True
+                        break
+                    # A7：本地拦下记 queued，不计失败、不触发熔断。
+                    breaker.record_failure(FailureKind.LOCAL_QUEUED, now=_now())
+                    if decision.position != last_position:
+                        last_position = decision.position
+                        yield GatewayEvent(GatewayEventKind.QUEUED, position=decision.position)
+                    if _now() >= deadline:
+                        break
+                    await asyncio.sleep(self._queue_poll)
+            except (asyncio.CancelledError, GeneratorExit):
+                # v2.0.1 需求7b：拿槽前被取消（客户端断开/放弃叫停）。此刻 rid 可能
+                # 已 RPUSH 进排队 list —— 不清就成幽灵条目，后面所有人位次虚高
+                # （A5 禁止编造数字）。cancel_queue 的 LREM 幂等，没入队也无害；
+                # 清理必须让位于取消传播，记日志后原样上抛。拿槽**后**的取消不走
+                # 这里：由下面 try/finally 的 release 归还（release 同样清队列）。
+                logger.info(
+                    "排队中被取消，清理队列残留 channel=%s request=%s", channel.name, rid
                 )
-                if decision.outcome is Outcome.ADMITTED:
-                    got_slot = True
-                    break
-                # A7：本地拦下记 queued，不计失败、不触发熔断。
-                breaker.record_failure(FailureKind.LOCAL_QUEUED, now=_now())
-                if decision.position != last_position:
-                    last_position = decision.position
-                    yield GatewayEvent(GatewayEventKind.QUEUED, position=decision.position)
-                if _now() >= deadline:
-                    break
-                await asyncio.sleep(self._queue_poll)
+                await self._gate.cancel_queue(channel, request_id=rid)
+                raise
 
             if not got_slot:
                 # 这条通道在预算内没排到槽：换下一条候选（可能是别的模型/Key）。
@@ -472,6 +488,7 @@ class AIGateway:
                 async for event in self._relay(
                     client, channel, breaker, keys[channel.id], messages, rid,
                     enable_search=enable_search,
+                    enable_thinking=enable_thinking,
                 ):
                     yield event
                 return
@@ -499,6 +516,7 @@ class AIGateway:
         request_id: str,
         *,
         enable_search: bool = False,
+        enable_thinking: bool | None = None,
     ) -> AsyncIterator[GatewayEvent]:
         """对一条已获准入的通道发流式请求并转成网关事件（A1/A2/C7）。
 
@@ -511,6 +529,8 @@ class AIGateway:
             request_id: 请求标识。
             enable_search: 联网开关。仅 True 时才向客户端传该参数 —— 既有
                 严格签名的测试替身不认识它，False 路径保持原调用形状。
+            enable_thinking: 思考开关。仅非 None 时才向客户端传该参数 ——
+                同 enable_search，None 路径保持原调用形状（严格签名替身不认识它）。
 
         Yields:
             AsyncIterator[GatewayEvent]: 事件流。
@@ -521,7 +541,14 @@ class AIGateway:
         started = _now()
         first_token_at: float | None = None
         usage: TokenUsage | None = None
-        if enable_search:
+        # 只在真的要开启时才带对应参数：既有严格签名的测试替身不认识新键，
+        # 默认路径（search=False / thinking=None）必须保持原调用形状。
+        if enable_thinking is not None:
+            stream = client.stream(
+                channel, messages=messages, api_key=api_key, request_id=request_id,
+                enable_search=enable_search, enable_thinking=enable_thinking,
+            )
+        elif enable_search:
             stream = client.stream(
                 channel, messages=messages, api_key=api_key, request_id=request_id,
                 enable_search=True,
