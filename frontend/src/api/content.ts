@@ -31,6 +31,23 @@ export function listSpaces(): Promise<SpaceOut[]> {
 }
 
 /**
+ * V2.0.0 T3：管理态批量删除「我自己的」自建库。
+ *
+ * 服务端逐个校验归属：混入他人/无主库时整批 404，绝不半删。
+ *
+ * Args:
+ *   spaceIds: 要删除的知识库 id（1..20 个）。
+ *
+ * Returns:
+ *   Promise<{deleted, count}>: 被删库的 id/slug/name 列表与数量。
+ */
+export function deleteManagedSpaces(
+  spaceIds: string[],
+): Promise<{ deleted: { id: string; slug: string; name: string }[]; count: number }> {
+  return apiPost("/spaces/manage/delete", { space_ids: spaceIds });
+}
+
+/**
  * The full document tree of one library, as a FLAT list (B1).
  *
  * Args:

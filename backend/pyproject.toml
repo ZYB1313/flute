@@ -129,6 +129,8 @@ ignore = [
 "app/services/mastery_service.py" = ["D415"]
 "app/api/v1/quiz.py" = ["D415"]
 "app/api/v1/learning.py" = ["D415"]
+# V2.0.0 solve 表族：模块与类 docstring 用中文首行（全角句号），同一理由点名豁免。
+"app/models/solve.py" = ["D415"]
 # The __all__ here is grouped by domain (identity & access / content /
 # filtering / operations) with a comment per group, which is far more
 # readable than one alphabetical list of 22 names. RUF022 wants sorting.

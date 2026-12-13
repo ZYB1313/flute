@@ -27,6 +27,10 @@ __all__ = [
     "PropertyType",
     "PublishStatus",
     "ResultView",
+    "SolveAttemptStatus",
+    "SolveErrorStage",
+    "SolveProblemStatus",
+    "SolveVerdict",
     "SpaceVisibility",
     "SponsorCredentialType",
     "SponsorLookupStatus",
@@ -133,6 +137,67 @@ class EntryType(StrEnum):
     #: 独立类型避免污染看板 feynman_rounds（只数 FEYNMAN 快照行）；聚合掌握度
     #: 不读它，仅供看板探究轨迹/追问热点/偏航统计/概念网络四板块。
     FEYNMAN_TREE = "feynman_tree"
+    #: V2.0.0（V-C2）：大题刷题一次完整作答的**汇总**行。步骤级事件不进本表
+    #: （solve_events 单独 append-only），这里每会话只落一条，避免 C6 的
+    #: 300 条预算被步骤事件吃光。聚合掌握度不读它（与 feynman_tree 同理）。
+    SOLVE = "solve"
+
+
+class SolveProblemStatus(StrEnum):
+    """抽取题目的审核状态机（V2.0.0 管理端审核闭环）。
+
+    ``needs_review`` 是抽取任务的落点：启发式切题不保证切对，必须经管理员
+    审核才对学生可见（``published``）。``rejected`` 是终态，保留行供审计。
+    """
+
+    DRAFT = "draft"
+    NEEDS_REVIEW = "needs_review"
+    PUBLISHED = "published"
+    REJECTED = "rejected"
+
+
+class SolveVerdict(StrEnum):
+    """单步判定三态（V-D2：严禁冤枉）。
+
+    ``uncertain`` 不是错误态而是诚实态：符号检查超时、白名单外表达式、
+    数值抽样不一致都落它——不扣分、可申诉，绝不把「判不了」当成「答错」。
+    """
+
+    CORRECT = "correct"
+    INCORRECT = "incorrect"
+    UNCERTAIN = "uncertain"
+
+
+class SolveAttemptStatus(StrEnum):
+    """一次大题作答的生命周期。"""
+
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    ABANDONED = "abandoned"
+
+
+class SolveErrorStage(StrEnum):
+    """改错题三台阶进度（V-A1）。
+
+    ``none`` 尚未开始；``located`` 完成第一步（定位错步）；``explained``
+    完成第二步（错因解释）；``corrected`` 完成第三步（订正通过）。
+    """
+
+    NONE = "none"
+    LOCATED = "located"
+    EXPLAINED = "explained"
+    CORRECTED = "corrected"
+
+
+class SolveErrorSource(StrEnum):
+    """错题条目的来源（V2.0.0 补充需求）。
+
+    ``attempt`` 来自大题陪写的真实作答；``auto`` 是系统自动命制的改错题
+    （关键步骤被改成概念性错误，等待学生指出），attempt_id 为空。
+    """
+
+    ATTEMPT = "attempt"
+    AUTO = "auto"
 
 
 class HighlightStatus(StrEnum):
@@ -404,6 +469,9 @@ class AuditAction(StrEnum):
     AI_CONTENT_EXPORT = "ai_content_export"
     #: 管理员下载用户自建库上传的原始文件。
     SELF_BUILD_FILE_DOWNLOAD = "self_build_file_download"
+    #: V2.0.0：管理员审核抽取题目（发布/驳回）。与 NODE_PUBLISH 分开——
+    #: 「谁放行了哪道练习题」是独立的内容安全问题，不该淹没在文档发布里。
+    SOLVE_REVIEW = "solve_review"
 
 
 class TokenAudience(StrEnum):

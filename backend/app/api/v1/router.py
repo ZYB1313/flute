@@ -33,6 +33,7 @@ from app.api.v1 import (
     self_build,
     share,
     shop,
+    solve,
     sponsor,
     views,
 )
@@ -103,6 +104,10 @@ api_router.include_router(quiz.router)
 # D 组费曼模式：**每轮一条 SSE**（A10），答完即关流释放通道槽，用户思考期间不占槽。
 # 与命题是不同路由、不同请求契约、不同前端状态机（D8）。
 api_router.include_router(feynman.router)
+
+# V2.0.0 大题刷题与改错题（V-A1）：判定是确定性符号检查（V-D4 零模型调用），
+# 只有改错第二步的解释走 SSE 小模型。与问答/命题/费曼是第四套独立状态机（D8）。
+api_router.include_router(solve.router)
 
 # 学习数据面（E4/E5/C8）：作答落库、复习队列、掌握度看板。不是 AI 入口，
 # 不走 SSE；H1 依赖与 ai.py 共享同一对象。

@@ -18,12 +18,14 @@ import InviteDialog from "@/components/invite/InviteDialog.vue";
 import TrialPill from "@/components/trial/TrialPill.vue";
 import { clearRenderCache } from "@/composables/useMarkdown";
 import { useAuthStore } from "@/stores/auth";
+import { useSiteStore } from "@/stores/site";
 
 import { useUiStore } from "@/stores/ui";
 
 const auth = useAuthStore();
 
 const ui = useUiStore();
+const site = useSiteStore();
 const route = useRoute();
 const router = useRouter();
 
@@ -48,6 +50,26 @@ const navItems = [
   // 画线栏（I4）：与「我的学习」并列，同属读者自己的数据面。
   { route: "highlights", label: "我的画线" },
 ] as const;
+
+/**
+ * V2.0.0「刷题」大模式入口（补充需求：大题陪写与改错题是它下面的两个
+ * 小模式，顶栏只留一个按钮，模式切换在页内 tab 完成）。追加在既有导航
+ * 之后，不改动原有条目的顺序（既有测试按索引点击前几项）。显隐依据公共
+ * 配置 solve_enabled：关闭时隐藏入口；真正的闸在后端端点（关闭时 404），
+ * 这里只是表现层。旧后端不带该字段时按开启处理，与后端 env 兜底同口径。
+ */
+const solveNavItems = computed(() =>
+  site.config?.solve_enabled === false ? [] : [{ route: "solve", label: "刷题" }],
+);
+
+/** 改错题页属于「刷题」大模式：顶栏高亮仍落在刷题按钮上。 */
+function navActive(routeName: string): boolean {
+  if (route.name === routeName) return true;
+  return routeName === "solve" && route.name === "correct";
+}
+
+/** 导航渲染清单：既有项 + solve 两项（开关关闭时为空）。 */
+const allNavItems = computed(() => [...navItems, ...solveNavItems.value]);
 
 /** 常驻口号，取代原来重复显示的知识库名。 */
 const SLOGAN = "让知识真正被看见";
@@ -86,8 +108,9 @@ function syncIndicator(): void {
  */
 function goRoute(name: string): void {
   if (route.name === name) return;
-  const from = navItems.findIndex((i) => i.route === route.name);
-  const to = navItems.findIndex((i) => i.route === name);
+  const items = allNavItems.value;
+  const from = items.findIndex((i) => i.route === route.name);
+  const to = items.findIndex((i) => i.route === name);
   // 非导航页（文档页等）找不到索引时按「往右」处理，保证方向始终有定义。
   ui.setNavDirection(from >= 0 && to >= 0 && to < from ? "back" : "forward");
   void router.push({ name });
@@ -273,6 +296,9 @@ function goHome(): void {
 let navObserver: ResizeObserver | null = null;
 
 onMounted(() => {
+  // V2.0.0：solve 入口显隐依据公共配置。store.load 内部吞错降级，
+  // 配置拉不到时按开启处理（后端端点仍是真闸），不阻塞顶栏渲染。
+  void site.load();
   void nextTick(syncIndicator);
   if (typeof ResizeObserver !== "undefined" && navRef.value) {
     navObserver = new ResizeObserver(() => syncIndicator());
@@ -307,6 +333,12 @@ onBeforeUnmount(() => {
 // 路由变了要等 DOM 上的 data-active 更新完再量，否则量到的是上一个按钮。
 watch(
   () => route.name,
+  () => void nextTick(syncIndicator),
+);
+
+// solve 开关异步到达后导航项数量会变，高亮块要重新量。
+watch(
+  () => site.config?.solve_enabled,
   () => void nextTick(syncIndicator),
 );
 </script>
@@ -357,12 +389,12 @@ watch(
         aria-hidden="true"
       />
       <button
-        v-for="item in navItems"
+        v-for="item in allNavItems"
         :key="item.route"
         class="app-header__nav-item"
-        :class="{ 'app-header__nav-item--active': route.name === item.route }"
-        :data-active="route.name === item.route ? 'true' : 'false'"
-        :aria-current="route.name === item.route ? 'page' : undefined"
+        :class="{ 'app-header__nav-item--active': navActive(item.route) }"
+        :data-active="navActive(item.route) ? 'true' : 'false'"
+        :aria-current="navActive(item.route) ? 'page' : undefined"
         type="button"
         @click="goRoute(item.route)"
       >
@@ -902,8 +934,22 @@ watch(
     display: none;
   }
 
+  /* V2.0.0 新增两个导航项后，平板窄窗口可能放不下整排按钮：
+     导航条横向可滚（隐藏滚动条），而不是把搜索/头像挤出视口。 */
+  .app-header__nav {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .app-header__nav::-webkit-scrollbar {
+    display: none;
+  }
+
   .app-header__nav-item {
     padding: 0 var(--sp-2);
+    flex: none;
   }
 
   .app-header__search {

@@ -221,6 +221,40 @@ const currentChapter = computed<string>(() => {
   return "";
 });
 
+/**
+ * v2.0.0：把当前章节广播给阅读外壳里的 AI 胶囊（ReaderLayout 挂载，拿不到
+ * 本视图的 props）。用窗口事件而非改 store——胶囊只需要一个预填提示，
+ * 不值得为它引入跨视图共享状态。卸载时广播空串，避免旧章节串到下一篇。
+ */
+watch(
+  currentChapter,
+  (chapter) => {
+    window.dispatchEvent(new CustomEvent("kbsite:doc-chapter", { detail: { chapter } }));
+  },
+  { immediate: true },
+);
+
+/**
+ * v2.0.0：底部 AI 胶囊的气泡被点击时，广播展开事件到这里，由既有坞站
+ * 打开完整面板（宽屏右栏 / 小屏底部抽屉）。胶囊不直接操作坞站内部状态，
+ * 容器开合仍由 AiDock 自己负责（A10 的槽位释放语义不变）。
+ */
+const aiDockRef = ref<InstanceType<typeof AiDock> | null>(null);
+
+function onCapsuleExpand(event: Event): void {
+  const detail = (event as CustomEvent<{ tab?: string }>).detail;
+  const tab = detail?.tab === "feynman" ? "feynman" : "chat";
+  aiDockRef.value?.openTab(tab);
+}
+
+onMounted(() => {
+  window.addEventListener("kbsite:capsule-open-panel", onCapsuleExpand);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("kbsite:capsule-open-panel", onCapsuleExpand);
+});
+
 /** Documents in tree order, for prev/next (B7). */
 const orderedDocs = computed(() =>
   store.flatNodes.filter((n) => n.kind !== "folder"),
@@ -419,6 +453,10 @@ function goTag(tag: string): void {
 onMounted(async () => {
   await open(props.nodeId);
   await nextTick();
+  // 文档就位后补发一次章节广播：胶囊可能晚于首次 watch 触发才挂上监听。
+  window.dispatchEvent(
+    new CustomEvent("kbsite:doc-chapter", { detail: { chapter: currentChapter.value } }),
+  );
   buildToc();
   // The scroller, not the article: head and body now scroll together, so this is
   // the element that actually moves. A window-level listener would never fire --
@@ -435,6 +473,7 @@ onBeforeUnmount(() => {
   if (repaintRaf) cancelAnimationFrame(repaintRaf);
   repaintRaf = 0;
   document.removeEventListener("mousedown", onDocumentMouseDownForPopover);
+  window.dispatchEvent(new CustomEvent("kbsite:doc-chapter", { detail: { chapter: "" } }));
 });
 
 watch(
@@ -535,7 +574,7 @@ watch(
               <!-- AI 坞站入口（K5）。三个面板此前只有费曼接了页面，问答与
                    命题组件根本没被挂载过；统一由坞站按视口决定形态：
                    宽屏右栏 / 小屏底部抽屉，命题小屏全屏。 -->
-              <AiDock :slug="slug" :chapter="currentChapter" />
+              <AiDock ref="aiDockRef" :slug="slug" :chapter="currentChapter" />
             </header>
           </div>
 
@@ -993,7 +1032,9 @@ watch(
    events the outer one needs. */
 .doc-view__content {
   min-width: 0;
-  padding: var(--sp-5) var(--sp-6) var(--sp-6);
+  /* v2.0.0：底部常驻 AI 胶囊（约 52px + 间距）会盖住正文末尾，
+     底部内边距补足胶囊高度，最后一段笔记仍能完整滚到胶囊上方。 */
+  padding: var(--sp-5) var(--sp-6) calc(var(--sp-6) + 76px);
 }
 
 /* The floating star. Sibling of the scroller inside the card, so it stays put

@@ -575,7 +575,25 @@ async def restore_trial_data(session: AsyncSession, user_id: uuid.UUID) -> int:
         .where(LearningEntry.user_id == user_id, LearningEntry.deleted_at.is_not(None))
         .values(deleted_at=None)
     )
-    restored = int(hl.rowcount or 0) + int(le.rowcount or 0)
+    # V2.0.0（V-C1）：solve 用户态两表同口径恢复。
+    from app.models.solve import SolveAttempt, SolveErrorItem
+
+    sa = await session.execute(
+        update(SolveAttempt)
+        .where(SolveAttempt.user_id == user_id, SolveAttempt.deleted_at.is_not(None))
+        .values(deleted_at=None)
+    )
+    sei = await session.execute(
+        update(SolveErrorItem)
+        .where(SolveErrorItem.user_id == user_id, SolveErrorItem.deleted_at.is_not(None))
+        .values(deleted_at=None)
+    )
+    restored = (
+        int(getattr(hl, "rowcount", 0) or 0)
+        + int(getattr(le, "rowcount", 0) or 0)
+        + int(getattr(sa, "rowcount", 0) or 0)
+        + int(getattr(sei, "rowcount", 0) or 0)
+    )
     user = await session.get(User, user_id)
     if user is not None:
         user.trial_data_purged_at = None

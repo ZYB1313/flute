@@ -1,0 +1,190 @@
+"""Admin review of extracted solve problems (V2.0.0, V-A1 content gate).
+
+Heuristic extraction is not trustworthy enough to show students directly:
+every problem lands ``needs_review`` and only an explicit publish makes it
+visible. Each decision is audited under ``solve_review`` -- "who released
+which exercise" is a content-safety question of its own, separate from
+document publication.
+
+The admin surface is the ONE place the answer block and reference steps are
+shown in full; student projections never carry them (V-F3).
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Query, Request
+from sqlalchemy import case, func, select
+
+from app.api.deps import CurrentAdmin
+from app.core.deps import DbSession, parse_uuid_param, request_ip
+from app.core.errors import BadRequest, ErrorCode, NotFound
+from app.models.enums import AuditAction, SolveProblemStatus
+from app.models.solve import SolveProblem, SolveRefStep
+from app.models.space import Space
+from app.schemas.common import ok
+from app.services.audit import write_audit
+
+__all__ = ["router"]
+
+router = APIRouter(tags=["admin-solve"])
+
+#: Review actions accepted by the decision endpoint.
+_ACTIONS = {"publish": SolveProblemStatus.PUBLISHED, "reject": SolveProblemStatus.REJECTED}
+
+
+@router.get("/solve/problems", summary="抽取题目审核列表（待审优先）")
+async def list_problems(
+    session: DbSession,
+    current: CurrentAdmin,
+    status: str | None = Query(default=None),
+    space_id: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    size: int = Query(default=20, ge=1, le=200),
+) -> dict[str, Any]:
+    """Paginated problem list, needs_review first by default.
+
+    Args:
+        session: request-scoped session.
+        current: authenticated admin.
+        status: optional status filter (draft/needs_review/published/rejected).
+        space_id: optional book filter.
+        page: 1-based page.
+        size: rows per page.
+
+    Returns:
+        dict[str, Any]: paginated rows with book name and reference steps.
+
+    Raises:
+        BadRequest: malformed status or space_id.
+    """
+    if status is not None and status not in {member.value for member in SolveProblemStatus}:
+        raise BadRequest("status 不正确", code=ErrorCode.BAD_REQUEST)
+    space_uuid = parse_uuid_param(space_id, what="space_id") if space_id else None
+
+    stmt = select(SolveProblem)
+    count_stmt = select(func.count()).select_from(SolveProblem)
+    if status is not None:
+        stmt = stmt.where(SolveProblem.status == status)
+        count_stmt = count_stmt.where(SolveProblem.status == status)
+    if space_uuid is not None:
+        stmt = stmt.where(SolveProblem.space_id == space_uuid)
+        count_stmt = count_stmt.where(SolveProblem.space_id == space_uuid)
+
+    total = int(await session.scalar(count_stmt) or 0)
+    # needs_review first, then by creation desc -- the review queue is the job.
+    priority = case((SolveProblem.status == SolveProblemStatus.NEEDS_REVIEW, 0), else_=1)
+    rows = (
+        (
+            await session.execute(
+                stmt.order_by(priority, SolveProblem.created_at.desc())
+                .offset((page - 1) * size)
+                .limit(size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    book_names: dict[uuid.UUID, str] = {}
+    if rows:
+        spaces = (
+            await session.execute(
+                select(Space).where(Space.id.in_({row.space_id for row in rows}))
+            )
+        ).scalars().all()
+        book_names = {space.id: space.name for space in spaces}
+
+    items = []
+    for row in rows:
+        steps = (
+            (
+                await session.execute(
+                    select(SolveRefStep)
+                    .where(SolveRefStep.problem_id == row.id)
+                    .order_by(SolveRefStep.ordinal)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        items.append(
+            {
+                "id": str(row.id),
+                "space_id": str(row.space_id),
+                "book_name": book_names.get(row.space_id, ""),
+                "node_id": str(row.node_id),
+                "ordinal": row.ordinal,
+                "title": row.title,
+                "statement_md": row.statement_md,
+                "answer_md": row.answer_md,
+                "status": row.status.value,
+                "first_error_idx": row.first_error_idx,
+                "ref_steps": [
+                    {"ordinal": step.ordinal, "step_md": step.step_md, "kind": step.kind}
+                    for step in steps
+                ],
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+        )
+    pages = max(1, -(-total // size))
+    return ok(
+        {"items": items, "meta": {"page": page, "size": size, "total": total, "pages": pages}}
+    )
+
+
+@router.post("/solve/problems/{problem_id}/review", summary="审核抽取题目（发布/驳回）")
+async def review_problem(
+    problem_id: str,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+    action: str = Query(...),
+    first_error_idx: int | None = Query(default=None, ge=0, le=60),
+) -> dict[str, Any]:
+    """Publish or reject one extracted problem; audited as solve_review.
+
+    Args:
+        problem_id: the problem row id.
+        request: incoming request (audit IP).
+        session: request-scoped session.
+        current: authenticated admin.
+        action: ``publish`` or ``reject``.
+        first_error_idx: optional standard first-wrong-step index (0-based),
+            stored server-side only; used by the correction flow's step1 gate.
+
+    Returns:
+        dict[str, Any]: the updated status.
+
+    Raises:
+        BadRequest: unknown action.
+        NotFound: no such problem.
+    """
+    if action not in _ACTIONS:
+        raise BadRequest("action 必须是 publish 或 reject", code=ErrorCode.BAD_REQUEST)
+    pid = parse_uuid_param(problem_id, what="problem_id")
+    problem = await session.get(SolveProblem, pid)
+    if problem is None:
+        raise NotFound("题目不存在")
+    old_status = problem.status.value
+    problem.status = _ACTIONS[action]
+    if first_error_idx is not None:
+        problem.first_error_idx = first_error_idx
+    await write_audit(
+        session,
+        action=AuditAction.SOLVE_REVIEW,
+        actor_user_id=current.user.id,
+        target_type="solve_problem",
+        target_id=str(problem.id),
+        ip=request_ip(request),
+        detail={
+            "action": action,
+            "old_status": old_status,
+            "new_status": problem.status.value,
+            "space_id": str(problem.space_id),
+            "first_error_idx": first_error_idx,
+        },
+    )
+    await session.commit()
+    return ok({"id": str(problem.id), "status": problem.status.value})

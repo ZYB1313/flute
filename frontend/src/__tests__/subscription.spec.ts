@@ -33,6 +33,11 @@ vi.mock("@/api/invite", () => ({
   getInviteOverview: vi.fn(),
 }));
 
+// V2.0.0：顶栏挂载时拉公共站点配置（solve 入口显隐），不 mock 会打真实 HTTP。
+vi.mock("@/api/siteApi", () => ({
+  getSiteConfig: vi.fn().mockResolvedValue({ site_name: "Flute", solve_enabled: true }),
+}));
+
 vi.mock("naive-ui", () => ({
   NButton: {
     name: "NButton",

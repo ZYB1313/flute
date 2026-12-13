@@ -245,6 +245,10 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # {data_until} {afdian_url} {domain}），空则用内置默认模板。
         "trial_mail_expiring_template",
         "trial_mail_expired_template",
+        # ---------- V2.0.0 大题刷题与改错题 ----------
+        # 总开关：false 时所有 solve 端点 404（功能整体不可见），回滚不动数据。
+        # DB 配置优先于 env SOLVE_ENABLED（与 trial_enabled 同模式）。
+        "solve_enabled",
     }
 )
 

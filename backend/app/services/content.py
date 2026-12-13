@@ -429,6 +429,13 @@ async def spaces_to_out(
             description=s.description,
             visibility=s.visibility.value,
             node_count=counts.get(str(s.id), 0),
+            # V2.0.0 T3: per-viewer ownership, so the home page's manage mode
+            # can offer deletion ONLY for the caller's own self-built books.
+            is_owner=(
+                scope.user_id is not None
+                and s.owner_id is not None
+                and s.owner_id == scope.user_id
+            ),
         )
         for s in spaces
     ]

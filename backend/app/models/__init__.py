@@ -29,6 +29,14 @@ from app.models.self_build import MinerUToken, ParseJob, ParseQuota
 from app.models.session import LoginSession, VerificationCode
 from app.models.share import ShareLink
 from app.models.site_config import CONFIG_KEYS, SiteConfig
+from app.models.solve import (
+    SolveAttempt,
+    SolveErrorItem,
+    SolveEvent,
+    SolveProblem,
+    SolveRefStep,
+    SolveStep,
+)
 from app.models.space import Space
 from app.models.sponsor_lookup import SponsorLookup
 from app.models.tag import NodeTag, Tag
@@ -95,4 +103,11 @@ __all__ = [
     "SponsorLookup",
     # 用户→AI 输入台账 (1.2.1 任务B) -- 站主改约 I20，管理端可见可导出
     "AiUserMessage",
+    # V2.0.0 大题刷题与改错题 -- 内容态两表 + 用户态四表（V-C1/V-C2 纪律见模块）
+    "SolveProblem",
+    "SolveRefStep",
+    "SolveAttempt",
+    "SolveStep",
+    "SolveEvent",
+    "SolveErrorItem",
 ]

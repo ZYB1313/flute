@@ -214,6 +214,12 @@ export interface SpaceOut {
   description: string | null;
   visibility: "private" | "licensed" | "public" | string;
   node_count: number;
+  /**
+   * V2.0.0 T3：当前访问者是否拥有该库（服务端按 viewer 计算）。
+   * 首页管理态只允许勾选 is_owner 为 true 的自建库。可选：旧载荷/测试
+   * 种子不带该字段时按 false 处理。
+   */
+  is_owner?: boolean;
 }
 
 /** The tree route returns the space plus a FLAT node list (B1). */

@@ -128,6 +128,12 @@ vi.mock("@/api/shop", () => ({
   fetchShopOverview: vi.fn().mockResolvedValue({ wallet: { balance: 0 } }),
 }));
 
+// V2.0.0：顶栏挂载时拉公共站点配置（solve 入口显隐）。与 shop 同理，
+// 不 mock 就会打真实 HTTP。solve_enabled=true 让两个新导航项可见。
+vi.mock("@/api/siteApi", () => ({
+  getSiteConfig: vi.fn().mockResolvedValue({ site_name: "Flute", solve_enabled: true }),
+}));
+
 /** Two libraries, so "uses its own slug" is distinguishable from "uses the open one". */
 const SPACES: SpaceOut[] = [
   {

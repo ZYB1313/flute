@@ -34,6 +34,7 @@ from app.api.v1.admin import (
     payments,
     security,
     self_build,
+    solve,
     spaces,
     sponsor,
     system_status,
@@ -111,3 +112,7 @@ admin_router.include_router(sponsor.router)
 # 用户发给 AI 的内容（1.2.1 任务B，站主改约 I20）：分页查看 + 签名导出 .md。
 # 独立端点，不混进通用后台列表；每次查看/导出写审计。
 admin_router.include_router(ai_content.router)
+
+# V2.0.0 抽取题目审核（V-A1）：待审优先列表 + 发布/驳回，每次决定写
+# solve_review 审计。答案全文只在这里可见，学生端投影绝不下发（V-F3）。
+admin_router.include_router(solve.router)

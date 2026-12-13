@@ -164,8 +164,12 @@ _VISION_TRANSCRIBE_SYSTEM: Final[str] = (
     "忠实转写为 Markdown：正文、标题层级、列表、表格（Markdown 表格语法）、"
     "公式（LaTeX，行内 $...$，独立 $$...$$）都要保留；不要概括、不要评论、"
     "不要遗漏正文；页眉页脚与页码可省略；看不清的内容标注 [无法辨认]。"
-    "只输出一个 JSON 对象，格式 {\"pages\":[{\"page\":页码数字,"
-    "\"markdown\":\"该页转写内容\"}]}，pages 数组必须覆盖每一张输入图片，"
+    "插图处理：页面中的插图、照片、示意图不要描述也不要转写其内容，"
+    "在插图原本出现的位置输出占位标记 [[FIGk]]，k 为该页插图按从上到下、"
+    "从左到右出现顺序的编号（从 1 开始）；严禁编造图片文件名，"
+    "严禁输出 image_placeholder 或任何 ![](图片路径) 形式的图片引用。"
+    '只输出一个 JSON 对象，格式 {"pages":[{"page":页码数字,'
+    '"markdown":"该页转写内容"}]}，pages 数组必须覆盖每一张输入图片，'
     "page 用图片前标注的序号。不要输出 JSON 以外的任何文字。"
 )
 
@@ -543,10 +547,7 @@ def _md_signature(text: str) -> dict[str, Any]:
     pair). Volume ratio + reference/heading containment is enough to recognise a
     re-layout of the SAME book while leaving genuinely different chapters apart.
     """
-    refs = {
-        m.rsplit("/", 1)[-1]
-        for m in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", text)
-    }
+    refs = {m.rsplit("/", 1)[-1] for m in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", text)}
     refs |= {m.strip().rsplit("/", 1)[-1] for m in re.findall(r"!\[\[([^\]|]+)", text)}
     headings = {
         re.sub(r"\s+", "", line.lstrip("#").strip())
@@ -759,9 +760,7 @@ def merge_mineru_zips(
                 if digest in {v["digest"] for v in meta_by_name.values()}:
                     # Identical bytes already stored: reuse that name so a repeated
                     # header image is counted, not duplicated.
-                    existing = next(
-                        k for k, v in meta_by_name.items() if v["digest"] == digest
-                    )
+                    existing = next(k for k, v in meta_by_name.items() if v["digest"] == digest)
                     rename[name] = existing
                     continue
                 images[final] = raw
@@ -807,9 +806,7 @@ def merge_mineru_zips(
 
 def _is_image(name: str) -> bool:
     """Whether a zip entry is a picture we handle."""
-    return bool(
-        re.search(r"\.(png|jpe?g|gif|webp|bmp|avif)$", name, re.IGNORECASE)
-    )
+    return bool(re.search(r"\.(png|jpe?g|gif|webp|bmp|avif)$", name, re.IGNORECASE))
 
 
 def _digest(data: bytes) -> str:
@@ -1107,9 +1104,7 @@ async def _release_slot() -> None:
         cache = get_cache()
         client = cache.client
         if client is not None:
-            await asyncio.wait_for(
-                client.decr(cache.key(*_SLOT_KEY_PARTS)), timeout=5.0
-            )
+            await asyncio.wait_for(client.decr(cache.key(*_SLOT_KEY_PARTS)), timeout=5.0)
     except Exception:
         logger.warning("selfbuild: slot release failed", exc_info=True)
 
@@ -1365,6 +1360,72 @@ def iter_pdf_page_batches(
         raise ValueError("unreadable") from exc
 
 
+#: Per-page picture ceiling: a scanned page can embed dozens of fragments;
+#: keeping at most this many bounds both memory and the part zip size.
+_EXTRACT_MAX_IMAGES_PER_PAGE: Final[int] = 12
+
+#: Skip tiny decorations (bullets, rules, logos) — they are not study figures.
+_EXTRACT_MIN_EDGE: Final[int] = 64
+
+#: Skip absurdly large embedded pictures (full-page scans re-embedded, etc.).
+_EXTRACT_MAX_BYTES: Final[int] = 8 * 1024 * 1024
+
+
+def extract_page_images(
+    doc: Any, page_index: int, seen_xrefs: set[int] | None = None
+) -> dict[int, bytes]:
+    """Extract a page's embedded pictures, keyed by 1-based figure number.
+
+    v2.0.0 image fix: the vision pipeline used to ship markdown with NO picture
+    bytes, so the model invented ``image_placeholder_N.png`` references and the
+    reader showed "图片缺失". Pictures are now extracted locally and referenced
+    through ``[[FIGk]]`` markers the transcription contract emits.
+
+    Resilience contract: this function NEVER raises. Any failure (unreadable
+    xref, unsupported codec, renderer hiccup) skips that picture with a debug
+    log — transcription must not die because one embedded image is corrupt.
+
+    Args:
+        doc: an open PyMuPDF document.
+        page_index: 0-based page index within ``doc``.
+        seen_xrefs: optional cross-page dedup set; an xref already extracted on
+            an earlier page is skipped (repeated headers/logos).
+
+    Returns:
+        dict[int, bytes]: figure number (1-based, document appearance order) →
+        raw picture bytes. Empty when the page has no usable pictures.
+    """
+    out: dict[int, bytes] = {}
+    try:
+        page = doc[page_index]
+        infos = page.get_images(full=True)
+    except Exception:
+        logger.debug("selfbuild: page %s image listing failed", page_index)
+        return out
+    for info in infos:
+        if len(out) >= _EXTRACT_MAX_IMAGES_PER_PAGE:
+            break
+        try:
+            xref = int(info[0])
+            if seen_xrefs is not None and xref in seen_xrefs:
+                continue
+            raw = doc.extract_image(xref)
+            data = bytes(raw.get("image") or b"")
+            if not data or len(data) > _EXTRACT_MAX_BYTES:
+                continue
+            width = int(raw.get("width") or 0)
+            height = int(raw.get("height") or 0)
+            if width < _EXTRACT_MIN_EDGE or height < _EXTRACT_MIN_EDGE:
+                continue
+            if seen_xrefs is not None:
+                seen_xrefs.add(xref)
+            out[len(out) + 1] = data
+        except Exception:
+            logger.debug("selfbuild: page %s image extract skipped", page_index)
+            continue
+    return out
+
+
 def render_pdf_pages(data: bytes) -> list[bytes]:
     """Render every PDF page to a PNG (whole-list convenience wrapper).
 
@@ -1482,6 +1543,160 @@ async def vision_transcribe_batch(
     return markdowns, tokens, None
 
 
+_FIG_MARKER_RE: Final[re.Pattern[str]] = re.compile(r"\[\[FIG\s*(\d+)\s*\]\]")
+
+_MD_IMAGE_REF_RE: Final[re.Pattern[str]] = re.compile(
+    r"!\[[^\]]*\]\(\s*([^)\s]+)(?:\s+\"[^\"]*\")?\s*\)"
+)
+
+_WIKI_EMBED_RE: Final[re.Pattern[str]] = re.compile(r"!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]")
+
+
+def resolve_page_figures(text: str, page: int, fig_exts: dict[int, str]) -> str:
+    """Rewrite one page's ``[[FIGk]]`` markers to real image references.
+
+    v2.0.0 image fix. ``k`` is the figure's 1-based appearance order on the
+    page; ``fig_exts`` maps that number to the extracted picture's extension.
+    A marker whose number has no extracted picture is removed (never shipped
+    as a dead link). Pictures the model did not mark are appended at the end
+    of the page so no extracted figure is silently lost.
+
+    Args:
+        text: one page's transcribed markdown.
+        page: 1-based page number in the original document.
+        fig_exts: figure number → file extension (no dot) for this page.
+
+    Returns:
+        str: the page markdown with real ``![](images/p{page}-fig{k}.ext)``
+        references.
+    """
+    used: set[int] = set()
+
+    def _sub(match: re.Match[str]) -> str:
+        k = int(match.group(1))
+        ext = fig_exts.get(k)
+        if ext is None:
+            return ""
+        used.add(k)
+        return f"![](images/p{page}-fig{k}.{ext})"
+
+    text = _FIG_MARKER_RE.sub(_sub, text)
+    extras = [
+        f"![](images/p{page}-fig{k}.{ext})" for k, ext in sorted(fig_exts.items()) if k not in used
+    ]
+    if extras:
+        text = text.rstrip() + "\n\n" + "\n\n".join(extras) + "\n"
+    return text
+
+
+def strip_unbacked_image_refs(text: str, images: dict[str, bytes]) -> str:
+    """Remove image references whose bytes are not in ``images``.
+
+    v2.0.0 image fix: the transcription model sometimes invents file names
+    (``image_placeholder_1.png`` was the observed failure). Any markdown or
+    wiki-style picture reference without real bytes behind it is dropped here,
+    so the reader never renders a "图片缺失" placeholder again.
+
+    Args:
+        text: markdown possibly carrying picture references.
+        images: picture bytes keyed by the leaf name used in references
+            (``images/<leaf>`` or bare ``<leaf>`` both resolve).
+
+    Returns:
+        str: the text with unbacked references removed.
+    """
+
+    def _backed(name: str) -> bool:
+        leaf = name.strip().rsplit("/", 1)[-1]
+        return leaf in images
+
+    def _md_sub(match: re.Match[str]) -> str:
+        return match.group(0) if _backed(match.group(1)) else ""
+
+    def _wiki_sub(match: re.Match[str]) -> str:
+        return match.group(0) if _backed(match.group(1)) else ""
+
+    text = _MD_IMAGE_REF_RE.sub(_md_sub, text)
+    return _WIKI_EMBED_RE.sub(_wiki_sub, text)
+
+
+#: Per-part picture budget (count / bytes). A part is at most SPLIT_PAGES pages;
+#: these ceilings keep even a picture-dense scan inside the worker memory cap.
+_PART_MAX_IMAGES: Final[int] = 200
+_PART_MAX_IMAGE_BYTES: Final[int] = 40 * 1024 * 1024
+
+
+def extract_part_figures(data: bytes) -> tuple[dict[int, dict[int, bytes]], dict[str, str]]:
+    """Extract embedded pictures for every page of one PDF part.
+
+    v2.0.0 image fix + resilience. Returns per-page figure bytes plus the
+    extension map used to rewrite ``[[FIGk]]`` markers. Bounded by per-page
+    and per-part ceilings so a picture-heavy scan cannot blow the 256M
+    worker-selfbuild limit; extraction failures never raise.
+
+    Args:
+        data: the PDF bytes of one split part.
+
+    Returns:
+        tuple: ``(figures, exts)`` where ``figures[page]`` maps 1-based figure
+        number → bytes (page is 1-based within the part) and ``exts`` maps
+        ``"p{page}-fig{k}"`` → extension. Empty dicts when the PDF cannot be
+        opened or carries no usable pictures.
+    """
+    figures: dict[int, dict[int, bytes]] = {}
+    exts: dict[str, str] = {}
+    try:
+        import fitz
+    except ImportError:
+        return figures, exts
+    seen: set[int] = set()
+    total_bytes = 0
+    total_count = 0
+    try:
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            for page_index in range(len(doc)):
+                if total_count >= _PART_MAX_IMAGES or total_bytes >= _PART_MAX_IMAGE_BYTES:
+                    logger.debug("selfbuild: part image budget reached, stopping extract")
+                    break
+                page_figs = extract_page_images(doc, page_index, seen)
+                if not page_figs:
+                    continue
+                page_no = page_index + 1
+                kept: dict[int, bytes] = {}
+                for k, raw in page_figs.items():
+                    if (
+                        total_count >= _PART_MAX_IMAGES
+                        or total_bytes + len(raw) > _PART_MAX_IMAGE_BYTES
+                    ):
+                        break
+                    ext = _image_ext(raw)
+                    name = f"p{page_no}-fig{k}"
+                    kept[k] = raw
+                    exts[name] = ext
+                    total_count += 1
+                    total_bytes += len(raw)
+                if kept:
+                    figures[page_no] = kept
+    except Exception:
+        logger.debug("selfbuild: part figure extraction failed; continuing text-only")
+    return figures, exts
+
+
+def _image_ext(raw: bytes) -> str:
+    """Best-effort picture extension from magic bytes (default png)."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if raw.startswith(b"\xff\xd8"):
+        return "jpg"
+    if raw.startswith(b"GIF8"):
+        return "gif"
+    if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        return "webp"
+    if raw.startswith(b"BM"):
+        return "bmp"
+    return "png"
+
+
 async def vision_polish_markdown(
     client: httpx.AsyncClient,
     *,
@@ -1509,9 +1724,7 @@ async def vision_polish_markdown(
     """
     import base64
 
-    content: list[dict[str, Any]] = [
-        {"type": "text", "text": f"待整理的讲义草稿：\n\n{markdown}"}
-    ]
+    content: list[dict[str, Any]] = [{"type": "text", "text": f"待整理的讲义草稿：\n\n{markdown}"}]
     sent = 0
     for name in sorted(images):
         if sent >= 12:  # cost control: a deck can carry hundreds of pictures

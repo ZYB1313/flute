@@ -51,6 +51,9 @@ class SpaceOut(_Base):
         description: optional blurb.
         visibility: ``private`` / ``licensed`` / ``public``.
         node_count: cached document count for the sidebar badge.
+        is_owner: whether the CALLER owns this library (V2.0.0 T3). Per-viewer
+            like ``is_starred``; drives the home page's manage mode, which may
+            only select self-built libraries for deletion.
     """
 
     id: str
@@ -59,6 +62,7 @@ class SpaceOut(_Base):
     description: str | None = None
     visibility: str = "public"
     node_count: int = 0
+    is_owner: bool = False
 
 
 class NodeOut(_Base):

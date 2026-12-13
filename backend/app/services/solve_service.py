@@ -1,0 +1,471 @@
+"""V2.0.0 solve shared service: switch gate, projections, error-item creation.
+
+Kept out of the API module so the Celery side and tests can reuse the same
+projection rules. Two disciplines are load-bearing here:
+
+* **V-F3 projection** -- student-facing payloads are built by explicit field
+  lists. ``first_error_idx`` / ``standard_reason`` / reference answers never
+  appear in a student projection; the only place they exist is the admin
+  review surface and the server-side judgement itself.
+* **V-C1 scoping** -- user rows are read through ``UserScopedRepository``;
+  content rows (problems) are filtered by publication AND node visibility.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, Final, cast
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.errors import NotFound, SolveTrialLimit
+from app.models.enums import (
+    SolveAttemptStatus,
+    SolveErrorSource,
+    SolveErrorStage,
+    SolveProblemStatus,
+    SolveVerdict,
+)
+from app.models.node import Node
+from app.models.solve import (
+    SolveAttempt,
+    SolveErrorItem,
+    SolveProblem,
+    SolveRefStep,
+    SolveStep,
+)
+from app.services.config_service import get_config
+from app.services.isolation import UserScopedRepository
+from app.services.scope import ContentScope, apply_node_scope, node_visible_to_user
+
+__all__ = [
+    "SOLVE_TRIAL_LIMIT",
+    "attempt_is_active",
+    "create_auto_correction",
+    "create_error_items_for_attempt",
+    "enforce_solve_trial_quota",
+    "error_item_student_projection",
+    "load_owned_attempt",
+    "load_owned_error_item",
+    "problem_student_projection",
+    "require_solve_enabled",
+    "solve_trial_usage",
+    "step_latex_from_md",
+    "visible_published_problems",
+]
+
+#: Step text ceiling handed to the symbolic checker (mirrors whitelist cap).
+_STEP_LATEX_MAX = 2000
+
+#: Trial quota per solve mode, LIFETIME total (not daily): 5 problems each.
+SOLVE_TRIAL_LIMIT: Final[int] = 5
+
+
+async def require_solve_enabled(session: AsyncSession) -> None:
+    """Raise 404 when the solve feature switch is off (DB config over env).
+
+    Args:
+        session: database session.
+
+    Raises:
+        NotFound: the feature is disabled -- indistinguishable from a missing
+            route, so a disabled feature cannot be probed.
+    """
+    raw = await get_config(session, "solve_enabled", default=None)
+    if raw is None:
+        enabled = get_settings().solve_enabled
+    elif isinstance(raw, bool):
+        enabled = raw
+    elif isinstance(raw, str):
+        enabled = raw.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        enabled = get_settings().solve_enabled
+    if not enabled:
+        raise NotFound("功能未开放")
+
+
+def step_latex_from_md(step_md: str) -> str:
+    """Extract the first math expression from a reference step's markdown.
+
+    The symbolic checker compares expressions, not prose. A step written as
+    ``由公式得 $x^2$`` yields ``x^2``; a step with no math delimiters is used
+    verbatim (the whitelist will degrade it to uncertain if it is prose).
+
+    Args:
+        step_md: reference step markdown.
+
+    Returns:
+        str: the candidate expression, capped at the whitelist input ceiling.
+    """
+    text = step_md.strip()
+    for opener, closer in (("$$", "$$"), ("\\(", "\\)"), ("\\[", "\\]"), ("$", "$")):
+        start = text.find(opener)
+        if start == -1:
+            continue
+        end = text.find(closer, start + len(opener))
+        if end > start:
+            return text[start + len(opener) : end].strip()[:_STEP_LATEX_MAX]
+    return text[:_STEP_LATEX_MAX]
+
+
+async def visible_published_problems(
+    session: AsyncSession,
+    *,
+    scope: ContentScope,
+    space_id: uuid.UUID,
+) -> list[tuple[SolveProblem, Node]]:
+    """Published problems of one space whose source node the caller may read.
+
+    Soft-deleted nodes are excluded by ``apply_node_scope`` (I13), so a deleted
+    exercise page hides its problems without any extra flag here.
+
+    Args:
+        session: database session.
+        scope: the caller's resolved read scope.
+        space_id: the book (server-injected, H1).
+
+    Returns:
+        list[tuple[SolveProblem, Node]]: problem + source node pairs in page
+        order (node path, then ordinal).
+    """
+    stmt = (
+        select(SolveProblem, Node)
+        .join(Node, Node.id == SolveProblem.node_id)
+        .where(
+            SolveProblem.space_id == space_id,
+            SolveProblem.status == SolveProblemStatus.PUBLISHED,
+        )
+        .order_by(Node.path, SolveProblem.ordinal)
+    )
+    stmt = apply_node_scope(stmt, scope)
+    rows = (await session.execute(stmt)).all()
+    return [(problem, node) for problem, node in rows if node_visible_to_user(node, scope)]
+
+
+async def problem_student_projection(
+    session: AsyncSession, problem: SolveProblem
+) -> dict[str, Any]:
+    """Student-facing problem payload (V-F3: no answer / no error index).
+
+    What must never leak is ``answer_md``, ``first_error_idx`` and
+    ``standard_reason``. The published reference steps are study material the
+    student is allowed to see; ``kind`` is pedagogical metadata, not a secret.
+
+    Args:
+        session: database session.
+        problem: a published problem row.
+
+    Returns:
+        dict[str, Any]: ``{id, ordinal, title, statement_md, ref_steps}``.
+    """
+    steps = (
+        (
+            await session.execute(
+                select(SolveRefStep)
+                .where(SolveRefStep.problem_id == problem.id)
+                .order_by(SolveRefStep.ordinal)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "id": str(problem.id),
+        "ordinal": problem.ordinal,
+        "title": problem.title,
+        "statement_md": problem.statement_md,
+        "ref_steps": [
+            {"ordinal": step.ordinal, "step_md": step.step_md, "kind": step.kind} for step in steps
+        ],
+    }
+
+
+async def create_error_items_for_attempt(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    attempt: SolveAttempt,
+) -> int:
+    """Create one error item per incorrect step of a completed attempt.
+
+    ``first_error_idx`` is the 0-based index of the FIRST incorrect step among
+    the attempt's steps (ordinal order); it is stored server-side only and
+    never projected to the student (V-F3). Uncertain steps do not create error
+    items (V-D2: never punish what could not be judged).
+
+    Args:
+        session: database session (caller commits).
+        user_id: the owner.
+        attempt: a completed attempt with steps loaded.
+
+    Returns:
+        int: number of error items created (0 when nothing was incorrect).
+    """
+    steps = (
+        (
+            await session.execute(
+                select(SolveStep)
+                .where(SolveStep.attempt_id == attempt.id)
+                .order_by(SolveStep.ordinal)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    wrong = [step for step in steps if step.verdict.value == "incorrect"]
+    if not wrong:
+        return 0
+    first_idx = next(
+        (index for index, step in enumerate(steps) if step.verdict.value == "incorrect"),
+        None,
+    )
+    repo = UserScopedRepository(session, SolveErrorItem, user_id=user_id)
+    # Idempotency: one error item per (attempt, problem) -- a retried complete
+    # must not duplicate the correction queue.
+    existing = await repo.list(space_id=attempt.space_id, attempt_id=attempt.id)
+    if existing:
+        return 0
+    wrong_snapshot = [
+        {"ordinal": step.ordinal, "latex": step.latex, "verdict": step.verdict.value}
+        for step in steps
+    ]
+    await repo.insert(
+        space_id=attempt.space_id,
+        problem_id=attempt.problem_id,
+        attempt_id=attempt.id,
+        source=SolveErrorSource.ATTEMPT,
+        wrong_steps=wrong_snapshot,
+        first_error_idx=first_idx,
+        standard_reason="",
+        stage=SolveErrorStage.NONE,
+    )
+    return 1
+
+
+async def load_owned_attempt(
+    session: AsyncSession, *, user_id: uuid.UUID, attempt_id: uuid.UUID
+) -> SolveAttempt:
+    """Fetch the caller's attempt or raise 404 (existence never leaks).
+
+    Args:
+        session: database session.
+        user_id: the principal.
+        attempt_id: the attempt row id.
+
+    Returns:
+        SolveAttempt: the owned, non-deleted attempt.
+
+    Raises:
+        NotFound: missing, deleted, or owned by someone else -- all the same.
+    """
+    repo = UserScopedRepository(session, SolveAttempt, user_id=user_id)
+    attempt = await repo.get(attempt_id)
+    if attempt is None:
+        raise NotFound("作答不存在")
+    return cast(SolveAttempt, attempt)
+
+
+async def load_owned_error_item(
+    session: AsyncSession, *, user_id: uuid.UUID, item_id: uuid.UUID
+) -> SolveErrorItem:
+    """Fetch the caller's error item or raise 404.
+
+    Args:
+        session: database session.
+        user_id: the principal.
+        item_id: the error item row id.
+
+    Returns:
+        SolveErrorItem: the owned, non-deleted item.
+
+    Raises:
+        NotFound: missing, deleted, or owned by someone else.
+    """
+    repo = UserScopedRepository(session, SolveErrorItem, user_id=user_id)
+    item = await repo.get(item_id)
+    if item is None:
+        raise NotFound("错题不存在")
+    return cast(SolveErrorItem, item)
+
+
+def attempt_is_active(attempt: SolveAttempt) -> bool:
+    """Whether an attempt still accepts step submissions."""
+    return attempt.status == SolveAttemptStatus.IN_PROGRESS
+
+
+# ---------------------------------------------------------------------------
+# Trial quota (V2.0.0 supplementary): lifetime totals, counted from rows
+# ---------------------------------------------------------------------------
+
+
+async def solve_trial_usage(session: AsyncSession, user_id: uuid.UUID) -> dict[str, Any]:
+    """Lifetime solve usage of one account, counted from owned rows.
+
+    Soft-deleted rows still count: deleting data must not refund quota.
+    Practice counts DISTINCT problems ever attempted (resuming an attempt
+    never consumes a second slot); correction counts auto-generated items
+    only (items born from real attempts are a by-product of practice).
+
+    Args:
+        session: database session.
+        user_id: the principal.
+
+    Returns:
+        dict[str, Any]: ``{"practice_used", "correction_used"}``.
+    """
+    practice_used = int(
+        await session.scalar(
+            select(func.count(func.distinct(SolveAttempt.problem_id))).where(
+                SolveAttempt.user_id == user_id
+            )
+        )
+        or 0
+    )
+    correction_used = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(SolveErrorItem)
+            .where(
+                SolveErrorItem.user_id == user_id,
+                SolveErrorItem.source == SolveErrorSource.AUTO,
+            )
+        )
+        or 0
+    )
+    return {"practice_used": practice_used, "correction_used": correction_used}
+
+
+async def enforce_solve_trial_quota(session: AsyncSession, user: Any, *, mode: str) -> None:
+    """Raise 40313 when a trial account exhausted one mode's lifetime quota.
+
+    Non-trial accounts (activated / legacy) are unlimited and never counted.
+    The state authority is ``access_service.get_access`` -- the same single
+    source the expiry modal uses (v1.9 discipline).
+
+    Args:
+        session: database session.
+        user: the authenticated account.
+        mode: ``"practice"`` (大题陪写) or ``"correction"`` (改错题).
+
+    Raises:
+        SolveTrialLimit: quota exhausted for this mode.
+        ValueError: unknown mode (programmer error, never user input).
+    """
+    if mode not in ("practice", "correction"):
+        raise ValueError(f"unknown solve mode: {mode}")
+    from app.services.access_service import STATE_TRIAL, get_access
+
+    info = await get_access(session, user)
+    if info.state != STATE_TRIAL:
+        return
+    usage = await solve_trial_usage(session, user.id)
+    used = usage["practice_used"] if mode == "practice" else usage["correction_used"]
+    if used >= SOLVE_TRIAL_LIMIT:
+        label = "大题陪写" if mode == "practice" else "改错题"
+        raise SolveTrialLimit(
+            f"{label}的试用额度已用完（{SOLVE_TRIAL_LIMIT} 道题），购买激活码后不限次"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Auto-composed correction problems (zero model calls, V-D4)
+# ---------------------------------------------------------------------------
+
+
+async def create_auto_correction(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    space_id: uuid.UUID,
+    problem: SolveProblem,
+    ref_steps: list[SolveRefStep],
+) -> SolveErrorItem | None:
+    """Compose one conceptual-error correction item from a published problem.
+
+    A KEY reference step is deterministically perturbed (inequality flip,
+    fraction inversion, exponent sign, root removal, trig swap, sign-less
+    transposition -- never a low-level arithmetic slip). The item stores the
+    FULL step snapshot with the mutated step marked incorrect, so step1/2/3
+    work exactly like an attempt-born item (attempt_id stays None).
+
+    Idempotency: one active auto item per (user, problem); a second generate
+    on the same problem returns the existing row without consuming quota.
+
+    Args:
+        session: database session (caller commits).
+        user_id: the owner.
+        space_id: the book.
+        problem: a published problem of this book.
+        ref_steps: its reference steps in ordinal order.
+
+    Returns:
+        SolveErrorItem | None: the created (or existing) item, or None when
+        no key step admits a conceptual mutation.
+    """
+    from app.services.solve.concept_perturb import perturb_step
+
+    repo = UserScopedRepository(session, SolveErrorItem, user_id=user_id)
+    existing = await repo.list(
+        space_id=space_id, problem_id=problem.id, source=SolveErrorSource.AUTO
+    )
+    if existing:
+        return cast(SolveErrorItem, existing[0])
+    for index, step in enumerate(ref_steps):
+        mutation = perturb_step(step.step_md, kind=step.kind)
+        if mutation is None:
+            continue
+        snapshot = [
+            {
+                "ordinal": ref.ordinal,
+                "latex": (
+                    mutation.wrong_latex
+                    if ref.ordinal == step.ordinal
+                    else step_latex_from_md(ref.step_md)
+                ),
+                "verdict": (
+                    SolveVerdict.INCORRECT.value
+                    if ref.ordinal == step.ordinal
+                    else SolveVerdict.CORRECT.value
+                ),
+            }
+            for ref in ref_steps
+        ]
+        item_id = await repo.insert(
+            space_id=space_id,
+            problem_id=problem.id,
+            attempt_id=None,
+            source=SolveErrorSource.AUTO,
+            wrong_steps=snapshot,
+            first_error_idx=index,
+            standard_reason=mutation.reason,
+            stage=SolveErrorStage.NONE,
+        )
+        return cast(SolveErrorItem, await repo.get(item_id))
+    return None
+
+
+def error_item_student_projection(
+    item: SolveErrorItem, *, title: str, statement_md: str
+) -> dict[str, Any]:
+    """Student-facing correction payload (V-F3: no index / no reason).
+
+    Args:
+        item: the owned error item.
+        title: the source problem title (empty when hidden).
+        statement_md: the source problem statement (empty when hidden).
+
+    Returns:
+        dict[str, Any]: the queue/list projection, including ``source``.
+    """
+    return {
+        "id": str(item.id),
+        "problem_id": str(item.problem_id),
+        "problem_title": title,
+        "statement_md": statement_md,
+        "steps": item.wrong_steps,
+        "stage": item.stage.value,
+        "source": item.source.value,
+        "created_at": item.created_at.isoformat() if item.created_at else None,
+    }

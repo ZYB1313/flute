@@ -860,6 +860,77 @@ async def export_learning_data(
         prefix = "," if index else ""
         yield prefix + json.dumps(record, ensure_ascii=False)
 
+    # V2.0.0（V-C1）：solve 用户态数据随导出走，双键过滤同口径。
+    yield '],"solve_attempts":['
+    from app.models.solve import SolveAttempt, SolveErrorItem, SolveStep
+
+    attempt_repo = UserScopedRepository(session, SolveAttempt, user_id=user_id)
+    attempts = (
+        (
+            await session.execute(
+                attempt_repo.scope_select(
+                    select(SolveAttempt)
+                    .where(SolveAttempt.space_id == space_id)
+                    .order_by(SolveAttempt.created_at.asc())
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for index, row in enumerate(attempts):
+        steps = (
+            (
+                await session.execute(
+                    select(SolveStep)
+                    .where(SolveStep.attempt_id == row.id)
+                    .order_by(SolveStep.ordinal)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        record = {
+            "id": str(row.id),
+            "problem_id": str(row.problem_id),
+            "status": row.status.value,
+            "steps": [
+                {"ordinal": s.ordinal, "latex": s.latex, "verdict": s.verdict.value} for s in steps
+            ],
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        prefix = "," if index else ""
+        yield prefix + json.dumps(record, ensure_ascii=False)
+
+    yield '],"solve_error_items":['
+    error_repo = UserScopedRepository(session, SolveErrorItem, user_id=user_id)
+    error_items = (
+        (
+            await session.execute(
+                error_repo.scope_select(
+                    select(SolveErrorItem)
+                    .where(SolveErrorItem.space_id == space_id)
+                    .order_by(SolveErrorItem.created_at.asc())
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for index, row in enumerate(error_items):
+        # V-F3：导出是学生自己的数据，但首错下标与标准错因仍不下发。
+        record = {
+            "id": str(row.id),
+            "problem_id": str(row.problem_id),
+            "wrong_steps": row.wrong_steps,
+            "stage": row.stage.value,
+            "explanation": row.explanation,
+            "corrected_latex": row.corrected_latex,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        prefix = "," if index else ""
+        yield prefix + json.dumps(record, ensure_ascii=False)
+
     yield "]}"
 
 
@@ -913,9 +984,45 @@ async def purge_learning_data(
             .where(Highlight.space_id == space_id)
         ),
     )
+    # V2.0.0（V-C1）：solve 用户态数据同属「学习数据」，一键清空一并覆盖。
+    # 子表（steps/events）先删——FK 指向 attempts；error_items 的 attempt_id
+    # 是 SET NULL，但整行删除更干净。
+    from app.models.solve import SolveAttempt, SolveErrorItem, SolveEvent, SolveStep
+
+    attempt_ids = select(SolveAttempt.id).where(
+        SolveAttempt.user_id == user_id, SolveAttempt.space_id == space_id
+    )
+    event_result = cast(
+        "CursorResult[Any]",
+        await session.execute(delete(SolveEvent).where(SolveEvent.attempt_id.in_(attempt_ids))),
+    )
+    step_result = cast(
+        "CursorResult[Any]",
+        await session.execute(delete(SolveStep).where(SolveStep.attempt_id.in_(attempt_ids))),
+    )
+    error_result = cast(
+        "CursorResult[Any]",
+        await session.execute(
+            delete(SolveErrorItem)
+            .where(SolveErrorItem.user_id == user_id)
+            .where(SolveErrorItem.space_id == space_id)
+        ),
+    )
+    attempt_result = cast(
+        "CursorResult[Any]",
+        await session.execute(
+            delete(SolveAttempt)
+            .where(SolveAttempt.user_id == user_id)
+            .where(SolveAttempt.space_id == space_id)
+        ),
+    )
     removed = {
         "learning_entries": int(entry_result.rowcount or 0),
         "highlights": int(highlight_result.rowcount or 0),
+        "solve_attempts": int(attempt_result.rowcount or 0),
+        "solve_steps": int(step_result.rowcount or 0),
+        "solve_events": int(event_result.rowcount or 0),
+        "solve_error_items": int(error_result.rowcount or 0),
     }
     logger.info("用户主动清空学习数据 user=%s space=%s removed=%s", user_id, space_id, removed)
     return removed

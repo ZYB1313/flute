@@ -53,6 +53,7 @@ from tests.test_stage_p2_1_quiz import _WIPED_TABLES
 
 _V17_SHA = "a0adec79507eb68de58c6af8041a7615e1acde90239893c52a2fc91bccead6ed"
 _V18_SHA = "89597e586f339195a998e38022d1c8b074eac138b4adacf7953cb45fdcf84311"
+_V19_SHA = "09b0edd589845f9a0d58f11cce4a4564946584d7ab07f76836b8a423301e1ce0"
 
 
 # ---------------------------------------------------------------------------
@@ -61,7 +62,8 @@ _V18_SHA = "89597e586f339195a998e38022d1c8b074eac138b4adacf7953cb45fdcf84311"
 
 
 def test_prompt_version_bumped_to_1_9_0() -> None:
-    assert FEYNMAN_PROMPT_VERSION == "feynman-1.9.0"
+    """版本门禁随升版前移（1.10.0 判定守卫）；函数名保留历史命名。"""
+    assert FEYNMAN_PROMPT_VERSION == "feynman-1.10.0"
 
 
 def test_prompt_requires_history_dedup_self_check() -> None:
@@ -147,6 +149,21 @@ def test_frozen_v1_8_prompt_matches_pre_bump_constant() -> None:
     # 1.8.0 的额度纪律原文在场（冻结不是空壳）。
     assert "全范围" in FEYNMAN_SYSTEM_PROMPT_V1_8
     assert "追问不占题数额度" in FEYNMAN_SYSTEM_PROMPT_V1_8
+
+
+def test_frozen_v1_9_prompt_matches_pre_bump_constant() -> None:
+    """1.9.0 原文逐字冻结，哈希钉死（0040 播种时的生产常量）。"""
+    from app.services.feynman_prompt_v1_9 import FEYNMAN_SYSTEM_PROMPT_V1_9
+
+    assert hashlib.sha256(FEYNMAN_SYSTEM_PROMPT_V1_9.encode("utf-8")).hexdigest() == _V19_SHA
+    # 1.9.0 尚无判定守卫条款；活常量已有。
+    assert "禁短答判未作答" not in FEYNMAN_SYSTEM_PROMPT_V1_9
+    assert "weaknesses禁空" not in FEYNMAN_SYSTEM_PROMPT_V1_9
+    assert "禁短答判未作答" in FEYNMAN_SYSTEM_PROMPT
+    assert "weaknesses禁空" in FEYNMAN_SYSTEM_PROMPT
+    # 1.9.0 的判重自查原文在场（冻结不是空壳）。
+    assert "语义重复" in FEYNMAN_SYSTEM_PROMPT_V1_9
+    assert "不得放宽为正确" in FEYNMAN_SYSTEM_PROMPT_V1_9
 
 
 # ---------------------------------------------------------------------------
@@ -268,8 +285,13 @@ async def _feynman_config(session: AsyncSession) -> str:
 async def test_migration_seeds_1_8_audit_and_keeps_1_7_frozen(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """0039 播 feynman-1.8.0 审计行==活常量；1.7.0 行==冻结原文不漂移。"""
+    """0039 播 feynman-1.8.0 审计行==冻结原文；1.7.0 行==冻结原文不漂移。
+
+    1.10.0 升版后审计行改读冻结模块（0038 冻结纪律先例）：历史行不随活常量
+    漂移；预填值仍==活常量（0041 条件预填升到 1.10.0）。
+    """
     from app.services.feynman_prompt_v1_7 import FEYNMAN_SYSTEM_PROMPT_V1_7
+    from app.services.feynman_prompt_v1_8 import FEYNMAN_SYSTEM_PROMPT_V1_8
 
     async with session_factory() as session:
         rows = (
@@ -279,7 +301,7 @@ async def test_migration_seeds_1_8_audit_and_keeps_1_7_frozen(
         )
         by_version = {row.version: row for row in rows}
         assert "feynman-1.8.0" in by_version, "缺 feynman-1.8.0 审计行"
-        assert by_version["feynman-1.8.0"].content == FEYNMAN_SYSTEM_PROMPT
+        assert by_version["feynman-1.8.0"].content == FEYNMAN_SYSTEM_PROMPT_V1_8
         assert by_version["feynman-1.7.0"].content == FEYNMAN_SYSTEM_PROMPT_V1_7
         assert await _feynman_config(session) == FEYNMAN_SYSTEM_PROMPT
 
@@ -299,8 +321,10 @@ async def test_prefill_upgrade_updates_untouched_prompt(
         ).scalar_one()
         row.value_json = SiteConfig.wrap(FEYNMAN_SYSTEM_PROMPT_V1_8)
         await session.commit()
-    # 已在 head 时 upgrade head 是空操作：先降一级再升，重放 0040。
-    code, out = run_alembic(migrated_url, "downgrade", "-1")
+    # 已在 head 时 upgrade head 是空操作：先降到 0039 再升，重放 0040+0041。
+    # 目标钉显式修订号：相对步数（-N）会随链头新增迁移整体漂移
+    # （0041/0042 先后加两级，-2 已从 0039 漂到 0040），显式目标不随链头变。
+    code, out = run_alembic(migrated_url, "downgrade", "0039_feynman_tree_v18")
     assert code == 0, out[-2000:]
     code, out = run_alembic(migrated_url, "upgrade", "head")
     assert code == 0, out[-2000:]
@@ -314,7 +338,8 @@ async def test_prefill_upgrade_preserves_admin_edited_prompt(
 ) -> None:
     """管理员改过（值!=旧常量）：条件 UPDATE 不覆盖，改后原文保留。"""
     custom = "管理员自定义费曼正文，勿覆盖。"
-    code, out = run_alembic(migrated_url, "downgrade", "-1")
+    # 显式修订目标（同 test_prefill_upgrade_updates_untouched_prompt 注释）。
+    code, out = run_alembic(migrated_url, "downgrade", "0040_feynman_dedup_v19")
     assert code == 0, out[-2000:]
     async with session_factory() as session:
         row = (

@@ -27,14 +27,16 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser
-from app.core.deps import DbSession
+from app.core.deps import DbSession, parse_uuid_param, request_ip
 from app.core.errors import ErrorCode, NotFound, Unauthorized
 from app.core.ratelimit import check_rate
 from app.models.enums import NodeKind
 from app.models.node import Node
+from app.models.space import Space
 from app.schemas.common import ok
 from app.schemas.content import StarIn
 from app.services.content import (
@@ -53,6 +55,7 @@ from app.services.content import (
 )
 from app.services.isolation import scoped_graph
 from app.services.scope import apply_node_scope, node_visible_to_user, scope_from_context
+from app.services.space_delete import purge_space
 
 __all__ = ["router"]
 
@@ -97,6 +100,68 @@ async def spaces(session: DbSession, current: CurrentUser) -> dict[str, Any]:
     scope = scope_from_context(current)
     rows = await list_visible_spaces(session, scope)
     return ok([s.model_dump() for s in await spaces_to_out(session, scope, rows)])
+
+
+class SpaceManageDeleteIn(BaseModel):
+    """Request body for the home page's manage-mode batch delete (T3).
+
+    Attributes:
+        space_ids: libraries to delete; 1..20 per call. Every id must belong
+            to a library the CALLER owns -- the whole batch is refused before
+            anything is deleted when even one id fails that check.
+    """
+
+    space_ids: list[str] = Field(min_length=1, max_length=20)
+
+
+@router.post("/spaces/manage/delete", summary="管理知识库：批量删除我的自建库")
+async def spaces_manage_delete(
+    payload: SpaceManageDeleteIn,
+    request: Request,
+    session: DbSession,
+    current: CurrentUser,
+) -> dict[str, Any]:
+    """Delete the caller's OWN self-built libraries (V2.0.0 T3).
+
+    Ownership is the only gate: a library owned by someone else -- or no one
+    -- answers 404 with the same wording as a missing id, so existence is not
+    leaked (F2). The whole batch is validated BEFORE the first delete, so a
+    mixed batch never half-applies. Each wipe follows the admin delete's
+    dependency order and appends a ``space_delete`` audit row.
+
+    Args:
+        payload: the batch of space ids.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: the authenticated principal.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the deleted ids and count.
+
+    Raises:
+        BadRequest: a malformed id, or more than 20 ids.
+        NotFound: any id is unknown or not owned by the caller.
+    """
+    uid = current.user.id
+    spaces: list[Space] = []
+    seen: set[str] = set()
+    for raw in payload.space_ids:
+        sid = parse_uuid_param(raw, what="space_id")
+        key = str(sid)
+        if key in seen:
+            continue
+        seen.add(key)
+        space = await session.get(Space, sid)
+        if space is None or space.owner_id is None or space.owner_id != uid:
+            raise NotFound("知识库不存在或已被删除", code=ErrorCode.NOT_FOUND)
+        spaces.append(space)
+    deleted: list[dict[str, str]] = []
+    for space in spaces:
+        slug, name, sid_str = space.slug, space.name, str(space.id)
+        await purge_space(session, space, actor_user_id=uid, ip=request_ip(request))
+        deleted.append({"id": sid_str, "slug": slug, "name": name})
+    await session.commit()
+    return ok({"deleted": deleted, "count": len(deleted)})
 
 
 @router.get("/spaces/{slug}/tree", summary="知识库文档树")
@@ -152,6 +217,7 @@ async def space_tree(
 async def space_asset(
     slug: str,
     session: DbSession,
+    request: Request,
     path: Annotated[str, Query(min_length=1, max_length=1000)],
     authorization: Annotated[str | None, Header()] = None,
     key: Annotated[str | None, Query(max_length=1200)] = None,
@@ -186,6 +252,7 @@ async def space_asset(
     Args:
         slug: the space identifier from the URL.
         session: request-scoped database session.
+        request: the incoming request (access-state whitelist matching).
         path: the asset's vault-relative path.
         authorization: optional ``Authorization: Bearer`` header.
         key: signed storage key (``{space_id}/{path}``) for the URL path.
@@ -213,7 +280,7 @@ async def space_asset(
         # other content route does.
         from app.api.deps import get_user_context
 
-        ctx = await get_user_context(session, authorization)
+        ctx = await get_user_context(session, request, authorization)
         scope = scope_from_context(ctx)
     elif key and e is not None and u and s:
         ok_sig, _reason = verify_asset_url(resource_key=key, expires=e, user_id=u, signature=s)
@@ -249,13 +316,10 @@ async def space_asset(
     if key is not None and key != f"{space.id}/{path}":
         raise NotFound("图片不存在或无权访问", code=ErrorCode.ASSET_NOT_FOUND)
 
-    stmt = (
-        select(Node)
-        .where(
-            Node.space_id == space.id,
-            Node.path == path,
-            Node.kind == NodeKind.ASSET,
-        )
+    stmt = select(Node).where(
+        Node.space_id == space.id,
+        Node.path == path,
+        Node.kind == NodeKind.ASSET,
     )
     stmt = apply_node_scope(stmt, scope)
     node = (await session.execute(stmt)).scalar_one_or_none()

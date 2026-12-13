@@ -136,6 +136,22 @@ const routes = [
         component: () => import("@/views/HighlightsView.vue"),
         meta: { title: "我的画线" },
       },
+      {
+        // V2.0.0 大题刷题（V-A1）。绝对路径子路由（V-F4）：父路由在 /app，
+        // 深链 /app/solve 不随父路径拼接漂移。登录 + 许可证守卫自动覆盖；
+        // solve_enabled 总开关由后端端点把关，前端只做表现层降级。
+        path: "/app/solve",
+        name: "solve",
+        component: () => import("@/views/SolveView.vue"),
+        meta: { title: "大题刷题" },
+      },
+      {
+        // V2.0.0 改错题（V-A1 三台阶）。与刷题页同口径的绝对路径子路由。
+        path: "/app/correct",
+        name: "correct",
+        component: () => import("@/views/CorrectView.vue"),
+        meta: { title: "改错题" },
+      },
     ],
   },
   {

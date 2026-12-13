@@ -16,6 +16,7 @@ import { useMessage } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, watch } from "vue";
 import { useRoute } from "vue-router";
 
+import AiCapsule from "@/components/ai/AiCapsule.vue";
 import AppHeader from "@/components/layout/AppHeader.vue";
 import AppSidebar from "@/components/layout/AppSidebar.vue";
 import WatermarkLayer from "@/components/layout/WatermarkLayer.vue";
@@ -39,6 +40,17 @@ const message = useMessage();
  */
 const SIDEBAR_ROUTES = new Set(["space", "doc"]);
 const showSidebar = computed(() => SIDEBAR_ROUTES.has(String(route.name ?? "")));
+
+/**
+ * v2.0.0 视觉重塑：底部常驻 AI 胶囊只在「正在读一篇笔记」时出现。
+ *
+ * 首页/标签/学习等跨书数据面没有当前文档语境，胶囊在那里没有可问的对象；
+ * 书首页（space）还没选中笔记，同样不显示。slug 直接取路由参数——深链直达
+ * 文档时 reader store 可能还没加载完，路由参数才是第一手事实。
+ */
+const capsuleSlug = computed(() =>
+  route.name === "doc" && typeof route.params.slug === "string" ? route.params.slug : "",
+);
 
 /**
  * Apply the UI store's font size to the prose root.
@@ -170,6 +182,9 @@ watch(
       class="reader-layout__backdrop"
       @click="ui.toggleSidebar()"
     />
+
+    <!-- v2.0.0：笔记阅读时底部常驻的液态玻璃 AI 胶囊（模式抽屉 + 渐隐气泡）。 -->
+    <AiCapsule :slug="capsuleSlug" />
 
     <CommandPalette />
     <WatermarkLayer />

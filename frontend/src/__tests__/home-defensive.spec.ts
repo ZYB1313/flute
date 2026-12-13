@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/api/content", () => ({
   listSpaces: vi.fn(),
+  deleteManagedSpaces: vi.fn(),
   getSpaceTree: vi.fn(),
   getNode: vi.fn(),
   getBacklinks: vi.fn(),

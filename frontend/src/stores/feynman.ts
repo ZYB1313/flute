@@ -42,6 +42,7 @@ import {
   type FeynmanGuide,
   type FeynmanLevel,
   type FeynmanPersona,
+  type FeynmanRoundNodeRecord,
   type WeaknessItem,
 } from "@/api/feynman";
 
@@ -512,6 +513,22 @@ export const useFeynmanStore = defineStore("feynman", () => {
     activeController = controller;
     const sentHistory = [...history.value];
     const sentTurn = turnIndex.value;
+    // v1.10.0 判定守卫：收尾轮把逐轮判定记录（含回填的回答）上传供后端对账。
+    // 快照在发请求前取——流中 treeNodes 还会被收尾 tree 权威覆盖，上传的必须
+    // 是「本轮逐轮 node 帧 + 已回填回答」这份判定权威。普通轮不带。
+    const sentRoundNodes: FeynmanRoundNodeRecord[] | undefined = closing
+      ? treeNodes.value.map((n) => ({
+          index: n.index,
+          concept: n.concept,
+          verdict: n.verdict,
+          is_followup: n.is_followup,
+          parent_index: n.parent_index,
+          related: n.related,
+          drift: n.drift,
+          user_answer: n.answer ?? "",
+          ...(n.question !== undefined ? { question: n.question } : {}),
+        }))
+      : undefined;
 
     while (attempt < 2) {
       let streamError: unknown = null;
@@ -533,6 +550,7 @@ export const useFeynmanStore = defineStore("feynman", () => {
           mode: mode.value,
           chapters: chapters.value,
           followupConcept: followup?.concept ?? "",
+          roundNodes: sentRoundNodes,
           signal: controller.signal,
         })) {
           if (controller.signal.aborted) {

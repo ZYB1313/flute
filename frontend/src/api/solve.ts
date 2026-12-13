@@ -1,0 +1,302 @@
+/**
+ * V2.0.0 大题刷题与改错题（V-A1）的 API 层。
+ *
+ * 契约纪律
+ * --------
+ * * 判定三态 `correct | incorrect | uncertain`（V-D2）：`uncertain` 是诚实态，
+ *   不是错误态 —— 前端不得把它渲染成「答错」，也不得据此扣分。
+ * * 防泄露（V-F3）：题目投影只含题面与公开参考步骤；错题快照只含学生自己的
+ *   作答。`first_error_idx` / `standard_reason` / 标准答案**不在任何响应里**，
+ *   前端类型也不声明它们 —— 即使后端误传，类型层就没有渲染它们的入口。
+ * * step2 是 solve 里唯一的 AI 入口（A1 强制 SSE），走与问答相同的
+ *   fetchSseWithRefresh（401 静默刷新重放一次）；其余判定端点零模型调用（V-D4）。
+ */
+
+import { fetchSseWithRefresh } from "./aiStream";
+import { ApiError, apiGet, apiPost, BASE_URL } from "./client";
+
+/** 单步判定三态（与后端 SolveVerdict 的 wire 值一致）。 */
+export type SolveVerdict = "correct" | "incorrect" | "uncertain";
+
+/** 改错三台阶进度（与后端 SolveErrorStage 的 wire 值一致）。 */
+export type SolveErrorStage = "none" | "located" | "explained" | "corrected";
+
+/** 公开参考步骤：学习材料，学生可见（kind 是教学元数据，不是秘密）。 */
+export interface SolveRefStep {
+  ordinal: number;
+  step_md: string;
+  kind: string;
+}
+
+/**
+ * 学生视角的题目投影（V-F3）。
+ *
+ * 刻意**不**声明 answer_md / first_error_idx / standard_reason：
+ * 类型里没有的字段，组件就没有顺手渲染它的机会。
+ */
+export interface SolveProblem {
+  id: string;
+  ordinal: number;
+  title: string;
+  statement_md: string;
+  ref_steps: SolveRefStep[];
+}
+
+/** 错题条目：steps 是学生自己的作答快照，绝非参考答案。 */
+export interface SolveErrorItem {
+  id: string;
+  problem_id: string;
+  problem_title: string;
+  statement_md: string;
+  steps: { ordinal: number; latex: string; verdict: SolveVerdict }[];
+  stage: SolveErrorStage;
+  created_at: string | null;
+  /**
+   * 来源（公开教学元数据，不是秘密）：`attempt`=学生自己答错入队，
+   * `auto`=系统自动命制（把关键步骤改成概念性错误等学生指出）。
+   * 旧后端不带该字段时按 attempt 处理。
+   */
+  source?: "attempt" | "auto";
+}
+
+/**
+ * 刷题试用额度（V2.0.0 补充需求）：两小模式各 5 道、终身制（非每日）。
+ * 非试用账号 trial=false，used 恒 0，前端不展示额度条。
+ */
+export interface SolveTrialQuota {
+  trial: boolean;
+  limit: number;
+  practice_used: number;
+  correction_used: number;
+}
+
+/** 一次作答的收尾汇总（后端只写一条 learning_entries，V-C2）。 */
+export interface SolveCompleteSummary {
+  attempt_id: string;
+  steps_total: number;
+  correct: number;
+  incorrect: number;
+  uncertain: number;
+  already_completed: boolean;
+}
+
+/** 符号检查结果。reason 是机器码（timeout/outside_whitelist…），仅供日志。 */
+export interface SolveCheckResult {
+  verdict: SolveVerdict;
+  reason?: string;
+}
+
+/** step2 SSE 事件：与问答同形状的最小子集。 */
+export type SolveExplainEvent =
+  | { type: "delta"; text: string }
+  | { type: "usage"; tokens: number }
+  | { type: "done" };
+
+/** 列出本书已发布题目（仅 published；来源节点软删后自动隐藏）。 */
+export function fetchSolveProblems(slug: string): Promise<{ problems: SolveProblem[] }> {
+  return apiGet<{ problems: SolveProblem[] }>(
+    `/solve/spaces/${encodeURIComponent(slug)}/problems`,
+  );
+}
+
+/** 确定性符号检查（V-D1/V-D4：零模型调用）。 */
+export function checkSolveExpressions(
+  latexA: string,
+  latexB: string,
+): Promise<SolveCheckResult> {
+  return apiPost<SolveCheckResult>("/solve/check", { latex_a: latexA, latex_b: latexB });
+}
+
+/** 开始（或续用）一次作答。space_id 由路径 slug 服务端注入（H1）。 */
+export function createSolveAttempt(
+  slug: string,
+  problemId: string,
+): Promise<{ attempt_id: string; resumed: boolean }> {
+  return apiPost<{ attempt_id: string; resumed: boolean }>(
+    `/solve/spaces/${encodeURIComponent(slug)}/attempts`,
+    { problem_id: problemId },
+  );
+}
+
+/** 提交一步作答，返回确定性判定。 */
+export function submitSolveStep(
+  attemptId: string,
+  ordinal: number,
+  latex: string,
+): Promise<{ ordinal: number; verdict: SolveVerdict; reason?: string }> {
+  return apiPost<{ ordinal: number; verdict: SolveVerdict; reason?: string }>(
+    `/solve/attempts/${encodeURIComponent(attemptId)}/steps`,
+    { ordinal, latex },
+  );
+}
+
+/** 收尾：一条学习汇总 + 错题入队（幂等）。 */
+export function completeSolveAttempt(attemptId: string): Promise<SolveCompleteSummary> {
+  return apiPost<SolveCompleteSummary>(
+    `/solve/attempts/${encodeURIComponent(attemptId)}/complete`,
+  );
+}
+
+/** 本书的改错队列（V-F3 投影）。 */
+export function fetchSolveErrorItems(slug: string): Promise<{ items: SolveErrorItem[] }> {
+  return apiGet<{ items: SolveErrorItem[] }>(
+    `/solve/spaces/${encodeURIComponent(slug)}/error-items`,
+  );
+}
+
+/** 刷题试用额度：两小模式各 5 道、终身制。非试用态 trial=false。 */
+export function fetchSolveTrialQuota(): Promise<SolveTrialQuota> {
+  return apiGet<SolveTrialQuota>("/solve/trial-quota");
+}
+
+/**
+ * 自动命制一道改错题（系统把关键步骤改成概念性错误，等学生指出）。
+ *
+ * 试用额度用完时后端回 403 / SOLVE_TRIAL_LIMIT(40313)，store 据此弹
+ * 与自建库一致的购买激活码弹窗；无可命制题目时 404 人话降级。
+ */
+export function generateSolveCorrection(
+  slug: string,
+): Promise<{ item: SolveErrorItem }> {
+  return apiPost<{ item: SolveErrorItem }>(
+    `/solve/spaces/${encodeURIComponent(slug)}/corrections/generate`,
+  );
+}
+
+/** 台阶一：学生自己定位第一个错步（0-based）。响应只有 accepted，无正确答案。 */
+export function solveErrorStep1(
+  itemId: string,
+  firstErrorIdx: number,
+): Promise<{ accepted: boolean }> {
+  return apiPost<{ accepted: boolean }>(
+    `/solve/error-items/${encodeURIComponent(itemId)}/step1`,
+    { first_error_idx: firstErrorIdx },
+  );
+}
+
+/** 台阶三：订正表达式的符号检查（零模型）。 */
+export function solveErrorStep3(
+  itemId: string,
+  correctedLatex: string,
+): Promise<SolveCheckResult> {
+  return apiPost<SolveCheckResult>(
+    `/solve/error-items/${encodeURIComponent(itemId)}/step3`,
+    { corrected_latex: correctedLatex },
+  );
+}
+
+/** SSE 帧分隔符：一个空行。 */
+const FRAME_DELIMITER = "\n\n";
+
+/** 从非 2xx 响应构造 ApiError（与 feynman/quiz 同口径）。 */
+async function errorFromResponse(response: Response): Promise<ApiError> {
+  let message = "请求失败，请稍后重试";
+  let code = -1;
+  try {
+    const body = (await response.json()) as { msg?: string; code?: number };
+    if (typeof body.msg === "string" && body.msg) {
+      message = body.msg;
+    }
+    if (typeof body.code === "number") {
+      code = body.code;
+    }
+  } catch {
+    // 响应体不是 JSON（网关 502 之类）：保留人话默认值。
+  }
+  return new ApiError(message, code, null, response.status);
+}
+
+/** 解析一帧 SSE；心跳/坏 JSON/未知 type 一律忽略。 */
+function parseFrame(frame: string): SolveExplainEvent | null {
+  const dataLines: string[] = [];
+  for (const rawLine of frame.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith(":")) continue;
+    if (line.startsWith("data:")) {
+      dataLines.push(line.slice("data:".length).trim());
+    }
+  }
+  if (dataLines.length === 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(dataLines.join("\n"));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const record = parsed as Record<string, unknown>;
+  switch (record.type) {
+    case "delta":
+      return { type: "delta", text: String(record.text ?? "") };
+    case "usage":
+      return { type: "usage", tokens: Number(record.tokens ?? 0) };
+    case "done":
+      return { type: "done" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * 台阶二：错因解释（solve 唯一的 AI 入口，A1 强制 SSE）。
+ *
+ * 生成器在 done 后自然结束。调用方（store）负责降级文案与重试，
+ * 这一层只把一次连接的帧如实吐出来。
+ *
+ * Args:
+ *   itemId: 错题条目 id。
+ *   signal: 取消信号（切页/放弃时中止连接）。
+ *
+ * Yields:
+ *   SolveExplainEvent: delta / usage / done。
+ */
+export async function* streamSolveExplanation(
+  itemId: string,
+  signal?: AbortSignal,
+): AsyncGenerator<SolveExplainEvent> {
+  const response = await fetchSseWithRefresh(
+    `${BASE_URL}/solve/error-items/${encodeURIComponent(itemId)}/step2`,
+    {
+      method: "POST",
+      credentials: "include",
+      signal,
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    },
+  );
+  if (!response.ok) {
+    throw await errorFromResponse(response);
+  }
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("text/event-stream")) {
+    throw await errorFromResponse(response);
+  }
+  if (!response.body) {
+    throw new ApiError("连接中断，请重试", -1, null, response.status);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index: number;
+      while ((index = buffer.indexOf(FRAME_DELIMITER)) !== -1) {
+        const frame = buffer.slice(0, index);
+        buffer = buffer.slice(index + FRAME_DELIMITER.length);
+        const event = parseFrame(frame);
+        if (event !== null) yield event;
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim().length > 0) {
+      const event = parseFrame(buffer);
+      if (event !== null) yield event;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

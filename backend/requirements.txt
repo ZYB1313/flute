@@ -59,6 +59,13 @@ python-pptx>=1.0.0,<1.1.0
 # instead of pulling in LibreOffice on the 2GB box.
 olefile>=0.47,<0.48
 
+# ---------- V2.0.0 symbolic step checking ----------
+# sympy (BSD-3) runs ONLY inside a disposable subprocess (symbolic_worker.py),
+# never imported by the API worker: the 2GB box pays its memory cost only for
+# the ~1s a check runs, capped by RLIMIT_AS. User input is converted through a
+# whitelist parser, never sympify/eval (V-H1).
+sympy>=1.13.0,<2.0.0
+
 # ---------- git sync (E3) ----------
 GitPython>=3.1.43,<4.0.0
 

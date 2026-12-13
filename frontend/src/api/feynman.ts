@@ -211,7 +211,29 @@ export interface FeynmanTurnParams {
   chapters?: string[];
   /** v1.8（§4.3）：分叉追问概念。非空即追问轮——不占主题额度，后端走专用指令分支。 */
   followupConcept?: string;
+  /**
+   * v1.10.0 判定守卫：收尾轮随请求上传的逐轮判定记录（treeNodes 派生，含回填
+   * 的回答）。后端用它对账收尾清单——模型漏判/解析失败时确定性补齐，绝不把
+   * 有实质解释的回答冤枉成未作答。仅 closing=true 时发送；旧后端忽略该字段。
+   */
+  roundNodes?: FeynmanRoundNodeRecord[];
   signal?: AbortSignal;
+}
+
+/**
+ * v1.10.0：上传给后端对账的逐轮判定记录（FeynmanTreeNodeData 的发送子集）。
+ * user_answer 是回填到该节点的回答；question 是该节点的问句（证据用）。
+ */
+export interface FeynmanRoundNodeRecord {
+  index: number;
+  concept: string;
+  verdict: string | null;
+  is_followup: boolean;
+  parent_index: number | null;
+  related: number[];
+  drift: boolean;
+  user_answer: string;
+  question?: string;
 }
 
 /** v1.8：探究轨迹的一轮（后端 _feynman_tree_blocks 输出，最新在前）。 */
@@ -343,6 +365,10 @@ export async function* streamFeynmanTurn(
         mode: params.mode ?? "single",
         chapters: params.chapters ?? [],
         followup_concept: params.followupConcept ?? "",
+        // v1.10.0 判定守卫：仅收尾轮上传逐轮判定记录供后端对账；普通轮不带。
+        ...(params.closing && params.roundNodes && params.roundNodes.length > 0
+          ? { round_nodes: params.roundNodes }
+          : {}),
       }),
     },
   );

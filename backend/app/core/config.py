@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     dev_mode: bool = True
     debug: bool = False
     app_name: str = "kb-site"
-    app_version: str = "1.2.1"
+    app_version: str = "2.0.0"
     api_prefix: str = "/api/v1"
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
@@ -546,6 +546,13 @@ class Settings(BaseSettings):
     trial_data_physical_purge: bool = False
     # 试用提醒邮件里的官网域名文本（无链接则给域名文本，需求六）。
     trial_mail_domain: str = "www.flutekb.cn"
+
+    # ---------- V2.0.0 大题刷题与改错题 ----------
+    # 总开关（回滚用）：false 时所有 solve 端点 404，功能整体不可见，不动数据。
+    # DB 配置键 solve_enabled 优先于本 env 值（与 trial_enabled 同模式）。
+    solve_enabled: bool = True
+    # 符号判定端点速率（每用户）：子进程判定是 CPU 密集操作，限速防滥用。
+    rate_limit_solve_check: str = "30/minute"
 
     # ---------- security headers ----------
     csp_report_only: bool = False

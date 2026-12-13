@@ -8,9 +8,11 @@
  * state worth explaining rather than a blank page.
  */
 import { NSpin } from "naive-ui";
-import { computed, onMounted } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
+import { deleteManagedSpaces } from "@/api/content";
+import { toApiError } from "@/api/client";
 import EmptyState from "@/components/common/EmptyState.vue";
 import GlassIcon from "@/components/common/GlassIcon.vue";
 import { spaceInitials, spacePaletteByIndex } from "@/composables/useSpacePalette";
@@ -20,6 +22,105 @@ import { useReaderStore } from "@/stores/reader";
 const store = useReaderStore();
 const access = useAccessStore();
 const router = useRouter();
+
+/* ------------------------------------------------------------------ */
+/* V2.0.0 T3：管理知识库（多选删除自建库）                                */
+/* ------------------------------------------------------------------ */
+
+/** 管理态开关：默认关闭，普通浏览不受影响。 */
+const manageMode = ref(false);
+/** 已勾选的自建库 id。 */
+const selectedIds = ref<string[]>([]);
+/** 删除请求进行中。 */
+const deleting = ref(false);
+/** 删除失败的人话原因（成功/取消时为空）。 */
+const manageError = ref<string | null>(null);
+/** 二次确认气泡：先问再删，绝不一点即删。 */
+const confirmOpen = ref(false);
+
+/** 只有「我拥有的」库可勾选——服务端 is_owner 按访问者计算。 */
+const manageableSpaces = computed(() =>
+  (store.spaces ?? []).filter((s) => s.is_owner === true),
+);
+
+const allSelected = computed(
+  () =>
+    manageableSpaces.value.length > 0 &&
+    manageableSpaces.value.every((s) => selectedIds.value.includes(s.id)),
+);
+
+function enterManage(): void {
+  manageMode.value = true;
+  selectedIds.value = [];
+  manageError.value = null;
+  confirmOpen.value = false;
+}
+
+function exitManage(): void {
+  manageMode.value = false;
+  selectedIds.value = [];
+  manageError.value = null;
+  confirmOpen.value = false;
+}
+
+function toggleManage(): void {
+  if (manageMode.value) exitManage();
+  else enterManage();
+}
+
+function isSelected(id: string): boolean {
+  return selectedIds.value.includes(id);
+}
+
+function toggleSelect(id: string): void {
+  if (isSelected(id)) {
+    selectedIds.value = selectedIds.value.filter((x) => x !== id);
+  } else {
+    selectedIds.value = [...selectedIds.value, id];
+  }
+  confirmOpen.value = false;
+}
+
+function toggleSelectAll(): void {
+  selectedIds.value = allSelected.value ? [] : manageableSpaces.value.map((s) => s.id);
+  confirmOpen.value = false;
+}
+
+/** 管理态下点卡片=勾选；普通态=打开阅读。 */
+function onCardClick(space: { id: string; slug: string; is_owner?: boolean }): void {
+  if (manageMode.value) {
+    if (space.is_owner === true) toggleSelect(space.id);
+    return;
+  }
+  open(space.slug);
+}
+
+function requestDelete(): void {
+  if (!selectedIds.value.length || deleting.value) return;
+  manageError.value = null;
+  confirmOpen.value = true;
+}
+
+function cancelDelete(): void {
+  confirmOpen.value = false;
+}
+
+async function confirmDelete(): Promise<void> {
+  if (!selectedIds.value.length || deleting.value) return;
+  deleting.value = true;
+  manageError.value = null;
+  try {
+    await deleteManagedSpaces([...selectedIds.value]);
+    confirmOpen.value = false;
+    exitManage();
+    await store.loadSpaces();
+  } catch (err) {
+    manageError.value = toApiError(err).message;
+    confirmOpen.value = false;
+  } finally {
+    deleting.value = false;
+  }
+}
 
 /**
  * 每张卡片的专属配色，作为 CSS 变量注入。
@@ -70,9 +171,81 @@ function openSelfBuild(): void {
   <div class="home">
     <div class="home__inner">
       <header class="home__head">
-        <h1 class="home__title">知识库</h1>
-        <p class="home__subtitle">选择一个知识库开始阅读</p>
+        <div class="home__head-text">
+          <h1 class="home__title">知识库</h1>
+          <p class="home__subtitle">
+            {{ manageMode ? "勾选要删除的自建知识库" : "选择一个知识库开始阅读" }}
+          </p>
+        </div>
+        <button
+          class="home__manage-btn"
+          :class="{ 'home__manage-btn--active': manageMode }"
+          type="button"
+          data-test="home-manage-toggle"
+          @click="toggleManage"
+        >
+          {{ manageMode ? "完成" : "管理知识库" }}
+        </button>
       </header>
+
+      <!-- 管理态操作条：全选 / 已选计数 / 删除（二次确认）。 -->
+      <div v-if="manageMode" class="home__manage-bar" data-test="home-manage-bar">
+        <label class="home__manage-all">
+          <input
+            type="checkbox"
+            :checked="allSelected"
+            :disabled="!manageableSpaces.length"
+            data-test="home-manage-select-all"
+            @change="toggleSelectAll"
+          />
+          <span>全选</span>
+        </label>
+        <span class="home__manage-count" data-test="home-manage-count">
+          已选 {{ selectedIds.length }} 个
+        </span>
+        <span v-if="!manageableSpaces.length" class="home__manage-empty">
+          暂无可管理的自建知识库
+        </span>
+        <button
+          class="home__manage-delete"
+          type="button"
+          :disabled="!selectedIds.length || deleting"
+          data-test="home-manage-delete"
+          @click="requestDelete"
+        >
+          {{ deleting ? "删除中…" : "删除" }}
+        </button>
+      </div>
+
+      <!-- 二次确认：删除不可恢复，必须明确确认。 -->
+      <div v-if="confirmOpen" class="home__manage-confirm" data-test="home-manage-confirm">
+        <p class="home__manage-confirm-text">
+          确定删除选中的 {{ selectedIds.length }} 个知识库？库内笔记、画线与学习记录将一并删除，且不可恢复。
+        </p>
+        <div class="home__manage-confirm-actions">
+          <button
+            class="home__manage-cancel"
+            type="button"
+            data-test="home-manage-cancel"
+            @click="cancelDelete"
+          >
+            取消
+          </button>
+          <button
+            class="home__manage-confirm-btn"
+            type="button"
+            :disabled="deleting"
+            data-test="home-manage-confirm-delete"
+            @click="confirmDelete"
+          >
+            确认删除
+          </button>
+        </div>
+      </div>
+
+      <p v-if="manageError" class="home__manage-error" data-test="home-manage-error">
+        {{ manageError }}
+      </p>
 
       <div v-if="store.spacesLoading" class="home__loading">
         <n-spin :size="22" />
@@ -133,11 +306,37 @@ function openSelfBuild(): void {
         >
           <button
             class="space-card"
+            :class="{
+              'space-card--selectable': manageMode && space.is_owner === true,
+              'space-card--selected': manageMode && isSelected(space.id),
+              'space-card--locked': manageMode && space.is_owner !== true,
+            }"
             type="button"
             :style="cardVars(index)"
-            :aria-label="`打开知识库 ${space.name}`"
-            @click="open(space.slug)"
+            :aria-label="
+              manageMode && space.is_owner === true
+                ? `选择知识库 ${space.name}`
+                : `打开知识库 ${space.name}`
+            "
+            @click="onCardClick(space)"
           >
+            <span
+              v-if="manageMode && space.is_owner === true"
+              class="space-card__check"
+              :class="{ 'space-card__check--on': isSelected(space.id) }"
+              aria-hidden="true"
+              data-test="home-manage-check"
+            >
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                <path
+                  d="M3 8.5 6.5 12 13 4.5"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
             <GlassIcon
               :hue="spacePaletteByIndex(index).hue"
               :hue2="spacePaletteByIndex(index).hue2"
@@ -198,7 +397,49 @@ function openSelfBuild(): void {
 }
 
 .home__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-4);
   margin-bottom: var(--sp-5);
+}
+
+.home__head-text {
+  min-width: 0;
+}
+
+/* 管理入口：朴素描边按钮，与卡片同一设计语言；激活态用强调色。 */
+.home__manage-btn {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--c-border-strong);
+  border-radius: 999px;
+  background: var(--c-bg-elev);
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    color 200ms ease,
+    border-color 200ms ease,
+    background-color 200ms ease;
+}
+
+.home__manage-btn:hover {
+  color: var(--c-text);
+  border-color: var(--c-text-muted);
+}
+
+.home__manage-btn--active {
+  color: var(--c-accent);
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.home__manage-btn:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
 }
 
 .home__title {
@@ -396,6 +637,198 @@ function openSelfBuild(): void {
   transform: translateX(4px);
   color: var(--space-hue);
   background: var(--space-soft);
+}
+
+/* ------------------------------------------------------------------ */
+/* V2.0.0 T3：管理态                                                    */
+/* ------------------------------------------------------------------ */
+
+.home__manage-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--c-border);
+  border-radius: 14px;
+  background: var(--c-bg-elev);
+}
+
+.home__manage-all {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 44px;
+  font-size: var(--fs-sm);
+  color: var(--c-text);
+  cursor: pointer;
+}
+
+.home__manage-all input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--c-accent);
+  cursor: pointer;
+}
+
+.home__manage-count {
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.home__manage-empty {
+  font-size: var(--fs-sm);
+  color: var(--c-text-faint);
+}
+
+.home__manage-delete {
+  margin-left: auto;
+  min-height: 44px;
+  padding: 0 var(--sp-5);
+  border: 1px solid var(--c-danger);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-danger);
+  font-size: var(--fs-sm);
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background-color 200ms ease,
+    color 200ms ease,
+    opacity 200ms ease;
+}
+
+.home__manage-delete:hover:not(:disabled) {
+  background: var(--c-danger);
+  color: #fff;
+}
+
+.home__manage-delete:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.home__manage-confirm {
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-4);
+  border: 1px solid var(--c-danger);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--c-danger) 7%, var(--c-bg-elev));
+}
+
+.home__manage-confirm-text {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  color: var(--c-text);
+}
+
+.home__manage-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-3);
+}
+
+.home__manage-cancel,
+.home__manage-confirm-btn {
+  min-height: 44px;
+  padding: 0 var(--sp-5);
+  border-radius: 999px;
+  font-size: var(--fs-sm);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.home__manage-cancel {
+  border: 1px solid var(--c-border-strong);
+  background: var(--c-bg-elev);
+  color: var(--c-text-muted);
+}
+
+.home__manage-confirm-btn {
+  border: 1px solid var(--c-danger);
+  background: var(--c-danger);
+  color: #fff;
+}
+
+.home__manage-confirm-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.home__manage-error {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-sm);
+  color: var(--c-danger);
+}
+
+/* 卡片左上角复选标记：仅管理态的自有库显示。 */
+.space-card__check {
+  position: absolute;
+  top: var(--sp-3);
+  right: var(--sp-3);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px solid var(--c-border-strong);
+  background: var(--c-bg-elev);
+  color: transparent;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease;
+}
+
+.space-card__check--on {
+  border-color: var(--c-accent);
+  background: var(--c-accent);
+  color: #fff;
+}
+
+.space-card--selectable {
+  cursor: pointer;
+}
+
+.space-card--selected {
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-accent) 35%, transparent);
+}
+
+/* 管理态下不可选的库（站长授权书）：降低视觉权重，明示不可删。 */
+.space-card--locked {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.space-card--locked:hover {
+  transform: none;
+  border-color: var(--c-border);
+  box-shadow: none;
+}
+
+/* 窄屏（平板竖屏/手机）：操作条换行不溢出，按钮保持 ≥44px 触控目标。 */
+@media (max-width: 640px) {
+  .home__head {
+    flex-wrap: wrap;
+  }
+  .home__manage-bar {
+    gap: var(--sp-2);
+  }
+  .home__manage-delete {
+    margin-left: 0;
+    width: 100%;
+  }
+  .home__manage-confirm-actions {
+    flex-direction: column-reverse;
+  }
+  .home__manage-cancel,
+  .home__manage-confirm-btn {
+    width: 100%;
+  }
 }
 
 /* 尊重系统的「减少动态效果」设置：位移与旋转全部关掉，只留颜色变化。

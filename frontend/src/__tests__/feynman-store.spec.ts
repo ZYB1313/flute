@@ -354,6 +354,66 @@ describe("feynman store：收尾清单与解析失败", () => {
     expect(store.closingFailed).toBe(false);
   });
 
+  it("v1.10.0 判定守卫：收尾请求携带逐轮判定记录（含回填的回答）", async () => {
+    const store = useFeynmanStore();
+    mockedStream.mockImplementation((params: FeynmanTurnParams) => {
+      if (params.closing) {
+        return fakeStream([
+          { type: "weaknesses", round_id: params.roundId, weaknesses: [], passed: ["极限的定义"] },
+          { type: "done", turn_index: params.turnIndex },
+        ]);
+      }
+      if (params.turnIndex === 0) {
+        return fakeStream([
+          { type: "delta", text: "第 1 题：什么是极限？" },
+          nodeFrame(1, { concept: "极限的定义" }),
+          { type: "done", turn_index: 0 },
+        ]);
+      }
+      return fakeStream([
+        { type: "delta", text: "你说对了一半。\n第 2 题：极限唯一吗？" },
+        nodeFrame(2, { concept: "极限的唯一性", verdict: "partial" }),
+        { type: "done", turn_index: 1 },
+      ]);
+    });
+    store.open("book-a", "极限与连续");
+    await store.start();
+    await store.submitAnswer("无限接近但不到达");
+    store.turnIndex = store.questionCount - 1;
+    await store.requestClosing();
+
+    const closingCall = mockedStream.mock.calls.find(([p]) => p.closing);
+    expect(closingCall).toBeDefined();
+    const records = closingCall![0].roundNodes;
+    expect(records).toBeDefined();
+    expect(records).toHaveLength(2);
+    // 回答回填到被回答的节点：第 1 节点带回答，第 2 节点尚未回答。
+    expect(records![0]).toMatchObject({
+      index: 1,
+      concept: "极限的定义",
+      user_answer: "无限接近但不到达",
+    });
+    expect(records![1]).toMatchObject({
+      index: 2,
+      concept: "极限的唯一性",
+      verdict: "partial",
+      user_answer: "",
+    });
+    expect(records![0].question).toBe("第 1 题：什么是极限？");
+  });
+
+  it("v1.10.0 判定守卫：普通轮不携带判定记录（旧契约不变）", async () => {
+    const store = useFeynmanStore();
+    await reachAwaiting(store);
+    mockedStream.mockImplementation(() =>
+      fakeStream([{ type: "delta", text: "第 2 题" }, { type: "done", turn_index: 1 }]),
+    );
+    await store.submitAnswer("我的回答");
+    for (const [params] of mockedStream.mock.calls) {
+      expect(params.roundNodes).toBeUndefined();
+    }
+  });
+
   it("closing_failed 不静默丢弃：进 closing_failed 态并保留原文供重试", async () => {
     const store = useFeynmanStore();
     await reachLastAwaiting(store);

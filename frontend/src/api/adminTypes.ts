@@ -72,6 +72,13 @@ export interface PublicSiteConfig {
   /** Free trial (v1.9): master switch and length, public for the login tab. */
   trial_enabled?: boolean;
   trial_days?: number;
+  /**
+   * V2.0.0 solve master switch, public so the top bar can hide the
+   * 「大题刷题/改错题」 entries when the feature is off. Optional: an older
+   * backend omits it, and an absent value means "on" (the backend endpoints
+   * remain the real gate either way).
+   */
+  solve_enabled?: boolean;
 }
 
 // ---------------------------------------------------------------------------

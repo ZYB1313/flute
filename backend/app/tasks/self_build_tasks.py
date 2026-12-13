@@ -260,9 +260,7 @@ async def _parse_parts_for_file(
             client, token=token, parts=[(name, f"{ref_prefix}-{index}")]
         )
         if err is not None:
-            await record_token_result(
-                session, token_id=pick.token_id, ok=False, error=err.code
-            )
+            await record_token_result(session, token_id=pick.token_id, ok=False, error=err.code)
             state[index]["error"] = err.code
             return err
 
@@ -330,9 +328,7 @@ async def _parse_parts_for_file(
             ref_key=f"{ref_prefix}:r{retry_epoch}:part:{index}",
         )
         job.charged_pages += part.pages
-        await _set_stage(
-            session, job, "parsing", done=progress_base + index + 1, total=total
-        )
+        await _set_stage(session, job, "parsing", done=progress_base + index + 1, total=total)
         return None
 
     part_retryable = {"network", "timeout", "upstream_error", "congested", "rate_limited"}
@@ -427,7 +423,10 @@ async def _vision_parse_parts_for_file(
         errors propagate unchanged so the part-level transient retry handles them.
         """
         markdowns, _used, err = await self_build_service.vision_transcribe_batch(
-            client, config=config, pages=pngs, first_page=first_page,
+            client,
+            config=config,
+            pages=pngs,
+            first_page=first_page,
             should_cancel=_cancelled,
         )
         if err is None:
@@ -504,8 +503,11 @@ async def _vision_parse_parts_for_file(
                         pending.append(png)
                         if len(pending) >= batch:
                             err = await _flush_batch(
-                                pending, pending_start,
-                                index=index, part=part, texts=texts,
+                                pending,
+                                pending_start,
+                                index=index,
+                                part=part,
+                                texts=texts,
                             )
                             if err is not None:
                                 return err
@@ -523,15 +525,38 @@ async def _vision_parse_parts_for_file(
         if rendered == 0:
             state[index]["error"] = "bad_file"
             return mineru_client.PARSE_ERRORS["bad_file"]
+        # v2.0.0 image fix: extract the part's embedded pictures locally and
+        # wire them into the transcription. The model only marks positions
+        # ([[FIGk]]); real bytes come from here, so invented file names can
+        # never reach the reader. Extraction is best-effort: on any failure
+        # the part still ships as text (never a dead "图片缺失" link).
+        try:
+            figures, fig_exts = self_build_service.extract_part_figures(part.data)
+        except Exception:
+            # Resilience: a broken extractor must never fail the part — the
+            # transcription still ships as text, markers are cleaned below.
+            logger.warning("selfbuild: part %s figure extraction failed", index)
+            figures, fig_exts = {}, {}
+        part_images: dict[str, bytes] = {}
+        resolved: list[str] = []
+        for offset, text in enumerate(texts):
+            page_no = part.first_page + offset
+            page_figs = figures.get(offset + 1, {})
+            page_exts = {k: fig_exts.get(f"p{offset + 1}-fig{k}", "png") for k in page_figs}
+            text = self_build_service.resolve_page_figures(text, page_no, page_exts)
+            for k, raw in page_figs.items():
+                ext = page_exts.get(k, "png")
+                part_images[f"p{page_no}-fig{k}.{ext}"] = raw
+            resolved.append(text)
+        merged_text = "\n\n".join(
+            f"## 第 {part.first_page + offset} 页\n\n{text}" for offset, text in enumerate(resolved)
+        )
+        merged_text = self_build_service.strip_unbacked_image_refs(merged_text, part_images)
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr(
-                f"part-{index + 1}.md",
-                "\n\n".join(
-                    f"## 第 {part.first_page + offset} 页\n\n{text}"
-                    for offset, text in enumerate(texts)
-                ),
-            )
+            archive.writestr(f"part-{index + 1}.md", merged_text)
+            for name in sorted(part_images):
+                archive.writestr(f"images/{name}", part_images[name])
         blob = buffer.getvalue()
         key = f"selfbuild/{job.user_id}/{job.id}/vpart-{index}.zip"
         await storage.put(key, io.BytesIO(blob))
@@ -549,9 +574,7 @@ async def _vision_parse_parts_for_file(
             ref_key=f"{ref_prefix}:r{retry_epoch}:part:{index}",
         )
         job.charged_pages += part.pages
-        await _set_stage(
-            session, job, "parsing", done=progress_base + index + 1, total=total
-        )
+        await _set_stage(session, job, "parsing", done=progress_base + index + 1, total=total)
         return None
 
     retryable = {
@@ -808,6 +831,7 @@ async def _build_files(
     # The visual pass looks only at what the rules could not settle, plus a
     # sample of the important ones — sending every picture would dominate cost.
     to_review = review if config["vision"] else []
+
     async def _visual_cancelled() -> bool:
         return await _is_cancelled(session, job)
 
@@ -858,8 +882,7 @@ async def _build_files(
             return (
                 BuildPayload(
                     files=tuple(
-                        BuildFile(path=f["path"], content=f["content"])
-                        for f in cached["files"]
+                        BuildFile(path=f["path"], content=f["content"]) for f in cached["files"]
                     ),
                     tags=tuple(cached.get("tags") or ()),
                     source_map=tuple(cached.get("source_map") or ()),
@@ -940,9 +963,7 @@ async def _build_files(
                     )
                     continue
                 return None, used_tokens
-            issues = (
-                [] if quality_mode == "off" else validate_build_payload(parsed)
-            )
+            issues = [] if quality_mode == "off" else validate_build_payload(parsed)
             if issues and quality_mode == "strict" and attempt < max_repair:
                 summary = "；".join(f"{i['detail']}（{i['path']}）" for i in issues[:6])
                 messages = assemble_setup_messages(
@@ -963,8 +984,7 @@ async def _build_files(
                     _json.dumps(
                         {
                             "files": [
-                                {"path": f.path, "content": f.content}
-                                for f in payload.files
+                                {"path": f.path, "content": f.content} for f in payload.files
                             ],
                             "tags": list(payload.tags),
                             "source_map": list(payload.source_map),
@@ -980,9 +1000,7 @@ async def _build_files(
             # v1.2.5: stop before paying for the next chunk of a cancelled job.
             return None, findings, tokens, mineru_client.PARSE_ERRORS["cancelled"]
         await _set_stage(session, job, "building", done=index, total=len(chunks))
-        payload, used = await _build_chunk(
-            chunk, index=index, tags_hint=sorted(all_tags), depth=0
-        )
+        payload, used = await _build_chunk(chunk, index=index, tags_hint=sorted(all_tags), depth=0)
         tokens += used
         if payload is None:
             # v1.2.4: surface the REAL cause. A transient blip that exhausted its
@@ -1054,9 +1072,7 @@ async def _visual_pass(
         tuple: ``(keep, drop, tokens)``. When vision is off or a call fails, the
         picture is kept — losing a teaching diagram is worse than keeping a logo.
     """
-    has_key = bool(config.get("api_key")) or any(
-        e.get("api_key") for e in config.get("pool", [])
-    )
+    has_key = bool(config.get("api_key")) or any(e.get("api_key") for e in config.get("pool", []))
     if not names or not config["vision"] or not has_key:
         return set(), set(), 0
     keep: set[str] = set()
@@ -1082,7 +1098,7 @@ async def _visual_pass(
                 "content": (
                     "你判断图片是否有教学价值。收：原理示意图、机制图、流程图、结构图、"
                     "数据图表、含教学信息的截图。丢：logo、图标、二维码、装饰分隔、"
-                    "无信息量照片。只输出 JSON：{\"keep\":true,\"category\":\"原理图\"}"
+                    '无信息量照片。只输出 JSON：{"keep":true,"category":"原理图"}'
                 ),
             },
             {
@@ -1117,9 +1133,7 @@ async def _visual_pass(
     return keep, drop, tokens
 
 
-async def _create_private_space(
-    session: AsyncSession, job: ParseJob
-) -> Space:
+async def _create_private_space(session: AsyncSession, job: ParseJob) -> Space:
     """Create the user's own private library for this job.
 
     The slug is derived from the job id, so two uploads of the same title never
@@ -1268,16 +1282,12 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                 total_parts += 1
             else:
                 try:
-                    parts = self_build_service.split_pdf(
-                        raw, pages_per_part=config["split_pages"]
-                    )
+                    parts = self_build_service.split_pdf(raw, pages_per_part=config["split_pages"])
                 except ValueError:
                     await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
                     return {"ok": False, "reason": "bad_pdf"}
                 entry["pages"] = sum(p.pages for p in parts)
-                per_file.append(
-                    {"entry": entry, "kind": "pdf", "parts": parts}
-                )
+                per_file.append({"entry": entry, "kind": "pdf", "parts": parts})
                 total_parts += len(parts)
         job.page_count = sum(int(e.get("pages") or 0) for e in file_entries)
         job.part_count = total_parts
@@ -1372,8 +1382,7 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                         # MinerU 已成功的分片已计费且 ref_key 幂等，视觉重跑
                         # 不会重复扣页费。
                         logger.warning(
-                            "selfbuild job=%s file=%s mineru failed (%s), "
-                            "falling back to vision",
+                            "selfbuild job=%s file=%s mineru failed (%s), falling back to vision",
                             job.id,
                             fi,
                             parse_err.code if parse_err else "incomplete",
@@ -1455,16 +1464,16 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             if build_err is not None or payload is None:
                 if build_err is not None and build_err.code == "cancelled":
                     return {"ok": False, "reason": "cancelled"}
-                await _fail(
-                    session, job, build_err or mineru_client.PARSE_ERRORS["model_error"]
-                )
+                await _fail(session, job, build_err or mineru_client.PARSE_ERRORS["model_error"])
                 return {"ok": False, "reason": "build_failed"}
 
         await _set_stage(session, job, "importing")
         keep = {d.name for d in payload.image_decisions if d.keep}
         archive = self_build_service.pack_library_zip(payload, images, keep_names=keep)
 
-        space = job.space_id and await session.get(Space, job.space_id)
+        space: Space | None = None
+        if job.space_id is not None:
+            space = await session.get(Space, job.space_id)
         if space is None:
             space = await _create_private_space(session, job)
 
@@ -1514,6 +1523,14 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
         except Exception:
             logger.warning("invite reward failed job=%s", job.id, exc_info=True)
         await session.commit()
+        # V2.0.0（V-D4）：建库成功后离线抽取练习页大题，供管理端审核。
+        # 尽力而为：派发失败只记日志，绝不把已完成的建库翻成失败。
+        try:
+            from app.tasks.solve_tasks import extract_space_problems
+
+            extract_space_problems.delay(str(space.id))
+        except Exception:
+            logger.warning("solve extract dispatch failed space=%s", space.id, exc_info=True)
         logger.info(
             "selfbuild job=%s done files=%s pages=%s tokens=%s",
             job.id,

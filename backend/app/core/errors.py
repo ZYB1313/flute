@@ -36,6 +36,7 @@ __all__ = [
     "NotFound",
     "PayloadTooLarge",
     "ServiceUnavailable",
+    "SolveTrialLimit",
     "TooManyRequests",
     "TrialBlocked",
     "Unauthorized",
@@ -108,6 +109,9 @@ class ErrorCode:
     #: v1.9 试用态访问自建库：功能锁定，前端按此码跳试用锁落地页
     #: （TRIAL_BLOCKED 语义）。
     TRIAL_BLOCKED: Final[int] = 40312
+    #: V2.0.0 刷题试用额度：大题陪写/改错题各 5 道（终身总量），用完前端
+    #: 弹与自建库同款购买激活码弹窗（SOLVE_TRIAL_LIMIT 语义）。
+    SOLVE_TRIAL_LIMIT: Final[int] = 40313
 
     # 404xx
     NOT_FOUND: Final[int] = 40400
@@ -263,6 +267,17 @@ class TrialBlocked(Forbidden):
     default_msg = "自建库为激活专属功能，购买激活码后即可使用"
 
 
+class SolveTrialLimit(Forbidden):
+    """Trial solve quota exhausted: 5 problems per mode, lifetime (403).
+
+    V2.0.0：大题陪写与改错题对试用账号各限 5 道。前端收到此码弹与自建库
+    同款的购买激活码弹窗，兑换激活后不限次。
+    """
+
+    code = ErrorCode.SOLVE_TRIAL_LIMIT
+    default_msg = "试用额度已用完（每个模式各 5 道题），购买激活码后不限次"
+
+
 class NotFound(AppError):
     """Resource does not exist or is invisible to this caller (404)."""
 
@@ -293,8 +308,7 @@ class InternalError(AppError):
     code = ErrorCode.INTERNAL
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
     default_msg = (
-        "服务器内部错误：本次操作未能完成，请稍后重试；"
-        "若持续出现请联系管理员并附上请求编号"
+        "服务器内部错误：本次操作未能完成，请稍后重试；若持续出现请联系管理员并附上请求编号"
     )
 
 

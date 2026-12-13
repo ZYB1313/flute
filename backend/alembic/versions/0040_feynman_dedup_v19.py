@@ -35,15 +35,17 @@ def upgrade() -> None:
     """Seed the 1.9.0 audit row and refresh untouched prefill."""
     from app.models.prompt_template import prompt_fingerprint
     from app.services.feynman_prompt_v1_8 import FEYNMAN_SYSTEM_PROMPT_V1_8
-    from app.services.feynman_service import FEYNMAN_SYSTEM_PROMPT
+    from app.services.feynman_prompt_v1_9 import FEYNMAN_SYSTEM_PROMPT_V1_9
 
+    # 1.10.0 升版冻结纪律（0038 先例）：本迁移播种的 1.9.0 原文改读冻结模块，
+    # 历史审计行与预填不再随活常量漂移。冻结文本==0040 当时的生产常量。
     # 条件预填：管理员未改过（值==冻结旧常量）才升到新常量；改过则保留。
     op.execute(
         sa.text(
             "UPDATE site_config SET value_json = CAST(:new AS jsonb) "
             "WHERE key = 'ai_feynman_system_prompt' AND value_json->>'v' = :old"
         ).bindparams(
-            new=json.dumps({"v": FEYNMAN_SYSTEM_PROMPT}, ensure_ascii=False),
+            new=json.dumps({"v": FEYNMAN_SYSTEM_PROMPT_V1_9}, ensure_ascii=False),
             old=FEYNMAN_SYSTEM_PROMPT_V1_8,
         )
     )
@@ -53,7 +55,7 @@ def upgrade() -> None:
             "INSERT INTO site_config (key, value_json, is_secret) "
             "VALUES ('ai_feynman_system_prompt', CAST(:value AS jsonb), false) "
             "ON CONFLICT (key) DO NOTHING"
-        ).bindparams(value=json.dumps({"v": FEYNMAN_SYSTEM_PROMPT}, ensure_ascii=False))
+        ).bindparams(value=json.dumps({"v": FEYNMAN_SYSTEM_PROMPT_V1_9}, ensure_ascii=False))
     )
 
     table = sa.table(
@@ -70,8 +72,8 @@ def upgrade() -> None:
             {
                 "name": "feynman",
                 "version": _NEW_VERSION,
-                "content": FEYNMAN_SYSTEM_PROMPT,
-                "content_hash": prompt_fingerprint(FEYNMAN_SYSTEM_PROMPT),
+                "content": FEYNMAN_SYSTEM_PROMPT_V1_9,
+                "content_hash": prompt_fingerprint(FEYNMAN_SYSTEM_PROMPT_V1_9),
                 "source_ref": (
                     "feynman/SKILL.md; docs/转写对照表_费曼讲解.md "
                     "(F01-F74; 1.9.0 出题判重自查+如实判定不放宽+复测不占额度)"
@@ -87,7 +89,7 @@ def downgrade() -> None:
     预填只在值==1.9.0 新常量时回退到冻结 1.8.0（对称条件）。
     """
     from app.services.feynman_prompt_v1_8 import FEYNMAN_SYSTEM_PROMPT_V1_8
-    from app.services.feynman_service import FEYNMAN_SYSTEM_PROMPT
+    from app.services.feynman_prompt_v1_9 import FEYNMAN_SYSTEM_PROMPT_V1_9
 
     op.execute(
         sa.text(
@@ -95,7 +97,7 @@ def downgrade() -> None:
             "WHERE key = 'ai_feynman_system_prompt' AND value_json->>'v' = :new"
         ).bindparams(
             old=json.dumps({"v": FEYNMAN_SYSTEM_PROMPT_V1_8}, ensure_ascii=False),
-            new=FEYNMAN_SYSTEM_PROMPT,
+            new=FEYNMAN_SYSTEM_PROMPT_V1_9,
         )
     )
     op.execute(

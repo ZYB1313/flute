@@ -274,6 +274,9 @@ PUBLIC_KEYS: frozenset[str] = frozenset(
         # 黑名单/IP 上限/凭据类型等运营细节不公开（防枚举与机制暴露）。
         "trial_enabled",
         "trial_days",
+        # V2.0.0：前端顶栏「大题刷题/改错题」按钮的显隐依据。布尔开关，
+        # 非敏感；关闭时后端端点也 404，前端隐藏只是表现层。
+        "solve_enabled",
     }
 )
 
@@ -588,6 +591,8 @@ async def public_payload(session: AsyncSession) -> dict[str, Any]:
     # 部署会让登录页误判试用关闭。与 captcha 默认值同理。
     payload.setdefault("trial_enabled", env.trial_enabled)
     payload.setdefault("trial_days", env.trial_days)
+    # V2.0.0：solve 总开关同口径 env 兜底（未写配置行时按 env 判定）。
+    payload.setdefault("solve_enabled", env.solve_enabled)
     return payload
 
 

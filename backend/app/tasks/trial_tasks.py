@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 
 from app.core.cache import get_cache
 from app.models.enums import AuditAction, UserRole, UserStatus
@@ -73,15 +74,19 @@ async def _scan_trial_reminders_async(session: Any = None) -> dict[str, Any]:
         now = datetime.now(UTC)
         today = beijing_date(now)
         rows = (
-            await db.execute(
-                select(User).where(
-                    User.trial_started_at.is_not(None),
-                    User.trial_end.is_not(None),
-                    User.status == UserStatus.ACTIVE,
-                    User.role != UserRole.ADMIN,
+            (
+                await db.execute(
+                    select(User).where(
+                        User.trial_started_at.is_not(None),
+                        User.trial_end.is_not(None),
+                        User.status == UserStatus.ACTIVE,
+                        User.role != UserRole.ADMIN,
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         for user in rows:
             # 已激活（有 licence）自动跳过。
             has_licence = await db.scalar(
@@ -109,9 +114,7 @@ async def _scan_trial_reminders_async(session: Any = None) -> dict[str, Any]:
             dedup_key = store.key("trialmail", str(user.id), kind, today.isoformat())
             if not await store.consume_nonce(dedup_key, ttl=_MAIL_DEDUP_TTL):
                 continue  # 今天已发过
-            send_trial_reminder.delay(
-                user.email, kind, days_left, data_until, afdian_url, domain
-            )
+            send_trial_reminder.delay(user.email, kind, days_left, data_until, afdian_url, domain)
             sent[kind] += 1
             await write_audit(
                 db,
@@ -152,22 +155,31 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
         return {"skipped": "locked"}
 
     purged_accounts = 0
-    purged_rows = {"highlights": 0, "learning_entries": 0}
+    purged_rows = {
+        "highlights": 0,
+        "learning_entries": 0,
+        "solve_attempts": 0,
+        "solve_error_items": 0,
+    }
     async with task_session(session) as db:
         cfg = await trial_config(db)
         now = datetime.now(UTC)
         cutoff = now - timedelta(days=DATA_RETENTION_DAYS)
         rows = (
-            await db.execute(
-                select(User).where(
-                    User.trial_started_at.is_not(None),
-                    User.trial_end.is_not(None),
-                    User.trial_end <= cutoff,
-                    User.trial_data_purged_at.is_(None),
-                    User.status != UserStatus.DELETED,
+            (
+                await db.execute(
+                    select(User).where(
+                        User.trial_started_at.is_not(None),
+                        User.trial_end.is_not(None),
+                        User.trial_end <= cutoff,
+                        User.trial_data_purged_at.is_(None),
+                        User.status != UserStatus.DELETED,
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         for user in rows:
             has_licence = await db.scalar(
                 select(License.id).where(License.user_id == user.id).limit(1)
@@ -186,6 +198,30 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
             )
             purged_rows["highlights"] += int(hl.rowcount or 0)
             purged_rows["learning_entries"] += int(le.rowcount or 0)
+            # V2.0.0（V-C1）：solve 用户态两表同口径逻辑删除。步骤/事件表
+            # 无 deleted_at，随 attempt 的软删在查询层一并不可见。
+            from app.models.solve import SolveAttempt, SolveErrorItem
+
+            # ``rowcount`` lives on ``CursorResult``; ``execute`` is annotated
+            # as the base ``Result`` (same narrowing as mastery_service).
+            sa_result = cast(
+                "CursorResult[Any]",
+                await db.execute(
+                    update(SolveAttempt)
+                    .where(SolveAttempt.user_id == user.id, SolveAttempt.deleted_at.is_(None))
+                    .values(deleted_at=now)
+                ),
+            )
+            sei_result = cast(
+                "CursorResult[Any]",
+                await db.execute(
+                    update(SolveErrorItem)
+                    .where(SolveErrorItem.user_id == user.id, SolveErrorItem.deleted_at.is_(None))
+                    .values(deleted_at=now)
+                ),
+            )
+            purged_rows["solve_attempts"] += int(sa_result.rowcount or 0)
+            purged_rows["solve_error_items"] += int(sei_result.rowcount or 0)
             user.trial_data_purged_at = now
             purged_accounts += 1
             await write_audit(
@@ -196,6 +232,8 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
                 detail={
                     "highlights": int(hl.rowcount or 0),
                     "learning_entries": int(le.rowcount or 0),
+                    "solve_attempts": int(sa_result.rowcount or 0),
+                    "solve_error_items": int(sei_result.rowcount or 0),
                     "physical": cfg.physical_purge,
                 },
             )
@@ -203,8 +241,16 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
                 # 后台开关打开才物理删除（D3：逻辑删除优先）。
                 from sqlalchemy import delete
 
+                from app.models.solve import SolveEvent, SolveStep
+
                 await db.execute(delete(Highlight).where(Highlight.user_id == user.id))
                 await db.execute(delete(LearningEntry).where(LearningEntry.user_id == user.id))
+                # solve 子表先删（FK 指向 attempts），再删两个用户态主表。
+                attempt_ids = select(SolveAttempt.id).where(SolveAttempt.user_id == user.id)
+                await db.execute(delete(SolveEvent).where(SolveEvent.attempt_id.in_(attempt_ids)))
+                await db.execute(delete(SolveStep).where(SolveStep.attempt_id.in_(attempt_ids)))
+                await db.execute(delete(SolveErrorItem).where(SolveErrorItem.user_id == user.id))
+                await db.execute(delete(SolveAttempt).where(SolveAttempt.user_id == user.id))
         if purged_accounts:
             await db.commit()
     logger.info("trial data purge done: accounts=%s rows=%s", purged_accounts, purged_rows)

@@ -67,6 +67,7 @@ from app.services.feynman_service import (
     parse_node_frame,
     persist_weaknesses,
     question_mix,
+    reconcile_closing,
     record_parse_failure,
 )
 from app.services.mastery_weights import build_concept_weights, format_weight_block
@@ -140,6 +141,11 @@ class FeynmanTurnRequest(BaseModel):
     #: 不占题数额度、不受模型追问次数限制；node 帧强制 is_followup=true。
     #: 旧客户端不传该字段，行为与从前完全一致。
     followup_concept: str = Field(default="", max_length=200)
+    #: 1.10.0 判定守卫：收尾轮随请求上传的逐轮判定记录（前端 treeNodes 派生，
+    #: 含回填后的 user_answer）。服务端用它对账收尾清单——模型漏判/解析失败
+    #: 时确定性补齐，绝不把有实质解释的回答冤枉成未作答。旧客户端不传即空，
+    #: 行为与从前完全一致。普通轮忽略该字段。
+    round_nodes: list[dict[str, Any]] = Field(default_factory=list, max_length=_MAX_HISTORY)
 
     @model_validator(mode="after")
     def _check_mode(self) -> FeynmanTurnRequest:
@@ -216,6 +222,46 @@ def _history_dedup_note(history: Sequence[dict[str, str]]) -> str:
     return note
 
 
+def _round_records_note(records: Sequence[dict[str, Any]]) -> str:
+    """Build the 【本轮判定记录】 block injected into the closing instruction.
+
+    1.10.0 判定守卫：前端把逐轮 node 帧（含回填的回答）随收尾请求上传，
+    这里拼成逐题清单让模型核对——服务端随后还会用同一份记录确定性对账，
+    模型漏判/解析失败都不再产出空清单。空记录返回空串（旧客户端兼容）。
+
+    Args:
+        records: client-uploaded round-node dicts.
+
+    Returns:
+        str: the records note, or "" when there are no usable records.
+    """
+    lines: list[str] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        concept = record.get("concept")
+        if not isinstance(concept, str) or not concept.strip():
+            continue
+        index = record.get("index")
+        label = f"第{index}题" if isinstance(index, int) and not isinstance(index, bool) else "某题"
+        verdict = record.get("verdict")
+        verdict_text = verdict if isinstance(verdict, str) and verdict else "未判定"
+        answer = record.get("user_answer")
+        answer_text = (
+            answer.strip()[:120] if isinstance(answer, str) and answer.strip() else "（空）"
+        )
+        followup = "追问" if record.get("is_followup") is True else "主干"
+        lines.append(
+            f"{label}「{concept.strip()[:60]}」{followup} 判定={verdict_text} 回答={answer_text}"
+        )
+    if not lines:
+        return ""
+    return (
+        "\n【本轮判定记录】以下是系统逐轮记录的判定与回答，收尾清单必须与它逐题对齐："
+        "非 correct 的概念不得遗漏；有实质回答的题不得记未作答。\n" + "\n".join(lines[:24])
+    )
+
+
 def _turn_instruction(
     body: FeynmanTurnRequest,
     mix: tuple[int, int, int, int],
@@ -243,7 +289,9 @@ def _turn_instruction(
             "把判正确且复测守住的概念列入 passed，"
             "并按【系统保护·收尾契约】输出 tree 轨迹（逐节点 index/concept/verdict/"
             "is_followup/parent_index/related/drift），只输出收尾 JSON 对象，"
-            "不要输出任何其它文字。" + (f"\n{coverage_note}" if coverage_note else "")
+            "不要输出任何其它文字。"
+            + _round_records_note(body.round_nodes)
+            + (f"\n{coverage_note}" if coverage_note else "")
         )
     if body.followup_concept.strip():
         # 1.8.0 分叉追问：用户从树上点 ★ 主动发起，服务端无状态（A10），
@@ -624,7 +672,8 @@ async def feynman_turn(
             if not failed:
                 parsed, failure = parse_closing_payload(raw)
                 if failure is None and parsed is not None:
-                    closing = parsed
+                    # 1.10.0 判定守卫：以逐轮判定记录对账，补齐模型漏判。
+                    closing = reconcile_closing(parsed, body.round_nodes)
                     break
                 reason = failure or "解析失败"
                 logger.warning(
@@ -641,6 +690,12 @@ async def feynman_turn(
                     *messages,
                     {"role": "user", "content": FORMAT_RETRY_INSTRUCTION.format(reason=reason)},
                 ]
+
+        # 1.10.0 判定守卫：模型收尾解析失败但客户端带了逐轮判定记录时，
+        # 直接由记录确定性合成清单（不再 closing_failed）——没答完/模型坏输出
+        # 都不该让读者看到「本轮没有薄弱点」或失败提示。无记录保持原失败留痕。
+        if closing is None and body.round_nodes:
+            closing = reconcile_closing(None, body.round_nodes)
 
         if closing is not None:
             await persist_weaknesses(

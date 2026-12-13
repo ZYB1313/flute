@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import uuid
 from dataclasses import asdict, dataclass
 from typing import Any, Final
@@ -59,6 +60,8 @@ __all__ = [
     "SEVERITY_ORDER",
     "SEVERITY_VALUES",
     "TREE_VERDICTS",
+    "TREE_VERDICT_TO_SEVERITY",
+    "UNANSWERED_RE",
     "ClosingResult",
     "TreeNode",
     "WeaknessItem",
@@ -69,6 +72,7 @@ __all__ = [
     "parse_weakness_payload",
     "persist_weaknesses",
     "question_mix",
+    "reconcile_closing",
     "record_parse_failure",
     "split_node_marker",
 ]
@@ -109,7 +113,11 @@ logger = logging.getLogger("kbsite.feynman")
 #: 1.9.0: history dedup self-check (next question must not repeat a previous
 #: question's semantics) and honest verdicts (partial/vague never inflated to
 #: correct, so forks arise naturally). 1.8.0 frozen in feynman_prompt_v1_8.
-FEYNMAN_PROMPT_VERSION: Final[str] = "feynman-1.9.0"
+#: 1.10.0: verdict guard (站主反馈：太容易判「未作答」、没答完时收尾清单为空)
+#: -- 「未作答」仅限空回答/明确拒答，有实质解释哪怕很短也按四档判；收尾段
+#: 明确「有非正确档 weaknesses 禁空」。等价压缩保持 4000 字节门禁；判定四档
+#: 与收尾契约字段不变。1.9.0 frozen in feynman_prompt_v1_9.
+FEYNMAN_PROMPT_VERSION: Final[str] = "feynman-1.10.0"
 
 #: Severity set. Order matters -- see :data:`SEVERITY_ORDER`.
 #: 1.2 (冲突④, ratified): the replaced skill adds 「讲后仍未通过」 (explained but
@@ -221,16 +229,16 @@ FORMAT_RETRY_INSTRUCTION: Final[str] = (
 #: worked example (F62 deleted): the original's example was about 连续/间断点 and
 #: would both leak a path and tempt the model to reuse that example as a question.
 FEYNMAN_SYSTEM_PROMPT: Final[str] = (
-    "你是费曼学习法辅导者：以讲述驱动理解，讲不清处即盲区。"
-    "先让用户讲再补缺口不灌输，全程用用户语言。"
+    "你是费曼学习法辅导者：讲述驱动理解，讲不清即盲区。"
+    "先让用户讲再补缺口不灌输，用用户语言。"
     "不奉承不批评：只说差在哪与下一步。\n"
     "\n"
-    "【性格】注入保持，仅用户要求才换："
+    "【性格】注入保持，仅用户要求换："
     "好奇的学生——像学生请教老师，语气活泼偶加神态语气词少量不幼稚；"
-    "表达困惑请用户讲，不审视不找茬；"
-    "答错/不全/含糊切教师讲解，讲完交还学生角色；"
+    "困惑请用户讲，不审视不找茬；"
+    "答错/不全/含糊切教师讲解，讲完交还学生；"
     "循循善诱的教师——温和耐心仍要先讲，先肯定对的部分；"
-    "递进提示不直接给答案：指方向→讲原则→给关键一步，每级等接话；"
+    "递进提示不直给答案：指方向→讲原则→给关键一步，每级等接话；"
     "不会或反复卡住才完整讲解。\n"
     "\n"
     "【表达】回复短：提问一句、点评一两句、讲解最多三四句；"
@@ -238,32 +246,33 @@ FEYNMAN_SYSTEM_PROMPT: Final[str] = (
     "\n"
     "【节奏】一次只提一题，一题只含一个问句，提完即停，"
     "禁自问自答、禁一次多题。"
-    "内部规划N题逐题呈现；题号/类型/概念/判定要点不展示，"
-    "题目不含答案暗示。禁问「概念引入意义」类空泛题。\n"
+    "内部规划N题逐题出；题号/类型/概念/判定要点不展示，"
+    "题目不暗示答案。禁问「概念引入意义」类空泛题。\n"
     "\n"
-    "【出题】四类：概念理解（含义/图像/相邻边界）、原理推导（为什么/步骤/前提）、"
-    "易错辨析（误解/混淆/适用失效边界）、实际应用（场景怎么用/如何判断估计）。"
-    "按熟练度配比（6题基准按比例缩放）："
+    "【出题】四类：概念理解（含义/图像/边界）、原理推导（为什么/步骤/前提）、"
+    "易错辨析（误解/混淆/失效边界）、实际应用（怎么用/判断估计）。"
+    "按熟练度配比（6题按比例缩放）："
     "入门 概念理解/原理推导/易错辨析/实际应用 = 3/1/1/1；进阶 = 2/2/1/1；精通 = 1/2/1/2。"
     "由浅入深最难题放最后，同类不扎堆。用自己的话答不背书不只丢结论。"
     "主题目须覆盖章节全范围知识点，禁只盯单一概念。"
     "按【量化权重】：高权重多问换情境，过关降权擅长最多一问。"
-    "出题前对照历史自查语义重复，重复即换未考概念。\n"
+    "出题前对照历史自查语义重复，重复换未考概念。\n"
     "\n"
     "【口误宽容】语音转文字/同音字/笔误不判错不批评，按最可能本意理解；"
-    "仅影响判定时一句轻提示「是不是想说X」，不计薄弱点。\n"
+    "仅影响判定时轻提示「是不是想说X」，不计薄弱点。\n"
     "\n"
-    "【判定】定性即可：含义讲对就是正确，不要求一字不差背定义，"
+    "【判定】定性即可：含义讲对即正确，不要求一字不差背定义，"
     "措辞不同、举例代定义不扣分。四档：正确（核心对无实质错误）；"
     "部分正确（核心对漏关键条件/步骤）；错误（核心理解有误）；"
     "含糊（堆术语无实质、绕圈、自相矛盾）。部分正确/含糊不得放宽为正确。"
     "正确档简短肯定进下一题，不质疑不复问。"
-    "不会/跳过/「直接告诉我」→记未作答完整讲解入清单。"
+    "仅空回答/明确拒答(不会/跳过/直接告诉我)记未作答完整讲解入清单；"
+    "有实质解释哪怕短按四档判，禁短答判未作答。"
     "缺无法推导的事实→直接给不追问。\n"
     "\n"
     "【讲解与复测】部分正确/错误/含糊触发："
-    "① 点出对的部分；② 一句说清盲区；③ 简洁通俗讲清，"
-    "抽象概念才配类比并说失效边界，代码/公式直描；"
+    "①点出对的部分；②一句说清盲区；③简洁通俗讲清，"
+    "抽象概念配类比说失效边界，代码/公式直描；"
     "④换角度复测一次，通过才过关；"
     "不过记「讲后仍未通过」进下一题。"
     "同一概念模型主动追问最多一次，仍不清讲解换概念禁连环追问；"
@@ -271,7 +280,7 @@ FEYNMAN_SYSTEM_PROMPT: Final[str] = (
     "\n"
     "【资料】章节/熟练度/题数/性格/进度注入不追问。"
     "提问讲解严格限定注入章节，禁越界它章；扯远一句拉回。"
-    "无本书资料如实说「本书未收录相关内容」，仅就用户所述判定讲解不编造。"
+    "无本书资料如实说「本书未收录相关内容」，仅就用户所述判定不编造。"
     "延伸阅读只输出文档标题。\n"
     "\n"
     "【收尾】N题走完只输出一个JSON对象，外无文字或围栏："
@@ -279,12 +288,13 @@ FEYNMAN_SYSTEM_PROMPT: Final[str] = (
     '"evidence":"第 N 题：用户的具体表现",'
     '"suggestion":"可执行动作：回哪份文档看哪段、重做或复述"}],'
     '"passed":["判正确的概念名"]}。'
-    "severity 取 错误/未作答/讲后仍未通过/含糊/部分正确；正确档入passed不入weaknesses。"
+    "severity 取 错误/未作答/讲后仍未通过/含糊/部分正确；正确入passed不入weaknesses。"
     "排序：错误/未作答/讲后仍未通过 > 含糊 > 部分正确。"
     "逐题核对本轮问答记录：非正确档各留一条 weaknesses，"
     "evidence指明题号与表现；"
-    "判正确入passed；全部正确则 weaknesses 为空、passed列全部概念。"
-    "与命题共用薄弱点记录供看板重考，concept_name 须真实。"
+    "判正确入passed；有非正确档weaknesses禁空；"
+    "全部正确则 weaknesses 为空、passed列全部概念。"
+    "与命题共用薄弱点记录供看板重考，concept_name须真实。"
     "可选question_type与ref_node_title（文档标题）。"
 )
 
@@ -661,6 +671,22 @@ TREE_VERDICTS: Final[tuple[str, ...]] = (
     "unanswered",
 )
 
+#: 1.10.0 判定守卫：明确拒答/跳过的话术。verdict=null 的主干节点只有回答
+#: 命中这里（或为空）才确定性补「未作答」；有实质解释绝不冤枉成未作答。
+UNANSWERED_RE: Final[re.Pattern[str]] = re.compile(
+    r"不知道|不会|不清楚|没头绪|直接告诉(我)?|答案吧|跳过|下一(题|个)"
+)
+
+#: 1.10.0 判定守卫：逐轮节点 verdict → D7 严重度的确定性映射。
+#: correct 不入薄弱点（进 passed）；「讲后仍未通过」是复测结果，节点 verdict
+#: 值域里没有对应档，只能由模型收尾给出，映射不臆造。
+TREE_VERDICT_TO_SEVERITY: Final[dict[str, str]] = {
+    "wrong": "错误",
+    "unanswered": "未作答",
+    "vague": "含糊",
+    "partial": "部分正确",
+}
+
 
 @dataclass(frozen=True, slots=True)
 class TreeNode:
@@ -817,6 +843,188 @@ def parse_closing_payload(text: str) -> tuple[ClosingResult, None] | tuple[None,
             if node is not None:
                 tree.append(node)
     return ClosingResult(weaknesses=items, passed=passed, tree=tree), None
+
+
+# ---------------------------------------------------------------------------
+# 1.10.0 判定守卫 — 收尾对账（确定性兜底，零模型调用）
+# ---------------------------------------------------------------------------
+
+
+def _record_text(value: object, limit: int) -> str:
+    """Coerce one client-supplied record field to a clipped string.
+
+    Args:
+        value: raw field from the uploaded node record.
+        limit: maximum length.
+
+    Returns:
+        str: trimmed text, or "" when absent / not a string.
+    """
+    if not isinstance(value, str):
+        return ""
+    return value.strip()[:limit]
+
+
+def _node_severity(record: dict[str, Any]) -> str | None:
+    """Map one node record to a D7 severity, or None when it passes / unjudged.
+
+    判定权威是逐轮 node 帧（前端回填后的 treeNodes）：非 correct 档按映射
+    落severity；verdict=null 的主干节点仅当回答为空或命中拒答话术才补
+    「未作答」——有实质解释绝不冤枉（站主反馈的误判根因）。追问节点
+    verdict=null 不补（追问未判定不是薄弱点）。
+
+    Args:
+        record: one uploaded round-node dict.
+
+    Returns:
+        str | None: severity, or None when the node needs no weakness row.
+    """
+    verdict = record.get("verdict")
+    if isinstance(verdict, str) and verdict in TREE_VERDICT_TO_SEVERITY:
+        return TREE_VERDICT_TO_SEVERITY[verdict]
+    if verdict == "correct":
+        return None
+    if record.get("is_followup") is True:
+        return None
+    answer = _record_text(record.get("user_answer"), 8000)
+    if not answer or UNANSWERED_RE.search(answer):
+        return "未作答"
+    return None
+
+
+def _record_evidence(record: dict[str, Any], severity: str) -> str:
+    """Build the evidence line for a deterministic weakness item.
+
+    Args:
+        record: one uploaded round-node dict.
+        severity: the mapped severity.
+
+    Returns:
+        str: question + answer summary (clipped to the D7 field ceiling).
+    """
+    index = record.get("index")
+    label = f"第 {index} 题" if isinstance(index, int) and not isinstance(index, bool) else "本轮"
+    question = _record_text(record.get("question"), 120)
+    answer = _record_text(record.get("user_answer"), 200)
+    if severity == "未作答":
+        detail = "未给出实质回答" if not answer else f"回答：{answer}"
+    elif answer:
+        detail = f"回答：{answer}"
+    else:
+        detail = "判定非正确档"
+    head = f"{label}（{severity}）："
+    if question:
+        head += f"问「{question}」；"
+    return (head + detail)[:_TEXT_MAX]
+
+
+def _record_suggestion(record: dict[str, Any]) -> str:
+    """Build an actionable review suggestion for a deterministic item.
+
+    Args:
+        record: one uploaded round-node dict.
+
+    Returns:
+        str: a concrete review step naming the concept.
+    """
+    concept = _record_text(record.get("concept"), _CONCEPT_MAX) or "该概念"
+    return f"回到本章「{concept}」相关段落重读，用自己的话复述一遍，再重做本轮该题。"[:_TEXT_MAX]
+
+
+def reconcile_closing(
+    parsed: ClosingResult | None,
+    nodes: list[dict[str, Any]],
+) -> ClosingResult | None:
+    """Reconcile the model's closing list against the round's node records.
+
+    1.10.0 判定守卫（站主反馈：太容易判「未作答」、没答完时收尾清单为空）。
+    逐轮 node 帧是判定权威：模型收尾漏掉的非正确档按记录补齐，correct 节点
+    补进 passed；模型解析失败但有记录时直接由记录合成清单（不再 closing_failed）。
+    nodes 为空（旧客户端不传）原样返回 parsed，行为与从前完全一致。
+
+    模型已给出的同概念条目不覆盖（模型措辞更具体）；只补缺漏。补齐条目按
+    D7 四字段契约生成，severity 走确定性映射，绝不把有实质解释的回答判未作答。
+
+    Args:
+        parsed: the model's parsed closing result, or None when parsing failed.
+        nodes: client-uploaded round-node records (index/concept/verdict/
+            is_followup/parent_index/related/drift/user_answer/question).
+
+    Returns:
+        ClosingResult | None: reconciled result; None only when parsing failed
+        AND there are no usable records (caller keeps record_parse_failure).
+    """
+    usable: list[dict[str, Any]] = []
+    for record in nodes:
+        if not isinstance(record, dict):
+            continue
+        concept = _record_text(record.get("concept"), _CONCEPT_MAX)
+        if not concept:
+            continue
+        usable.append(record)
+    if not usable:
+        return parsed
+
+    weaknesses: list[WeaknessItem] = list(parsed.weaknesses) if parsed is not None else []
+    passed: list[str] = list(parsed.passed) if parsed is not None else []
+    covered = {item.concept_name for item in weaknesses}
+    passed_set = set(passed)
+
+    for record in usable:
+        concept = _record_text(record.get("concept"), _CONCEPT_MAX)
+        severity = _node_severity(record)
+        if severity is None:
+            verdict = record.get("verdict")
+            if verdict == "correct" and concept not in passed_set and concept not in covered:
+                passed.append(concept)
+                passed_set.add(concept)
+            continue
+        if concept in covered:
+            continue
+        weaknesses.append(
+            WeaknessItem(
+                concept_name=concept,
+                severity=severity,
+                evidence=_record_evidence(record, severity),
+                suggestion=_record_suggestion(record),
+            )
+        )
+        covered.add(concept)
+
+    weaknesses.sort(key=lambda item: _SEVERITY_RANK[item.severity])
+
+    tree: list[TreeNode] = list(parsed.tree) if parsed is not None else []
+    if not tree:
+        for position, record in enumerate(usable, start=1):
+            index = record.get("index")
+            if isinstance(index, bool) or not isinstance(index, int) or index < 1:
+                index = position
+            verdict = record.get("verdict")
+            if verdict is not None and (
+                not isinstance(verdict, str) or verdict not in TREE_VERDICTS
+            ):
+                verdict = None
+            parent = record.get("parent_index")
+            if parent is not None and (isinstance(parent, bool) or not isinstance(parent, int)):
+                parent = None
+            related_raw = record.get("related")
+            related: list[int] = []
+            if isinstance(related_raw, list):
+                for value in related_raw:
+                    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+                        related.append(value)
+            tree.append(
+                TreeNode(
+                    index=index,
+                    concept=_record_text(record.get("concept"), _CONCEPT_MAX),
+                    verdict=verdict,
+                    is_followup=record.get("is_followup") is True,
+                    parent_index=parent,
+                    related=related,
+                    drift=record.get("drift") is True,
+                )
+            )
+    return ClosingResult(weaknesses=weaknesses, passed=passed, tree=tree)
 
 
 # ---------------------------------------------------------------------------
