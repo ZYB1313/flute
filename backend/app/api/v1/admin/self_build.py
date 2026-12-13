@@ -434,9 +434,16 @@ async def cancel_job(
         raise NotFound("任务不存在", code=ErrorCode.NOT_FOUND)
     if job.status in ("success", "cancelled"):
         return ok({"id": str(job.id), "status": job.status})
+    # v2.0.2：与读者侧同口径——取消按已消耗 token 折算扣 Credits（毛利 40~50%）。
+    preview = await self_build_service.cancel_preview(session, job)
     job.status = "cancelled"
     job.error_code = "cancelled"
-    job.error_detail = "管理员已取消该任务。已完成的解析页数不会退回。"
+    settled = await self_build_service.settle_cancel_tokens(session, job)
+    state = "任务正常进行中" if preview["was_running"] else "任务已停滞"
+    job.error_detail = (
+        f"管理员已取消该任务。{state}，已消耗 {preview['consumed_pages']} 页；"
+        f"按已消耗 token 折算扣除 {settled['charged']} Credits，已完成部分不退回。"
+    )
     job.finished_at = datetime.now(UTC)
     await write_audit(
         session,
@@ -445,7 +452,12 @@ async def cancel_job(
         target_type="parse_job",
         target_id=str(job.id),
         ip=request_ip(request),
-        detail={"cancelled": True},
+        detail={
+            "cancelled": True,
+            "charged_credits": settled["charged"],
+            "consumed_pages": preview["consumed_pages"],
+            "was_running": preview["was_running"],
+        },
     )
     await session.commit()
     # v2.0.0：与读者侧取消同口径——清模型池冷却、闸门计数与 MinerU 令牌
@@ -457,7 +469,13 @@ async def cancel_job(
         await session.commit()
     except Exception:
         await session.rollback()
-    return ok({"id": str(job.id), "status": job.status})
+    return ok(
+        {
+            "id": str(job.id),
+            "status": job.status,
+            "cancel_info": {**preview, "charged_credits": settled["charged"]},
+        }
+    )
 
 
 @router.get("/quotas", summary="用户额度一览")

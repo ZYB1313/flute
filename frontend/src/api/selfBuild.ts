@@ -73,6 +73,22 @@ export interface ProgressDetail {
   last_progress_at?: string;
 }
 
+/** v2.0.2：取消预估/结算信息（后端 cancel-preview 与 cancel 响应附带）。 */
+export interface CancelInfo {
+  /** 心跳新鲜＝任务正常进行中；否则已停滞。 */
+  was_running: boolean;
+  /** 已消耗（已计费）页数。 */
+  consumed_pages: number;
+  /** 预计补扣 Credits（cancel 响应里以 charged_credits 为实际扣减）。 */
+  cancel_charge_credits: number;
+  /** 实际扣减 Credits（仅 cancel 响应）。 */
+  charged_credits?: number;
+  /** 已消耗 token 的成本（元，估算）。 */
+  cost_cny: number;
+  /** 给用户看的中文说明。 */
+  message: string;
+}
+
 /** 一个自建库任务。 */
 export interface SelfBuildJob {
   id: string;
@@ -98,6 +114,8 @@ export interface SelfBuildJob {
   charged_pages: number;
   parts: JobPart[];
   report: JobReport;
+  /** v2.0.2：仅取消响应附带。 */
+  cancel_info?: CancelInfo | null;
   created_at: string | null;
 }
 
@@ -195,9 +213,14 @@ export async function retryJob(id: string): Promise<SelfBuildJob> {
   return apiPost<SelfBuildJob>(`/self-build/jobs/${encodeURIComponent(id)}/retry`);
 }
 
-/** 取消未完成任务。 */
+/** 取消未完成任务（v2.0.2：按已消耗 token 折算扣 Credits，响应带 cancel_info）。 */
 export async function cancelJob(id: string): Promise<SelfBuildJob> {
   return apiPost<SelfBuildJob>(`/self-build/jobs/${encodeURIComponent(id)}/cancel`);
+}
+
+/** v2.0.2：取消前预估——是否正常进行、已消耗页数、将扣多少 Credits。 */
+export async function cancelPreview(id: string): Promise<CancelInfo> {
+  return apiGet<CancelInfo>(`/self-build/jobs/${encodeURIComponent(id)}/cancel-preview`);
 }
 
 /** 任务是否已到终态（轮询据此停止）。 */

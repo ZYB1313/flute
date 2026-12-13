@@ -46,6 +46,24 @@ export interface ChatMessage {
   content: string;
 }
 
+/**
+ * v2.0.2 需求2（上下文防溢出）：单条输入的字符硬顶。
+ *
+ * 后端请求体上限 8000 字符，但发往模型的 query 会被裁到 400 token（中文≈400
+ * 字）——前端先裁到同一安全线，用户看到的与模型拿到的一致，不会「发了八千字
+ * 却只答了开头」。输入框 maxlength 与发送前截断共用此值。
+ */
+export const AI_INPUT_MAX_CHARS = 400;
+
+/**
+ * v2.0.2 需求2：请求体消息条数硬顶（后端 ChatRequest.messages max_length=40）。
+ *
+ * 本地历史持久化上限 60 条，长对话全量重放会超 40 被后端 422 整单拒掉。发送前
+ * 只带最近 39 条历史 + 本轮提问，恒 ≤40；后端组装器本来就只保留最近 6 轮，
+ * 多带的历史只是白占请求体。
+ */
+const REQUEST_MESSAGES_MAX = 40;
+
 /** 状态机的五个状态。 */
 export type AiStatus = "idle" | "queued" | "streaming" | "error";
 
@@ -236,7 +254,10 @@ export const useAiStore = defineStore("ai", () => {
    *   Promise<void>: 流结束（成功、失败或取消）后 resolve。
    */
   async function send(): Promise<void> {
-    const text = input.value.trim();
+    // v2.0.2 需求2：超长输入截到安全线（与后端 query 硬顶同口径），上屏与
+    // 发往模型的都是截断后的文本，用户不会误以为八千字全被读过。
+    const raw = input.value.trim();
+    const text = raw.length > AI_INPUT_MAX_CHARS ? `${raw.slice(0, AI_INPUT_MAX_CHARS)}…` : raw;
     // 空输入不发（否则会白占一个通道槽，A5）。
     if (!text) {
       return;
@@ -265,8 +286,12 @@ export const useAiStore = defineStore("ai", () => {
 
     // 请求载荷 = 历史 + 刚推入的用户消息，**不含** assistant 占位。整个重试期间不变
     // （门禁 6：重发的是同一份输入）。
+    // v2.0.2 需求2：条数硬顶 —— 本地历史最多 60 条，全量重放会超后端 40 上限
+    // 被 422 整单拒掉。只带最近 39 条 + 本轮提问（slice 负索引从尾部取），
+    // 后端组装器本来也只保留最近 6 轮，多带的只是白占请求体。
     const payload: AiMessage[] = messages.value
       .slice(0, assistantIndex)
+      .slice(-(REQUEST_MESSAGES_MAX - 1))
       .map((m) => ({ role: m.role, content: m.content }));
 
     let attempt = 0;

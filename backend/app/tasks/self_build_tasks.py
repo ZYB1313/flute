@@ -123,6 +123,43 @@ _STAGE_LABELS: dict[str, str] = {
 }
 
 
+def _add_job_usage(job: ParseJob, sink: dict[str, int] | None) -> None:
+    """Fold one call's token usage into the job's running totals (v2.0.2).
+
+    ``tokens_used`` keeps its meaning (total model tokens, operator cost view);
+    ``report_json["usage"]`` carries the prompt/completion split the cancel
+    settlement prices. Called right after each model call so a cancel at any
+    boundary settles what was actually consumed. No commit here — the caller's
+    next progress write persists it.
+    """
+    if not sink:
+        return
+    prompt = int(sink.get("prompt_tokens") or 0)
+    completion = int(sink.get("completion_tokens") or 0)
+    total = int(sink.get("total_tokens") or 0) or prompt + completion
+    job.tokens_used = int(job.tokens_used or 0) + total
+    report = dict(job.report_json or {})
+    usage = dict(report.get("usage") or {})
+    usage["prompt"] = int(usage.get("prompt") or 0) + prompt
+    usage["completion"] = int(usage.get("completion") or 0) + completion
+    usage["total"] = int(usage.get("total") or 0) + total
+    report["usage"] = usage
+    job.report_json = report
+    flag_modified(job, "report_json")
+
+
+async def _settle_cancel_if_needed(session: AsyncSession, job: ParseJob) -> None:
+    """Settle consumed tokens when the worker observes a cancel (v2.0.2).
+
+    The API cancel settles what was recorded at click time; in-flight calls
+    finish afterwards and their usage lands here. Idempotent at the ledger
+    level, so API + worker + watchdog never double-charge.
+    """
+    if await _is_cancelled(session, job):
+        await self_build_service.settle_cancel_tokens(session, job)
+        await session.commit()
+
+
 async def _set_stage(
     session: AsyncSession,
     job: ParseJob,
@@ -574,13 +611,16 @@ async def _vision_parse_parts_for_file(
         recurse; only a single page that still truncates fails. Non-truncation
         errors propagate unchanged so the batch-level transient retry handles them.
         """
+        usage_sink: dict[str, int] = {}
         markdowns, _used, err = await self_build_service.vision_transcribe_batch(
             client,
             config=config,
             pages=pngs,
             first_page=first_page,
             should_cancel=_cancelled,
+            usage_sink=usage_sink,
         )
+        _add_job_usage(job, usage_sink)
         if err is None:
             return markdowns, None
         if err.code == "output_truncated" and len(pngs) > 1:
@@ -740,6 +780,7 @@ async def _vision_parse_parts_for_file(
                 if await _is_cancelled(session, job):
                     # v1.2.5: batch-level cancel — even a long single part stops
                     # at the next render batch instead of running to the end.
+                    await _settle_cancel_if_needed(session, job)
                     return mineru_client.PARSE_ERRORS["cancelled"]
                 for png in png_batch:
                     if rendered >= start_offset:
@@ -825,6 +866,7 @@ async def _vision_parse_parts_for_file(
     # its batches exhausted their budget surfaces its real error for the user to retry.
     for index in [i for i, item in enumerate(state) if not item.get("done")]:
         if await _is_cancelled(session, job):
+            await _settle_cancel_if_needed(session, job)
             first_error = first_error or mineru_client.PARSE_ERRORS["cancelled"]
             break
         err = await _attempt_part(index)
@@ -846,6 +888,7 @@ async def _vision_parse_parts_for_file(
                 item["done"] = False
                 first_error = first_error or mineru_client.PARSE_ERRORS["network"]
     if await _is_cancelled(session, job):
+        await _settle_cancel_if_needed(session, job)
         first_error = mineru_client.PARSE_ERRORS["cancelled"]
     await session.commit()
     return zips, first_error
@@ -886,26 +929,34 @@ async def _vision_polish_deck(
 
     for chunk in chunks:
         if await _polish_cancelled():
+            await _settle_cancel_if_needed(session, job)
             return "", mineru_client.PARSE_ERRORS["cancelled"]
+        usage_sink: dict[str, int] = {}
         text, _used, err = await self_build_service.vision_polish_markdown(
             client,
             config=config,
             markdown=chunk,
             images=item["images"],
             should_cancel=_polish_cancelled,
+            usage_sink=usage_sink,
         )
+        _add_job_usage(job, usage_sink)
         if err is not None:
             if err.code in {"network", "timeout", "model_error", "rate_limited"}:
                 if await _polish_cancelled():
+                    await _settle_cancel_if_needed(session, job)
                     return "", mineru_client.PARSE_ERRORS["cancelled"]
                 await asyncio.sleep(3.0)
+                retry_sink: dict[str, int] = {}
                 text, _used, err = await self_build_service.vision_polish_markdown(
                     client,
                     config=config,
                     markdown=chunk,
                     images=item["images"],
                     should_cancel=_polish_cancelled,
+                    usage_sink=retry_sink,
                 )
+                _add_job_usage(job, retry_sink)
             if err is not None:
                 return "", err
         polished.append(text)
@@ -990,6 +1041,7 @@ async def _call_build_transient(
     config: dict[str, Any],
     messages: list[dict[str, Any]],
     should_cancel: Callable[[], Awaitable[bool]] | None = None,
+    usage_sink: dict[str, int] | None = None,
 ) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
     """One build call with bounded backoff retry on transient failures only.
 
@@ -1009,6 +1061,8 @@ async def _call_build_transient(
         config: build channel config.
         messages: the assembled build prompt.
         should_cancel: optional async predicate checked before each retry.
+        usage_sink: optional dict accumulating the prompt/completion/total token
+            split across attempts (v2.0.2 cancel settlement reads it).
 
     Returns:
         tuple: ``(text, tokens_used, error)``; tokens accumulate across attempts.
@@ -1024,13 +1078,25 @@ async def _call_build_transient(
     for attempt in range(attempts):
         # v1.2.4 J: pooled call — every attempt re-picks the least busy model,
         # so a throttled model is skipped on the retry instead of hammered.
+        attempt_sink: dict[str, int] = {}
         text, used, err = await self_build_service.call_pooled_model(
             client,
             config=config,
             messages=messages,
             should_cancel=should_cancel,
+            usage_sink=attempt_sink,
         )
         used_total += used
+        if usage_sink is not None and attempt_sink:
+            usage_sink["prompt_tokens"] = int(usage_sink.get("prompt_tokens") or 0) + int(
+                attempt_sink.get("prompt_tokens") or 0
+            )
+            usage_sink["completion_tokens"] = int(
+                usage_sink.get("completion_tokens") or 0
+            ) + int(attempt_sink.get("completion_tokens") or 0)
+            usage_sink["total_tokens"] = int(usage_sink.get("total_tokens") or 0) + int(
+                attempt_sink.get("total_tokens") or 0
+            )
         if err is None or err.code not in _BUILD_TRANSIENT_CODES:
             return text, used_total, err
         if attempt < attempts - 1:
@@ -1068,13 +1134,16 @@ async def _build_files(
     async def _visual_cancelled() -> bool:
         return await _is_cancelled(session, job)
 
+    visual_sink: dict[str, int] = {}
     visual_keep, visual_drop, visual_tokens = await _visual_pass(
         client,
         config=config,
         names=to_review,
         image_meta=image_meta,
         should_cancel=_visual_cancelled,
+        usage_sink=visual_sink,
     )
+    _add_job_usage(job, visual_sink)
     keep = set(important) | visual_keep
     drop = set(decoration) | visual_drop
 
@@ -1148,11 +1217,18 @@ async def _build_files(
 
         for attempt in range(max_repair + 1):
             if attempt > 0 and await _chunk_cancelled():
+                await _settle_cancel_if_needed(session, job)
                 chunk_error = mineru_client.PARSE_ERRORS["cancelled"]
                 return None, used_tokens
+            chunk_sink: dict[str, int] = {}
             text, used, err = await _call_build_transient(
-                client, config=config, messages=messages, should_cancel=_chunk_cancelled
+                client,
+                config=config,
+                messages=messages,
+                should_cancel=_chunk_cancelled,
+                usage_sink=chunk_sink,
             )
+            _add_job_usage(job, chunk_sink)
             used_tokens += used
             if err is not None:
                 if err.code == "output_truncated" and depth < 2 and len(chunk) > 2000:
@@ -1231,6 +1307,7 @@ async def _build_files(
     for index, chunk in enumerate(chunks):
         if await _is_cancelled(session, job):
             # v1.2.5: stop before paying for the next chunk of a cancelled job.
+            await _settle_cancel_if_needed(session, job)
             return None, findings, tokens, mineru_client.PARSE_ERRORS["cancelled"]
         await _set_stage(session, job, "building", done=index, total=len(chunks))
         payload, used = await _build_chunk(chunk, index=index, tags_hint=sorted(all_tags), depth=0)
@@ -1294,6 +1371,7 @@ async def _visual_pass(
     names: list[str],
     image_meta: list[dict[str, Any]],
     should_cancel: Callable[[], Awaitable[bool]] | None = None,
+    usage_sink: dict[str, int] | None = None,
 ) -> tuple[set[str], set[str], int]:
     """Ask the model about the pictures the rules could not settle (S25).
 
@@ -1342,14 +1420,26 @@ async def _visual_pass(
                 ],
             },
         ]
+        pic_sink: dict[str, int] = {}
         text, used, err = await self_build_service.call_pooled_model(
             client,
             config=config,
             messages=messages,
             max_tokens=200,
             should_cancel=should_cancel,
+            usage_sink=pic_sink,
         )
         tokens += used
+        if usage_sink is not None and pic_sink:
+            usage_sink["prompt_tokens"] = int(usage_sink.get("prompt_tokens") or 0) + int(
+                pic_sink.get("prompt_tokens") or 0
+            )
+            usage_sink["completion_tokens"] = int(
+                usage_sink.get("completion_tokens") or 0
+            ) + int(pic_sink.get("completion_tokens") or 0)
+            usage_sink["total_tokens"] = int(usage_sink.get("total_tokens") or 0) + int(
+                pic_sink.get("total_tokens") or 0
+            )
         if err is not None:
             keep.add(name)
             continue
@@ -1373,7 +1463,23 @@ async def _create_private_space(session: AsyncSession, job: ParseJob) -> Space:
     collide (and never overwrite each other — I9's rule).
     """
     slug = f"my-{job.id.hex[:12]}"
-    source_label = "演示文稿" if str(job.storage_key).lower().endswith(".pptx") else "PDF"
+    # v2.0.2：按首个文件格式标注来源；多文件混合上传标注「多格式资料」。
+    entries = list(job.files_json or [])
+    keys = [str(e.get("storage_key") or "") for e in entries] or [str(job.storage_key)]
+    if len(keys) > 1:
+        source_label = "多格式资料"
+    else:
+        lowered = keys[0].lower()
+        if lowered.endswith((".pptx", ".ppt")):
+            source_label = "演示文稿"
+        elif lowered.endswith(".docx"):
+            source_label = "Word 文档"
+        elif lowered.endswith(".doc"):
+            source_label = "Word 文档（旧版）"
+        elif lowered.endswith((".md", ".markdown")):
+            source_label = "Markdown 文档"
+        else:
+            source_label = "PDF"
     space = Space(
         name=job.title,
         slug=slug,
@@ -1490,10 +1596,18 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             key_lower = key.lower()
             is_pptx = key_lower.endswith(".pptx")
             is_ppt = key_lower.endswith(".ppt")
-            if is_pptx or is_ppt:
+            # v2.0.2：Word/Markdown 与 PDF/PPT 可混合上传。docx 与讲义同走
+            # 视觉整理；doc/md 纯本地切伪页，零模型调用、零上游队列——
+            # 这条路径不可能把通道卡死。
+            is_docx = key_lower.endswith(".docx")
+            is_doc = key_lower.endswith(".doc")
+            is_md = key_lower.endswith(".md") or key_lower.endswith(".markdown")
+            if is_pptx or is_ppt or is_docx:
                 try:
                     if is_pptx:
                         md, imgs, mt = self_build_service.pptx_to_markdown(raw)
+                    elif is_docx:
+                        md, imgs, mt = self_build_service.docx_to_markdown(raw)
                     else:
                         md, imgs, mt = self_build_service.ppt_to_markdown(raw)
                 except ValueError:
@@ -1506,6 +1620,29 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                     {
                         "entry": entry,
                         "kind": "deck",
+                        "markdown": md,
+                        "images": imgs,
+                        "meta": mt,
+                        "parts": [],
+                    }
+                )
+                total_parts += 1
+            elif is_doc or is_md:
+                try:
+                    if is_doc:
+                        md, imgs, mt = self_build_service.doc_to_markdown(raw)
+                    else:
+                        md, imgs, mt = self_build_service.md_to_markdown(raw)
+                except ValueError:
+                    await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
+                    return {"ok": False, "reason": "bad_text"}
+                if not md.strip():
+                    await _fail(session, job, mineru_client.PARSE_ERRORS["bad_file"])
+                    return {"ok": False, "reason": "empty_markdown"}
+                per_file.append(
+                    {
+                        "entry": entry,
+                        "kind": "text",
                         "markdown": md,
                         "images": imgs,
                         "meta": mt,
@@ -1542,7 +1679,24 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             for fi, item in enumerate(per_file):
                 entry = item["entry"]
                 fname = str(entry.get("filename") or f"文件{fi + 1}")
-                if item["kind"] == "deck":
+                if item["kind"] == "text":
+                    # v2.0.2：doc/md 已在本地切成伪页，无解析/整理模型调用。
+                    # 成功即整文件计费（与讲义同口径，ref_key 幂等）。
+                    if not entry.get("done"):
+                        await commit_pages(
+                            session,
+                            user_id=job.user_id,
+                            pages=int(entry.get("pages") or 0),
+                            ref_key=f"job:{job.id}:r{retry_epoch}:file:{fi}",
+                        )
+                        job.charged_pages += int(entry.get("pages") or 0)
+                        entry["done"] = True
+                        job.files_json = file_entries
+                        await session.commit()
+                    merged_chunks.append(f"# 来源文件：{fname}\n\n{item['markdown']}")
+                    done_parts += 1
+                    await _set_stage(session, job, "parsing", done=done_parts, total=total_parts)
+                elif item["kind"] == "deck":
                     md, imgs, mt = item["markdown"], item["images"], item["meta"]
                     if config["engine"] != "mineru":
                         # v1.2.3：本地抽取只是原料，视觉模型整理后才算计费成功。
@@ -1692,7 +1846,7 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                 config=config,
                 client=client,
             )
-            job.tokens_used = tokens
+            # v2.0.2：tokens_used 已随每次调用累计（解析+建库），这里不再覆盖。
             await session.commit()
             if build_err is not None or payload is None:
                 if build_err is not None and build_err.code == "cancelled":
@@ -1720,25 +1874,31 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             created_by=job.user_id,
             publish=True,
         )
-        job.report_json = {
-            "files": len(payload.files),
-            "images_total": len(meta),
-            "images_kept": len(keep),
-            "images_dropped": len(meta) - len(keep),
-            "image_decisions": [
-                {"name": d.name, "keep": d.keep, "reason": d.reason}
-                for d in payload.image_decisions
-            ],
-            "findings": findings,
-            "duplicate_sources_excluded": duplicate_sources,
-            "source_map": list(payload.source_map),
-            "tags": list(payload.tags),
-            "imported": {"added": len(report.added), "failed": len(report.failed)},
-            "tokens_used": tokens,
-            "charged_pages": job.charged_pages,
-            "vision_enabled": bool(config["vision"]),
-            "parse_engine": str(config["engine"]),
-        }
+        # v2.0.2：merge 而非整体覆盖——report_json 里已累计 usage（输入/输出
+        # 拆分）与 cancel 结算字段，覆盖会把账目证据抹掉。
+        report_json = dict(job.report_json or {})
+        report_json.update(
+            {
+                "files": len(payload.files),
+                "images_total": len(meta),
+                "images_kept": len(keep),
+                "images_dropped": len(meta) - len(keep),
+                "image_decisions": [
+                    {"name": d.name, "keep": d.keep, "reason": d.reason}
+                    for d in payload.image_decisions
+                ],
+                "findings": findings,
+                "duplicate_sources_excluded": duplicate_sources,
+                "source_map": list(payload.source_map),
+                "tags": list(payload.tags),
+                "imported": {"added": len(report.added), "failed": len(report.failed)},
+                "tokens_used": int(job.tokens_used or 0),
+                "charged_pages": job.charged_pages,
+                "vision_enabled": bool(config["vision"]),
+                "parse_engine": str(config["engine"]),
+            }
+        )
+        job.report_json = report_json
         await _set_stage(session, job, "done")
         job.status = "success"
         job.finished_at = datetime.now(UTC)

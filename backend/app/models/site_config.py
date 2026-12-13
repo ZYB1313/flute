@@ -199,6 +199,13 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "selfbuild_cost_per_1k_tokens",
         "mineru_cost_per_page",
         "selfbuild_pause_on_negative_margin",
+        # v2.0.2: mid-run cancellation settles the tokens already spent. The
+        # per-million input/output prices and the target margin must be tunable
+        # from the console for the same reason as the per-1k cost above --
+        # model pricing changes are a pricing decision, not a redeploy.
+        "selfbuild_input_cost_per_m",
+        "selfbuild_output_cost_per_m",
+        "selfbuild_cancel_target_margin",
         # Per-job token budget ceiling, per page. This is what makes the worst-case
         # cost of one upload computable, i.e. the "never sell at a loss" guarantee.
         "selfbuild_token_budget_per_page",

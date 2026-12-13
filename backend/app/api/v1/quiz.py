@@ -76,6 +76,7 @@ from app.services.rag_context import (
     REFUSAL_TEMPLATE,
     Passage,
     assemble_messages,
+    truncate_to_tokens,
 )
 from app.services.rag_retrieval import build_learning_profile, retrieve_passages
 
@@ -87,6 +88,12 @@ router = APIRouter(prefix="/ai", tags=["ai"])
 
 #: H1 的按书解析依赖（与 ai.py 共享同一对象）。
 ResolvedSpaceDep = Annotated[ResolvedSpace, Depends(resolve_space_from_slug)]
+
+#: v2.0.2 需求2（上下文防溢出）：管理员可配命题正文的 token 硬顶。命题预算
+#: 900，正文超长会把资料/画像/权重块整块挤光（system 永不裁），出题只能凭空
+#: 编造。JSON 契约守卫恒追加、不占此额度也不被裁。默认常量实测 776 token，
+#: 硬顶必须高于它（800），否则「无配置行回退默认」会被截断改形。
+_QUIZ_CONFIGURED_PROMPT_MAX_TOKENS: Final[int] = 800
 
 #: 降级通知的人话文案（K4：不提 JSON/模型/traceback）。
 _DEGRADE_NOTICE: Final[str] = (
@@ -550,6 +557,10 @@ async def start_quiz(
         if isinstance(configured, str) and configured.strip()
         else _SYSTEM_PROMPT_QUIZ
     )
+    # v2.0.2 需求2：可配正文加 token 硬顶（理由同问答/费曼）。截断在契约守卫
+    # 判定之前 —— 守卫是否追加仍看正文里有没有 correct_index，截断不会把契约
+    # 关键词裁掉后误判（800 token 高于默认正文 776，正常配置逐字不动）。
+    quiz_base = truncate_to_tokens(quiz_base, _QUIZ_CONFIGURED_PROMPT_MAX_TOKENS)
     # 正文自带契约（默认常量就带）时不重复追加，守住 900 token 出题预算；
     # 管理员把契约删了才补上受保护后缀。
     quiz_system = (

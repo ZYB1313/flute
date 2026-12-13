@@ -163,8 +163,21 @@ export function listSelfBuildJobs(status = "all", limit = 50): Promise<AdminJobS
   return adminGet("/admin/self-build/jobs", { status, limit });
 }
 
-/** 管理员取消一个解析任务（v1.2.5；已完成页数不退回，终态幂等）。 */
-export function cancelSelfBuildJob(jobId: string): Promise<{ id: string; status: string }> {
+/** 管理员取消一个解析任务（v2.0.2：按已消耗 token 折算扣 Credits，终态幂等）。 */
+export function cancelSelfBuildJob(
+  jobId: string,
+): Promise<{
+  id: string;
+  status: string;
+  cancel_info?: {
+    was_running: boolean;
+    consumed_pages: number;
+    cancel_charge_credits: number;
+    charged_credits?: number;
+    cost_cny: number;
+    message: string;
+  } | null;
+}> {
   return adminPost(`/admin/self-build/jobs/${jobId}/cancel`, {});
 }
 

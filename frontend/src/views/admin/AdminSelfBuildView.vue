@@ -384,13 +384,20 @@ async function refreshJobs(): Promise<void> {
   }
 }
 
-/** v1.2.5：管理员取消任务。终态幂等；取消后刷新列表。 */
+/** v1.2.5：管理员取消任务。终态幂等；v2.0.2 按已消耗 token 结算并播报扣费。 */
 const cancellingId = ref("");
 async function onCancelJob(jobId: string): Promise<void> {
   cancellingId.value = jobId;
   try {
-    await cancelSelfBuildJob(jobId);
-    message.success("已取消该任务");
+    const res = await cancelSelfBuildJob(jobId);
+    const info = res.cancel_info;
+    message.success(
+      info
+        ? `已取消该任务：${info.was_running ? "此前正常进行" : "已停滞"}，`
+          + `已消耗 ${info.consumed_pages} 页，扣除 `
+          + `${info.charged_credits ?? info.cancel_charge_credits} Credits`
+        : "已取消该任务",
+    );
     await refresh();
   } catch (err) {
     message.error(toApiError(err).message);

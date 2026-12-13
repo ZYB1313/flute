@@ -206,6 +206,10 @@ _CONTENT_TYPES = {
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "ppt": "application/vnd.ms-powerpoint",
     "pdf": "application/pdf",
+    # v2.0.2：Word 与 Markdown 本地抽取建库，可与 PDF/PPT 混合上传。
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "doc": "application/msword",
+    "md": "text/markdown",
 }
 
 
@@ -224,11 +228,15 @@ def _count_one(filename: str, data: bytes, max_mb: int) -> tuple[str, int]:
         BadRequest: wrong type, empty, too large, unreadable, or zero pages.
     """
     lowered = filename.lower()
-    is_pptx = lowered.endswith(".pptx")
-    is_ppt = lowered.endswith(".ppt")
-    if not (lowered.endswith(".pdf") or is_pptx or is_ppt):
+    ext = ""
+    for candidate in _CONTENT_TYPES:
+        if lowered.endswith(f".{candidate}"):
+            ext = candidate
+            break
+    if not ext:
         raise BadRequest(
-            f"「{filename}」格式不支持：目前支持 PDF、.pptx 与 .ppt 文件",
+            f"「{filename}」格式不支持：目前支持 PDF、Word（.docx/.doc）、"
+            "Markdown（.md）与 PPT（.pptx/.ppt）文件，可混合上传",
             code=ErrorCode.BAD_REQUEST,
         )
     if not data:
@@ -239,26 +247,44 @@ def _count_one(filename: str, data: bytes, max_mb: int) -> tuple[str, int]:
             code=ErrorCode.BAD_REQUEST,
         )
     try:
-        if is_pptx:
+        if ext == "pptx":
             pages = self_build_service.count_slides(data)
-        elif is_ppt:
+        elif ext == "ppt":
             pages = self_build_service.count_ppt_slides(data)
+        elif ext == "docx":
+            pages = self_build_service.count_docx_pages(data)
+        elif ext == "doc":
+            pages = self_build_service.count_doc_pages(data)
+        elif ext == "md":
+            pages = self_build_service.count_md_pages(data)
         else:
             pages = self_build_service.count_pages(data)
     except ValueError as exc:
-        if is_pptx or is_ppt:
-            detail = f"「{filename}」无法读取，可能已损坏或不是有效的 PPT 文件。请换一份文件。"
-        elif str(exc) == "encrypted":
+        reason = str(exc)
+        if reason == "legacy_complex":
+            detail = (
+                f"「{filename}」是旧版 Word 复杂格式，无法直接解析。"
+                "请用 Word/WPS 另存为 .docx 后重新上传。"
+            )
+        elif reason == "encrypted":
             detail = f"「{filename}」已加密，无法解析。请提供未加密的文件。"
+        elif ext in ("pptx", "ppt"):
+            detail = f"「{filename}」无法读取，可能已损坏或不是有效的 PPT 文件。请换一份文件。"
+        elif ext == "docx":
+            detail = f"「{filename}」无法读取，可能已损坏或不是有效的 Word 文件。请换一份文件。"
         else:
             detail = f"「{filename}」无法读取，可能已损坏。请换一份文件。"
         raise BadRequest(detail, code=ErrorCode.BAD_REQUEST) from None
     if pages <= 0:
-        kind = "幻灯片" if (is_pptx or is_ppt) else "页面"
+        if ext in ("pptx", "ppt"):
+            kind = "幻灯片"
+        elif ext in ("docx", "doc", "md"):
+            kind = "正文内容"
+        else:
+            kind = "页面"
         raise BadRequest(
             f"「{filename}」没有可解析的{kind}", code=ErrorCode.BAD_REQUEST
         )
-    ext = "pptx" if is_pptx else ("ppt" if is_ppt else "pdf")
     return ext, pages
 
 
@@ -574,10 +600,13 @@ async def retry_job(
 async def cancel_job(
     job_id: uuid.UUID, session: DbSession, current: CurrentUser
 ) -> dict[str, Any]:
-    """Cancel a job that has not finished.
+    """Cancel a job that has not finished (v2.0.2: tokens are settled).
 
-    Pages already parsed stay charged (the work was done upstream), which the
-    response makes visible rather than silently refunding.
+    Pages already parsed stay charged, and the tokens consumed so far are
+    priced at the target 40–50% margin and settled as Credits (capped by the
+    uncharged pages, so cancelling never costs more than finishing). The
+    response tells the reader whether the job was progressing normally, how
+    many pages were consumed and how many Credits this cancel charged.
 
     Args:
         job_id: the job to cancel.
@@ -585,16 +614,23 @@ async def cancel_job(
         current: the authenticated reader.
 
     Returns:
-        dict[str, Any]: ``ok`` envelope with the refreshed job.
+        dict[str, Any]: ``ok`` envelope with the refreshed job + ``cancel_info``.
     """
     job = await _own_job(session, current, job_id)
     if job.status in ("success", "cancelled"):
         return ok(_job_out(job))
+    preview = await self_build_service.cancel_preview(session, job)
     job.status = "cancelled"
     job.error_code = "cancelled"
-    job.error_detail = "任务已取消。已完成的解析页数不会退回。"
+    settled = await self_build_service.settle_cancel_tokens(session, job)
+    state = "任务正常进行中" if preview["was_running"] else "任务已停滞（长时间没有进展）"
+    job.error_detail = (
+        f"任务已取消。{state}，已消耗 {preview['consumed_pages']} 页；"
+        f"按已消耗的 token 折算扣除 {settled['charged']} Credits，已完成部分不退回。"
+    )
     job.finished_at = datetime.now(UTC)
     await session.commit()
+    cancel_info = {**preview, "charged_credits": settled["charged"]}
     # v2.0.0：取消后立刻清掉模型池冷却与闸门计数，让后续任务不用等
     # 已取消任务留下的 30 秒冷却/泄漏计数，模型尽快恢复可用。
     try:
@@ -603,4 +639,38 @@ async def cancel_job(
     except Exception:
         logger.warning("selfbuild: cancel cleanup failed", exc_info=True)
     slugs = await _slugs_for(session, [job])
-    return ok(_job_out(job, space_slug=slugs.get(job.space_id)))
+    out = _job_out(job, space_slug=slugs.get(job.space_id))
+    out["cancel_info"] = cancel_info
+    return ok(out)
+
+
+@router.get("/jobs/{job_id}/cancel-preview", summary="取消前预估")
+async def cancel_preview_job(
+    job_id: uuid.UUID, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """What cancelling now would consume and charge (no money moves).
+
+    The confirm dialog reads this so the reader sees, BEFORE cancelling,
+    whether the job is progressing normally, how many pages were consumed
+    and how many Credits the cancel will deduct.
+
+    Args:
+        job_id: the job to preview.
+        session: request-scoped database session.
+        current: the authenticated reader.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the preview fields.
+    """
+    job = await _own_job(session, current, job_id)
+    if job.status in ("success", "cancelled"):
+        return ok(
+            {
+                "was_running": False,
+                "consumed_pages": int(job.charged_pages or 0),
+                "cancel_charge_credits": 0,
+                "cost_cny": 0.0,
+                "message": "任务已结束，取消不会再扣费。",
+            }
+        )
+    return ok(await self_build_service.cancel_preview(session, job))

@@ -32,7 +32,7 @@ import {
 } from "@/api/feynman";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import ChapterMultiSelect from "@/components/ai/ChapterMultiSelect.vue";
-import { useFeynmanStore } from "@/stores/feynman";
+import { FEYNMAN_TEXT_MAX_CHARS, useFeynmanStore } from "@/stores/feynman";
 import { useReaderStore } from "@/stores/reader";
 import { isExercisePage, isMetaPage } from "@/utils/metaPage";
 
@@ -519,6 +519,7 @@ function onKeydown(event: KeyboardEvent): void {
           class="feynman__input"
           v-model:value="draft"
           type="textarea"
+          :maxlength="FEYNMAN_TEXT_MAX_CHARS"
           :autosize="{ minRows: 2, maxRows: 6 }"
           placeholder="用你自己的话讲讲…（Enter 提交，Shift+Enter 换行）"
           @keydown="onKeydown"

@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flute — 承载学习全流程的 AI 知识库</title>
-<meta name="description" content="Flute 是面向大学生的课业学习 + AI 知识库：精简教材知识库、知识点前后置关联图谱、经调优的库内 AI 问答、往年考题组卷与薄弱点定制命题、费曼方法、错题管理与学情报告，并支持上传 PDF 自建知识库。">
-<meta property="og:title" content="Flute — 承载学习全流程的 AI 知识库">
-<meta property="og:description" content="Flute 是面向大学生的课业学习 + AI 知识库：精简教材知识库、知识点前后置关联图谱、经调优的库内 AI 问答、往年考题组卷与薄弱点定制命题、费曼方法、错题管理与学情报告，并支持上传 PDF 自建知识库。">
+<title>Flute — 把知识放回真实问题里</title>
+<meta name="description" content="Flute 是面向大学生的真实问题驱动知识学习（PBL）平台：把课程知识点放进数学建模、RoboMaster、大厂开源工程与科技前沿的真实场景，先遇到问题再学会知识。教材/论文/PDF 一键入库，费曼对话树、AI 大题陪写与改错训练，让知识因一个真实问题而被学会。">
+<meta property="og:title" content="Flute — 把知识放回真实问题里">
+<meta property="og:description" content="Flute 是面向大学生的真实问题驱动知识学习（PBL）平台：把课程知识点放进数学建模、RoboMaster、大厂开源工程与科技前沿的真实场景，先遇到问题再学会知识。教材/论文/PDF 一键入库，费曼对话树、AI 大题陪写与改错训练，让知识因一个真实问题而被学会。">
 <meta property="og:url" content="https://www.flutekb.cn/">
 <meta property="og:type" content="website">
 <!-- og:image 占位：暂无对外图床，不引用外部资产 -->
@@ -82,7 +82,8 @@ main{position:relative;z-index:1;background:#000}
 #compare th,#compare td{text-align:left;padding:18px 20px;border-bottom:1px solid rgba(255,255,255,.14);font-size:clamp(14px,1.3vw,17px);line-height:1.6}
 #compare thead tr{opacity:.5}
 #compare td:first-child{opacity:.55}
-#compare th:nth-child(2),#compare td:nth-child(2){font-weight:700;background:rgba(255,255,255,.05);color:#fff;opacity:1}
+#compare td:nth-child(2){opacity:.7}
+#compare th:nth-child(3),#compare td:nth-child(3){font-weight:700;background:rgba(255,255,255,.05);color:#fff;opacity:1}
 
 .foot{border-top:1px solid rgba(255,255,255,.14);padding:clamp(56px,9vh,96px) var(--pad-x) 40px;position:relative;z-index:1;background:#000}
 .foot-inner{max-width:1120px;margin:0 auto;display:grid;grid-template-columns:auto 1fr;gap:clamp(28px,5vw,64px);align-items:start}
@@ -125,6 +126,7 @@ main{position:relative;z-index:1;background:#000}
   <ul class="nav-links">
     <li><a href="#features">功能</a></li>
     <li><a href="#compare">对比</a></li>
+    <li><a href="/home/products.html" data-test="nav-products">产品</a></li>
     <li><a href="#contact">联系</a></li>
     <li><a class="nav-cta" href="https://www.flutekb.cn/login">开始体验</a></li>
   </ul>
@@ -134,8 +136,8 @@ main{position:relative;z-index:1;background:#000}
   <canvas id="scene" aria-label="可旋转的玻璃立方体，拖动可旋转"></canvas>
   <div class="hero-fallback" id="hero-fallback" hidden aria-hidden="true">Flute</div>
   <div class="ui" id="hero-ui">
-    <h1 class="sr-only">Flute — 面向大学生的课业学习 + AI 知识库</h1>
-    <p class="tagline">让知识真正被看见<strong>承载学习全流程的 AI 知识库</strong></p>
+    <h1 class="sr-only">Flute — 面向大学生的真实问题驱动知识学习平台</h1>
+    <p class="tagline">把知识放回真实问题里<strong>面向大学生的 PBL 学习平台</strong></p>
     <div class="cta-row">
       <a class="cta" href="https://www.flutekb.cn/login">开始体验</a>
       <span class="cta-line"></span>
@@ -151,36 +153,36 @@ main{position:relative;z-index:1;background:#000}
 <main>
   <section class="sec" id="why">
     <p class="sec-label">WHY FLUTE</p>
-    <h2>期末时间已经下发了，该怎么复习？</h2>
-    <p>平板里存着一本本 PDF，手上攥着一本本厚厚的教材——</p>
-    <p>想看，但无从下手；想做题，但不知道哪里薄弱；想复习，但上节课就没学会。</p>
+    <h2>知识随手可得，为什么还是学不会？</h2>
+    <p>获取在暴跌：教材、论文、答案，一键即得。</p>
+    <p>内化却停滞：读不完、记不住，读完讲不出。</p>
+    <p>更不知道学了有什么用——知识与真实问题，始终隔着一层。</p>
     <p class="lead">为此，Flute 出现了。</p>
     <p class="url">www.flutekb.cn</p>
-    <p class="tail">知识获取的成本在暴跌，而知识内化的效率几乎没变。<br>大学生手里躺着教材和 PDF，读起来无从下手，读完也未必学会。</p>
+    <p class="tail">把课程知识点放进数学建模、RoboMaster 竞赛、大厂开源工程与科技前沿的真实场景：<br>先遇到现有知识解决不了的问题，再顺着问题学会知识、解决问题、复盘沉淀。</p>
   </section>
 
   <section class="sec" id="features">
     <p class="sec-label">FEATURES</p>
     <h2>核心功能</h2>
     <div class="grid">
-      <article class="card"><span class="idx">01</span><h3>库内提问</h3><p>经调优的 AI 问答</p></article>
-      <article class="card"><span class="idx">02</span><h3>知识图谱</h3><p>知识点前后置关联可视化——防止地基不牢，学下一章时两眼一黑</p></article>
-      <article class="card"><span class="idx">03</span><h3>命题闭环</h3><p>多套基于往年考题组好的卷子直接刷；更有根据你薄弱点定制的 AI 命题</p></article>
-      <article class="card"><span class="idx">04</span><h3>费曼方法</h3><p>AI 当学生，你来当老师，讲不清楚的地方就是漏洞</p></article>
-      <article class="card"><span class="idx">05</span><h3>复习闭环</h3><p>薄弱点快速摸底、错题管理、学情报告，哪不行练哪</p></article>
-      <article class="card"><span class="idx">06</span><h3>自建库</h3><p>冷门课本自己传 PDF，自动解析成专属知识库，功能齐全</p></article>
-      <article class="card card--soon"><span class="idx">COMING SOON</span><h3>即将上线</h3><p>PDF直出教学动画，选定知识点用动画学习</p></article>
+      <article class="card"><span class="idx">01</span><h3>资料一键入库</h3><p>教材、讲义、论文、PDF、技术文档导入即成知识库，可对话、可考核，数据沉淀闭环</p></article>
+      <article class="card"><span class="idx">02</span><h3>费曼对话树 · 首创</h3><p>答错的地方长出可点击的追问分叉，上下文随时回溯，讲不清就是漏洞</p></article>
+      <article class="card"><span class="idx">03</span><h3>AI 大题陪写 · 首创</h3><p>关键步骤自己写，繁琐演算 AI 代写；分档提示，公式用自然语言输入</p></article>
+      <article class="card"><span class="idx">04</span><h3>改错题训练</h3><p>在错误解法里找茬改错，把薄弱点真正补上</p></article>
+      <article class="card card--soon"><span class="idx">COMING SOON</span><h3>AI 动画讲解</h3><p>选定知识点，直出教学动画</p></article>
+      <article class="card card--soon"><span class="idx">COMING SOON</span><h3>PBL 场景库</h3><p>20–30 分钟的真实问题单元，跨学科融合</p></article>
     </div>
   </section>
 
   <section class="sec" id="compare">
-    <p class="sec-label">WHY NOT JUST A CHATBOT</p>
-    <h2>为什么不是普通 AI 聊天框</h2>
+    <p class="sec-label">WHY PBL</p>
+    <h2>为什么是 PBL</h2>
     <table>
-      <thead><tr><th>通用 AI 助手</th><th>Flute</th></tr></thead>
+      <thead><tr><th>通用 AI 工具</th><th>应试刷题工具</th><th>Flute PBL</th></tr></thead>
       <tbody>
-        <tr><td>全网作答，会编造、会串书</td><td>库内RAG检索，降低幻觉</td></tr>
-        <tr><td>仅为讲解，无从复练</td><td>命题、费曼反馈均深刻影响后续学习</td></tr>
+        <tr><td>有问必答，答完即散</td><td>会解题，不问为什么</td><td>先遇真实问题，再学会知识</td></tr>
+        <tr><td>泛泛而谈，会编造</td><td>面向考试，学完即忘</td><td>库内讲解＋陪写＋改错，复盘沉淀</td></tr>
       </tbody>
     </table>
   </section>

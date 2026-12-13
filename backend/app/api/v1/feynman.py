@@ -72,7 +72,7 @@ from app.services.feynman_service import (
 )
 from app.services.mastery_weights import build_concept_weights, format_weight_block
 from app.services.quiz_service import is_exercise_page, is_meta_page
-from app.services.rag_context import Passage, assemble_feynman_messages
+from app.services.rag_context import Passage, assemble_feynman_messages, truncate_to_tokens
 from app.services.rag_retrieval import build_learning_profile, retrieve_passages
 
 __all__ = ["router"]
@@ -95,6 +95,17 @@ _MAX_QUESTIONS: Final[int] = 10
 #: How many turns of history the client may replay. C5 caps the budget at 6
 #: rounds; accepting more would just be trimmed, so the bound is stated here too.
 _MAX_HISTORY: Final[int] = 24
+
+#: v2.0.2 需求2（上下文防溢出）：单轮讲述的 token 硬顶。请求体允许 8000 字符
+#: （中文≈8000 token），而费曼预算 2600 里 system 提示已占一千余 —— 超长讲述
+#: 会把问答记录（收尾判定的直接依据）整块挤光，正是「本章无薄弱点」假象的
+#: 同款根因。截断只作用于拼进指令的讲述文本，台账仍记原文。
+_FEYNMAN_USER_TEXT_MAX_TOKENS: Final[int] = 600
+
+#: v2.0.2 需求2：管理员可配费曼正文的 token 硬顶。基础常量受 4000 字节门禁
+#: （≈1300 token），1600 留余量；档位段/收尾契约/节点协议/覆盖守卫恒追加、
+#: 不占此额度也不被裁 —— 管理员粘贴长文不会删掉任何受保护契约。
+_FEYNMAN_CONFIGURED_PROMPT_MAX_TOKENS: Final[int] = 1600
 
 
 class FeynmanTurnRequest(BaseModel):
@@ -282,6 +293,10 @@ def _turn_instruction(
         str: the instruction text for this turn.
     """
     persona_label = PERSONA_LABELS[body.persona]
+    # v2.0.2 需求2：讲述文本加 token 硬顶（台账在端点里记原文，这里只裁发往
+    # 模型的副本）。超限截断加省略标记，模型知道讲述不完整，不会拿半截内容
+    # 当完整证据判定。
+    user_text = truncate_to_tokens(body.user_text.strip(), _FEYNMAN_USER_TEXT_MAX_TOKENS)
     if body.closing:
         return (
             f"本轮 {body.question_count} 题已全部走完。请逐题核对上下文中的本轮问答记录，"
@@ -299,7 +314,7 @@ def _turn_instruction(
         return (
             f"章节限定：{body.chapter}。"
             f"我主动从对话树发起追问，想继续弄清「{body.followup_concept.strip()}」。"
-            f"我的补充是：{body.user_text.strip()}\n"
+            f"我的补充是：{user_text}\n"
             f"请以「{persona_label}」性格只围绕这一个概念讲解或追问，"
             "不要切换到其它主题目；这次追问不占题数额度，不受追问次数限制。"
             "讲解或提问后提完即停等我回应。" + (f"\n{coverage_note}" if coverage_note else "")
@@ -332,7 +347,7 @@ def _turn_instruction(
     return (
         f"这是第 {body.turn_index} 题（共 {body.question_count} 题）。"
         f"{scope_note}"
-        f"我的回答是：{body.user_text.strip()}\n"
+        f"我的回答是：{user_text}\n"
         f"请以「{persona_label}」性格按四档判定；非正确档按性格讲解并讲完换角度复测，"
         "复测通过才提下一问，复测不过记「讲后仍未通过」进下一问；"
         "若我答对就简短肯定直接提下一问，不质疑不复问。"
@@ -494,6 +509,10 @@ async def feynman_turn(
         if isinstance(configured, str) and configured.strip()
         else FEYNMAN_SYSTEM_PROMPT
     )
+    # v2.0.2 需求2：可配正文加 token 硬顶 —— system 永不裁，管理员粘贴长文会
+    # 把问答记录（收尾判定依据）整块挤光。截断在受保护后缀拼接**之前**，档位
+    # 段/收尾契约/节点协议/覆盖守卫一个字都不会少。
+    base_prompt = truncate_to_tokens(base_prompt, _FEYNMAN_CONFIGURED_PROMPT_MAX_TOKENS)
     system_prompt = (
         base_prompt
         + "\n"

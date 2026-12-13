@@ -39,6 +39,7 @@ import asyncio
 import io
 import json
 import logging
+import math
 import re
 import time
 import uuid
@@ -70,6 +71,7 @@ __all__ = [
     "build_progress_detail",
     "call_build_model",
     "call_pooled_model",
+    "cancel_preview",
     "chunk_markdown",
     "clear_progress_heartbeat",
     "count_pages",
@@ -84,6 +86,7 @@ __all__ = [
     "progress_key",
     "read_progress_heartbeat",
     "reset_pool_state",
+    "settle_cancel_tokens",
     "split_pdf",
     "write_progress_heartbeat",
 ]
@@ -524,6 +527,291 @@ def ppt_to_markdown(data: bytes) -> tuple[str, dict[str, bytes], list[dict[str, 
     return merged, images, meta
 
 
+# ---------------------------------------------------------------------------
+# v2.0.2：Word（.docx/.doc）与 Markdown（.md）本地抽取
+# ---------------------------------------------------------------------------
+
+#: 文本文档的伪页字符数：与 PDF 一页 dense 正文同量级，配额/计费/来源映射
+#: 全部复用按页机器，不需要第二套口径。
+_TEXT_PAGE_CHARS: Final[int] = 1500
+
+
+def _text_pages(text: str) -> int:
+    """Pseudo-page count of a plain-text document (≥1 when non-empty)."""
+    stripped = text.strip()
+    if not stripped:
+        return 0
+    return max(1, math.ceil(len(stripped) / _TEXT_PAGE_CHARS))
+
+
+def _paginate_markdown(text: str) -> str:
+    """Prefix ``## 第 N 页`` headings every ~1500 chars, paragraph-aligned.
+
+    The pseudo pages give the per-page machinery (quota, charging, source map)
+    the same shape PDFs and decks produce. Existing headings are preserved.
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    pages: list[str] = []
+    current: list[str] = []
+    size = 0
+    for line in lines:
+        current.append(line)
+        size += len(line) + 1
+        if size >= _TEXT_PAGE_CHARS and not line.strip():
+            pages.append("\n".join(current).strip())
+            current = []
+            size = 0
+    if current and "\n".join(current).strip():
+        pages.append("\n".join(current).strip())
+    if not pages:
+        return ""
+    return "\n\n".join(f"## 第 {i} 页\n\n{body}" for i, body in enumerate(pages, start=1))
+
+
+def md_to_markdown(data: bytes) -> tuple[str, dict[str, bytes], list[dict[str, Any]]]:
+    """Read an uploaded .md file into the pipeline's markdown shape.
+
+    Args:
+        data: the .md bytes (UTF-8, UTF-8-BOM or GB18030).
+
+    Returns:
+        tuple: ``(markdown, {}, [])`` — markdown documents carry no embedded
+        pictures; remote image links stay verbatim for the build step to judge.
+
+    Raises:
+        ValueError: the bytes are not decodable text or contain no content.
+    """
+    text: str | None = None
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            text = data.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        raise ValueError("unreadable")
+    if not text.strip():
+        raise ValueError("empty")
+    return _paginate_markdown(text), {}, []
+
+
+def count_md_pages(data: bytes) -> int:
+    """Pseudo-page count of a .md upload (quota/charging parity with PDF)."""
+    md, _images, _meta = md_to_markdown(data)
+    return _text_pages(md)
+
+
+def _docx_extract(data: bytes) -> tuple[list[str], dict[str, bytes], dict[str, dict[str, Any]]]:
+    """Walk a .docx body in document order → lines + deduplicated pictures."""
+    from docx import Document
+    from docx.oxml.ns import qn
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    try:
+        doc = Document(io.BytesIO(data))
+    except Exception as exc:
+        raise ValueError("unreadable") from exc
+
+    images: dict[str, bytes] = {}
+    meta_by_name: dict[str, dict[str, Any]] = {}
+    seen_hashes: dict[str, int] = {}
+
+    def _register_image(raw: bytes, ext: str) -> str | None:
+        if not raw:
+            return None
+        digest = _digest(raw)
+        for name, info in meta_by_name.items():
+            if info["digest"] == digest:
+                seen_hashes[digest] = seen_hashes.get(digest, 1) + 1
+                return name
+        name = f"doc{len(images) + 1}.{ext.lstrip('.') or 'png'}"
+        images[name] = raw
+        width, height = _image_size(raw)
+        meta_by_name[name] = {"name": name, "width": width, "height": height, "digest": digest}
+        seen_hashes[digest] = 1
+        return name
+
+    def _paragraph_lines(para: Any) -> list[str]:
+        out: list[str] = []
+        # 内嵌图片（DrawingML 与旧式 VML 都收）。
+        for blip in para._p.iter(qn("a:blip")):
+            rid = blip.get(qn("r:embed"))
+            if not rid:
+                continue
+            try:
+                part = doc.part.related_parts[rid]
+                raw = bytes(part.blob)
+                ext = str(getattr(part, "partname", "")).rsplit(".", 1)[-1]
+            except Exception:
+                logger.debug("docx: unreadable drawing picture skipped", exc_info=True)
+                continue
+            name = _register_image(raw, ext)
+            if name:
+                out.append(f"![[{name}]]")
+        # VML 命名空间不在 python-docx 的 nsmap 里，用完整 URI。
+        for shape in para._p.iter("{urn:schemas-microsoft-com:vml}imagedata"):
+            rid = shape.get(qn("r:id"))
+            if not rid:
+                continue
+            try:
+                part = doc.part.related_parts[rid]
+                raw = bytes(part.blob)
+                ext = str(getattr(part, "partname", "")).rsplit(".", 1)[-1]
+            except Exception:
+                logger.debug("docx: unreadable VML picture skipped", exc_info=True)
+                continue
+            name = _register_image(raw, ext)
+            if name:
+                out.append(f"![[{name}]]")
+        text = para.text.strip()
+        if text:
+            style = str(getattr(para.style, "name", "") or "")
+            if style.startswith("Heading"):
+                digits = "".join(ch for ch in style if ch.isdigit())
+                level = min(6, max(1, int(digits))) if digits else 1
+                out.append(f"{'#' * (level + 2)} {text}")
+            elif style.startswith("List"):
+                out.append(f"- {text}")
+            else:
+                out.append(text)
+        return out
+
+    lines: list[str] = []
+    for child in doc.element.body.iterchildren():
+        if child.tag == qn("w:p"):
+            lines.extend(_paragraph_lines(Paragraph(child, doc)))
+        elif child.tag == qn("w:tbl"):
+            table = Table(child, doc)
+            rows = [
+                "| " + " | ".join(cell.text.strip().replace("\n", " ") for cell in row.cells) + " |"
+                for row in table.rows
+            ]
+            if rows:
+                lines.append(rows[0])
+                lines.append("|" + "---|" * len(table.columns))
+                lines.extend(rows[1:])
+    return lines, images, meta_by_name
+
+
+def docx_to_markdown(data: bytes) -> tuple[str, dict[str, bytes], list[dict[str, Any]]]:
+    """Extract a .docx into markdown + images locally (v2.0.2).
+
+    Same contract as :func:`pptx_to_markdown`: pseudo pages of ~1500 chars with
+    ``## 第 N 页`` headings, pictures deduplicated by content hash and referenced
+    inline, so chunk → build → pack → import_zip is reused unchanged.
+
+    Args:
+        data: the .docx bytes.
+
+    Returns:
+        tuple: ``(markdown, images_by_name, image_meta)``.
+
+    Raises:
+        ValueError: the file cannot be read or has no extractable content.
+    """
+    lines, images, meta_by_name = _docx_extract(data)
+    body = "\n\n".join(ln for ln in lines if ln.strip())
+    if not body.strip():
+        raise ValueError("empty")
+    merged = _paginate_markdown(body)
+    meta: list[dict[str, Any]] = []
+    for name, info in meta_by_name.items():
+        meta.append(
+            {
+                "name": name,
+                "width": info["width"],
+                "height": info["height"],
+                "repeat": 1,
+                "context_hint": _has_figure_hint(merged, name),
+                "referenced": name in merged,
+            }
+        )
+    return merged, images, meta
+
+
+def count_docx_pages(data: bytes) -> int:
+    """Pseudo-page count of a .docx upload."""
+    md, _images, _meta = docx_to_markdown(data)
+    return _text_pages(md)
+
+
+def doc_to_markdown(data: bytes) -> tuple[str, dict[str, bytes], list[dict[str, Any]]]:
+    """Best-effort text extraction from a legacy Word 97-2003 .doc (v2.0.2).
+
+    Pure ``olefile`` + ``struct`` (same discipline as :mod:`ppt_legacy` — no
+    LibreOffice on the 2GB box). Only the simple contiguous-text case is
+    supported; complex (piece-table) documents raise a plain-language refusal
+    asking the user to re-save as .docx. Pictures in .doc are not extracted.
+
+    Args:
+        data: the .doc bytes.
+
+    Returns:
+        tuple: ``(markdown, {}, [])``.
+
+    Raises:
+        ValueError: ``legacy_complex`` (re-save as .docx), ``unreadable`` or
+        ``empty``.
+    """
+    import struct
+
+    import olefile
+
+    try:
+        ole = olefile.OleFileIO(io.BytesIO(data))
+    except Exception as exc:
+        raise ValueError("unreadable") from exc
+    try:
+        if not ole.exists("WordDocument"):
+            raise ValueError("unreadable")
+        word = ole.openstream("WordDocument").read()
+        if len(word) < 0x40:
+            raise ValueError("unreadable")
+        flags = struct.unpack_from("<H", word, 0x000A)[0]
+        if flags & 0x0004:  # fComplex: piece table — out of scope, refuse plainly
+            raise ValueError("legacy_complex")
+        table_name = "1Table" if flags & 0x0200 else "0Table"
+        if not ole.exists(table_name):
+            raise ValueError("unreadable")
+        table = ole.openstream(table_name).read()
+        fc_min = struct.unpack_from("<I", word, 0x0018)[0]
+        fc_mac = struct.unpack_from("<I", word, 0x001C)[0]
+        ccp_text = struct.unpack_from("<I", table, 0x004C)[0] if len(table) > 0x50 else 0
+        if ccp_text <= 0 or fc_mac <= fc_min:
+            raise ValueError("empty")
+        raw = word[fc_min:fc_mac]
+        text: str | None = None
+        if len(raw) == ccp_text * 2:
+            try:
+                text = raw.decode("utf-16-le")
+            except UnicodeDecodeError:
+                text = None
+        if text is None:
+            for encoding in ("cp1252", "gbk", "gb18030", "latin-1"):
+                try:
+                    text = raw.decode(encoding)
+                    break
+                except UnicodeDecodeError:
+                    continue
+        if text is None:
+            raise ValueError("unreadable")
+        # Word 控制字符：\r=段落、\x07=表格/单元格边界、\x0b=软换行。
+        text = text.replace("\x07", "\n").replace("\x0b", "\n").replace("\r", "\n")
+        text = "".join(ch for ch in text if ch == "\n" or ch == "\t" or ord(ch) >= 32)
+        if not text.strip():
+            raise ValueError("empty")
+        return _paginate_markdown(text), {}, []
+    finally:
+        ole.close()
+
+
+def count_doc_pages(data: bytes) -> int:
+    """Pseudo-page count of a legacy .doc upload."""
+    md, _images, _meta = doc_to_markdown(data)
+    return _text_pages(md)
+
+
 def split_pdf(data: bytes, *, pages_per_part: int = SPLIT_PAGES) -> list[PdfPart]:
     """Split a PDF into parts of at most ``pages_per_part`` pages.
 
@@ -939,6 +1227,7 @@ async def call_build_model(
     model: str,
     messages: list[dict[str, Any]],
     max_tokens: int = _MAX_OUTPUT_TOKENS,
+    usage_sink: dict[str, int] | None = None,
 ) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
     """One non-streaming build call, thinking mode disabled.
 
@@ -954,6 +1243,8 @@ async def call_build_model(
         model: model id (qwen3.8-flash).
         messages: system + user messages.
         max_tokens: output ceiling.
+        usage_sink: optional dict filled with prompt_tokens/completion_tokens/
+            total_tokens so the caller can accumulate per-job usage (v2.0.2).
 
     Returns:
         tuple: ``(text, tokens_used, error)``.
@@ -1005,6 +1296,12 @@ async def call_build_model(
         finish_reason = str(choices[0].get("finish_reason") or "")
     usage = payload.get("usage") or {}
     tokens = int(usage.get("total_tokens") or 0)
+    if usage_sink is not None:
+        # v2.0.2：取消按 token 计费需要输入/输出拆分（两档单价不同）。
+        # 上游偶发缺省字段时按 0 计，绝不让统计口径抛错影响解析主链路。
+        usage_sink["prompt_tokens"] = int(usage.get("prompt_tokens") or 0)
+        usage_sink["completion_tokens"] = int(usage.get("completion_tokens") or 0)
+        usage_sink["total_tokens"] = tokens
     if not text.strip():
         # v1.2.4: an empty reply is a transient blip (upstream hiccup / throttle),
         # not a permanent model fault — classify it retryable so the build step
@@ -1159,6 +1456,7 @@ async def call_pooled_model(
     messages: list[dict[str, Any]],
     max_tokens: int = _MAX_OUTPUT_TOKENS,
     should_cancel: Callable[[], Awaitable[bool]] | None = None,
+    usage_sink: dict[str, int] | None = None,
 ) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
     """One build/vision call routed through the model pool and the slot gate.
 
@@ -1176,6 +1474,8 @@ async def call_pooled_model(
         max_tokens: output ceiling.
         should_cancel: optional async predicate; a cancelled job stops waiting
             for a free slot immediately instead of burning the wait timeout.
+        usage_sink: optional dict filled with the prompt/completion/total token
+            split of this call (v2.0.2 cancel settlement reads it).
 
     Returns:
         tuple: ``(text, tokens_used, error)`` — same contract as
@@ -1205,6 +1505,7 @@ async def call_pooled_model(
             model=model,
             messages=messages,
             max_tokens=max_tokens,
+            usage_sink=usage_sink,
         )
     finally:
         if state is not None:
@@ -1674,6 +1975,7 @@ async def vision_transcribe_batch(
     pages: list[bytes],
     first_page: int,
     should_cancel: Callable[[], Awaitable[bool]] | None = None,
+    usage_sink: dict[str, int] | None = None,
 ) -> tuple[list[str], int, mineru_client.ParseErrorInfo | None]:
     """Transcribe one batch of rendered pages with the build model.
 
@@ -1683,6 +1985,8 @@ async def vision_transcribe_batch(
         pages: rendered PNG bytes, in document order.
         first_page: 1-based number of the batch's first page in the document.
         should_cancel: optional async cancel predicate forwarded to the pool gate.
+        usage_sink: optional dict filled with this call's prompt/completion/total
+            token split (v2.0.2 cancel settlement reads it).
 
     Returns:
         tuple: ``(markdown_per_page, tokens, error)``. On success the list has
@@ -1717,6 +2021,7 @@ async def vision_transcribe_batch(
         messages=messages,
         max_tokens=_VISION_MAX_TOKENS,
         should_cancel=should_cancel,
+        usage_sink=usage_sink,
     )
     if err is not None:
         return [], tokens, err
@@ -1891,6 +2196,7 @@ async def vision_polish_markdown(
     markdown: str,
     images: dict[str, bytes],
     should_cancel: Callable[[], Awaitable[bool]] | None = None,
+    usage_sink: dict[str, int] | None = None,
 ) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
     """Polish one chunk of locally extracted deck markdown with the model.
 
@@ -1905,6 +2211,8 @@ async def vision_polish_markdown(
         markdown: one chunk of extracted deck markdown.
         images: picture bytes by name (only referenced ones are sent, capped).
         should_cancel: optional async cancel predicate forwarded to the pool gate.
+        usage_sink: optional dict filled with this call's prompt/completion/total
+            token split (v2.0.2 cancel settlement reads it).
 
     Returns:
         tuple: ``(polished_markdown, tokens, error)``.
@@ -1937,6 +2245,7 @@ async def vision_polish_markdown(
         messages=messages,
         max_tokens=_MAX_OUTPUT_TOKENS,
         should_cancel=should_cancel,
+        usage_sink=usage_sink,
     )
     if err is not None:
         return "", tokens, err
@@ -1950,6 +2259,260 @@ async def vision_polish_markdown(
         # than ship dead links. Not an error — the material is still usable.
         return markdown, tokens, None
     return polished, tokens, None
+
+
+# ---------------------------------------------------------------------------
+# v2.0.2：取消按已消耗 token 折算扣 Credits（毛利 40%~50%）
+# ---------------------------------------------------------------------------
+
+#: qwen3.8-flash 中国内地公开单价（元/百万 token，输入/输出）。
+#: 来源：阿里云百炼模型定价页（2026-12 核验）。运维可用 site_config 覆盖。
+DEFAULT_INPUT_COST_PER_M: Final[float] = 0.8
+DEFAULT_OUTPUT_COST_PER_M: Final[float] = 2.7
+
+#: 取消结算目标毛利率（钳在 0.40~0.50）。
+DEFAULT_CANCEL_MARGIN: Final[float] = 0.45
+
+#: 每 Credit 收入口径（元）：加量包Ⅰ 9.90 元 / 5000 Credits ≈ 0.00198。
+#: 取目录里**最低**单价——保守口径，保证任何一档购买都不亏毛利。
+_FALLBACK_YUAN_PER_CREDIT: Final[float] = 9.90 / 5000
+
+#: 心跳新鲜度阈值（秒）：超过则视为停滞而非正常进行。
+_CANCEL_HEARTBEAT_FRESH_SECONDS: Final[float] = 180.0
+
+
+async def _cancel_yuan_per_credit(session: AsyncSession) -> float:
+    """Lowest catalogue price per Credit (yuan), the conservative revenue base."""
+    from decimal import Decimal, InvalidOperation
+
+    from app.services import shop_service
+
+    best: float | None = None
+    try:
+        for product in await shop_service.catalogue(session):
+            pack_credits = int(product.get("credits") or 0)
+            if pack_credits <= 0:
+                continue
+            try:
+                price = float(Decimal(str(product.get("price") or "").strip()))
+            except (InvalidOperation, ValueError):
+                continue
+            if price <= 0:
+                continue
+            unit = price / pack_credits
+            if best is None or unit < best:
+                best = unit
+    except Exception:
+        logger.debug("selfbuild: catalogue read failed for cancel pricing", exc_info=True)
+    return best if best and best > 0 else _FALLBACK_YUAN_PER_CREDIT
+
+
+async def _cancel_pricing(session: AsyncSession) -> dict[str, float]:
+    """Read the operator-tunable cancel pricing knobs (with safe defaults)."""
+    input_price = float(
+        await get_config(
+            session, "selfbuild_input_cost_per_m", default=DEFAULT_INPUT_COST_PER_M
+        )
+        or DEFAULT_INPUT_COST_PER_M
+    )
+    output_price = float(
+        await get_config(
+            session, "selfbuild_output_cost_per_m", default=DEFAULT_OUTPUT_COST_PER_M
+        )
+        or DEFAULT_OUTPUT_COST_PER_M
+    )
+    margin = float(
+        await get_config(session, "selfbuild_cancel_target_margin", default=DEFAULT_CANCEL_MARGIN)
+        or DEFAULT_CANCEL_MARGIN
+    )
+    margin = min(0.50, max(0.40, margin))
+    return {
+        "input_per_m": max(0.0, input_price),
+        "output_per_m": max(0.0, output_price),
+        "margin": margin,
+        "yuan_per_credit": await _cancel_yuan_per_credit(session),
+    }
+
+
+def _cancel_charge_credits(
+    *,
+    prompt_tokens: int,
+    completion_tokens: int,
+    pricing: dict[str, float],
+    already_charged: int,
+    remaining_cap: int,
+) -> tuple[int, float]:
+    """Credits still owed for consumed tokens, capped by uncharged pages.
+
+    cost = prompt/1M×输入价 + completion/1M×输出价；目标收入 = cost/(1−毛利)。
+    已按页扣过的部分不重复扣；补扣帽到「未计费页数×每页价」，取消永远不超
+    过整单全价。返回 (补扣 Credits, 成本元)。
+    """
+    cost = (
+        prompt_tokens / 1_000_000 * pricing["input_per_m"]
+        + completion_tokens / 1_000_000 * pricing["output_per_m"]
+    )
+    needed = math.ceil(cost / pricing["yuan_per_credit"] / (1.0 - pricing["margin"]))
+    extra = max(0, needed - already_charged)
+    extra = min(extra, max(0, remaining_cap))
+    return extra, cost
+
+
+async def cancel_preview(session: AsyncSession, job: Any) -> dict[str, Any]:
+    """What cancelling NOW would consume and charge (no money moves).
+
+    Args:
+        session: database session.
+        job: the ParseJob row.
+
+    Returns:
+        dict: ``was_running``（心跳新鲜＝正常进行）、``consumed_pages``（已计费
+        页数）、``cancel_charge_credits``（预计补扣）、``cost_cny``、``message``。
+    """
+    from app.services import credit_service
+
+    report = dict(job.report_json or {})
+    usage = dict(report.get("usage") or {})
+    prompt = int(usage.get("prompt") or 0)
+    completion = int(usage.get("completion") or 0)
+    if prompt + completion <= 0:
+        # 旧任务没有拆分记录：总量按输出价估算（保守偏高，不低估成本）。
+        completion = int(job.tokens_used or 0)
+    pricing = await _cancel_pricing(session)
+    rate = await credit_service.credits_per_page(session)
+    charged_pages = int(job.charged_pages or 0)
+    already = charged_pages * rate
+    remaining_cap = max(0, int(job.page_count or 0) - charged_pages) * rate
+    extra, cost = _cancel_charge_credits(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        pricing=pricing,
+        already_charged=already,
+        remaining_cap=remaining_cap,
+    )
+    detail = dict(report.get("progress_detail") or {})
+    beat = await read_progress_heartbeat(job.id)
+    if beat:
+        detail = {**detail, **beat}
+    was_running = False
+    stamp = str(detail.get("last_progress_at") or "")
+    if stamp and job.status in ("pending", "running"):
+        try:
+            last = datetime.fromisoformat(stamp)
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=UTC)
+            was_running = (datetime.now(UTC) - last).total_seconds() < (
+                _CANCEL_HEARTBEAT_FRESH_SECONDS
+            )
+        except ValueError:
+            was_running = False
+    if was_running:
+        message = (
+            f"任务正常进行中，已消耗 {charged_pages} 页。"
+            f"取消将按已消耗的 token 折算，预计扣除 {extra} Credits"
+            "（已完成部分不退回）。"
+        )
+    else:
+        message = (
+            f"任务当前没有进展（可能已停滞）。已消耗 {charged_pages} 页，"
+            f"取消将按已消耗的 token 折算，预计扣除 {extra} Credits。"
+        )
+    return {
+        "was_running": was_running,
+        "consumed_pages": charged_pages,
+        "cancel_charge_credits": extra,
+        "cost_cny": round(cost, 4),
+        "message": message,
+    }
+
+
+async def settle_cancel_tokens(session: AsyncSession, job: Any) -> dict[str, Any]:
+    """Charge the tokens a cancelled job consumed, idempotently (v2.0.2).
+
+    取消不再「白嫖」已消耗的模型 token：按输入/输出两档单价算成本，除以
+    (1−目标毛利) 得应收 Credits，减去已按页扣过的部分，补扣差额（帽到未计费
+    页数×每页价）。``report_json["cancel_settled_tokens"]`` 记录已结算到的
+    token 总量——API 先结算点击时的量，worker 在途批结束后再结增量，ref_key
+    带已结算量保证幂等。余额不足时 spend 夹到 0 并记实际扣减额。
+
+    Args:
+        session: database session (caller commits).
+        job: the cancelled ParseJob row.
+
+    Returns:
+        dict: ``charged``（本次实际扣减）、``cost_cny``、``total_settled_tokens``。
+    """
+    from app.services import credit_service
+
+    report = dict(job.report_json or {})
+    usage = dict(report.get("usage") or {})
+    prompt = int(usage.get("prompt") or 0)
+    completion = int(usage.get("completion") or 0)
+    total = prompt + completion
+    if total <= 0:
+        completion = int(job.tokens_used or 0)
+        total = completion
+    settled_before = int(report.get("cancel_settled_tokens") or 0)
+    if total <= settled_before:
+        return {"charged": 0, "cost_cny": 0.0, "total_settled_tokens": settled_before}
+    pricing = await _cancel_pricing(session)
+    rate = await credit_service.credits_per_page(session)
+    charged_pages = int(job.charged_pages or 0)
+    already = charged_pages * rate + int(report.get("cancel_charged_credits") or 0)
+    remaining_cap = max(0, int(job.page_count or 0) - charged_pages) * rate
+    extra, cost = _cancel_charge_credits(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        pricing=pricing,
+        already_charged=already,
+        remaining_cap=remaining_cap,
+    )
+    charged = 0
+    if extra > 0:
+        epoch = int(job.retry_count or 0)
+        moved = await credit_service.spend(
+            session,
+            user_id=job.user_id,
+            amount=extra,
+            reason="cancel_spend",
+            ref_key=f"job:{job.id}:r{epoch}:canceltok:{settled_before}",
+            detail={
+                "job_id": str(job.id),
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+                "cost_cny": round(cost, 6),
+                "target_margin": pricing["margin"],
+            },
+        )
+        if moved:
+            # spend 余额不足会夹到 0；以流水 delta 为准记实际扣减额。
+            from sqlalchemy import select as _select
+
+            from app.models.credit import CreditTransaction
+
+            delta = await session.scalar(
+                _select(CreditTransaction.delta).where(
+                    CreditTransaction.user_id == job.user_id,
+                    CreditTransaction.ref_key
+                    == f"job:{job.id}:r{epoch}:canceltok:{settled_before}",
+                )
+            )
+            charged = int(-(delta or 0))
+    report["cancel_settled_tokens"] = total
+    report["cancel_charged_credits"] = int(report.get("cancel_charged_credits") or 0) + charged
+    report["cancel_cost_cny"] = round(float(report.get("cancel_cost_cny") or 0.0) + cost, 6)
+    job.report_json = report
+    from sqlalchemy.orm.attributes import flag_modified
+
+    flag_modified(job, "report_json")
+    logger.info(
+        "selfbuild job=%s cancel settled tokens=%s charged=%s cost=%.4f",
+        job.id,
+        total,
+        charged,
+        cost,
+    )
+    return {"charged": charged, "cost_cny": round(cost, 4), "total_settled_tokens": total}
 
 
 async def token_plaintext(session: AsyncSession, token_id: uuid.UUID) -> str:

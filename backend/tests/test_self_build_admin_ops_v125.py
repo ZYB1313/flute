@@ -261,7 +261,8 @@ async def test_vision_part_loop_stops_on_cancel(
     calls = 0
 
     async def fake_transcribe(
-        client: Any, *, config: Any, pages: Any, first_page: int, should_cancel: Any = None
+        client: Any, *, config: Any, pages: Any, first_page: int, should_cancel: Any = None,
+        usage_sink: dict[str, int] | None = None,
     ):
         nonlocal calls
         calls += 1
@@ -325,7 +326,7 @@ async def test_build_chunk_loop_stops_on_cancel(
 
     async def fake_pooled(
         client: Any, *, config: Any, messages: Any, max_tokens: int = 0,
-        should_cancel: Any = None,
+        should_cancel: Any = None, usage_sink: dict[str, int] | None = None,
     ):
         nonlocal calls
         calls += 1
@@ -359,7 +360,8 @@ async def test_run_keeps_cancelled_status(
     job = await _seed_job(session, storage_root, filename="书.pdf", data=_pdf(1), pages=1)
 
     async def fake_transcribe(
-        client: Any, *, config: Any, pages: Any, first_page: int, should_cancel: Any = None
+        client: Any, *, config: Any, pages: Any, first_page: int, should_cancel: Any = None,
+        usage_sink: dict[str, int] | None = None,
     ):
         job.status = "cancelled"
         await session.commit()

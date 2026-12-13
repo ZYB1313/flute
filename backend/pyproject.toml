@@ -156,7 +156,9 @@ plugins = ["pydantic.mypy"]
 exclude = ["alembic/versions", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["jose.*", "celery.*", "git.*", "qrcode.*", "aiofiles.*"]
+# olefile ships no type stubs (same class as ppt_legacy.py's long-standing
+# import); v2.0.2 .doc parsing adds a second call site.
+module = ["jose.*", "celery.*", "git.*", "qrcode.*", "aiofiles.*", "olefile.*"]
 ignore_missing_imports = true
 
 # Celery's ``@app.task`` / ``@shared_task`` decorators return ``Any``, which

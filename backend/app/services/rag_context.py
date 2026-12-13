@@ -50,6 +50,7 @@ __all__ = [
     "assemble_messages",
     "estimate_tokens",
     "strip_markup",
+    "truncate_to_tokens",
 ]
 
 #: C5：system 压缩提示 + 检索段 + 最近 6 轮历史 + 学习画像的**总**预算。
@@ -422,6 +423,26 @@ def _render_profile(profile: str, max_tokens: int) -> str:
         return ""
     block = f"{_PROFILE_HEADING}\n{text}"
     return block if estimate_tokens(block) <= max_tokens else ""
+
+
+def truncate_to_tokens(text: str, max_tokens: int) -> str:
+    """Public wrapper of :func:`_truncate` for API-layer length hard gates.
+
+    v2.0.2 需求2（上下文防溢出）：组装器对 system 与当前 query 的「永不裁」是
+    **预算下限保证**（见 test_assemble_never_drops_current_query...），不是允许
+    无限长输入。API 层必须在组装**之前**把用户输入与管理员可配提示裁到安全线，
+    否则一条 8000 字中文提问（≈8000 token）会把 900 的预算整个撑破，检索段与
+    历史被挤光，甚至逼近上游模型的上下文上限。截断统一走这里，省略标记与
+    二分切点和组装器内部完全一致。
+
+    Args:
+        text: 原文。
+        max_tokens: token 上限（含省略号）。
+
+    Returns:
+        str: 原文（本就塞得下）或截断后加省略号；上限不足时为空串。
+    """
+    return _truncate(text, max_tokens)
 
 
 def _truncate(text: str, max_tokens: int) -> str:

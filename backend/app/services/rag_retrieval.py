@@ -63,6 +63,13 @@ MIN_PASSAGE_SCORE: float = 0.03
 #: 兜底只看最高分那一篇，不会把一堆低分噪声一起放进来。
 FALLBACK_PASSAGE_SCORE: float = 0.025
 
+#: v2.0.2 需求2（上下文防溢出）：检索查询的长度硬顶（字符）。
+#: kb_bigram_tokenize 把 CJK 切成单字+bigram，一条 7900 字的讲述会生成上万个
+#: OR 操作数，to_tsquery 直接撑爆 PostgreSQL 栈深（StatementTooComplexError，
+#: 实测 500）。400 字符≈800 操作数是问答硬顶同款安全量级；长查询的前段已携带
+#: 核心检索意图，截断只影响检索输入，阈值与 C4 拒答语义一概不放宽。
+_RETRIEVAL_QUERY_MAX_CHARS: int = 400
+
 #: 问句里剥离的疑问/礼貌成分。它们不携带检索意图，却会生成
 #: 「是罗」这类跨词 bigram，在 AND 语义下直接把整条查询打成零命中。
 _QUESTION_NOISE: tuple[str, ...] = (
@@ -288,6 +295,11 @@ async def retrieve_passages(
         model, which would be exactly the "自由发挥" C4 forbids.
     """
     cleaned = normalize_question(query)
+    # v2.0.2 需求2：检索输入加长度硬顶。费曼端点把整段讲述（可达 8000 字）
+    # 直接当检索词，上万个 OR 操作数会让 to_tsquery 撑爆 PostgreSQL 栈深
+    # （StatementTooComplexError → 500）。截断只作用于检索副本：阈值、C4
+    # 拒答语义、发往模型的讲述文本（另有 API 层硬顶）一概不受影响。
+    cleaned = cleaned[:_RETRIEVAL_QUERY_MAX_CHARS]
     if not cleaned:
         # 空 query 交给 websearch_to_tsquery 会得到一个空 tsquery，而空 tsquery 在
         # PostgreSQL 里**匹配一切**。那会让「什么都没问」变成「整本书都是证据」，

@@ -362,7 +362,7 @@ async def test_vision_batch_routes_through_pool(monkeypatch: pytest.MonkeyPatch)
 
     async def fake_pooled(
         client: Any, *, config: Any, messages: Any, max_tokens: int = 0,
-        should_cancel: Any = None,
+        should_cancel: Any = None, usage_sink: dict[str, int] | None = None,
     ):
         seen["config"] = config
         return json.dumps({"pages": [{"page": 1, "markdown": "# 一"}]}), 5, None

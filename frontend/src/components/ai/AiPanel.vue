@@ -26,7 +26,7 @@ import { computed } from "vue";
 import { NButton, NInput } from "naive-ui";
 
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
-import { useAiStore } from "@/stores/ai";
+import { AI_INPUT_MAX_CHARS, useAiStore } from "@/stores/ai";
 
 const store = useAiStore();
 
@@ -40,6 +40,13 @@ const queueText = computed(() =>
 
 /** 输入非空才可发送（空输入 store 也不会发，这里让按钮状态与之一致）。 */
 const canSend = computed(() => store.input.trim().length > 0 && !busy.value);
+
+/** v2.0.2 需求2：接近/达到字符上限时提示，超长部分发送时会被截断。 */
+const inputLimitHint = computed(() =>
+  store.input.length >= AI_INPUT_MAX_CHARS
+    ? `单次提问最多 ${AI_INPUT_MAX_CHARS} 字，超出部分不会被 AI 读到`
+    : "",
+);
 
 /** 输入框的绑定代理：写回 store.input，从而触发草稿持久化。 */
 const inputModel = computed<string>({
@@ -124,10 +131,14 @@ function onKeydown(event: KeyboardEvent): void {
         class="ai-panel__input"
         type="textarea"
         :disabled="busy"
+        :maxlength="AI_INPUT_MAX_CHARS"
         :autosize="{ minRows: 1, maxRows: 4 }"
         placeholder="向这本书提问…（Enter 发送，Shift+Enter 换行）"
         @keydown="onKeydown"
       />
+      <p v-if="inputLimitHint" class="ai-panel__limit-hint" role="status">
+        {{ inputLimitHint }}
+      </p>
       <div class="ai-panel__actions">
         <NButton
           v-if="busy"
@@ -288,6 +299,13 @@ function onKeydown(event: KeyboardEvent): void {
   display: flex;
   justify-content: flex-end;
   gap: var(--sp-2);
+}
+
+/* v2.0.2 需求2：输入达到字符上限时的提示（不拦截发送，只告知截断口径）。 */
+.ai-panel__limit-hint {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
 }
 
 /* 触屏：选项与按钮的触控区不小于 44px（E5 的同一纪律应用到发送/取消）。 */

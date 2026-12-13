@@ -80,6 +80,7 @@ from app.services.rag_context import (
     CHAT_CONTEXT_BUDGET_TOKENS,
     REFUSAL_TEMPLATE,
     assemble_messages,
+    truncate_to_tokens,
 )
 from app.services.rag_retrieval import build_learning_profile, retrieve_passages
 
@@ -131,6 +132,17 @@ CHAT_SAFETY_GUARD: Final[str] = (
 #: 每次提问最多带几条检索片段。片段是「命中处 ± 120 字」，4 条已足够支撑一个回答，
 #: 再多也塞不进 400 token 的预算（C5）。
 _RETRIEVAL_LIMIT: Final[int] = 4
+
+#: v2.0.2 需求2（上下文防溢出）：单条提问的 token 硬顶。组装器对 query「永不裁」
+#: 是预算下限保证，不是无限长许可 —— 请求体允许 8000 字符（中文≈8000 token），
+#: 远超 900 预算，会把检索段/历史整块挤光并逼近上游上下文上限。超顶截断加省略
+#: 标记（truncate_to_tokens），台账仍记原文。400 给检索段与历史留足余量。
+_QUERY_MAX_TOKENS: Final[int] = 400
+
+#: v2.0.2 需求2：管理员可配问答正文的 token 硬顶。安全守卫（CHAT_SAFETY_GUARD）
+#: 恒追加、不占此额度也不被裁。默认正文约 300 token，600 已留一倍余量；配得再长
+#: 只会把资料与历史挤光（费曼 1.1 踩过的同款根因），所以读取时截断。
+_CHAT_CONFIGURED_PROMPT_MAX_TOKENS: Final[int] = 600
 
 
 # ---------------------------------------------------------------------------
@@ -369,6 +381,8 @@ async def chat(
 
     # 1.2.1 任务B：用户发给 AI 的内容落台账（站主改约 I20，管理端可见可导出）。
     # 挂在拒答短路之前：用户确实发了内容，无论检索是否命中都记录。
+    # v2.0.2 需求2：台账记**原文**（审计要看到用户真实发了什么），截断只作用于
+    # 发往模型的 query —— 两道工序分开，审计与防溢出互不干扰。
     from app.services.ai_content_service import record_ai_reply, record_user_input
 
     message_id = await record_user_input(
@@ -382,6 +396,13 @@ async def chat(
     # 会话按 id 补写，提问行必须先落库（get_db 的收尾提交发生在流之前，
     # 但测试夹具的覆盖依赖不提交，显式 commit 两边都成立）。
     await session.commit()
+
+    # v2.0.2 需求2（上下文防溢出）：发往检索与模型的 query 加 token 硬顶。
+    # 组装器对 query「永不裁」是预算下限保证（宁可超预算也要问出去），但那是
+    # 给「正常长度提问」的兜底，不是 8000 字长文的通行证 —— 超长提问会把检索段
+    # 与历史整块挤光，模型只能凭半截问题自由发挥。截断在台账之后：审计记原文，
+    # 模型拿安全长度。省略标记让用户/模型都知道内容被裁过。
+    query = truncate_to_tokens(query, _QUERY_MAX_TOKENS)
 
     # C4：检索强制带 space_id（服务端注入的那个），跨书内容根本进不来。
     passages = await retrieve_passages(
@@ -457,6 +478,10 @@ async def chat(
         if isinstance(configured, str) and configured.strip()
         else _SYSTEM_PROMPT_CHAT
     )
+    # v2.0.2 需求2：可配正文加 token 硬顶 —— 管理员粘贴一篇长文会把 900 预算
+    # 整个吃掉（system 永不裁），资料/历史/画像全被挤光。安全守卫恒追加在截断
+    # 之后，B1-B5 条款一个字都不会少。
+    chat_base = truncate_to_tokens(chat_base, _CHAT_CONFIGURED_PROMPT_MAX_TOKENS)
     messages = assemble_messages(
         query=query,
         passages=passages,

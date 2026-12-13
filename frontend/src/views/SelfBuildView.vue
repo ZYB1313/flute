@@ -26,12 +26,14 @@ import EmptyState from "@/components/common/EmptyState.vue";
 import {
   STAGE_LABELS,
   cancelJob,
+  cancelPreview,
   fetchJob,
   fetchJobs,
   fetchQuota,
   isTerminal,
   retryJob,
   uploadFiles,
+  type CancelInfo,
   type SelfBuildJob,
   type SelfBuildQuota,
 } from "@/api/selfBuild";
@@ -163,9 +165,11 @@ function pickFile(): void {
 /** 校验单个文件，返回错误文案或 null。 */
 function validateFile(file: File): string | null {
   const lowered = file.name.toLowerCase();
-  // 1.2.1 任务五b：PDF / .pptx / 老版 .ppt 都支持（本地解析）。
-  if (!(lowered.endsWith(".pdf") || lowered.endsWith(".pptx") || lowered.endsWith(".ppt"))) {
-    return `「${file.name}」格式不支持：目前支持 PDF、.pptx 与 .ppt 文件。`;
+  // v2.0.2：PDF / Word（.docx/.doc）/ Markdown（.md）/ PPT（.pptx/.ppt）
+  // 全部支持本地解析，可混合上传。
+  const supported = [".pdf", ".pptx", ".ppt", ".docx", ".doc", ".md", ".markdown"];
+  if (!supported.some((ext) => lowered.endsWith(ext))) {
+    return `「${file.name}」格式不支持：目前支持 PDF、Word（.docx/.doc）、Markdown（.md）与 PPT（.pptx/.ppt），可混合上传。`;
   }
   const maxMb = quota.value?.max_upload_mb ?? 60;
   if (file.size > maxMb * 1024 * 1024) {
@@ -195,7 +199,7 @@ function onFileChange(event: Event): void {
   // 追加到列表末尾：顺序即合并顺序，用户可用上移/下移调整。
   pickedFiles.value = merged;
   if (!bookTitle.value && pickedFiles.value.length) {
-    bookTitle.value = pickedFiles.value[0].name.replace(/\.(pdf|pptx|ppt)$/i, "");
+    bookTitle.value = pickedFiles.value[0].name.replace(/\.(pdf|pptx|ppt|docx|doc|md|markdown)$/i, "");
   }
 }
 
@@ -270,9 +274,22 @@ async function onRetry(job: SelfBuildJob): Promise<void> {
 /** v2.0：取消需二次确认——误点不再直接丢掉整个解析任务。 */
 const cancelTarget = ref<SelfBuildJob | null>(null);
 const cancelBusy = ref(false);
+/** v2.0.2：取消前预估（是否正常进行、已消耗页数、将扣多少 Credits）。 */
+const cancelInfo = ref<CancelInfo | null>(null);
+const cancelPreviewBusy = ref(false);
 
-function requestCancel(job: SelfBuildJob): void {
+async function requestCancel(job: SelfBuildJob): Promise<void> {
   cancelTarget.value = job;
+  cancelInfo.value = null;
+  cancelPreviewBusy.value = true;
+  try {
+    cancelInfo.value = await cancelPreview(job.id);
+  } catch {
+    // 预估失败不挡取消：确认框退回通用文案，实际扣费以后端结算为准。
+    cancelInfo.value = null;
+  } finally {
+    cancelPreviewBusy.value = false;
+  }
 }
 
 async function confirmCancel(): Promise<void> {
@@ -284,7 +301,14 @@ async function confirmCancel(): Promise<void> {
     jobs.value = jobs.value.map((j) => (j.id === updated.id ? updated : j));
     stopPolling();
     cancelTarget.value = null;
-    noticeMsg.value = "已取消任务。已完成部分不扣费；解析通道会尽快释放给下一个任务。";
+    const info = updated.cancel_info;
+    noticeMsg.value = info
+      ? `已取消任务。${info.was_running ? "任务此前正常进行中" : "任务已停滞"}，`
+        + `已消耗 ${info.consumed_pages} 页，按已消耗 token 折算扣除 `
+        + `${info.charged_credits ?? info.cancel_charge_credits} Credits；`
+        + "解析通道会尽快释放给下一个任务。"
+      : (updated.error_detail || "已取消任务。");
+    cancelInfo.value = null;
     void refresh();
   } catch (err) {
     errorMsg.value = toApiError(err).message;
@@ -356,7 +380,7 @@ onBeforeUnmount(stopPolling);
       <header class="sb__head">
         <div>
           <h1 class="sb__title">自建库</h1>
-          <p class="sb__subtitle">上传 PDF 或 PPT（.pptx / .ppt，可多选按序合并），平台自动解析成你的专属知识库（仅自己可见）</p>
+          <p class="sb__subtitle">上传 PDF、Word（.docx / .doc）、Markdown（.md）或 PPT（.pptx / .ppt），可混合多选按序合并，平台自动解析成你的专属知识库（仅自己可见）</p>
         </div>
         <div class="sb__head-actions">
           <!-- 醒目积分余额：点击进余额/订阅页（明细/订阅/须知）。 -->
@@ -447,13 +471,13 @@ onBeforeUnmount(stopPolling);
             class="sb__file"
             type="file"
             multiple
-            accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx,application/vnd.ms-powerpoint,.ppt"
+            accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx,application/vnd.ms-powerpoint,.ppt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,application/msword,.doc,text/markdown,.md,.markdown"
             @change="onFileChange"
           />
           <div class="sb__pick">
-            <NButton secondary data-test="sb-pick" @click="pickFile">选择 PDF / PPT 文件（可多选）</NButton>
+            <NButton secondary data-test="sb-pick" @click="pickFile">选择文件（PDF / Word / MD / PPT，可多选）</NButton>
             <span class="sb__picked sb__picked--empty">
-              支持 PDF、.pptx 与 .ppt，单个最大 {{ quota?.max_upload_mb ?? 60 }}MB
+              支持 PDF、Word（.docx/.doc）、Markdown（.md）与 PPT（.pptx/.ppt），可混合上传，单个最大 {{ quota?.max_upload_mb ?? 60 }}MB
             </span>
           </div>
           <p class="sb__order-hint" data-test="sb-order-hint">
@@ -640,7 +664,7 @@ onBeforeUnmount(stopPolling);
 
         <EmptyState
           v-if="!jobs.length"
-          description="还没有解析记录。选择 PDF 或 PPT 文件（可多选）开始建立你的第一个知识库。"
+          description="还没有解析记录。选择 PDF、Word、Markdown 或 PPT 文件（可混合多选）开始建立你的第一个知识库。"
         />
       </template>
     </div>
@@ -657,7 +681,7 @@ onBeforeUnmount(stopPolling);
       <div class="sb__guide">
         <h3>三步就能用</h3>
         <ol>
-          <li><strong>选文件</strong>：点「选择 PDF / PPT 文件（可多选）」，支持 PDF、.pptx 与老版 .ppt。多个文件<strong>按列表顺序</strong>整理成同一个知识库，请用「上移 / 下移」把学习顺序排好。</li>
+          <li><strong>选文件</strong>：点「选择文件」，支持 PDF、Word（.docx/.doc）、Markdown（.md）与 PPT（.pptx/.ppt），可混合多选。多个文件<strong>按列表顺序</strong>整理成同一个知识库，请用「上移 / 下移」把学习顺序排好。</li>
           <li><strong>起个名</strong>：书名默认用首个文件名，可以改成你喜欢的名字。</li>
           <li><strong>点开始</strong>：剩下全自动 —— 平台会解析文字与图片，再整理成带练习题的学习笔记。</li>
         </ol>
@@ -672,6 +696,8 @@ onBeforeUnmount(stopPolling);
         <h3>额度怎么算</h3>
         <p>
           按<strong>解析成功的页数</strong>计入。解析失败、你自己重试，都<strong>不扣页数</strong>。
+          <strong>中途取消</strong>会按已消耗的 token 折算扣除 Credits（确认前会先告诉你扣多少），
+          已完成部分不退回，且取消扣费不会超过整单全价。
           额度分两层：一个终身总额度，加一个每月上限（防止大家挤在同一时间把解析服务占满）。
           额度用完后，已经建好的书<strong>照常阅读、测验、讲解</strong>，不受影响。
         </p>
@@ -679,7 +705,7 @@ onBeforeUnmount(stopPolling);
         <h3>失败了怎么办</h3>
         <ul>
           <li>提示<strong>排队 / 请稍后</strong>：解析服务忙，等一会儿点「重试解析」即可，不是你的文件有问题。</li>
-          <li>提示<strong>文件无法解析</strong>：文件可能损坏或加了密码，换一份未加密的 PDF 或 PPT。</li>
+          <li>提示<strong>文件无法解析</strong>：文件可能损坏或加了密码，换一份未加密的文件；旧版 .doc 复杂格式请用 Word/WPS 另存为 .docx 再传。</li>
           <li>提示<strong>额度不足</strong>：本月可等下月，或先传页数少一些的文档。</li>
           <li>提示<strong>联系管理员</strong>：平台侧配置问题，重试也没用，请找站长。</li>
         </ul>
@@ -718,9 +744,16 @@ onBeforeUnmount(stopPolling);
       @update:show="(v: boolean) => { if (!v && !cancelBusy) cancelTarget = null; }"
     >
       <p class="sb__cancel-text">
-        将停止「{{ cancelTarget?.title }}」的解析。已完成的分片不会扣费，
-        未解析部分不消耗 Credits；取消后解析通道会尽快释放。此操作不可撤销，
-        之后可重新上传或重试。
+        将停止「{{ cancelTarget?.title }}」的解析。
+        <template v-if="cancelPreviewBusy">正在核算已消耗的部分…</template>
+        <template v-else-if="cancelInfo">
+          {{ cancelInfo.message }}
+        </template>
+        <template v-else>
+          取消将按已消耗的 token 折算扣除 Credits，已完成部分不退回；
+          未解析部分不再消耗。
+        </template>
+        取消后解析通道会尽快释放。此操作不可撤销，之后可重新上传或重试。
       </p>
       <div class="sb__cancel-actions">
         <NButton size="small" :disabled="cancelBusy" @click="cancelTarget = null">

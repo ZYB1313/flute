@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>产品 — Flute</title>
+<meta name="description" content="Flute 产品家族：Flute 真实问题驱动知识学习（PBL）平台，与 Flard 手机背诵 App——导入自己的资料，AI 生成背诵卡片，每日督促背诵和复习。">
+<meta property="og:title" content="产品 — Flute">
+<meta property="og:description" content="Flute 产品家族：Flute PBL 学习平台与 Flard 背诵 App。">
+<meta property="og:url" content="https://www.flutekb.cn/home/products.html">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#000000">
+<link rel="icon" type="image/png" href="/home/favicon.png">
+<link rel="stylesheet" href="/home/poppins.css">
+<style>
+:root{--bg:#000;--fg:#fff;--pad-x:clamp(20px,6.95vw,120px)}
+*{box-sizing:border-box}
+html,body{height:100%;background:#000;color:#fff;-webkit-font-smoothing:antialiased}
+html{scroll-behavior:smooth;scroll-padding-top:84px}
+body{overflow-x:hidden;margin:0;font-family:'Poppins',system-ui,-apple-system,'PingFang SC','HarmonyOS Sans SC','Microsoft YaHei',sans-serif}
+
+/* 与首页同一套吸顶毛玻璃导航；本页无首屏画布，常驻毛玻璃态 */
+.nav{position:fixed;top:0;left:0;right:0;z-index:10;display:flex;align-items:center;justify-content:space-between;padding:10px var(--pad-x);background:rgba(0,0,0,.72);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid rgba(255,255,255,.12)}
+.logo{display:flex;align-items:center;gap:10px;color:#fff;text-decoration:none;font-size:17px;letter-spacing:-0.01em}
+.logo b{font-weight:700}
+.logo-mark{display:block;width:44px;height:auto}
+.nav-links{display:flex;align-items:center;gap:clamp(18px,3vw,44px);list-style:none;margin:0;padding:0}
+.nav-links a{color:#fff;text-decoration:none;font-size:15px;font-weight:500;position:relative}
+.nav-links a:not(.nav-cta)::after{content:'';position:absolute;left:0;right:0;bottom:-4px;height:1px;background:currentColor;transform:scaleX(0);transform-origin:right;transition:transform .35s ease}
+.nav-links a:not(.nav-cta):hover::after{transform:scaleX(1);transform-origin:left}
+.nav-links a[aria-current="page"]{opacity:.6}
+.nav-cta{height:44px;padding:0 18px;display:inline-flex;align-items:center;background:#fff;color:#000!important;border-radius:6px;font-weight:600;font-size:14px;transition:transform .25s,opacity .25s}
+.nav-cta:hover{transform:translateY(-1px);opacity:.88}
+
+main{position:relative;z-index:1;background:#000;min-height:calc(100vh - 140px)}
+.sec{max-width:1120px;margin:0 auto;padding:clamp(120px,18vh,180px) var(--pad-x) clamp(64px,10vh,110px)}
+.sec-label{font-size:12px;letter-spacing:.3em;text-transform:uppercase;opacity:.45;margin:0 0 18px}
+.sec h1{font-size:clamp(28px,3.6vw,46px);font-weight:700;line-height:1.3;margin:0 0 12px}
+.sec .lead{font-size:clamp(15px,1.4vw,19px);line-height:1.8;opacity:.6;margin:0 0 clamp(32px,6vh,56px)}
+
+.products{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
+.pcard{border:1px solid rgba(255,255,255,.16);border-radius:10px;padding:30px 28px;display:flex;flex-direction:column;gap:14px;transition:border-color .25s,background .25s}
+.pcard:hover{border-color:rgba(255,255,255,.45);background:rgba(255,255,255,.03)}
+.pcard .badge{align-self:flex-start;font-size:12px;letter-spacing:.14em;text-transform:uppercase;border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:5px 12px;opacity:.7}
+.pcard h2{font-size:26px;font-weight:700;margin:0}
+.pcard p{font-size:15px;line-height:1.9;margin:0;opacity:.75}
+.pcard .meta{font-size:13px;opacity:.5;min-height:1.6em;margin:0}
+.pcard .hint{font-size:13px;color:#ffb4a2;opacity:.9;margin:0}
+.btn{margin-top:auto;min-height:48px;padding:0 24px;display:inline-flex;align-items:center;justify-content:center;border:1.5px solid rgba(255,255,255,.85);border-radius:6px;background:rgba(0,0,0,.15);color:#fff;font-size:15px;font-weight:600;text-decoration:none;transition:background .25s,color .25s,opacity .25s}
+.btn:hover{background:#fff;color:#000}
+.btn--solid{background:#fff;color:#000;border-color:#fff}
+.btn--solid:hover{opacity:.88;background:#fff;color:#000}
+.btn.is-loading{opacity:.55;pointer-events:none}
+.btn .spin{display:inline-block;width:14px;height:14px;margin-right:8px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+.foot{border-top:1px solid rgba(255,255,255,.14);padding:32px var(--pad-x);position:relative;z-index:1;background:#000}
+.foot-inner{max-width:1120px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.foot a{color:#fff;text-decoration:underline;text-underline-offset:3px;font-size:14px}
+.copy{font-size:12px;opacity:.4;margin:0}
+
+@media (max-width:768px){
+  .products{grid-template-columns:1fr}
+  .btn{width:100%;min-height:48px}
+  .nav-cta{height:44px}
+}
+@media (max-width:640px){
+  .nav-links{gap:14px}
+  .nav-links a,.logo{font-size:13px}
+}
+@media (max-width:400px){
+  .nav-links{gap:10px}
+  .nav-cta{padding:0 12px}
+  .logo{gap:6px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .btn,.pcard,.nav-cta,.nav-links a::after{transition:none}
+  .btn .spin{animation:none;border-top-color:currentColor}
+}
+</style>
+</head>
+<body>
+<header class="nav" id="nav">
+  <a class="logo" href="/" aria-label="返回 Flute 首页">
+    <img class="logo-mark" src="/home/flute-logo.png" alt="" width="44" height="6">
+    <b>Flute</b>
+  </a>
+  <ul class="nav-links">
+    <li><a href="/" data-test="back-home">返回主页</a></li>
+    <li><a href="/home/products.html" aria-current="page">产品</a></li>
+    <li><a class="nav-cta" href="https://www.flutekb.cn/login">开始体验</a></li>
+  </ul>
+</header>
+
+<main>
+  <section class="sec" id="products">
+    <p class="sec-label">PRODUCTS</p>
+    <h1>产品</h1>
+    <p class="lead">把知识放回真实问题里——从学到背，一套工具。</p>
+    <div class="products">
+      <article class="pcard" data-test="card-flute">
+        <span class="badge">Web 平台</span>
+        <h2>Flute</h2>
+        <p>面向大学生的真实问题驱动知识学习（PBL）平台：先在真实场景里遇到问题，再顺着问题学会知识、解决问题、复盘沉淀。</p>
+        <a class="btn btn--solid" href="https://www.flutekb.cn/login" data-test="flute-cta">开始体验</a>
+      </article>
+      <article class="pcard" data-test="card-flard">
+        <span class="badge">手机 App · Android</span>
+        <h2>Flard</h2>
+        <p>导入自己的资料，AI 解析生成背诵卡片，每日设定时间督促背诵和复习。</p>
+        <p class="meta" id="flard-meta" aria-live="polite">正在获取最新版本…</p>
+        <a class="btn is-loading" id="flard-download" data-test="flard-download"
+           href="https://github.com/liuhan49/bubeiwenke_update"
+           aria-disabled="true"><span class="spin" aria-hidden="true"></span>获取最新版本…</a>
+        <p class="hint" id="flard-hint" hidden>获取最新版本失败，点击前往仓库下载页</p>
+      </article>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="foot-inner">
+    <a href="/">← 返回主页</a>
+    <p class="copy">© 2026 Flute · www.flutekb.cn</p>
+  </div>
+</footer>
+
+<script>
+/* Flard 最新版 APK 直链：仓库不用 GitHub Releases，安装包直接提交在 main 分支，
+   版本清单 version.json 给出 versionName 与 apkUrl。页面加载时读清单（raw 域允许
+   跨域），拼出 main 分支上对应 APK 的 raw 直链赋给 <a download>，点击即下载最新版，
+   不跳 GitHub 页面；清单读取失败才降级为仓库页链接。 */
+(function () {
+  var btn = document.getElementById('flard-download');
+  var meta = document.getElementById('flard-meta');
+  var hint = document.getElementById('flard-hint');
+  var REPO_PAGE = 'https://github.com/liuhan49/bubeiwenke_update';
+  var RAW_ROOT = 'https://raw.githubusercontent.com/liuhan49/bubeiwenke_update/main/';
+  var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 12000) : null;
+
+  function settle() {
+    if (timer) clearTimeout(timer);
+    btn.classList.remove('is-loading');
+    btn.removeAttribute('aria-disabled');
+  }
+  function fail() {
+    settle();
+    btn.removeAttribute('download');
+    btn.href = REPO_PAGE;
+    btn.textContent = '前往下载页';
+    meta.textContent = '';
+    hint.hidden = false;
+  }
+
+  /* 加时间戳防 CDN 缓存旧清单，保证拿到的是最新版本号 */
+  fetch(RAW_ROOT + 'version.json?t=' + Date.now(), { signal: ctrl ? ctrl.signal : undefined })
+    .then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    })
+    .then(function (info) {
+      var version = String(info.versionName || '').trim();
+      if (!version) throw new Error('no versionName');
+      /* 优先从清单 apkUrl 取文件名（contents API 路径末段），否则按命名约定拼 */
+      var name = '';
+      var url = String(info.apkUrl || '');
+      var m = url.match(/\/([^\/?#]+\.apk)(?:[?#]|$)/i);
+      if (m) name = m[1];
+      if (!name) name = 'bubei-wenke-' + version + '.apk';
+      if (!/^[\w.-]+\.apk$/i.test(name)) throw new Error('bad apk name');
+      settle();
+      btn.href = RAW_ROOT + name;
+      btn.setAttribute('download', name);
+      btn.textContent = '下载最新版 APK';
+      meta.textContent = '最新版 v' + version + ' · Android 安装包';
+    })
+    .catch(fail);
+})();
+</script>
+</body>
+</html>

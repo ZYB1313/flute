@@ -63,6 +63,23 @@ export interface FeynmanMessage {
 }
 
 /**
+ * v2.0.2 需求2（上下文防溢出）：单轮讲述的字符硬顶。
+ *
+ * 后端请求体允许 8000 字符，但拼进轮指令的讲述会被裁到 600 token（中文≈600
+ * 字）—— 超长讲述会把问答记录（收尾判定的直接依据）整块挤光。前端先裁到同一
+ * 安全线，输入框 maxlength 与提交前截断共用此值。
+ */
+export const FEYNMAN_TEXT_MAX_CHARS = 600;
+
+/**
+ * v2.0.2 需求2：重放历史条数硬顶（后端 FeynmanTurnRequest.history max_length=24）。
+ *
+ * 追问不占题数额度、可无限次，长轮次历史会超 24 被 400 整单拒掉。发送前只带
+ * 最近 24 条；组装器本来就按轮丢最旧，多带的只是白占请求体。
+ */
+const FEYNMAN_HISTORY_MAX = 24;
+
+/**
  * 1.2.1 任务六：关闭边栏时保留的「最近一轮」快照。
  *
  * v2.0.1 需求10：语义升级为「仅本轮、可恢复」——close 保留**当前轮**的完整
@@ -441,7 +458,13 @@ export const useFeynmanStore = defineStore("feynman", () => {
    * Args:
    *   text: 用户用自己的话给出的回答。
    */
-  async function submitAnswer(text: string): Promise<void> {
+  async function submitAnswer(rawText: string): Promise<void> {
+    // v2.0.2 需求2：超长讲述截到安全线（与后端指令硬顶同口径），上屏与发往
+    // 模型的都是截断后的文本。
+    const text =
+      rawText.length > FEYNMAN_TEXT_MAX_CHARS
+        ? `${rawText.slice(0, FEYNMAN_TEXT_MAX_CHARS)}…`
+        : rawText;
     // v1.8：closed（含停止本轮）拒绝提交——防收尾后误推进；awaiting 之外的
     // 状态本就被这道闸挡住。
     if (status.value !== "awaiting" || text.trim() === "") {
@@ -546,7 +569,9 @@ export const useFeynmanStore = defineStore("feynman", () => {
     let retestThisTurn = false;
     const controller = new AbortController();
     activeController = controller;
-    const sentHistory = [...history.value];
+    // v2.0.2 需求2：条数硬顶 —— 追问可无限次，历史超 24 条会被后端 400 整单
+    // 拒掉。只带最近 24 条（组装器本来也按轮丢最旧）。
+    const sentHistory = history.value.slice(-FEYNMAN_HISTORY_MAX);
     const sentTurn = turnIndex.value;
     // v1.10.0 判定守卫：收尾轮把逐轮判定记录（含回填的回答）上传供后端对账。
     // 快照在发请求前取——流中 treeNodes 还会被收尾 tree 权威覆盖，上传的必须

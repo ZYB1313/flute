@@ -318,6 +318,7 @@ def _transcription_fake(calls: list[int]) -> Any:
         model: str,
         messages: list[dict[str, Any]],
         max_tokens: int = 16000,
+        usage_sink: dict[str, int] | None = None,
     ) -> tuple[str, int, None]:
         calls.append(1)
         numbers = [
@@ -420,6 +421,7 @@ async def test_deck_polish_is_cached_in_storage(
         model: str,
         messages: list[dict[str, Any]],
         max_tokens: int = 16000,
+        usage_sink: dict[str, int] | None = None,
     ) -> tuple[str, int, None]:
         calls.append(1)
         # Echo the draft back: every reference survives by construction.
@@ -494,6 +496,7 @@ def _pipeline_fake(calls: list[str]) -> Any:
         model: str,
         messages: list[dict[str, Any]],
         max_tokens: int = 16000,
+        usage_sink: dict[str, int] | None = None,
     ) -> tuple[str, int, None]:
         system = str(messages[0]["content"])
         if "文档转写引擎" in system:
@@ -723,6 +726,7 @@ async def test_build_chunk_cache_makes_retry_free(
         model: str,
         messages: list[dict[str, Any]],
         max_tokens: int = 16000,
+        usage_sink: dict[str, int] | None = None,
     ) -> tuple[str, int, None]:
         calls.append(1)
         return _build_payload_json(), 10, None
@@ -768,6 +772,7 @@ async def test_truncated_build_halves_the_chunk_instead_of_failing(
         model: str,
         messages: list[dict[str, Any]],
         max_tokens: int = 16000,
+        usage_sink: dict[str, int] | None = None,
     ) -> tuple[str, int, Any]:
         calls.append(len(str(messages[1]["content"])))
         if len(calls) == 1:  # the full chunk overflows the output ceiling
