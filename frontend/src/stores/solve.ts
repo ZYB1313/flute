@@ -322,7 +322,9 @@ export const useSolveStore = defineStore("solve", () => {
    * 只铺 key 步输入槽；routine 步等学生写对关键步后由 reveal 补写。
    * 40313 走既有购买弹窗；其余失败给人话降级，不白屏。
    */
-  async function generateSolving(): Promise<void> {
+  async function generateSolving(targetSlug?: string): Promise<void> {
+    // V2.0.4：出题选书弹窗传入目标书籍；未传时沿用当前已选书。
+    if (targetSlug) slug.value = targetSlug;
     if (!slug.value || solvingGenerating.value) return;
     solvingGenerating.value = true;
     solvingGenerateError.value = null;
@@ -521,7 +523,9 @@ export const useSolveStore = defineStore("solve", () => {
    * 成功后刷新队列并直接打开新条目；额度用完（40313）置 quotaBlocked，
    * 视图弹与自建库一致的购买弹窗；无可命制题目（404）给人话降级。
    */
-  async function generateCorrection(): Promise<void> {
+  async function generateCorrection(targetSlug?: string): Promise<void> {
+    // V2.0.4：出题选书弹窗传入目标书籍；未传时沿用当前已选书。
+    if (targetSlug) slug.value = targetSlug;
     if (!slug.value || generating.value) return;
     generating.value = true;
     generateError.value = null;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
  * V2.0.1 大题陪写：选书 → AI 生成大题 → 只写关键步（1-3 步）→ AI 补常规过程。
+ * V2.0.4：默认不选书；点「生成一道大题」先弹选书窗，选定后才出题。
  *
  * 新语义（用户判定旧「全步骤填空」不达标）：
  * * 「生成一道大题」调 generate(mode=solve)，题面 AiMarkdown 渲染；
@@ -74,10 +75,25 @@ async function onStart(problemId: string): Promise<void> {
 
 // ---- V2.0.1 陪写流程 --------------------------------------------------------
 
-async function onGenerate(): Promise<void> {
-  if (!slug.value) return;
-  store.slug = slug.value;
-  await store.generateSolving();
+// ---- V2.0.4 出题选书弹窗：默认不选书，点「生成」先选知识库 ------------------
+const pickOpen = ref(false);
+const pickedSlug = ref<string | null>(null);
+
+/** 点「生成一道大题」：先弹选书窗，选定后才真正出题。 */
+function onGenerate(): void {
+  pickedSlug.value = slug.value;
+  pickOpen.value = true;
+}
+
+function onPickCancel(): void {
+  pickOpen.value = false;
+}
+
+/** 弹窗里点一本书：关窗 → 同步顶部选书 → 按该书生成并开答。 */
+async function onPickGenerate(target: string): Promise<void> {
+  pickOpen.value = false;
+  slug.value = target;
+  await store.generateSolving(target);
 }
 
 async function onHint(ordinal: number): Promise<void> {
@@ -210,8 +226,7 @@ onMounted(async () => {
   if (reader.spaces.length === 0) {
     await reader.loadSpaces();
   }
-  slug.value = reader.currentSpaceSlug ?? reader.spaces[0]?.slug ?? null;
-  if (slug.value) await store.loadProblems(slug.value);
+  // V2.0.4：默认不选书、不自动加载题目；出题走选书弹窗，浏览列表手动选书。
 });
 </script>
 
@@ -232,7 +247,7 @@ onMounted(async () => {
       <SolveModeTabs />
 
       <p class="solve__intro">
-        选定一本书，让 AI 生成一道知识应用大题：<strong>你只写关键步骤</strong>（1-3 步），
+        点「生成一道大题」，在弹窗里选一本书：<strong>你只写关键步骤</strong>（1-3 步），
         常规计算由 AI 补写。写错会指出提示，卡住可点「提示」。<strong>「待确认」不是错误</strong>：
         判不了的步骤不扣分，可以申诉复核。
       </p>
@@ -245,14 +260,14 @@ onMounted(async () => {
         <NButton
           type="primary"
           :loading="store.solvingGenerating"
-          :disabled="store.solvingGenerating || !slug"
+          :disabled="store.solvingGenerating"
           data-test="solve-generate"
           @click="onGenerate"
         >
           {{ store.solvingGenerating ? "AI 出题中…" : "生成一道大题" }}
         </NButton>
         <span class="solve__generate-hint">
-          AI 结合本书知识出计算/证明应用题；你只写关键步骤，其余 AI 补写。
+          点击后在弹窗里选一本书，AI 结合该书知识出题；你只写关键步骤，其余 AI 补写。
         </span>
         <p v-if="store.solvingGenerateError" class="solve__error" role="alert">
           {{ store.solvingGenerateError }}
@@ -278,7 +293,13 @@ onMounted(async () => {
       <!-- 题列表（列表题保留全步骤作答通路；AI 题自动 published 出现在这里） -->
       <template v-else-if="!store.attemptId">
         <EmptyState
-          v-if="store.problems.length === 0"
+          v-if="!slug"
+          variant="empty"
+          title="先选一本书，或直接出题"
+          description="在上方选择一本书可浏览已有题目；点「生成一道大题」，在弹窗里选书后即刻开答。"
+        />
+        <EmptyState
+          v-else-if="store.problems.length === 0"
           variant="empty"
           title="本书暂无可刷的题目"
           description="题目由系统从本书练习页自动命制，上传自定义题库的功能后续开放。"
@@ -712,6 +733,47 @@ onMounted(async () => {
       >
         <span class="solve__cheer-mark" aria-hidden="true">✓</span>
         {{ store.cheerText }}
+      </div>
+    </Transition>
+
+    <!-- V2.0.4 出题选书弹窗：点「生成一道大题」先在这里选知识库。 -->
+    <Transition name="solve-panel">
+      <div
+        v-if="pickOpen"
+        class="solve-pick"
+        role="dialog"
+        aria-modal="true"
+        aria-label="选择出题书籍"
+        data-test="solve-pick-modal"
+      >
+        <div class="solve-pick__backdrop" data-test="solve-pick-backdrop" @click="onPickCancel" />
+        <div class="solve-pick__card">
+          <h3 class="solve-pick__title">选一本书，生成一道大题</h3>
+          <p class="solve-pick__desc">AI 将结合所选书籍的知识出计算/证明应用题。</p>
+          <NSpin v-if="reader.spacesLoading" class="solve-pick__spin" />
+          <p v-else-if="reader.spaces.length === 0" class="solve-pick__empty">
+            还没有可用的书籍，先去首页创建或导入知识库。
+          </p>
+          <ul v-else class="solve-pick__list">
+            <li v-for="space in reader.spaces" :key="space.slug">
+              <button
+                type="button"
+                class="solve-pick__item"
+                :class="{ 'solve-pick__item--picked': pickedSlug === space.slug }"
+                :data-test="`solve-pick-${space.slug}`"
+                @click="onPickGenerate(space.slug)"
+              >
+                <span class="solve-pick__name">{{ space.name }}</span>
+                <span class="solve-pick__count">{{ space.node_count }} 个节点</span>
+              </button>
+            </li>
+          </ul>
+          <div class="solve-pick__actions">
+            <NButton size="small" secondary data-test="solve-pick-cancel" @click="onPickCancel">
+              取消
+            </NButton>
+          </div>
+        </div>
       </div>
     </Transition>
 
@@ -1486,6 +1548,113 @@ onMounted(async () => {
 
 .solve-leave-confirm__actions :deep(.n-button) {
   min-height: 44px;
+}
+
+/* V2.0.4 出题选书弹窗（沿用退出确认的遮罩/卡片配方）。 */
+.solve-pick {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-overlay) + 60);
+  display: grid;
+  place-items: center;
+  padding: var(--sp-4);
+}
+
+.solve-pick__backdrop {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--c-bg-sunken) 62%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.solve-pick__card {
+  position: relative;
+  width: min(440px, 100%);
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  padding: var(--sp-5);
+  border: 1px solid var(--c-border);
+  border-radius: 16px;
+  background: var(--c-bg-elev);
+  box-shadow: var(--shadow-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.solve-pick__title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 700;
+}
+
+.solve-pick__desc {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  line-height: var(--lh-prose);
+}
+
+.solve-pick__spin {
+  margin: var(--sp-4) auto;
+}
+
+.solve-pick__empty {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.solve-pick__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.solve-pick__item {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.solve-pick__item:hover {
+  border-color: var(--c-accent);
+}
+
+.solve-pick__item--picked {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.solve-pick__name {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.solve-pick__count {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.solve-pick__actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -440,7 +440,9 @@ async def set_config(
     value = _coerce_json_value(key, value)
     _validate_value(key, value)
 
-    if key == "selfbuild_model_pool" and isinstance(value, list):
+    # v2.0.4：大题陪写池与自建库池同构（每条目可带独立 base_url / api_key），
+    # 逐条目 Fernet 加密，掩码回填保留旧密文。
+    if key in ("selfbuild_model_pool", "solve_model_pool") and isinstance(value, list):
         value = _encrypt_pool_keys(value, row)
 
     is_secret = key in SECRET_KEYS
@@ -517,7 +519,7 @@ async def list_admin(session: AsyncSession) -> list[dict[str, Any]]:
     for row in rows:
         secret = bool(row.is_secret) or row.key in SECRET_KEYS
         value: Any = MASK if secret else row.value
-        if row.key == "selfbuild_model_pool" and isinstance(value, list):
+        if row.key in ("selfbuild_model_pool", "solve_model_pool") and isinstance(value, list):
             # v1.2.5: the pool's structure stays visible to the admin form, but
             # each entry's key is masked individually — never echoed in clear.
             value = [

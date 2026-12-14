@@ -251,3 +251,81 @@ describe("注册区邀请说明（1.5）", () => {
     wrapper.unmount();
   });
 });
+
+describe("V2.0.4：产品亮点对齐官网＋窄屏不再隐藏亮点/告示板", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+  });
+
+  async function mountWithBoard() {
+    const { getSiteConfig } = await import("@/api/siteApi");
+    vi.mocked(getSiteConfig).mockResolvedValue({
+      site_name: "Flute",
+      site_logo_url: "",
+      registration_enabled: true,
+      notice_board: {
+        enabled: true,
+        title: "站点公告",
+        body: "新版本已上线",
+        link_url: "",
+        link_text: "",
+      },
+      afdian_enabled: false,
+      afdian_home_url: "",
+    } as never);
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/login", component: { template: "<div/>" } }],
+    });
+    await router.push("/login");
+    await router.isReady();
+    const LoginView = (await import("@/views/LoginView.vue")).default;
+    const wrapper = mount(LoginView, {
+      global: { plugins: [router] },
+      attachTo: document.body,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    return wrapper;
+  }
+
+  it("亮点为官网核心功能四条，替换旧三条", async () => {
+    const wrapper = await mountWithBoard();
+    const items = wrapper.findAll(".login__features li");
+    expect(items.length).toBe(4);
+    const text = items.map((li) => li.text()).join("|");
+    expect(text).toContain("资料一键入库");
+    expect(text).toContain("费曼对话树");
+    expect(text).toContain("AI 大题陪写");
+    expect(text).toContain("改错题训练");
+    // 过时文案不再出现。
+    expect(text).not.toContain("PDF 一键建库");
+    expect(text).not.toContain("关系图谱");
+    wrapper.unmount();
+  });
+
+  it("告示板开启时正常渲染（标题＋正文）", async () => {
+    const wrapper = await mountWithBoard();
+    const notice = wrapper.find(".login__notice");
+    expect(notice.exists()).toBe(true);
+    expect(notice.text()).toContain("站点公告");
+    expect(notice.text()).toContain("新版本已上线");
+    wrapper.unmount();
+  });
+
+  it("窄屏/矮屏媒体查询不再隐藏亮点与告示板，放不下时滚动兜底", async () => {
+    // happy-dom 不做布局绘制：按本文件既有范式对组件源码断言 CSS 契约。
+    const css = (await import("@/views/LoginView.vue?raw")).default as unknown as string;
+    // 任何规则都不得把亮点/告示板整块隐藏。
+    expect(css).not.toMatch(/\.login__features\s*\{[^}]*display:\s*none/);
+    expect(css).not.toMatch(/\.login__features,[^}]*display:\s*none/);
+    expect(css).not.toMatch(/\.login__notice\s*\{[^}]*display:\s*none/);
+    expect(css).not.toMatch(/\.login__notice,[^}]*display:\s*none/);
+    // 窄屏与极矮视口改紧凑排版；极矮时开纵向滚动兜底。
+    expect(css).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+    const short = css.slice(css.indexOf("@media (max-height: 620px)"));
+    expect(short.slice(0, short.indexOf("@media (max-width: 860px)"))).toContain(
+      "overflow-y: auto",
+    );
+  });
+});

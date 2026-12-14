@@ -424,6 +424,10 @@ class AuditAction(StrEnum):
     #: channel off" must not get automated budget actions mixed in -- those are
     #: not a person's decision and should be trivially separable.
     CHANNEL_BALANCE_GUARD = "channel_balance_guard"
+    #: v2.0.4：管理员硬删模型通道（站主要求「模型通道里可以删除模型」）。
+    #: 与 CHANNEL_TOGGLE 分开——停用可恢复、删除不可恢复，审计必须能单独
+    #: 过滤「谁删了哪条通道」。detail 只记 name/model，绝不记 Key 与地址。
+    CHANNEL_DELETE = "channel_delete"
     #: The pool watchdog topping up available codes on its own. Separate from
     #: CODE_GENERATE so "how many codes did the system mint without a human
     #: asking" is one filter, not a guess over detail payloads.

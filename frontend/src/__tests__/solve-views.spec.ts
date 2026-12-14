@@ -169,7 +169,18 @@ beforeEach(() => {
     practice_used: 0,
     correction_used: 0,
   });
+  // V2.0.4：改错页默认不选书；涉及队列/条目的用例先经头部下拉手动选书。
+  mockedErrorItems.mockClear();
 });
+
+/** 改错页挂载后手动选书（默认不选书，队列/条目不会自动加载）。 */
+async function mountCorrectPicked() {
+  const wrapper = mount(CorrectView, { global: { plugins: [makeViewRouter()] } });
+  await flushPromises();
+  await wrapper.find("select.correct__space").setValue("book-a");
+  await flushPromises();
+  return wrapper;
+}
 
 describe("路由与顶栏入口（V-F4）", () => {
   it("solve/correct 是绝对路径子路由，深链可达", () => {
@@ -231,6 +242,8 @@ describe("SolveView：判定渲染与防泄露", () => {
     mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "uncertain", reason: "timeout" });
     const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
     await flushPromises();
+    await wrapper.find("select.solve__space").setValue("book-a");
+    await flushPromises();
     await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
     await flushPromises();
     const input = wrapper.find('[data-test="solve-latex-input"]');
@@ -248,6 +261,8 @@ describe("SolveView：判定渲染与防泄露", () => {
     mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "correct" });
     const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
     await flushPromises();
+    await wrapper.find("select.solve__space").setValue("book-a");
+    await flushPromises();
     await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
     await flushPromises();
     await wrapper.find('[data-test="solve-latex-input"]').setValue("1");
@@ -262,6 +277,8 @@ describe("SolveView：判定渲染与防泄露", () => {
   it("防泄露：误传的 first_error_idx/standard_reason/answer_md 不进 DOM（V-F3）", async () => {
     const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
     await flushPromises();
+    await wrapper.find("select.solve__space").setValue("book-a");
+    await flushPromises();
     await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
     await flushPromises();
     const html = wrapper.html();
@@ -274,6 +291,9 @@ describe("SolveView：判定渲染与防泄露", () => {
     const { ApiError } = await import("@/api/client");
     mockedProblems.mockRejectedValue(new ApiError("功能未开放", 40400, null, 404));
     const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    // V2.0.4：默认不选书；手动选书触发加载后才见降级空态。
+    await wrapper.find("select.solve__space").setValue("book-a");
     await flushPromises();
     expect(wrapper.text()).toContain("功能未开放");
     wrapper.unmount();
@@ -289,8 +309,7 @@ describe("CorrectView：三台阶与防泄露", () => {
         yield { type: "done" };
       })(),
     );
-    const wrapper = mount(CorrectView, { global: { plugins: [makeViewRouter()] } });
-    await flushPromises();
+    const wrapper = await mountCorrectPicked();
     await wrapper.find('[data-test="correct-open-e1"]').trigger("click");
     await flushPromises();
     await wrapper.find('[data-test="correct-guess-0"]').trigger("click");
@@ -306,8 +325,7 @@ describe("CorrectView：三台阶与防泄露", () => {
   });
 
   it("防泄露：错题页不渲染误传的敏感字段（V-F3）", async () => {
-    const wrapper = mount(CorrectView, { global: { plugins: [makeViewRouter()] } });
-    await flushPromises();
+    const wrapper = await mountCorrectPicked();
     await wrapper.find('[data-test="correct-open-e1"]').trigger("click");
     await flushPromises();
     const html = wrapper.html();
@@ -319,8 +337,7 @@ describe("CorrectView：三台阶与防泄露", () => {
 
   it("台阶一猜错不扣分：提示再试，仍停留在定位阶段", async () => {
     mockedStep1.mockResolvedValue({ accepted: false });
-    const wrapper = mount(CorrectView, { global: { plugins: [makeViewRouter()] } });
-    await flushPromises();
+    const wrapper = await mountCorrectPicked();
     await wrapper.find('[data-test="correct-open-e1"]').trigger("click");
     await flushPromises();
     await wrapper.find('[data-test="correct-guess-1"]').trigger("click");
@@ -386,6 +403,8 @@ describe("刷题大模式：小模式切换、试用额度与自动命制（补�
     });
     const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
     await flushPromises();
+    await wrapper.find("select.solve__space").setValue("book-a");
+    await flushPromises();
     expect(wrapper.find('[data-test="solve-quota-modal"]').exists()).toBe(false);
     await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
     await flushPromises();
@@ -413,6 +432,8 @@ describe("刷题大模式：小模式切换、试用额度与自动命制（补�
     await flushPromises();
     await wrapper.find('[data-test="correct-generate"]').trigger("click");
     await flushPromises();
+    await wrapper.find('[data-test="correct-pick-book-a"]').trigger("click");
+    await flushPromises();
     expect(mockedGenerate).toHaveBeenCalledWith("book-a");
     // 生成成功直接进三台阶，新条目带「自动命制」来源徽标的队列项也在。
     expect(wrapper.find('[data-test="correct-steps"]').exists()).toBe(true);
@@ -426,12 +447,16 @@ describe("刷题大模式：小模式切换、试用额度与自动命制（补�
     await flushPromises();
     await wrapper.find('[data-test="correct-generate"]').trigger("click");
     await flushPromises();
+    await wrapper.find('[data-test="correct-pick-book-a"]').trigger("click");
+    await flushPromises();
     expect(wrapper.find('[data-test="solve-quota-modal"]').exists()).toBe(true);
     await wrapper.find('[data-test="solve-quota-later"]').trigger("click");
     await flushPromises();
 
     mockedGenerate.mockRejectedValue(new ApiError("无题可命", 40400, null, 404));
     await wrapper.find('[data-test="correct-generate"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="correct-pick-book-a"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="solve-quota-modal"]').exists()).toBe(false);
     expect(wrapper.text()).toContain("暂无可自动命制");
@@ -468,7 +493,10 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
   async function mountAndGenerate() {
     const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
     await flushPromises();
+    // V2.0.4：点「生成」先弹选书窗，点书后才真正出题。
     await wrapper.find('[data-test="solve-generate"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="solve-pick-book-a"]').trigger("click");
     await flushPromises();
     return wrapper;
   }
@@ -573,6 +601,8 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     await flushPromises();
     await wrapper.find('[data-test="solve-generate"]').trigger("click");
     await flushPromises();
+    await wrapper.find('[data-test="solve-pick-book-a"]').trigger("click");
+    await flushPromises();
     expect(wrapper.find('[data-test="solve-quota-modal"]').exists()).toBe(true);
     await wrapper.find('[data-test="solve-quota-later"]').trigger("click");
     await flushPromises();
@@ -582,6 +612,8 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
 
   it("旧列表题通路保留：开始作答仍按参考步数铺全步骤", async () => {
     const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find("select.solve__space").setValue("book-a");
     await flushPromises();
     expect(wrapper.find('[data-test="solve-problem-list"]').exists()).toBe(true);
     await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
@@ -598,6 +630,8 @@ describe("SolveView：全屏答题面板（滚动 / 退出确认 / 反馈气泡�
     await flushPromises();
     // 列表态：根容器带滚动类（样式 height:100% + overflow-y:auto）。
     expect(wrapper.find(".solve").exists()).toBe(true);
+    await wrapper.find("select.solve__space").setValue("book-a");
+    await flushPromises();
     await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
     await flushPromises();
     // 答题态：全屏面板 + 独立滚动内容区（fixed 面板不依赖外壳滚动）。
@@ -611,6 +645,8 @@ describe("SolveView：全屏答题面板（滚动 / 退出确认 / 反馈气泡�
 
   it("返回按钮先弹确认：取消不离开，确认才 leaveProblem", async () => {
     const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find("select.solve__space").setValue("book-a");
     await flushPromises();
     await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
     await flushPromises();
@@ -645,6 +681,8 @@ describe("SolveView：全屏答题面板（滚动 / 退出确认 / 反馈气泡�
       feedback_md: "分母漏了 **x**",
     } as never);
     const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find("select.solve__space").setValue("book-a");
     await flushPromises();
     await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
     await flushPromises();
@@ -698,6 +736,8 @@ describe("SolveView：全屏答题面板（滚动 / 退出确认 / 反馈气泡�
     await flushPromises();
     await wrapper.find('[data-test="solve-generate"]').trigger("click");
     await flushPromises();
+    await wrapper.find('[data-test="solve-pick-book-a"]').trigger("click");
+    await flushPromises();
     await wrapper.find('[data-test="solve-latex-input"]').setValue("x");
     await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
     // 兜底 hint 是 fire-and-forget：等它落地；AiMarkdown 有 ~100ms 渲染节流，
@@ -721,8 +761,7 @@ describe("CorrectView：错因解释走 AiMarkdown", () => {
         yield { type: "done" };
       })(),
     );
-    const wrapper = mount(CorrectView, { global: { plugins: [makeViewRouter()] } });
-    await flushPromises();
+    const wrapper = await mountCorrectPicked();
     await wrapper.find('[data-test="correct-open-e1"]').trigger("click");
     await flushPromises();
     await wrapper.find('[data-test="correct-guess-0"]').trigger("click");
@@ -733,6 +772,80 @@ describe("CorrectView：错因解释走 AiMarkdown", () => {
     expect(box.element.querySelector(".katex")).not.toBeNull();
     expect(box.element.querySelector("strong")).not.toBeNull();
     expect(box.element.textContent).toContain("等价替换");
+    wrapper.unmount();
+  });
+});
+
+describe("V2.0.4：默认不选书，出题/命制在弹窗里手动选书", () => {
+  const mockedGenSolve = vi.mocked(generateSolveProblem);
+
+  it("刷题页挂载不自动选书、不拉题列表；生成按钮无需选书即可点", async () => {
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    expect(mockedProblems).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-test="solve-problem-list"]').exists()).toBe(false);
+    const btn = wrapper.find('[data-test="solve-generate"]');
+    expect(btn.exists()).toBe(true);
+    expect(btn.attributes("disabled")).toBeUndefined();
+    // 引导空态：提示先选书或直接出题。
+    expect(wrapper.text()).toContain("先选一本书，或直接出题");
+    wrapper.unmount();
+  });
+
+  it("点「生成」只弹选书窗不出题；取消后仍未调用生成接口", async () => {
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find('[data-test="solve-generate"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-pick-modal"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="solve-pick-book-a"]').exists()).toBe(true);
+    expect(mockedGenSolve).not.toHaveBeenCalled();
+    await wrapper.find('[data-test="solve-pick-cancel"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-pick-modal"]').exists()).toBe(false);
+    expect(mockedGenSolve).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("弹窗里点书才出题：generateSolveProblem 收到所选 slug，直接进陪写面板", async () => {
+    mockedGenSolve.mockResolvedValue({
+      problem_id: "gp1",
+      title: "陪写题",
+      statement_md: "题面",
+      steps: [{ ordinal: 1, kind: "key", step_md: "秘密参考" }],
+      quota: { trial: false, limit: 5, practice_used: 0, correction_used: 0 },
+    } as never);
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find('[data-test="solve-generate"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="solve-pick-book-a"]').trigger("click");
+    await flushPromises();
+    expect(mockedGenSolve).toHaveBeenCalledWith("book-a", "solve");
+    expect(wrapper.find('[data-test="solve-pick-modal"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="solve-mode-card"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("改错页挂载不拉队列；命制弹窗选书后 generateSolveCorrection 收到所选 slug", async () => {
+    const autoItem = { ...structuredClone(ERROR_ITEM), id: "e-auto", source: "auto" };
+    mockedGenerate.mockResolvedValue({ item: autoItem as never });
+    mockedErrorItems.mockImplementation(async () => ({
+      items: [structuredClone(ERROR_ITEM), structuredClone(autoItem)] as never,
+    }));
+    const wrapper = mount(CorrectView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    expect(mockedErrorItems).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("先选一本书，或直接命制");
+    await wrapper.find('[data-test="correct-generate"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="correct-pick-modal"]').exists()).toBe(true);
+    expect(mockedGenerate).not.toHaveBeenCalled();
+    await wrapper.find('[data-test="correct-pick-book-a"]').trigger("click");
+    await flushPromises();
+    expect(mockedGenerate).toHaveBeenCalledWith("book-a");
+    expect(wrapper.find('[data-test="correct-pick-modal"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="correct-steps"]').exists()).toBe(true);
     wrapper.unmount();
   });
 });

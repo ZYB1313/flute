@@ -190,6 +190,31 @@ async def review_problem(
     return ok({"id": str(problem.id), "status": problem.status.value})
 
 
+@router.get("/solve/pool-status", summary="大题模型池繁忙度（只读）")
+async def pool_status_view(
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Busy-state projection of the dedicated solve model pool (v2.0.4).
+
+    任务分配按「在途 / 权重」挑最闲的条目，冷却中的条目跳过；本端点把同一
+    份状态回显给后台表单，让运营看得见「谁在忙、谁在冷却、深度思考开没开」。
+    只读，不写审计；**绝不回显** base_url 与 api_key（I19 门禁一口径）。
+
+    Args:
+        session: request-scoped session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``{configured, entries:[{label, model, weight,
+        inflight, cooldown_remaining, max_concurrency, enable_thinking,
+        has_own_endpoint, has_own_key}]}``。
+    """
+    from app.services.solve.pool import pool_status
+
+    return ok(await pool_status(session))
+
+
 @router.post("/solve/apk-check", summary="手动检查并镜像最新 APK 安装包")
 async def apk_check(
     request: Request,

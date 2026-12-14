@@ -510,3 +510,47 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     expect(store.attemptId).toBeNull();
   });
 });
+
+describe("solve store：V2.0.4 弹窗选书直接传 slug（无需先加载列表）", () => {
+  const mockedGenSolve = vi.mocked(generateSolveProblem);
+
+  it("generateSolving(targetSlug)：未选书也能出题，slug 同步为所选书", async () => {
+    mockedGenSolve.mockResolvedValue({
+      problem_id: "gp1",
+      title: "陪写题",
+      statement_md: "题面",
+      steps: [{ ordinal: 1, kind: "key", step_md: "秘密参考" }],
+      quota: { trial: false, limit: 5, practice_used: 0, correction_used: 0 },
+    } as never);
+    const store = useSolveStore();
+    expect(store.slug).toBeNull();
+    await store.generateSolving("book-b");
+    expect(mockedGenSolve).toHaveBeenCalledWith("book-b", "solve");
+    expect(store.slug).toBe("book-b");
+    expect(store.attemptId).toBe("a1");
+    expect(store.solvingProblem?.problem_id).toBe("gp1");
+    // 弹窗通路不预拉题列表。
+    expect(mockedProblems).not.toHaveBeenCalled();
+  });
+
+  it("generateCorrection(targetSlug)：未选书也能命制，slug 同步为所选书", async () => {
+    const autoItem = {
+      id: "e-auto",
+      problem_id: "p1",
+      problem_title: "求极限",
+      statement_md: "题面",
+      steps: [{ ordinal: 1, latex: "x", verdict: "incorrect" }],
+      stage: "none",
+      created_at: null,
+      source: "auto",
+    };
+    mockedGenerate.mockResolvedValue({ item: autoItem as never });
+    mockedErrorItems.mockResolvedValue({ items: [autoItem] as never });
+    const store = useSolveStore();
+    expect(store.slug).toBeNull();
+    await store.generateCorrection("book-b");
+    expect(mockedGenerate).toHaveBeenCalledWith("book-b");
+    expect(store.slug).toBe("book-b");
+    expect(store.currentItemId).toBe("e-auto");
+  });
+});

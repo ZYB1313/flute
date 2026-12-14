@@ -1,10 +1,10 @@
 """Model channel console (I16) and the read-only usage table.
 
-Exactly three mutations, per I16: **add a channel, rotate its Key, enable or
-disable it**. Routing, degradation and quotas stay hard-coded (A11 / A13) and
-are deliberately NOT editable here -- an operator turning a knob they do not
-understand is how a free 1-concurrency channel ends up receiving thirty parallel
-requests and melting down.
+Mutations: **add a channel, rotate its Key, enable or disable it**, and (v2.0.4,
+site-owner request) **delete a channel**. Routing, degradation and quotas stay
+hard-coded (A11 / A13) and are deliberately NOT editable here -- an operator
+turning a knob they do not understand is how a free 1-concurrency channel ends
+up receiving thirty parallel requests and melting down.
 
 The leak gate (门禁一)
 --------------------
@@ -349,6 +349,62 @@ async def toggle_channel(
     )
     await session.commit()
     return ok({"id": str(cid), "enabled": body.enabled})
+
+
+@router.delete("/{channel_id}", summary="删除通道（硬删，记审计）")
+async def delete_channel(
+    channel_id: str,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Hard-delete a channel (v2.0.4, site-owner request).
+
+    Takes effect on the next admission: the gateway loader re-reads ``enabled``
+    rows per call, so a deleted row simply stops being a candidate -- no restart
+    and no cache to invalidate. In-flight requests already admitted against the
+    row finish normally; the delete does not abort them.
+
+    ``ChannelUsage`` rows cascade at the database level (FK ON DELETE CASCADE):
+    the per-day usage history of a deleted channel goes with it. The audit row
+    keeps ``name``/``model`` so "who deleted which channel" stays answerable
+    even after the usage evidence is gone.
+
+    Args:
+        channel_id: target channel UUID.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``{"id": ..., "deleted": true}``.
+
+    Raises:
+        NotFound: no such channel.
+    """
+    cid = parse_uuid_param(channel_id, what="channel_id")
+    channel = (
+        await session.execute(select(ModelChannel).where(ModelChannel.id == cid))
+    ).scalar_one_or_none()
+    if channel is None:
+        raise NotFound("通道不存在", code=ErrorCode.NOT_FOUND)
+
+    name, model = channel.name, channel.model
+    await session.delete(channel)
+    await session.flush()
+
+    await write_audit(
+        session,
+        action=AuditAction.CHANNEL_DELETE,
+        actor_user_id=current.user.id,
+        target_type="model_channel",
+        target_id=str(cid),
+        ip=request_ip(request),
+        # I19 discipline: record THAT it happened, never the Key or the address.
+        detail={"name": name, "model": model},
+    )
+    await session.commit()
+    return ok({"id": str(cid), "deleted": True})
 
 
 @router.get("/usage", summary="按天只读用量表")

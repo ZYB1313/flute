@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
  * V2.0.0 改错题（V-A1 三台阶）：定位错步 → 错因解释 → 订正验证。
+ * V2.0.4：默认不选书；点「自动命制」先弹选书窗，选定后才出改错题。
  *
  * 防泄露（V-F3）：页面只渲染学生自己的作答快照与题面。标准答案、标准错因、
  * first_error_idx 在 API 类型层就不存在 —— 即使后端误传，这里也没有渲染它们
@@ -84,8 +85,25 @@ async function onCorrect(): Promise<void> {
  * 不切 generate(mode=correct)——改错三台阶依赖 error-item 投影（错步/
  * stage），corrections/generate 直接返回 item，语义零改动。
  */
-async function onGenerate(): Promise<void> {
-  await store.generateCorrection();
+// ---- V2.0.4 出题选书弹窗：默认不选书，点「自动命制」先选知识库 --------------
+const pickOpen = ref(false);
+const pickedSlug = ref<string | null>(null);
+
+/** 点「自动命制一道改错题」：先弹选书窗，选定后才真正命制。 */
+function onGenerate(): void {
+  pickedSlug.value = slug.value;
+  pickOpen.value = true;
+}
+
+function onPickCancel(): void {
+  pickOpen.value = false;
+}
+
+/** 弹窗里点一本书：关窗 → 同步顶部选书 → 按该书命制并打开新条目。 */
+async function onPickGenerate(target: string): Promise<void> {
+  pickOpen.value = false;
+  slug.value = target;
+  await store.generateCorrection(target);
 }
 
 /** 当前条目的本地进度（不存在时给空态，模板不写空指针）。 */
@@ -98,8 +116,7 @@ onMounted(async () => {
   if (reader.spaces.length === 0) {
     await reader.loadSpaces();
   }
-  slug.value = reader.currentSpaceSlug ?? reader.spaces[0]?.slug ?? null;
-  if (slug.value) await store.loadErrorItems(slug.value);
+  // V2.0.4：默认不选书、不自动加载队列；命制走选书弹窗，浏览队列手动选书。
 });
 </script>
 
@@ -147,21 +164,27 @@ onMounted(async () => {
             type="primary"
             secondary
             :loading="store.generating"
-            :disabled="store.generating || !slug"
+            :disabled="store.generating"
             data-test="correct-generate"
             @click="onGenerate"
           >
             {{ store.generating ? "命制中…" : "自动命制一道改错题" }}
           </NButton>
           <span class="correct__queue-hint">
-            系统会把关键步骤改成概念性错误，等你来指出。
+            点击后在弹窗里选一本书，系统把关键步骤改成概念性错误，等你来指出。
           </span>
         </div>
         <p v-if="store.generateError" class="correct__generate-error" role="alert">
           {{ store.generateError }}
         </p>
         <EmptyState
-          v-if="store.errorItems.length === 0"
+          v-if="!slug"
+          variant="empty"
+          title="先选一本书，或直接命制"
+          description="在上方选择一本书可浏览待订正错题；点「自动命制一道改错题」，在弹窗里选书后即刻开始。"
+        />
+        <EmptyState
+          v-else-if="store.errorItems.length === 0"
           variant="empty"
           title="暂无待订正的错题"
           description="点击上方按钮自动命制一道；大题陪写中答错的步骤也会自动进入这里。"
@@ -324,6 +347,47 @@ onMounted(async () => {
         </section>
       </template>
     </div>
+
+    <!-- V2.0.4 出题选书弹窗：点「自动命制」先在这里选知识库。 -->
+    <Transition name="correct-pick">
+      <div
+        v-if="pickOpen"
+        class="correct-pick"
+        role="dialog"
+        aria-modal="true"
+        aria-label="选择出题书籍"
+        data-test="correct-pick-modal"
+      >
+        <div class="correct-pick__backdrop" data-test="correct-pick-backdrop" @click="onPickCancel" />
+        <div class="correct-pick__card">
+          <h3 class="correct-pick__title">选一本书，命制一道改错题</h3>
+          <p class="correct-pick__desc">系统会把所选书籍题目的关键步骤改成概念性错误，等你来指出。</p>
+          <NSpin v-if="reader.spacesLoading" class="correct-pick__spin" />
+          <p v-else-if="reader.spaces.length === 0" class="correct-pick__empty">
+            还没有可用的书籍，先去首页创建或导入知识库。
+          </p>
+          <ul v-else class="correct-pick__list">
+            <li v-for="space in reader.spaces" :key="space.slug">
+              <button
+                type="button"
+                class="correct-pick__item"
+                :class="{ 'correct-pick__item--picked': pickedSlug === space.slug }"
+                :data-test="`correct-pick-${space.slug}`"
+                @click="onPickGenerate(space.slug)"
+              >
+                <span class="correct-pick__name">{{ space.name }}</span>
+                <span class="correct-pick__count">{{ space.node_count }} 个节点</span>
+              </button>
+            </li>
+          </ul>
+          <div class="correct-pick__actions">
+            <NButton size="small" secondary data-test="correct-pick-cancel" @click="onPickCancel">
+              取消
+            </NButton>
+          </div>
+        </div>
+      </div>
+    </Transition>
 
     <SolveQuotaModal />
   </section>
@@ -627,6 +691,113 @@ onMounted(async () => {
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
+}
+
+/* V2.0.4 出题选书弹窗（遮罩/卡片配方与刷题页一致）。 */
+.correct-pick {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-overlay) + 60);
+  display: grid;
+  place-items: center;
+  padding: var(--sp-4);
+}
+
+.correct-pick__backdrop {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--c-bg-sunken) 62%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.correct-pick__card {
+  position: relative;
+  width: min(440px, 100%);
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  padding: var(--sp-5);
+  border: 1px solid var(--c-border);
+  border-radius: 16px;
+  background: var(--c-bg-elev);
+  box-shadow: var(--shadow-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.correct-pick__title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 700;
+}
+
+.correct-pick__desc {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  line-height: var(--lh-prose);
+}
+
+.correct-pick__spin {
+  margin: var(--sp-4) auto;
+}
+
+.correct-pick__empty {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.correct-pick__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.correct-pick__item {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.correct-pick__item:hover {
+  border-color: var(--c-accent);
+}
+
+.correct-pick__item--picked {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.correct-pick__name {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.correct-pick__count {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.correct-pick__actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 @media (max-width: 900px) {

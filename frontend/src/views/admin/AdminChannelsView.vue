@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 模型通道页（I16）：只有三件事 —— 加通道、改 Key、启停，外加一张只读用量表。
+ * 模型通道页（I16）：加通道、改 Key、启停、删除（v2.0.4），外加一张只读用量表。
  *
  * 泄漏防线（门禁一）
  * ----------------
@@ -15,10 +15,11 @@
  * 上游能力字段因此只在**新增时**填一次，之后要改就停用旧的、加一条新的。
  */
 import { computed, onMounted, ref } from "vue";
-import { NButton, NInput, NInputNumber, NSelect, NSpin, NSwitch, NTag, useMessage } from "naive-ui";
+import { NButton, NInput, NInputNumber, NPopconfirm, NSelect, NSpin, NSwitch, NTag, useMessage } from "naive-ui";
 
 import {
   createChannel,
+  deleteChannel,
   getChannelBalance,
   listChannelBalances,
   listChannelUsage,
@@ -184,6 +185,17 @@ async function onToggle(row: ChannelRow, next: boolean): Promise<void> {
   }
 }
 
+/** v2.0.4：删除通道。UI 用 NPopconfirm 二次确认；后端级联删用量并写审计。 */
+async function onDelete(row: ChannelRow): Promise<void> {
+  try {
+    await deleteChannel(row.id);
+    message.success(`通道「${row.name}」已删除`);
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  }
+}
+
 async function onUsageFilter(): Promise<void> {
   await refresh();
 }
@@ -200,7 +212,7 @@ function fmtDate(iso: string | null): string {
         <h1 class="ch-title">模型通道</h1>
         <p class="ch-sub">
           启用中 {{ enabledCount }} / 共 {{ channels.length }} 条 ·
-          可操作项只有「加通道 / 改 Key / 启停」，路由与配额写死在代码里
+          可操作项「加通道 / 改 Key / 启停 / 删除」，路由与配额写死在代码里
         </p>
       </div>
       <NButton type="primary" data-test="channel-add" @click="adding = !adding">
@@ -336,10 +348,18 @@ function fmtDate(iso: string | null): string {
                 @update:value="(v: boolean) => onToggle(row, v)"
               />
             </td>
-            <td>
+            <td class="ch-ops">
               <NButton size="tiny" data-test="channel-rotate" @click="openRotate(row.id)">
                 改 Key
               </NButton>
+              <NPopconfirm @positive-click="onDelete(row)">
+                <template #trigger>
+                  <NButton size="tiny" quaternary type="error" data-test="channel-delete">
+                    删除
+                  </NButton>
+                </template>
+                删除通道「{{ row.name }}」？其用量记录将一并删除，不可恢复。
+              </NPopconfirm>
             </td>
           </tr>
           <tr v-if="channels.length === 0">
@@ -488,5 +508,11 @@ function fmtDate(iso: string | null): string {
 .ch-auto-tag {
   margin-left: var(--sp-1);
   vertical-align: middle;
+}
+
+.ch-ops {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
 }
 </style>

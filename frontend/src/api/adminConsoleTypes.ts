@@ -324,3 +324,31 @@ export interface ApkCheckOut {
   /** 给运营看的一句话结论。 */
   message?: string;
 }
+
+// ---------------------------------------------------------------------------
+// 大题陪写：模型池实时繁忙度（v2.0.4）
+// ---------------------------------------------------------------------------
+
+/**
+ * 池繁忙度的一项。与后端 `solve/pool.py::pool_status` 的白名单逐字对应：
+ * **只有布尔标记（has_own_endpoint / has_own_key），没有 base_url 或 Key**。
+ */
+export interface SolvePoolStatusEntry {
+  label: string;
+  model: string;
+  weight: number;
+  /** 当前在途调用数（进程内计数，驱动选路）。 */
+  inflight: number;
+  /** 限流冷却剩余秒数；0 表示不在冷却。 */
+  cooldown_remaining: number;
+  max_concurrency: number;
+  enable_thinking: boolean;
+  has_own_endpoint: boolean;
+  has_own_key: boolean;
+}
+
+/** GET /admin/solve/pool-status 的结果。 */
+export interface SolvePoolStatus {
+  configured: boolean;
+  entries: SolvePoolStatusEntry[];
+}

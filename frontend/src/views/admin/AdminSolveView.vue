@@ -4,11 +4,15 @@
  *
  * 范式与 AdminSelfBuildView 相同：挂载时 getAllConfig + listChannels 并行拉取，
  * 表单只提交本页的 solve_* / apk_* 子集，保存走 PUT /admin/config 批量写。
- * 本页没有 secret 键，所以不需要「掩码原样回传＝保持不变」的语义。
+ *
+ * v2.0.4：模型池从「手写 JSON」改成傻瓜式行表单（接口地址 / 通道名称 / 模型名 /
+ * 独立 Key / 深度思考开关 / 并发上限 / 权重），并展示网关实时繁忙度。池条目可配
+ * 独立 Key，已配置的 Key 只回显掩码 ***set***，原样提交＝保持不变（后端按索引还原）。
  *
  * 关键语义（与后端约定一致，文案里向运营讲清楚）：
  * - 通道留空＝跟随默认路由（成本感知分配），不是「禁用陪写」。
- * - 模型池留空＝单通道；池内模型密钥恒用主通道 Key，池条目只配 model+weight。
+ * - 模型池留空＝单通道；池非空时网关按繁忙度（在途/权重）分配，限流自动冷却换模。
+ * - 判分与出大题共用这个池（同一专用模型池）。
  * - apk_current_version 只读：版本号由镜像流程写，运营不能手改；
  *   「立即检查更新」调 POST /admin/solve/apk-check（端点由另一条工作线落地，
  *   未上线时如实报错，不假装成功）。
@@ -17,17 +21,31 @@ import { NButton, NInput, NInputNumber, NSelect, NSpin, NSwitch, useMessage } fr
 import { computed, onMounted, ref } from "vue";
 
 import { getAllConfig, putConfig } from "@/api/adminApi";
-import { checkSolveApkUpdate, listChannels } from "@/api/adminConsole";
-import type { ChannelRow } from "@/api/adminConsoleTypes";
+import { checkSolveApkUpdate, getSolvePoolStatus, listChannels } from "@/api/adminConsole";
+import type { ChannelRow, SolvePoolStatusEntry } from "@/api/adminConsoleTypes";
 import { toApiError } from "@/api/client";
 
 const message = useMessage();
 
+/**
+ * v2.0.4：池条目＝接口地址＋通道名称＋模型名＋独立 Key＋深度思考＋并发上限＋权重。
+ * Key 留空共用主通道 Key；已配置的 Key 只回显掩码，原样提交＝保持不变。
+ */
+interface SolvePoolEntry {
+  model: string;
+  weight: number | null;
+  label: string;
+  api_key: string;
+  base_url: string;
+  enable_thinking: boolean;
+  max_concurrency: number | null;
+}
+
 interface SolveConfig {
   /** 空串＝跟随默认路由。 */
   solve_ai_channel_id: string;
-  /** JSON 文本：list[{model, weight}]；空＝单通道。 */
-  solve_model_pool_json: string;
+  /** 行表单；空数组＝单通道。 */
+  solve_model_pool: SolvePoolEntry[];
   solve_gen_timeout_seconds: number | null;
   solve_hint_timeout_seconds: number | null;
   solve_feedback_enabled: boolean;
@@ -39,7 +57,7 @@ interface SolveConfig {
 function emptyConfig(): SolveConfig {
   return {
     solve_ai_channel_id: "",
-    solve_model_pool_json: "",
+    solve_model_pool: [],
     solve_gen_timeout_seconds: 90,
     solve_hint_timeout_seconds: 30,
     solve_feedback_enabled: true,
@@ -53,6 +71,8 @@ const cfg = ref<SolveConfig>(emptyConfig());
 /** 只读展示：镜像当前固定的 APK 版本（由镜像流程写入，不在本页提交）。 */
 const apkCurrentVersion = ref("");
 const channels = ref<ChannelRow[]>([]);
+/** v2.0.4：池实时繁忙度（只读展示；拉取失败不影响配置编辑）。 */
+const poolStatus = ref<SolvePoolStatusEntry[]>([]);
 const loading = ref(false);
 const saving = ref(false);
 const checking = ref(false);
@@ -68,12 +88,6 @@ const channelOptions = computed(() =>
   })),
 );
 
-/** 把 JSON 值转成可编辑文本；空数组显示为空（＝单通道）。 */
-function poolToText(value: unknown): string {
-  if (Array.isArray(value) && value.length > 0) return JSON.stringify(value, null, 2);
-  return "";
-}
-
 function applyConfig(items: { key: string; value: unknown }[]): void {
   const next = emptyConfig();
   for (const item of items) {
@@ -84,7 +98,30 @@ function applyConfig(items: { key: string; value: unknown }[]): void {
         if (typeof item.value === "string") next[item.key] = item.value;
         break;
       case "solve_model_pool":
-        next.solve_model_pool_json = poolToText(item.value);
+        if (Array.isArray(item.value)) {
+          next.solve_model_pool = item.value
+            .filter(
+              (e): e is {
+                model: string;
+                weight?: number;
+                label?: string;
+                api_key?: string;
+                base_url?: string;
+                enable_thinking?: boolean;
+                max_concurrency?: number;
+              } =>
+                typeof e === "object" && e !== null && typeof (e as { model?: unknown }).model === "string",
+            )
+            .map((e) => ({
+              model: e.model,
+              weight: typeof e.weight === "number" ? e.weight : 1,
+              label: typeof e.label === "string" ? e.label : "",
+              api_key: typeof e.api_key === "string" ? e.api_key : "",
+              base_url: typeof e.base_url === "string" ? e.base_url : "",
+              enable_thinking: Boolean(e.enable_thinking),
+              max_concurrency: typeof e.max_concurrency === "number" ? e.max_concurrency : 1,
+            }));
+        }
         break;
       case "solve_gen_timeout_seconds":
         if (typeof item.value === "number") next.solve_gen_timeout_seconds = item.value;
@@ -118,53 +155,71 @@ async function refresh(): Promise<void> {
   } finally {
     loading.value = false;
   }
+  // 繁忙度是顺带展示：失败只清空状态行，不让整页报错。
+  try {
+    poolStatus.value = (await getSolvePoolStatus()).entries;
+  } catch {
+    poolStatus.value = [];
+  }
 }
 
-/** 校验并解析模型池 JSON；非法时返回 null（调用方阻止保存）。 */
-function parsePool(): { model: string; weight: number }[] | null {
-  const raw = cfg.value.solve_model_pool_json.trim();
-  if (!raw) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    message.warning("模型池不是合法 JSON，请检查格式");
-    return null;
-  }
-  if (!Array.isArray(parsed)) {
-    message.warning("模型池必须是数组：[{\"model\": \"...\", \"weight\": 1}]");
-    return null;
-  }
-  const rows: { model: string; weight: number }[] = [];
-  for (const entry of parsed) {
-    if (typeof entry !== "object" || entry === null) {
-      message.warning("模型池每条必须是对象：{\"model\": \"...\", \"weight\": 1}");
-      return null;
-    }
-    const model = (entry as { model?: unknown }).model;
-    const weight = (entry as { weight?: unknown }).weight;
-    if (typeof model !== "string" || !model.trim()) {
-      message.warning("模型池每条必须含非空 model 字段");
-      return null;
-    }
-    rows.push({
-      model: model.trim(),
-      weight: typeof weight === "number" && weight >= 1 ? Math.round(weight) : 1,
-    });
-  }
-  return rows;
+/** 按模型名匹配繁忙度；同名多条时按出现顺序取，取完移除避免重复。 */
+function statusForEntry(entry: SolvePoolEntry, index: number): SolvePoolStatusEntry | null {
+  const sameModel = poolStatus.value.filter((s) => s.model === entry.model.trim());
+  const priorSame = cfg.value.solve_model_pool
+    .slice(0, index)
+    .filter((e) => e.model.trim() === entry.model.trim()).length;
+  return sameModel[priorSame] ?? null;
+}
+
+/** 池行状态文案：冷却中 / 忙碌（在途 N）/ 空闲。 */
+function statusText(entry: SolvePoolEntry, index: number): string {
+  const s = statusForEntry(entry, index);
+  if (!s) return "未运行";
+  if (s.cooldown_remaining > 0) return `冷却中（${Math.ceil(s.cooldown_remaining)} 秒后可用）`;
+  if (s.inflight > 0) return `忙碌（在途 ${s.inflight} / 上限 ${s.max_concurrency}）`;
+  return "空闲";
+}
+
+/** v2.0.4：池编辑行操作。空行（模型名没填）保存时过滤，不阻塞保存。 */
+function addPoolRow(): void {
+  cfg.value.solve_model_pool.push({
+    model: "",
+    weight: 1,
+    label: "",
+    api_key: "",
+    base_url: "",
+    enable_thinking: false,
+    max_concurrency: 1,
+  });
+}
+
+function removePoolRow(index: number): void {
+  cfg.value.solve_model_pool.splice(index, 1);
 }
 
 async function save(): Promise<void> {
-  const pool = parsePool();
-  if (pool === null) return;
   const c = cfg.value;
   saving.value = true;
   try {
     await putConfig({
       // NSelect clearable 清空时回传 null：兜底为空串＝跟随默认路由。
       solve_ai_channel_id: (c.solve_ai_channel_id ?? "").trim(),
-      solve_model_pool: pool,
+      solve_model_pool: c.solve_model_pool
+        .filter((e) => e.model.trim())
+        .map((e) => {
+          const row: Record<string, unknown> = {
+            model: e.model.trim(),
+            weight: Math.max(1, e.weight ?? 1),
+            enable_thinking: e.enable_thinking,
+            max_concurrency: Math.max(1, Math.min(8, e.max_concurrency ?? 1)),
+          };
+          if (e.label.trim()) row.label = e.label.trim();
+          // 掩码原样回传＝保留旧 Key（后端按索引还原）；空＝共用主通道 Key。
+          if (e.api_key.trim()) row.api_key = e.api_key.trim();
+          if (e.base_url.trim()) row.base_url = e.base_url.trim();
+          return row;
+        }),
       solve_gen_timeout_seconds: Math.max(30, Math.min(180, c.solve_gen_timeout_seconds ?? 90)),
       solve_hint_timeout_seconds: Math.max(10, Math.min(60, c.solve_hint_timeout_seconds ?? 30)),
       solve_feedback_enabled: c.solve_feedback_enabled,
@@ -272,25 +327,86 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- 模型池 -->
+      <!-- 模型池（v2.0.4：傻瓜式行表单，判分与出大题共用此池） -->
       <section class="asv__block" data-test="solve-group-pool">
-        <h2 class="asv__block-title">模型池（可选）</h2>
+        <div class="asv__pool-head">
+          <h2 class="asv__block-title">模型池（判分与出题共用）</h2>
+          <NButton size="tiny" secondary data-test="solve-pool-add" @click="addPoolRow">
+            添加模型
+          </NButton>
+        </div>
         <p class="asv__hint">
-          JSON 数组，每条 {"model": "模型名", "weight": 权重}。留空＝单通道（只走上方通道）；
-          池内模型的密钥<strong>恒用主通道 Key</strong>，不需要也不能在池里配 Key。
+          直接填表即可，不用写 JSON。配置多个模型后，网关按繁忙程度自动分配任务：
+          在途调用少、权重高的模型优先承接；被限流的模型短暂冷却，期间自动换用其他模型。
+          池为空＝单通道（只走上方通道）。每条可配独立接口地址与 API Key（留空共用主通道）；
+          已配置的 Key 显示 ***set***，原样保存即保持不变。深度思考可按条目单独开关，
+          并发上限限制同时调用数（1–8）。
         </p>
-        <div class="asv__form">
-          <label class="asv__field asv__field--wide">
-            <span>模型池 JSON</span>
-            <NInput
-              v-model:value="cfg.solve_model_pool_json"
-              type="textarea"
-              :autosize="{ minRows: 3, maxRows: 12 }"
-              placeholder='[{"model": "qwen3.8-flash", "weight": 2}]'
-              data-test="solve-pool-json"
+        <div
+          v-for="(entry, i) in cfg.solve_model_pool"
+          :key="i"
+          class="asv__pool-row"
+          data-test="solve-pool-row"
+        >
+          <NInput
+            v-model:value="entry.base_url"
+            data-test="solve-pool-url"
+            placeholder="通道接口地址（留空用默认）"
+          />
+          <NInput
+            v-model:value="entry.label"
+            data-test="solve-pool-label"
+            placeholder="通道名称，如 千问A（区分同名模型）"
+          />
+          <NInput
+            v-model:value="entry.model"
+            data-test="solve-pool-model"
+            placeholder="调用模型名称，如 qwen3.8-flash"
+          />
+          <NInput
+            v-model:value="entry.api_key"
+            data-test="solve-pool-key"
+            type="password"
+            show-password-on="click"
+            placeholder="API Key（留空共用主 Key）"
+          />
+          <label class="asv__pool-switch">
+            <span>深度思考</span>
+            <NSwitch v-model:value="entry.enable_thinking" data-test="solve-pool-thinking" />
+          </label>
+          <label class="asv__pool-num">
+            <span>并发上限</span>
+            <NInputNumber
+              v-model:value="entry.max_concurrency"
+              :min="1"
+              :max="8"
+              data-test="solve-pool-concurrency"
             />
           </label>
+          <label class="asv__pool-num">
+            <span>权重</span>
+            <NInputNumber
+              v-model:value="entry.weight"
+              :min="1"
+              :max="100"
+              data-test="solve-pool-weight"
+            />
+          </label>
+          <span class="asv__pool-status" data-test="solve-pool-status">
+            {{ statusText(entry, i) }}
+          </span>
+          <NButton
+            size="tiny"
+            quaternary
+            data-test="solve-pool-remove"
+            @click="removePoolRow(i)"
+          >
+            移除
+          </NButton>
         </div>
+        <p v-if="!cfg.solve_model_pool.length" class="asv__hint" data-test="solve-pool-empty">
+          未配置模型池：出题、判分与填充全部走上方通道（单通道）。
+        </p>
       </section>
 
       <!-- APK 镜像 -->
@@ -420,6 +536,49 @@ onMounted(() => {
 .asv__field--wide {
   min-width: 26rem;
   flex: 1 1 100%;
+}
+
+.asv__pool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.asv__pool-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-sm);
+  background: var(--c-bg-elev);
+}
+
+.asv__pool-row :deep(.n-input) {
+  flex: 1 1 12rem;
+  min-width: 10rem;
+}
+
+.asv__pool-switch,
+.asv__pool-num {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.asv__pool-num {
+  width: 6.5rem;
+}
+
+.asv__pool-status {
+  align-self: center;
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
+  white-space: nowrap;
 }
 
 .asv__readonly {

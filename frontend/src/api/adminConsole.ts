@@ -30,6 +30,7 @@ import type {
   SpaceDetail,
   SpaceRow,
   SpaceTagRow,
+  SolvePoolStatus,
   SpaceTreeNode,
   SystemStatus,
   TagMutationResult,
@@ -162,7 +163,7 @@ export function deleteTag(spaceId: string, name: string): Promise<TagMutationRes
 }
 
 // ---------------------------------------------------------------------------
-// I16 模型通道：只有三件事 + 只读用量表
+// I16 模型通道：加通道 / 改 Key / 启停 / 删除 + 只读用量表
 // ---------------------------------------------------------------------------
 
 /** 通道列表（Key 掩码，**无 base_url**）。 */
@@ -193,6 +194,15 @@ export function toggleChannel(
   return adminPut<{ id: string; enabled: boolean }>(`/admin/channels/${channelId}/enabled`, {
     enabled,
   });
+}
+
+/**
+ * v2.0.4：删除通道（级联删用量，不可恢复；UI 需二次确认）。
+ *
+ * 后端写审计（channel_delete，只记名称/模型，不记 Key 与地址）。
+ */
+export function deleteChannel(channelId: string): Promise<{ id: string; deleted: boolean }> {
+  return adminDelete<{ id: string; deleted: boolean }>(`/admin/channels/${channelId}`);
 }
 
 /** 按天只读用量表。 */
@@ -227,6 +237,16 @@ export function listChannelBalances(): Promise<{
  */
 export function checkSolveApkUpdate(): Promise<ApkCheckOut> {
   return adminPost<ApkCheckOut>("/admin/solve/apk-check", {});
+}
+
+/**
+ * v2.0.4：大题模型池实时繁忙度（在途数/冷却剩余），供配置页展示分配状态。
+ *
+ * 返回类型是显式白名单：只有 has_own_endpoint / has_own_key 布尔标记，
+ * **不含 base_url 或任何形式的 Key**（门禁一）。
+ */
+export function getSolvePoolStatus(): Promise<SolvePoolStatus> {
+  return adminGet<SolvePoolStatus>("/admin/solve/pool-status");
 }
 
 // ---------------------------------------------------------------------------

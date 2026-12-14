@@ -1,13 +1,14 @@
 /**
  * 大题陪写控制台的接线测试。
  *
- * 三条最值得测的
- * --------------
+ * 最值得测的
+ * ----------
  * 1. **加载渲染分组**：挂载并行拉 /admin/config 与通道列表，三个分组卡片
  *    （陪写 AI / 模型池 / APK 镜像）都要在，通道下拉 label 带名称+模型+档位。
  * 2. **保存 payload 键正确**：PUT /admin/config 批量写，键必须是后端白名单的
  *    solve_* / apk_* 子集；只读键 apk_current_version 绝不回提交。
- * 3. **模型池 JSON 门禁**：非法 JSON 拦下保存；合法 JSON 解析成 list[{model,weight}]。
+ * 3. **v2.0.4 模型池行表单**：不用 JSON——添加/移除行、深度思考开关、并发钳 1–8、
+ *    掩码 Key 原样回传＝保留旧 Key；繁忙度只读展示（不渲染地址与 Key）。
  *
  * 与 admin-self-build.spec 同纪律：naive-ui 全 stub、api 全 mock，不打真实 HTTP。
  */
@@ -25,18 +26,19 @@ vi.mock("@/api/adminApi", () => ({
 vi.mock("@/api/adminConsole", () => ({
   listChannels: vi.fn(),
   checkSolveApkUpdate: vi.fn(),
+  getSolvePoolStatus: vi.fn(),
 }));
 
 vi.mock("naive-ui", () => ({
   NButton: {
     name: "NButton",
-    props: ["type", "size", "secondary", "loading", "disabled"],
+    props: ["type", "size", "secondary", "loading", "disabled", "quaternary"],
     emits: ["click"],
     template: '<button class="stub-button" @click="$emit(\'click\')"><slot /></button>',
   },
   NInput: {
     name: "NInput",
-    props: ["value", "type", "placeholder", "autosize"],
+    props: ["value", "type", "placeholder", "autosize", "showPasswordOn"],
     emits: ["update:value"],
     template:
       '<textarea v-if="type === \'textarea\'" class="stub-input" :value="value" :placeholder="placeholder" @input="$emit(\'update:value\', $event.target.value)" />' +
@@ -113,6 +115,10 @@ beforeEach(() => {
   vi.mocked(consoleApi.listChannels).mockResolvedValue({ items: [channelRow()] } as never);
   vi.mocked(adminApi.putConfig).mockResolvedValue({ written: [], public: {} } as never);
   vi.mocked(consoleApi.checkSolveApkUpdate).mockResolvedValue({});
+  vi.mocked(consoleApi.getSolvePoolStatus).mockResolvedValue({
+    configured: false,
+    entries: [],
+  } as never);
 });
 
 describe("加载与分组渲染", () => {
@@ -149,11 +155,17 @@ describe("加载与分组渲染", () => {
     wrapper.unmount();
   });
 
-  it("模型池回填为 JSON 文本；空池显示为空（＝单通道）", async () => {
+  it("模型池回填为行表单（不再要求写 JSON）；空池显示引导", async () => {
     const wrapper = mount(AdminSolveView);
     await flushPromises();
-    const pool = wrapper.find("[data-test='solve-pool-json']");
-    expect((pool.element as HTMLTextAreaElement).value).toContain('"model": "qwen3.8-flash"');
+    const rows = wrapper.findAll("[data-test='solve-pool-row']");
+    expect(rows.length).toBe(1);
+    const model = rows[0].find("[data-test='solve-pool-model']");
+    expect((model.element as HTMLInputElement).value).toBe("qwen3.8-flash");
+    const weight = rows[0].find("[data-test='solve-pool-weight']");
+    expect((weight.element as HTMLInputElement).value).toBe("2");
+    // 旧 JSON 文本框必须已移除。
+    expect(wrapper.find("[data-test='solve-pool-json']").exists()).toBe(false);
     wrapper.unmount();
 
     vi.mocked(adminApi.getAllConfig).mockResolvedValue({
@@ -161,8 +173,8 @@ describe("加载与分组渲染", () => {
     } as never);
     const w2 = mount(AdminSolveView);
     await flushPromises();
-    const pool2 = w2.find("[data-test='solve-pool-json']");
-    expect((pool2.element as HTMLTextAreaElement).value).toBe("");
+    expect(w2.findAll("[data-test='solve-pool-row']").length).toBe(0);
+    expect(w2.find("[data-test='solve-pool-empty']").exists()).toBe(true);
     w2.unmount();
   });
 });
@@ -188,7 +200,10 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
       ].sort(),
     );
     expect(payload.solve_ai_channel_id).toBe("ch-1");
-    expect(payload.solve_model_pool).toEqual([{ model: "qwen3.8-flash", weight: 2 }]);
+    // v2.0.4：条目恒带深度思考与并发上限（默认 false / 1）。
+    expect(payload.solve_model_pool).toEqual([
+      { model: "qwen3.8-flash", weight: 2, enable_thinking: false, max_concurrency: 1 },
+    ]);
     expect(payload.solve_gen_timeout_seconds).toBe(120);
     expect(payload.solve_hint_timeout_seconds).toBe(45);
     expect(payload.solve_feedback_enabled).toBe(true);
@@ -216,36 +231,130 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
     expect(payload.solve_hint_timeout_seconds).toBe(10);
     wrapper.unmount();
   });
+});
 
-  it("模型池非法 JSON 拦下保存；改合法后按 list[{model,weight}] 提交", async () => {
+describe("V2.0.4：模型池行表单", () => {
+  it("添加/移除行；模型名没填的空行保存时被过滤", async () => {
     const wrapper = mount(AdminSolveView);
     await flushPromises();
-    await wrapper.find("[data-test='solve-pool-json']").setValue("{不是 JSON");
-    await wrapper.find("[data-test='solve-save']").trigger("click");
-    await flushPromises();
-    expect(adminApi.putConfig).not.toHaveBeenCalled();
-    expect(msg.warning).toHaveBeenCalled();
-
-    await wrapper
-      .find("[data-test='solve-pool-json']")
-      .setValue('[{"model": "m-a", "weight": 3}, {"model": "m-b"}]');
+    expect(wrapper.findAll("[data-test='solve-pool-row']").length).toBe(1);
+    await wrapper.find("[data-test='solve-pool-add']").trigger("click");
+    await nextTick();
+    const rows = wrapper.findAll("[data-test='solve-pool-row']");
+    expect(rows.length).toBe(2);
+    // 新行全空：保存时过滤，不阻塞、不报警。
     await wrapper.find("[data-test='solve-save']").trigger("click");
     await flushPromises();
     expect(adminApi.putConfig).toHaveBeenCalledTimes(1);
     expect(vi.mocked(adminApi.putConfig).mock.calls[0][0].solve_model_pool).toEqual([
-      { model: "m-a", weight: 3 },
-      { model: "m-b", weight: 1 },
+      { model: "qwen3.8-flash", weight: 2, enable_thinking: false, max_concurrency: 1 },
+    ]);
+    expect(msg.warning).not.toHaveBeenCalled();
+    // 移除第一行后保存＝空池（单通道）。
+    await wrapper.findAll("[data-test='solve-pool-remove']")[0].trigger("click");
+    await nextTick();
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    expect(vi.mocked(adminApi.putConfig).mock.calls[1][0].solve_model_pool).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("傻瓜式填写：地址/名称/模型/Key/深度思考/并发，全部进 payload", async () => {
+    vi.mocked(adminApi.getAllConfig).mockResolvedValue({
+      items: [{ key: "solve_model_pool", value: [] }],
+    } as never);
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    await wrapper.find("[data-test='solve-pool-add']").trigger("click");
+    await nextTick();
+    const row = wrapper.findAll("[data-test='solve-pool-row']")[0];
+    await row.find("[data-test='solve-pool-url']").setValue("https://api.example.com/v1");
+    await row.find("[data-test='solve-pool-label']").setValue("千问A");
+    await row.find("[data-test='solve-pool-model']").setValue("qwen3.8-max");
+    await row.find("[data-test='solve-pool-key']").setValue("sk-my-own-key");
+    await row.find("[data-test='solve-pool-thinking']").trigger("click");
+    await row.find("[data-test='solve-pool-concurrency']").setValue("99");
+    await row.find("[data-test='solve-pool-weight']").setValue("3");
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    expect(vi.mocked(adminApi.putConfig).mock.calls[0][0].solve_model_pool).toEqual([
+      {
+        model: "qwen3.8-max",
+        weight: 3,
+        enable_thinking: true,
+        max_concurrency: 8, // 越界钳到 8
+        label: "千问A",
+        api_key: "sk-my-own-key",
+        base_url: "https://api.example.com/v1",
+      },
     ]);
     wrapper.unmount();
   });
 
-  it("模型池留空＝提交空数组（单通道）", async () => {
+  it("掩码 Key 原样回传＝保留旧 Key；深度思考默认关、并发默认 1", async () => {
+    vi.mocked(adminApi.getAllConfig).mockResolvedValue({
+      items: [
+        {
+          key: "solve_model_pool",
+          value: [
+            {
+              model: "m-a",
+              weight: 2,
+              label: "付费A",
+              api_key: "***set***",
+              base_url: "",
+              enable_thinking: true,
+              max_concurrency: 4,
+            },
+          ],
+        },
+      ],
+    } as never);
     const wrapper = mount(AdminSolveView);
     await flushPromises();
-    await wrapper.find("[data-test='solve-pool-json']").setValue("");
+    const row = wrapper.findAll("[data-test='solve-pool-row']")[0];
+    expect((row.find("[data-test='solve-pool-key']").element as HTMLInputElement).value).toBe(
+      "***set***",
+    );
     await wrapper.find("[data-test='solve-save']").trigger("click");
     await flushPromises();
-    expect(vi.mocked(adminApi.putConfig).mock.calls[0][0].solve_model_pool).toEqual([]);
+    expect(vi.mocked(adminApi.putConfig).mock.calls[0][0].solve_model_pool).toEqual([
+      {
+        model: "m-a",
+        weight: 2,
+        enable_thinking: true,
+        max_concurrency: 4,
+        label: "付费A",
+        api_key: "***set***",
+      },
+    ]);
+    wrapper.unmount();
+  });
+
+  it("繁忙度只读展示：在途/冷却可见；地址与 Key 绝不渲染", async () => {
+    vi.mocked(consoleApi.getSolvePoolStatus).mockResolvedValue({
+      configured: true,
+      entries: [
+        {
+          label: "千问A",
+          model: "qwen3.8-flash",
+          weight: 2,
+          inflight: 2,
+          cooldown_remaining: 0,
+          max_concurrency: 3,
+          enable_thinking: false,
+          has_own_endpoint: true,
+          has_own_key: true,
+        },
+      ],
+    } as never);
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    const status = wrapper.find("[data-test='solve-pool-status']");
+    expect(status.text()).toContain("在途 2");
+    // 门禁一：状态行只有布尔标记，DOM 里不得出现地址或 Key 字样。
+    expect(wrapper.text()).not.toContain("https://");
+    expect(wrapper.text()).not.toContain("sk-");
     wrapper.unmount();
   });
 });

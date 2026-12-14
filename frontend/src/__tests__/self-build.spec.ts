@@ -176,6 +176,18 @@ describe("首页自建库入口（站主的形状要求）", () => {
     expect(push).toHaveBeenCalledWith({ name: "self-build" });
     wrapper.unmount();
   });
+
+  it("V2.0.4：说明文字压缩成短句，不再撑破卡片", () => {
+    const wrapper = mountHome([]);
+    const desc = wrapper.find(".space-card--create .space-card__desc");
+    expect(desc.text()).toBe("上传文档，一键建成专属知识库");
+    // 长文件类型清单从按钮说明里移除（无障碍标签同步压缩）。
+    expect(desc.text()).not.toContain("Markdown");
+    expect(
+      wrapper.find(".space-card--create").attributes("aria-label"),
+    ).not.toContain("Markdown");
+    wrapper.unmount();
+  });
 });
 
 describe("自建库页：合规声明与帮助", () => {

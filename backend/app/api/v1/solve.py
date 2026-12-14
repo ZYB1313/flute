@@ -2,13 +2,17 @@
 
 Design discipline carried by every endpoint here:
 
-* **V-D4** -- ``/check``, ``/steps``, ``step1`` and ``step3`` never call a
-  model **for judgement**: it stays deterministic (whitelist + sandboxed
-  symbolic check). V2.0.3 adds an *optional* feedback bubble on ``/steps``
-  (config ``solve_feedback_enabled``): a short SOLVE-mode generation that
-  never changes the verdict and falls back to static copy on any failure.
-  ``step2`` (natural-language explanation) remains the SSE AI entry (A1)
-  through the same gateway/billing path as chat.
+* **V-D4** -- ``/check``, ``step1`` and the symbolic layer of ``/steps`` /
+  ``step3`` stay deterministic (whitelist + sandboxed symbolic check).
+  V2.0.3 adds an *optional* feedback bubble on ``/steps`` (config
+  ``solve_feedback_enabled``): a short SOLVE-mode generation that never
+  changes the verdict and falls back to static copy on any failure.
+  V2.0.4 adds model adjudication ONLY when the symbolic layer returns
+  ``uncertain`` with a reference present (dedicated solve pool, same pool
+  as composition): irrelevant answers must be judged incorrect; a model
+  failure keeps ``uncertain``. Deterministic correct/incorrect verdicts
+  are never overridden. ``step2`` (natural-language explanation) remains
+  the SSE AI entry (A1) through the same gateway/billing path as chat.
 * **V-D2** -- ``uncertain`` is not a punishment: no score deduction, and the
   student may appeal via step2.
 * **V-F3** -- responses never carry ``first_error_idx``, ``standard_reason``
@@ -24,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
@@ -103,6 +108,24 @@ _EXPLAIN_SYSTEM_PROMPT = (
 
 #: Degraded step2 text when no channel is available or the stream fails.
 _EXPLAIN_FALLBACK = "已记录，暂不判定。你可以先继续订正，稍后再看解释。"
+
+#: V2.0.4 填充输出的编号行：「1. 」「1、」「1)」「第 2 步：」等。
+_NUMBERED_STEP_RE = re.compile(
+    r"^\s*(?:\d+[.、．)]|第\s*\d+\s*步[：:.]?)\s*", re.MULTILINE
+)
+
+
+def _split_numbered_steps(text: str, count: int) -> list[str] | None:
+    """Split fill output into exactly ``count`` numbered segments.
+
+    段数不符或出现空段 → None（调用方回退参考 routine 回放，绝不落
+    半成品填充）。编号前的引子文字丢弃。
+    """
+    parts = _NUMBERED_STEP_RE.split(text)
+    segments = [part.strip() for part in parts[1:] if part.strip()]
+    if len(segments) != count:
+        return None
+    return segments
 
 
 async def _solve_timeouts(session: DbSession) -> tuple[float, float]:
@@ -372,6 +395,7 @@ async def check(
             channel_id, models = await ai_problem.solve_routing_prefs(session)
             accepted = await ai_problem.alternative_accepts(
                 gateway,
+                session,
                 problem=problem,
                 ref_step_md=problem.statement_md,
                 student_latex=body.latex_a,
@@ -563,6 +587,7 @@ async def attempt_hint(
     channel_id, models = await ai_problem.solve_routing_prefs(session)
     hint_md = await ai_problem.request_hint_text(
         gateway,
+        session,
         statement_md=problem.statement_md if problem is not None else "",
         step_md=ref.step_md,
         level=level,
@@ -586,21 +611,88 @@ async def attempt_reveal(
     attempt_id: str,
     current: CurrentUser,
     body: RevealRequest,
+    gateway: Gateway,
     session: DbSession,
 ) -> dict[str, Any]:
-    """Reveal the routine window after a correctly-written key step.
+    """Fill the routine window with detailed AI-written steps (V2.0.4).
 
-    取该 key 步后到下一 key 步前的参考 routine 直接返回（零模型调用——
-    参考步骤在生成时已产出）；落 SolveStep（verdict=correct）并在事件
-    payload 标记 ai_written。
+    学生写对关键步后，把该关键步到下一关键步之间的中间步骤迅速填充出来
+    （站主要求「迅速填充、内容详尽、看得懂」）：走大题专用模型池一次生成
+    整个 routine 窗口，按编号切分；段数不符或任何失败回退参考 routine
+    回放，绝不落半成品。同一 upto_ordinal 幂等：命中 steps_revealed 事件
+    缓存直接回放（零模型零写）。落 SolveStep（verdict=correct）并在事件
+    payload 标记 ai_written / ai_generated。
     """
     await require_solve_enabled(session)
     aid = parse_uuid_param(attempt_id, what="attempt_id")
     attempt = await load_owned_attempt(session, user_id=current.user.id, attempt_id=aid)
+    # 幂等回放：同窗口已填充过 → 直接回放事件缓存（旧事件无 steps 视为未命中）。
+    prior_events = (
+        (
+            await session.execute(
+                select(SolveEvent).where(
+                    SolveEvent.attempt_id == attempt.id,
+                    SolveEvent.kind == "steps_revealed",
+                )
+                .order_by(SolveEvent.created_at, SolveEvent.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for event in reversed(prior_events):
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if payload.get("upto_ordinal") != body.upto_ordinal:
+            continue
+        cached_steps = payload.get("steps")
+        if isinstance(cached_steps, list) and cached_steps:
+            return ok(
+                {"steps": cached_steps, "generated": bool(payload.get("ai_generated", False))}
+            )
+        break
     refs = await _ref_steps(session, attempt.problem_id)
     window = ai_problem.routine_window(refs, upto_ordinal=body.upto_ordinal)
+    if not window:
+        await _append_event(
+            session,
+            attempt_id=attempt.id,
+            kind="steps_revealed",
+            payload={
+                "upto_ordinal": body.upto_ordinal,
+                "ai_written": True,
+                "ai_generated": False,
+                "ordinals": [],
+            },
+        )
+        await session.commit()
+        return ok({"steps": [], "generated": False})
+    _gen_timeout, hint_timeout = await _solve_timeouts(session)
+    channel_id, models = await ai_problem.solve_routing_prefs(session)
+    problem = await session.get(SolveProblem, attempt.problem_id)
+    anchor = next((step for step in refs if step.ordinal == body.upto_ordinal), None)
+    next_key = next(
+        (step for step in refs if step.ordinal > body.upto_ordinal and step.kind == "key"),
+        None,
+    )
+    routine_refs_md = "\n".join(f"第{ref.ordinal}步：{ref.step_md}" for ref in window)
+    fill_text = await ai_problem.request_fill_text(
+        gateway,
+        session,
+        statement_md=problem.statement_md if problem is not None else "",
+        key_step_md=anchor.step_md if anchor is not None else "",
+        next_key_md=next_key.step_md if next_key is not None else "",
+        routine_refs_md=routine_refs_md,
+        count=len(window),
+        request_id=uuid.uuid4().hex,
+        timeout=hint_timeout,
+        preferred_channel_id=channel_id,
+        preferred_models=models,
+    )
+    segments = _split_numbered_steps(fill_text, len(window)) if fill_text else None
+    ai_generated = segments is not None
     out: list[dict[str, Any]] = []
-    for ref in window:
+    for index, ref in enumerate(window):
+        step_md = segments[index] if segments is not None else ref.step_md
         existing = (
             await session.execute(
                 select(SolveStep).where(
@@ -608,7 +700,7 @@ async def attempt_reveal(
                 )
             )
         ).scalar_one_or_none()
-        latex = step_latex_from_md(ref.step_md)
+        latex = step_latex_from_md(step_md)
         if existing is not None:
             existing.latex = latex
             existing.verdict = SolveVerdict.CORRECT
@@ -621,7 +713,7 @@ async def attempt_reveal(
                     verdict=SolveVerdict.CORRECT,
                 )
             )
-        out.append({"ordinal": ref.ordinal, "kind": "routine", "step_md": ref.step_md})
+        out.append({"ordinal": ref.ordinal, "kind": "routine", "step_md": step_md})
     await _append_event(
         session,
         attempt_id=attempt.id,
@@ -629,11 +721,13 @@ async def attempt_reveal(
         payload={
             "upto_ordinal": body.upto_ordinal,
             "ai_written": True,
+            "ai_generated": ai_generated,
             "ordinals": [row["ordinal"] for row in out],
+            "steps": out,
         },
     )
     await session.commit()
-    return ok({"steps": out})
+    return ok({"steps": out, "generated": ai_generated})
 
 
 @router.post("/attempts/{attempt_id}/steps")
@@ -650,9 +744,13 @@ async def submit_step(
     against is not the student's fault). A resubmission of the same ordinal
     updates the row in place (the event log keeps the history, V-C2).
 
-    V2.0.3：响应附 ``feedback_md``（AI 小球气泡）。判定仍是纯符号的；
-    反馈是可选附加——correct 用静态鼓励（零模型调用），incorrect/uncertain
-    做一次 SOLVE 短生成，失败/关闭回退静态文案，绝不阻塞提交。
+    V2.0.3：响应附 ``feedback_md``（AI 小球气泡）。反馈是可选附加——
+    correct 用静态鼓励（零模型调用），incorrect/uncertain 做一次 SOLVE
+    短生成，失败/关闭回退静态文案，绝不阻塞提交。
+
+    V2.0.4 判分修复：符号判定 uncertain 且该步有参考时，走大题专用模型池
+    三态裁决（与出题同池）——无关/答非所问必须判 incorrect；符号已确定的
+    correct/incorrect 绝不推翻，模型失败保持 uncertain（V-D2 不变）。
     """
     await require_solve_enabled(session)
     aid = parse_uuid_param(attempt_id, what="attempt_id")
@@ -669,6 +767,25 @@ async def submit_step(
     else:
         result = await check_expressions(body.latex, step_latex_from_md(ref.step_md))
         verdict, reason = result["verdict"], result.get("reason", "")
+
+    _gen_timeout, hint_timeout = await _solve_timeouts(session)
+    channel_id, models = await ai_problem.solve_routing_prefs(session)
+    if verdict == "uncertain" and ref is not None:
+        judged = await ai_problem.judge_step_verdict(
+            gateway,
+            session,
+            problem=problem,
+            ref_step_md=ref.step_md,
+            student_latex=body.latex,
+            reference_latex=step_latex_from_md(ref.step_md),
+            request_id=uuid.uuid4().hex,
+            timeout=hint_timeout,
+            preferred_channel_id=channel_id,
+            preferred_models=models,
+        )
+        if judged is not None:
+            verdict, _judge_reason = judged
+            reason = "model_judged"
 
     existing = (
         await session.execute(
@@ -696,10 +813,9 @@ async def submit_step(
         if verdict == "correct":
             feedback_md = ai_problem.FEEDBACK_CORRECT
         else:
-            _gen_timeout, hint_timeout = await _solve_timeouts(session)
-            channel_id, models = await ai_problem.solve_routing_prefs(session)
             generated = await ai_problem.request_feedback_text(
                 gateway,
+                session,
                 statement_md=problem.statement_md,
                 step_md=ref.step_md if ref is not None else "",
                 student_latex=body.latex,
@@ -1129,12 +1245,15 @@ async def error_step3(
     current: CurrentUser,
     body: ErrorStep3Request,
     request: Request,
+    gateway: Gateway,
     session: DbSession,
 ) -> dict[str, Any]:
-    """Symbolic check of the corrected expression (deterministic, zero AI).
+    """Symbolic check of the corrected expression, model-adjudicated if unsure.
 
     ``correct`` advances the stage to ``corrected``; ``incorrect`` keeps the
     stage so the student may retry; ``uncertain`` never punishes (V-D2).
+    V2.0.4：符号判定 uncertain 且有参考时，走大题专用模型池三态裁决
+    （与陪写提交同口径）；任何失败保持 uncertain。
     """
     await require_solve_enabled(session)
     await check_rate(
@@ -1154,6 +1273,26 @@ async def error_step3(
     else:
         result = await check_expressions(body.corrected_latex, step_latex_from_md(ref.step_md))
         verdict, reason = result["verdict"], result.get("reason", "")
+    if verdict == "uncertain" and ref is not None:
+        problem = await session.get(SolveProblem, item.problem_id)
+        if problem is not None:
+            _gen_timeout, hint_timeout = await _solve_timeouts(session)
+            channel_id, models = await ai_problem.solve_routing_prefs(session)
+            judged = await ai_problem.judge_step_verdict(
+                gateway,
+                session,
+                problem=problem,
+                ref_step_md=ref.step_md,
+                student_latex=body.corrected_latex,
+                reference_latex=step_latex_from_md(ref.step_md),
+                request_id=uuid.uuid4().hex,
+                timeout=hint_timeout,
+                preferred_channel_id=channel_id,
+                preferred_models=models,
+            )
+            if judged is not None:
+                verdict, _judge_reason = judged
+                reason = "model_judged"
     item.corrected_latex = body.corrected_latex
     if verdict == "correct":
         item.stage = SolveErrorStage.CORRECTED

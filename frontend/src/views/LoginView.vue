@@ -418,10 +418,12 @@ async function submit(): Promise<void> {
         <p class="login__slogan">让知识被看见</p>
       </div>
 
+      <!-- V2.0.4：产品亮点与官网「核心功能」对齐（四条卖点）。 -->
       <ul class="login__features">
-        <li>私有知识库 · PDF 一键建库</li>
-        <li>费曼讲解 · 测验 · 掌握度看板</li>
-        <li>关系图谱 · 高亮批注 · 全文搜索</li>
+        <li>资料一键入库 · 教材讲义导入即成知识库</li>
+        <li>费曼对话树 · 答错处长出可点击的追问分叉</li>
+        <li>AI 大题陪写 · 关键步自己写，演算 AI 代写</li>
+        <li>改错题训练 · 在错误解法里找茬，补上薄弱点</li>
       </ul>
 
       <!-- Notice board (E8): operator-authored, rendered as ESCAPED text. The
@@ -1491,7 +1493,9 @@ async function submit(): Promise<void> {
   transform: translate(-50%, 14px);
 }
 
-/* 窄屏（手机）回退单列：品牌在上、表单在下，允许滚动。 */
+/* 窄屏（手机/老电脑小窗）回退单列：品牌在上、表单在下。
+   V2.0.4：亮点与告示板不再整块隐藏——老窄屏上也要看得到卖点与公告，
+   改用紧凑排版；视口实在放不下时由下方 max-height 规则开滚动兜底。 */
 @media (max-width: 860px) {
   .login__shell {
     grid-template-columns: 1fr;
@@ -1499,7 +1503,25 @@ async function submit(): Promise<void> {
     width: min(440px, 100%);
   }
   .login__features {
-    display: none;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-1);
+    font-size: var(--fs-xs);
+  }
+  .login__features li {
+    padding: var(--sp-1) var(--sp-2);
+    padding-left: calc(var(--sp-2) + 12px);
+    border-radius: 12px;
+    line-height: 1.5;
+  }
+  .login__features li::before {
+    left: var(--sp-2);
+    width: 5px;
+    height: 5px;
+  }
+  .login__notice {
+    padding: var(--sp-2) var(--sp-3);
+    gap: var(--sp-1);
   }
   .login__brand {
     text-align: center;
@@ -1532,11 +1554,37 @@ async function submit(): Promise<void> {
   }
 }
 
-/* 极矮视口：进一步牺牲品牌与特性，表单优先。 */
+/* 极矮视口：继续压缩，但亮点与告示板保留（V2.0.4：不再 display:none）。
+   单屏优先；内容仍放不下时开纵向滚动兜底，保证任何屏幕上都能读到。 */
 @media (max-height: 620px) {
-  .login__features,
-  .login__positioning,
+  .login {
+    overflow-y: auto;
+    place-items: start center;
+  }
+  .login__shell {
+    padding: var(--sp-2) 0;
+  }
+  .login__features {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-1);
+    font-size: var(--fs-xs);
+  }
+  .login__features li {
+    padding: 2px var(--sp-2);
+    padding-left: calc(var(--sp-2) + 12px);
+    border-radius: 10px;
+    line-height: 1.45;
+  }
+  .login__features li::before {
+    left: var(--sp-2);
+    width: 5px;
+    height: 5px;
+  }
   .login__notice {
+    padding: var(--sp-2) var(--sp-3);
+    gap: var(--sp-1);
+  }
+  .login__positioning {
     display: none;
   }
   .login__logo {
@@ -1549,18 +1597,16 @@ async function submit(): Promise<void> {
   }
 }
 
-/* 窄屏单列时隐藏左栏次要块，把高度让给表单，避免超一屏。 */
+/* 窄屏单列：品牌收成一行，其余块紧凑保留（V2.0.4：公告/查询/定位不再隐藏）。 */
 @media (max-width: 860px) {
-  .login__notice,
-  .login__lookup,
-  .login__positioning {
-    display: none;
-  }
   .login__brand {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     text-align: left;
+  }
+  .login__positioning {
+    display: none;
   }
   .login__logo {
     width: 36px;

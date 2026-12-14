@@ -155,14 +155,21 @@ export function fetchSolveHint(
   );
 }
 
-/** 用户写对某 key 步后，AI 补写该步之后到下一个 key 步之前的 routine 步。 */
+/**
+ * 用户写对某 key 步后，AI 补写该步之后到下一个 key 步之前的 routine 步。
+ *
+ * V2.0.4：补写内容由 AI 详尽生成（generated=true），生成失败回退参考步骤
+ * （generated=false）；同 upto_ordinal 重复调用幂等回放，不重复生成。
+ */
 export function revealSolveSteps(
   attemptId: string,
   uptoOrdinal: number,
-): Promise<{ steps: SolveRevealedStep[] }> {
-  return apiPost<{ steps: SolveRevealedStep[] }>(
+): Promise<{ steps: SolveRevealedStep[]; generated?: boolean }> {
+  // 补写走大题模型池短生成（服务端 ≤25s），70s 覆盖排队与回退重试。
+  return apiPost<{ steps: SolveRevealedStep[]; generated?: boolean }>(
     `/solve/attempts/${encodeURIComponent(attemptId)}/reveal`,
     { upto_ordinal: uptoOrdinal },
+    { timeout: 70_000 },
   );
 }
 

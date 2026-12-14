@@ -35,6 +35,7 @@ const consoleApi = vi.hoisted(() => ({
   createChannel: vi.fn(),
   rotateChannelKey: vi.fn(),
   toggleChannel: vi.fn(),
+  deleteChannel: vi.fn(),
   listChannelUsage: vi.fn(),
   createCodeBatch: vi.fn(),
   listCodeBatches: vi.fn(),
@@ -94,6 +95,14 @@ vi.mock("naive-ui", () => ({
     name: "NModal",
     props: ["show", "preset", "title"],
     template: '<div class="stub-modal"><slot /><slot name="footer" /></div>',
+  },
+  NPopconfirm: {
+    name: "NPopconfirm",
+    emits: ["positive-click", "negative-click"],
+    template:
+      '<div class="stub-popconfirm"><slot name="trigger" />' +
+      '<button class="stub-popconfirm-ok" @click="$emit(\'positive-click\')">确认</button>' +
+      '<button class="stub-popconfirm-cancel" @click="$emit(\'negative-click\')">取消</button></div>',
   },
   useMessage: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }),
   useDialog: () => ({ warning: vi.fn(), error: vi.fn() }),

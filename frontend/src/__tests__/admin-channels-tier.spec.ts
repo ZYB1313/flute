@@ -17,6 +17,7 @@ const consoleApi = vi.hoisted(() => ({
   listChannelUsage: vi.fn(),
   listChannelBalances: vi.fn(),
   getChannelBalance: vi.fn(),
+  deleteChannel: vi.fn(),
 }));
 vi.mock("@/api/adminConsole", () => consoleApi);
 
@@ -61,6 +62,15 @@ vi.mock("naive-ui", () => ({
       '@click="$emit(\'update:value\', opt.value)">{{ opt.label }}</button></div>',
   },
   NTag: { name: "NTag", props: ["type", "size"], template: '<span class="stub-tag"><slot /></span>' },
+  // 确认气泡桩：触发器＋确认/取消按钮，点击确认才发 positive-click。
+  NPopconfirm: {
+    name: "NPopconfirm",
+    emits: ["positive-click", "negative-click"],
+    template:
+      '<div class="stub-popconfirm"><slot name="trigger" />' +
+      '<button class="stub-popconfirm-ok" @click="$emit(\'positive-click\')">确认</button>' +
+      '<button class="stub-popconfirm-cancel" @click="$emit(\'negative-click\')">取消</button></div>',
+  },
   useMessage: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }),
   useDialog: () => ({ warning: vi.fn(), error: vi.fn() }),
 }));
@@ -163,6 +173,49 @@ describe("通道页免费/付费分类", () => {
     await vi.waitFor(() => expect(consoleApi.createChannel).toHaveBeenCalled());
 
     expect(consoleApi.createChannel.mock.calls[0][0].tier).toBe("free");
+    wrapper.unmount();
+  });
+});
+
+describe("V2.0.4：删除通道", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    document.body.replaceChildren();
+    consoleApi.listChannels.mockResolvedValue({
+      items: [channelRow(), channelRow({ id: "c2", name: "DeepSeek", tier: "paid" })],
+    });
+    consoleApi.listChannelUsage.mockResolvedValue({ items: [] });
+    consoleApi.listChannelBalances.mockResolvedValue({ items: [], floor_cny: "1" });
+  });
+
+  it("每行有删除入口；确认后才调删除接口并刷新列表", async () => {
+    consoleApi.deleteChannel.mockResolvedValue({ id: "c2", deleted: true });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll("[data-test='channel-row']").length).toBe(2));
+
+    const deletes = wrapper.findAll("[data-test='channel-delete']");
+    expect(deletes.length).toBe(2);
+    // 只点删除按钮不确认：不得调接口。
+    await deletes[1].trigger("click");
+    expect(consoleApi.deleteChannel).not.toHaveBeenCalled();
+
+    const confirms = wrapper.findAll(".stub-popconfirm-ok");
+    await confirms[1].trigger("click");
+    await vi.waitFor(() => expect(consoleApi.deleteChannel).toHaveBeenCalledWith("c2"));
+    // 删除成功后刷新列表（挂载 1 次 + 删除后 1 次）。
+    await vi.waitFor(() => expect(consoleApi.listChannels).toHaveBeenCalledTimes(2));
+    wrapper.unmount();
+  });
+
+  it("删除失败时如实报错，不假装成功", async () => {
+    consoleApi.deleteChannel.mockRejectedValue(new Error("通道不存在"));
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll("[data-test='channel-row']").length).toBe(2));
+
+    await wrapper.findAll(".stub-popconfirm-ok")[0].trigger("click");
+    await vi.waitFor(() => expect(consoleApi.deleteChannel).toHaveBeenCalledWith("c1"));
+    // 失败不触发额外刷新。
+    expect(consoleApi.listChannels).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 });

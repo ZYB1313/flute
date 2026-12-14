@@ -354,7 +354,7 @@ function openSelfBuild(): void {
           <button
             class="space-card space-card--create"
             type="button"
-            aria-label="自建库：上传 PDF / Word / Markdown / PPT 生成我的知识库"
+            aria-label="自建库：上传文档生成我的知识库"
             @click="openSelfBuild"
           >
             <span class="space-card__plus" aria-hidden="true">
@@ -374,7 +374,7 @@ function openSelfBuild(): void {
             </span>
             <span class="space-card__body">
               <span class="space-card__name">自建库</span>
-              <span class="space-card__desc">上传 PDF / Word / Markdown / PPT，自动解析成我的专属知识库</span>
+              <span class="space-card__desc">上传文档，一键建成专属知识库</span>
               <span class="space-card__meta">
                 <span class="space-card__count">{{ access.isTrial ? "激活后可用" : "仅自己可见" }}</span>
               </span>
@@ -572,13 +572,15 @@ function openSelfBuild(): void {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  /* min(300px,100%)：窄容器里列宽不超出容器，所有卡片（含自建库）严格等宽。 */
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: var(--sp-4);
 }
 
 /* 入场：每张卡片按索引错峰浮现，让「有几本书」这件事在第一眼就有节奏感。
    动画只跑一次（forwards），不会在滚动或重渲染时反复触发。 */
 .home__cell {
+  min-width: 0;
   animation: home-cell-in 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
   animation-delay: var(--enter-delay, 0ms);
 }

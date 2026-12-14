@@ -330,3 +330,59 @@ describe("useFormulaParse：debounce 与零网络", () => {
     fetchSpy.mockRestore();
   });
 });
+
+describe("parseFormula：V2.0.4 化学名扩充与后置积分", () => {
+  it("盐/碱化学名：硫酸铜/硝酸银/碳酸钠/氢氧化钙/高锰酸钾", () => {
+    expect(parseFormula("硫酸铜")).toEqual(["CuSO_{4}"]);
+    expect(parseFormula("硝酸银")).toEqual(["AgNO_{3}"]);
+    expect(parseFormula("碳酸钠")).toEqual(["Na_{2}CO_{3}"]);
+    expect(parseFormula("碳酸氢钠")).toEqual(["NaHCO_{3}"]);
+    expect(parseFormula("氢氧化钙")).toEqual(["Ca\\left(OH\\right)_{2}"]);
+    expect(parseFormula("高锰酸钾")).toEqual(["KMnO_{4}"]);
+    expect(parseFormula("硫酸铝")).toEqual(["Al_{2}\\left(SO_{4}\\right)_{3}"]);
+    expect(parseFormula("氯化铁")).toEqual(["FeCl_{3}"]);
+  });
+
+  it("有机化学名：苯酚/苯甲酸/甲苯/乙酸（长词优先于苯）", () => {
+    expect(parseFormula("苯酚")).toEqual(["C_{6}H_{5}OH"]);
+    expect(parseFormula("苯甲酸")).toEqual(["C_{6}H_{5}COOH"]);
+    expect(parseFormula("甲苯")).toEqual(["C_{6}H_{5}CH_{3}"]);
+    expect(parseFormula("乙酸")).toEqual(["CH_{3}COOH"]);
+    // 单字「苯」不被长词误切。
+    expect(parseFormula("苯")).toEqual(["C_{6}H_{6}"]);
+  });
+
+  it("后置积分：「sin(x)的不定积分」与「积分sin(x)」输出一致", () => {
+    const postfix = parseFormula("sin(x)的不定积分");
+    expect(postfix).toEqual(parseFormula("积分sin(x)"));
+    expect(postfix[0]).toContain("\\int");
+    expect(parseFormula("x的积分")).toEqual(parseFormula("积分x"));
+    expect(parseFormula("不定积分x")).toEqual(["\\int x"]);
+  });
+
+  it("新化学名与后置积分候选全部可被 KaTeX 渲染（trust:false 不抛）", () => {
+    const inputs = [
+      "硫酸铜",
+      "硝酸银",
+      "碳酸氢钠",
+      "硫酸铝",
+      "氢氧化钙",
+      "高锰酸钾",
+      "苯酚",
+      "苯甲酸",
+      "甲苯",
+      "乙酸",
+      "sin(x)的不定积分",
+      "x的积分",
+    ];
+    for (const input of inputs) {
+      const out = parseFormula(input);
+      expect(out.length).toBeGreaterThan(0);
+      for (const tex of out) {
+        expect(() =>
+          katex.renderToString(tex, { throwOnError: true, trust: false }),
+        ).not.toThrow();
+      }
+    }
+  });
+});
