@@ -127,21 +127,17 @@ main{position:relative;z-index:1;background:#000;min-height:calc(100vh - 140px)}
 </footer>
 
 <script>
-/* Flard 最新版 APK 直链：仓库不用 GitHub Releases，安装包直接提交在 main 分支，
-   版本清单 version.json 给出 versionName 与 apkUrl。页面加载时读清单（raw 域允许
-   跨域），拼出 main 分支上对应 APK 的 raw 直链赋给 <a download>，点击即下载最新版，
-   不跳 GitHub 页面；清单读取失败才降级为仓库页链接。 */
+/* Flard 最新版 APK（V2.0.3）：优先本站镜像直链（后台每 30 分钟扫描 GitHub 并把
+   新版 APK 暂存到本站，下载不再受 GitHub raw 网速影响）；本站尚未镜像时回退
+   GitHub version.json 拼 main 分支 raw 直链；两者都失败才降级为仓库页链接。 */
 (function () {
   var btn = document.getElementById('flard-download');
   var meta = document.getElementById('flard-meta');
   var hint = document.getElementById('flard-hint');
   var REPO_PAGE = 'https://github.com/liuhan49/bubeiwenke_update';
   var RAW_ROOT = 'https://raw.githubusercontent.com/liuhan49/bubeiwenke_update/main/';
-  var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 12000) : null;
 
   function settle() {
-    if (timer) clearTimeout(timer);
     btn.classList.remove('is-loading');
     btn.removeAttribute('aria-disabled');
   }
@@ -153,30 +149,56 @@ main{position:relative;z-index:1;background:#000;min-height:calc(100vh - 140px)}
     meta.textContent = '';
     hint.hidden = false;
   }
-
-  /* 加时间戳防 CDN 缓存旧清单，保证拿到的是最新版本号 */
-  fetch(RAW_ROOT + 'version.json?t=' + Date.now(), { signal: ctrl ? ctrl.signal : undefined })
+  function timedFetch(url, ms) {
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, ms) : null;
+    return fetch(url, { signal: ctrl ? ctrl.signal : undefined }).finally(function () {
+      if (timer) clearTimeout(timer);
+    });
+  }
+  function fromGithub() {
+    /* 加时间戳防 CDN 缓存旧清单，保证拿到的是最新版本号 */
+    return timedFetch(RAW_ROOT + 'version.json?t=' + Date.now(), 12000)
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (info) {
+        var version = String(info.versionName || '').trim();
+        if (!version) throw new Error('no versionName');
+        /* 优先从清单 apkUrl 取文件名（contents API 路径末段），否则按命名约定拼 */
+        var name = '';
+        var url = String(info.apkUrl || '');
+        var m = url.match(/\/([^\/?#]+\.apk)(?:[?#]|$)/i);
+        if (m) name = m[1];
+        if (!name) name = 'bubei-wenke-' + version + '.apk';
+        if (!/^[\w.-]+\.apk$/i.test(name)) throw new Error('bad apk name');
+        settle();
+        btn.href = RAW_ROOT + name;
+        btn.setAttribute('download', name);
+        btn.textContent = '下载最新版 APK';
+        meta.textContent = '最新版 v' + version + ' · Android 安装包';
+      });
+  }
+  timedFetch('/api/v1/site/config', 8000)
     .then(function (res) {
       if (!res.ok) throw new Error('HTTP ' + res.status);
       return res.json();
     })
-    .then(function (info) {
-      var version = String(info.versionName || '').trim();
-      if (!version) throw new Error('no versionName');
-      /* 优先从清单 apkUrl 取文件名（contents API 路径末段），否则按命名约定拼 */
-      var name = '';
-      var url = String(info.apkUrl || '');
-      var m = url.match(/\/([^\/?#]+\.apk)(?:[?#]|$)/i);
-      if (m) name = m[1];
-      if (!name) name = 'bubei-wenke-' + version + '.apk';
-      if (!/^[\w.-]+\.apk$/i.test(name)) throw new Error('bad apk name');
+    .then(function (env) {
+      var d = (env && env.data) || {};
+      var version = String(d.apk_current_version || '').trim();
+      var filename = String(d.apk_local_filename || '').trim();
+      if (d.apk_mirror_enabled === false || !version || !/^[\w.-]+\.apk$/i.test(filename)) {
+        throw new Error('no mirror');
+      }
       settle();
-      btn.href = RAW_ROOT + name;
-      btn.setAttribute('download', name);
-      btn.textContent = '下载最新版 APK';
-      meta.textContent = '最新版 v' + version + ' · Android 安装包';
+      btn.href = '/api/v1/site/apk-download';
+      btn.setAttribute('download', filename);
+      btn.textContent = '下载最新版 v' + version;
+      meta.textContent = '最新版 v' + version + ' · 本站高速下载';
     })
-    .catch(fail);
+    .catch(function () { return fromGithub().catch(fail); });
 })();
 </script>
 </body>

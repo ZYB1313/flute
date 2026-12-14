@@ -36,8 +36,10 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import FileResponse
 
 from app.core.deps import DbSession, request_ip
+from app.core.errors import NotFound
 from app.core.ratelimit import check_rate
 from app.schemas.admin import BuyerCodesIn
 from app.schemas.common import ok
@@ -82,6 +84,41 @@ async def site_config(session: DbSession) -> dict[str, Any]:
     payload = await config_service.public_payload(session)
     payload["notice_board"] = await config_service.notice_board(session)
     return ok(payload)
+
+
+@router.get("/apk-download", summary="本站镜像的 Android 安装包直链")
+async def apk_download(session: DbSession) -> FileResponse:
+    r"""Serve the mirrored APK from this server (V2.0.3 官网高速下载).
+
+    官网下载按钮优先指向本端点（同域、不受 GitHub raw 网速影响）；未镜像
+    时 404，前端脚本回退 GitHub 直链。文件名来自后台配置但经白名单正则
+    校验（``^[\\w.-]+\\.apk$``），路径穿越不可能；只读镜像目录这一个文件。
+
+    Args:
+        session: request-scoped database session.
+
+    Returns:
+        FileResponse: the APK with an attachment filename.
+
+    Raises:
+        NotFound: mirror disabled, no mirrored file, or the file is missing.
+    """
+    from app.services.apk_mirror import FILENAME_RE, apk_dir
+
+    enabled = await config_service.get_config(session, "apk_mirror_enabled", default=True)
+    filename = str(
+        await config_service.get_config(session, "apk_local_filename", default="") or ""
+    )
+    if not enabled or not filename or not FILENAME_RE.match(filename):
+        raise NotFound("安装包尚未镜像到本站，请前往 GitHub 下载")
+    path = apk_dir() / filename
+    if not path.is_file():
+        raise NotFound("安装包尚未镜像到本站，请前往 GitHub 下载")
+    return FileResponse(
+        path,
+        media_type="application/vnd.android.package-archive",
+        filename=filename,
+    )
 
 
 @router.get("/notice", summary="登录页告示板")

@@ -24,6 +24,10 @@
   --c-text-faint: #8b939e;
   --c-text-inverse: #ffffff;
 
+  /* --- 做题面板点状纸背景（V2.0.1 陪写面板）：浅色米色纸 + 暖灰点。 --- */
+  --c-paper-bg: #f6f1e7;
+  --c-paper-dot: #d8cdb8;
+
   /* --- accent --- */
   --c-accent: #2f6feb;
   --c-accent-hover: #2459c9;
@@ -116,6 +120,10 @@
 }
 
 html[data-theme="dark"] {
+  /* 深色纸感：深底 + 略亮的暗点，保持点状纸纹理而不是纯平色。 */
+  --c-paper-bg: #17191d;
+  --c-paper-dot: #2b2f36;
+
   --c-bg: #16181c;
   --c-bg-elev: #1d2025;
   --c-bg-sunken: #121417;

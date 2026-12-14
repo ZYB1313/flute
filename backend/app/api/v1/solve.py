@@ -3,9 +3,12 @@
 Design discipline carried by every endpoint here:
 
 * **V-D4** -- ``/check``, ``/steps``, ``step1`` and ``step3`` never call a
-  model. Judgement is deterministic (whitelist + sandboxed symbolic check).
-  Only ``step2`` (natural-language explanation) is an AI entry, and it is SSE
-  (A1) through the same gateway/billing path as chat.
+  model **for judgement**: it stays deterministic (whitelist + sandboxed
+  symbolic check). V2.0.3 adds an *optional* feedback bubble on ``/steps``
+  (config ``solve_feedback_enabled``): a short SOLVE-mode generation that
+  never changes the verdict and falls back to static copy on any failure.
+  ``step2`` (natural-language explanation) remains the SSE AI entry (A1)
+  through the same gateway/billing path as chat.
 * **V-D2** -- ``uncertain`` is not a punishment: no score deduction, and the
   student may appeal via step2.
 * **V-F3** -- responses never carry ``first_error_idx``, ``standard_reason``
@@ -18,6 +21,7 @@ Design discipline carried by every endpoint here:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -33,7 +37,7 @@ from app.api.deps import CurrentUser
 from app.api.isolation import RequestScope, ResolvedSpace, space_isolation
 from app.api.v1.ai import Gateway
 from app.core.deps import DbSession, parse_uuid_param
-from app.core.errors import BadRequest, Conflict, ErrorCode, NotFound
+from app.core.errors import BadRequest, Conflict, ErrorCode, NotFound, ServiceUnavailable
 from app.core.ratelimit import check_rate
 from app.models.enums import (
     EntryType,
@@ -55,6 +59,7 @@ from app.models.solve import (
 from app.schemas.common import ok
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import NoChannelAvailable, RoutingMode
+from app.services.config_service import get_config
 from app.services.isolation import UserScopedRepository
 from app.services.solve import ai_problem
 from app.services.solve.symbolic import check_expressions
@@ -98,6 +103,32 @@ _EXPLAIN_SYSTEM_PROMPT = (
 
 #: Degraded step2 text when no channel is available or the stream fails.
 _EXPLAIN_FALLBACK = "已记录，暂不判定。你可以先继续订正，稍后再看解释。"
+
+
+async def _solve_timeouts(session: DbSession) -> tuple[float, float]:
+    """Read the admin-configured solve budgets (V2.0.3), clamped to safe ranges.
+
+    生成总预算钳 30..180 秒（默认 90，含一次重试）；提示/反馈单次钳 10..60
+    秒（默认 30）。钳制保证任何后台误配都不会超出前端单请求 timeout 与
+    nginx solve 专属 200s 的预算链。非法值回退默认，不抛。
+
+    Args:
+        session: database session.
+
+    Returns:
+        tuple[float, float]: ``(生成总预算秒, 提示/反馈单次秒)``。
+    """
+    raw_gen = await get_config(session, "solve_gen_timeout_seconds", default=90)
+    raw_hint = await get_config(session, "solve_hint_timeout_seconds", default=30)
+    try:
+        gen = float(raw_gen)
+    except (TypeError, ValueError):
+        gen = 90.0
+    try:
+        hint = float(raw_hint)
+    except (TypeError, ValueError):
+        hint = 30.0
+    return min(180.0, max(30.0, gen)), min(60.0, max(10.0, hint))
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +369,7 @@ async def check(
     if result["verdict"] in ("incorrect", "uncertain"):
         problem = await _latest_attempt_problem(session, current.user.id)
         if problem is not None:
+            channel_id, models = await ai_problem.solve_routing_prefs(session)
             accepted = await ai_problem.alternative_accepts(
                 gateway,
                 problem=problem,
@@ -345,6 +377,8 @@ async def check(
                 student_latex=body.latex_a,
                 reference_latex=body.latex_b,
                 request_id=uuid.uuid4().hex,
+                preferred_channel_id=channel_id,
+                preferred_models=models,
             )
             if accepted:
                 result = {"verdict": "correct", "reason": "alternative_accepted"}
@@ -409,14 +443,21 @@ async def generate_problem(
     试用第 6 道 40313（额度闸口与陪写/改错同口径）。
     """
     await require_solve_enabled(session)
+    gen_timeout, _hint_timeout = await _solve_timeouts(session)
     if body.mode == "solve":
-        problem = await ai_problem.generate_ai_problem(
-            session,
-            gateway=gateway,
-            user=current.user,
-            scope=scope,
-            space_id=space.space_id,
-        )
+        try:
+            problem = await asyncio.wait_for(
+                ai_problem.generate_ai_problem(
+                    session,
+                    gateway=gateway,
+                    user=current.user,
+                    scope=scope,
+                    space_id=space.space_id,
+                ),
+                timeout=gen_timeout,
+            )
+        except TimeoutError as exc:
+            raise ServiceUnavailable("生成超时，请稍后重试") from exc
         refs = await _ref_steps(session, problem.id)
         steps: list[dict[str, Any]] = [
             {"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md} for ref in refs
@@ -428,14 +469,20 @@ async def generate_problem(
             "steps": steps,
         }
     else:
-        problem = await ai_problem.generate_ai_problem(
-            session,
-            gateway=gateway,
-            user=current.user,
-            scope=scope,
-            space_id=space.space_id,
-            quota_mode="correction",
-        )
+        try:
+            problem = await asyncio.wait_for(
+                ai_problem.generate_ai_problem(
+                    session,
+                    gateway=gateway,
+                    user=current.user,
+                    scope=scope,
+                    space_id=space.space_id,
+                    quota_mode="correction",
+                ),
+                timeout=gen_timeout,
+            )
+        except TimeoutError as exc:
+            raise ServiceUnavailable("生成超时，请稍后重试") from exc
         refs = await _ref_steps(session, problem.id)
         steps = [
             {"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md} for ref in refs
@@ -512,12 +559,17 @@ async def attempt_hint(
             }
         )
     problem = await session.get(SolveProblem, attempt.problem_id)
+    _gen_timeout, hint_timeout = await _solve_timeouts(session)
+    channel_id, models = await ai_problem.solve_routing_prefs(session)
     hint_md = await ai_problem.request_hint_text(
         gateway,
         statement_md=problem.statement_md if problem is not None else "",
         step_md=ref.step_md,
         level=level,
         request_id=uuid.uuid4().hex,
+        timeout=hint_timeout,
+        preferred_channel_id=channel_id,
+        preferred_models=models,
     )
     await _append_event(
         session,
@@ -589,6 +641,7 @@ async def submit_step(
     attempt_id: str,
     current: CurrentUser,
     body: StepSubmitRequest,
+    gateway: Gateway,
     session: DbSession,
 ) -> dict[str, Any]:
     """Judge one step deterministically against the matching reference step.
@@ -596,6 +649,10 @@ async def submit_step(
     No reference step at this ordinal -> ``uncertain`` (nothing to compare
     against is not the student's fault). A resubmission of the same ordinal
     updates the row in place (the event log keeps the history, V-C2).
+
+    V2.0.3：响应附 ``feedback_md``（AI 小球气泡）。判定仍是纯符号的；
+    反馈是可选附加——correct 用静态鼓励（零模型调用），incorrect/uncertain
+    做一次 SOLVE 短生成，失败/关闭回退静态文案，绝不阻塞提交。
     """
     await require_solve_enabled(session)
     aid = parse_uuid_param(attempt_id, what="attempt_id")
@@ -632,14 +689,52 @@ async def submit_step(
                 verdict=SolveVerdict(verdict),
             )
         )
+    # V2.0.3 反馈气泡：开关关闭时 feedback_md 为空串（前端走自己的兜底）。
+    feedback_md = ""
+    feedback_enabled = await get_config(session, "solve_feedback_enabled", default=True)
+    if feedback_enabled:
+        if verdict == "correct":
+            feedback_md = ai_problem.FEEDBACK_CORRECT
+        else:
+            _gen_timeout, hint_timeout = await _solve_timeouts(session)
+            channel_id, models = await ai_problem.solve_routing_prefs(session)
+            generated = await ai_problem.request_feedback_text(
+                gateway,
+                statement_md=problem.statement_md,
+                step_md=ref.step_md if ref is not None else "",
+                student_latex=body.latex,
+                verdict=verdict,
+                request_id=uuid.uuid4().hex,
+                timeout=hint_timeout,
+                preferred_channel_id=channel_id,
+                preferred_models=models,
+            )
+            if generated:
+                feedback_md = generated
+            elif verdict == "incorrect":
+                feedback_md = ai_problem.FEEDBACK_WRONG
+            else:
+                feedback_md = ai_problem.FEEDBACK_UNCERTAIN
     await _append_event(
         session,
         attempt_id=attempt.id,
         kind="step_submitted",
-        payload={"ordinal": body.ordinal, "verdict": verdict, "reason": reason},
+        payload={
+            "ordinal": body.ordinal,
+            "verdict": verdict,
+            "reason": reason,
+            "feedback_md": feedback_md,
+        },
     )
     await session.commit()
-    return ok({"ordinal": body.ordinal, "verdict": verdict, "reason": reason})
+    return ok(
+        {
+            "ordinal": body.ordinal,
+            "verdict": verdict,
+            "reason": reason,
+            "feedback_md": feedback_md,
+        }
+    )
 
 
 @router.post("/attempts/{attempt_id}/complete")

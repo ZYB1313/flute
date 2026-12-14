@@ -407,7 +407,8 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
         >
           <span class="ai-capsule__bubble-role">{{ bubble.role === "user" ? "我" : "AI" }}</span>
           <!-- V2.0.1 需求5：助手气泡走统一渲染管线（markdown+KaTeX+净化）；
-               用户输入与面板同纪律保持纯文本。限高+浮层滚动保证显示全。 -->
+               用户输入与面板同纪律保持纯文本。内层限高截断（无独立滚动器），
+               滚轮直达外层历史滚动；点击气泡展开完整面板看全文。 -->
           <AiMarkdown
             v-if="bubble.role === 'assistant'"
             class="ai-capsule__bubble-text"
@@ -674,10 +675,15 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
 }
 
 /* ---- 模式抽屉 ----
-   需求6：抽屉悬浮在气泡内容上边、与原显示位置相同。relative + z-index
-   保证它盖在气泡浮层之上（气泡无独立层叠上下文），不被气泡遮住。 */
+   悬浮层：absolute 锚定胶囊容器（fixed）顶边上方 8px，不再参与 flex 布局、
+   不撑高胶囊；z-index 高于气泡浮层，打开时浮在对话内容之上。
+   宽度随胶囊容器（left/right 0），圆角卡片 + 阴影，配色全部走 tokens，
+   深浅色自动跟随 html[data-theme]。外点收起仍由 document pointerdown 处理。 */
 .ai-capsule__drawer {
-  position: relative;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + var(--sp-2));
   z-index: 3;
   border-radius: var(--r-lg);
   border: 1px solid var(--c-border);
@@ -822,13 +828,14 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   color: var(--c-accent);
 }
 
-/* V2.0.1 需求5：不再两行截断——限高 + 自身可滚，配合浮层滚动保证显示全；
-   公式/代码块横向可滚，避免撑破气泡。 */
+/* 滚轮断链修复：内层不再自建滚动器（此前 overflow-y:auto +
+   overscroll-behavior:contain 会在气泡上截获滚轮，外层历史滚不动）。
+   点击气泡本就是「展开完整面板看全文」，所以内层限高 + overflow:hidden
+   截断展示即可，纵向滚动统一交给 .ai-capsule__bubbles。 */
 .ai-capsule__bubble-text {
   min-width: 0;
   max-height: 32vh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
 }
 
 .ai-capsule__bubble-text--plain {

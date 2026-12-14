@@ -530,23 +530,27 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     wrapper.unmount();
   });
 
-  it("提示按钮：level/max 展示，到 max 后禁用并改文案", async () => {
+  it("提示 AI 小球：level/max 展示，到 max 后禁用并改文案", async () => {
     const wrapper = await mountAndGenerate();
     const hintBtn = wrapper.find('[data-test="solve-hint-1"]');
-    expect(hintBtn.text()).toBe("提示");
+    // 圆形 AI 小球：按钮本体 + 旁边文案标签（触控 ≥44px 由样式保证）。
+    expect(hintBtn.classes()).toContain("solve__hint-orb");
+    expect(hintBtn.element.parentElement!.textContent).toContain("提示");
     await hintBtn.trigger("click");
     await flushPromises();
     const hintMd = wrapper.find('[data-test="solve-hint-md-1"]');
     expect(hintMd.exists()).toBe(true);
     expect(hintMd.element.textContent).toContain("中值定理");
     expect(hintMd.text()).toContain("1/2");
-    expect(wrapper.find('[data-test="solve-hint-1"]').text()).toContain("再直白一点");
+    expect(
+      wrapper.find('[data-test="solve-hint-1"]').element.parentElement!.textContent,
+    ).toContain("再直白一点");
 
     mockedHint.mockResolvedValue({ level: 2, max_level: 2, hint_md: "直接写 $f'(\\xi)=1$" });
     await wrapper.find('[data-test="solve-hint-1"]').trigger("click");
     await flushPromises();
     const maxedBtn = wrapper.find('[data-test="solve-hint-1"]');
-    expect(maxedBtn.text()).toBe("已是最直白提示");
+    expect(maxedBtn.element.parentElement!.textContent).toContain("已是最直白提示");
     expect(maxedBtn.attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });
@@ -584,6 +588,126 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="solve-steps"]').exists()).toBe(true);
     expect(mockedGenSolve).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});
+
+describe("SolveView：全屏答题面板（滚动 / 退出确认 / 反馈气泡）", () => {
+  it("列表与面板都是滚动容器（外壳锁滚，页面自己必须能滚）", async () => {
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    // 列表态：根容器带滚动类（样式 height:100% + overflow-y:auto）。
+    expect(wrapper.find(".solve").exists()).toBe(true);
+    await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
+    await flushPromises();
+    // 答题态：全屏面板 + 独立滚动内容区（fixed 面板不依赖外壳滚动）。
+    expect(wrapper.find('[data-test="solve-panel"]').exists()).toBe(true);
+    const scroll = wrapper.find('[data-test="solve-panel-scroll"]');
+    expect(scroll.exists()).toBe(true);
+    expect(scroll.classes()).toContain("solve-panel__scroll");
+    expect(scroll.find('[data-test="solve-steps"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("返回按钮先弹确认：取消不离开，确认才 leaveProblem", async () => {
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-leave-confirm"]').exists()).toBe(false);
+    await wrapper.find('[data-test="solve-leave"]').trigger("click");
+    await flushPromises();
+    const confirm = wrapper.find('[data-test="solve-leave-confirm"]');
+    expect(confirm.exists()).toBe(true);
+    expect(confirm.text()).toContain("退出作答");
+    // 取消：面板还在，作答态未重置。
+    await wrapper.find('[data-test="solve-leave-cancel"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-leave-confirm"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="solve-panel"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="solve-steps"]').exists()).toBe(true);
+    // 确认：回到题列表，作答态清空。
+    await wrapper.find('[data-test="solve-leave"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="solve-leave-ok"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-panel"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="solve-problem-list"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("反馈气泡：correct 鼓励 / wrong 渲染 feedback_md / uncertain 申诉入口，均为布局内占位", async () => {
+    const { useSolveStore } = await import("@/stores/solve");
+    // wrong：后端 feedback_md 渲染成 markdown（<strong>），气泡带尾巴类。
+    mockedSubmit.mockResolvedValue({
+      ordinal: 1,
+      verdict: "incorrect",
+      feedback_md: "分母漏了 **x**",
+    } as never);
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="solve-latex-input"]').setValue("x");
+    await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
+    await flushPromises();
+    const wrong = wrapper.find('[data-test="solve-feedback-1"]');
+    expect(wrong.classes()).toContain("solve__bubble");
+    expect(wrong.classes()).toContain("solve__bubble--incorrect");
+    expect(wrong.element.querySelector("strong")).not.toBeNull();
+    expect(wrong.text()).toContain("再想想");
+
+    // correct：鼓励文案气泡（追加一步再提交）。
+    const { useSolveStore: useStore } = await import("@/stores/solve");
+    useStore().addStep();
+    await flushPromises();
+    mockedSubmit.mockResolvedValue({ ordinal: 2, verdict: "correct" });
+    await wrapper.findAll('[data-test="solve-latex-input"]')[1]!.setValue("1");
+    await wrapper.find('[data-test="solve-submit-2"]').trigger("click");
+    await flushPromises();
+    const right = wrapper.find('[data-test="solve-feedback-2"]');
+    expect(right.classes()).toContain("solve__bubble--correct");
+    expect(right.text().length).toBeGreaterThan(0);
+
+    // uncertain：待确认气泡 + 申诉入口（不扣分语义保留）。
+    mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "uncertain" });
+    const store = useSolveStore();
+    store.setStepLatex(1, "x");
+    await store.submitStep(1);
+    await flushPromises();
+    const pending = wrapper.find('[data-test="solve-feedback-1"]');
+    expect(pending.classes()).toContain("solve__bubble--uncertain");
+    expect(pending.text()).toContain("不扣分");
+    expect(wrapper.find('[data-test="solve-appeal-1"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("wrong 无 feedback_md 时：第一层 hint 兜底文案进气泡（陪写通路）", async () => {
+    const mockedHint = vi.mocked(fetchSolveHint);
+    const mockedGenSolve = vi.mocked(generateSolveProblem);
+    mockedGenSolve.mockResolvedValue({
+      problem_id: "gp1",
+      title: "陪写题",
+      statement_md: "题面",
+      steps: [{ ordinal: 1, kind: "key", step_md: "秘密参考" }],
+      quota: { trial: false, limit: 5, practice_used: 0, correction_used: 0 },
+    } as never);
+    mockedHint.mockResolvedValue({ level: 1, max_level: 2, hint_md: "想想**等价无穷小**" });
+    mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "incorrect" });
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find('[data-test="solve-generate"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="solve-latex-input"]').setValue("x");
+    await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
+    // 兜底 hint 是 fire-and-forget：等它落地；AiMarkdown 有 ~100ms 渲染节流，
+    // 再等一个节流窗口让气泡文本完成重渲染。
+    await flushPromises();
+    await new Promise((r) => setTimeout(r, 160));
+    await flushPromises();
+    // 兜底 hint 进了反馈气泡（提示气泡也在，两者都是布局内占位）。
+    const bubble = wrapper.find('[data-test="solve-feedback-1"]');
+    expect(bubble.element.textContent).toContain("等价无穷小");
     wrapper.unmount();
   });
 });

@@ -95,3 +95,64 @@ describe("LatexStepEditor：口述公式候选拉出框", () => {
     wrapper.unmount();
   });
 });
+
+describe("LatexStepEditor：「/」快捷分数后悔药与化学快捷入口", () => {
+  /** 推进挂起的 requestAnimationFrame（fake timers 下与定时器同队列）。 */
+  async function flushRaf(wrapper: ReturnType<typeof mount>): Promise<void> {
+    vi.advanceTimersByTime(50);
+    await wrapper.vm.$nextTick();
+  }
+
+  it("空分母骨架 + 回车（无候选选中）→ 完整删除骨架恢复原文本", async () => {
+    const wrapper = mount(LatexStepEditor, { props: { modelValue: "a" } });
+    const input = wrapper.find('[data-test="solve-latex-input"]');
+    const el = input.element as HTMLTextAreaElement;
+    el.setSelectionRange(1, 1);
+    await input.trigger("keydown", { key: "/" });
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["\\frac{a}{}"]);
+    await wrapper.setProps({ modelValue: "\\frac{a}{}" });
+    await flushRaf(wrapper);
+    // 光标停在空分母位：回车不是提交半成品，而是整体撤销。
+    await input.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["a"]);
+    wrapper.unmount();
+  });
+
+  it("分母已有内容时回车不撤销（保持既有语义，不 emit 整体替换）", async () => {
+    const wrapper = mount(LatexStepEditor, { props: { modelValue: "a" } });
+    const input = wrapper.find('[data-test="solve-latex-input"]');
+    const el = input.element as HTMLTextAreaElement;
+    el.setSelectionRange(1, 1);
+    await input.trigger("keydown", { key: "/" });
+    await wrapper.setProps({ modelValue: "\\frac{a}{}" });
+    await flushRaf(wrapper);
+    // 学生写入分母 b：值变化后骨架失效。
+    await input.setValue("\\frac{a}{b}");
+    await wrapper.setProps({ modelValue: "\\frac{a}{b}" });
+    vi.advanceTimersByTime(120);
+    await wrapper.vm.$nextTick();
+    const before = wrapper.emitted("update:modelValue")!.length;
+    await input.trigger("keydown", { key: "Enter" });
+    const after = wrapper.emitted("update:modelValue")!;
+    // 回车没有触发「恢复原文本」的整体替换。
+    expect(after.length === before || after.at(-1)![0] !== "a").toBe(true);
+    wrapper.unmount();
+  });
+
+  it("符号面板含化学分组：% / ↑ / ↓ / 反应箭头 / 条件", async () => {
+    const wrapper = mount(LatexStepEditor, { props: { modelValue: "" } });
+    await wrapper.find('[data-test="solve-symbol-toggle"]').trigger("click");
+    const chem = wrapper.find('[data-test="solve-chem-panel"]');
+    expect(chem.exists()).toBe(true);
+    const labels = chem.findAll("button").map((b) => b.text());
+    expect(labels).toContain("%");
+    expect(labels).toContain("↑");
+    expect(labels).toContain("↓");
+    expect(labels).toContain("点燃");
+    expect(labels).toContain("加热");
+    expect(labels).toContain("催化剂");
+    await wrapper.find('[data-test="solve-chem-%"]').trigger("click");
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["\\%"]);
+    wrapper.unmount();
+  });
+});

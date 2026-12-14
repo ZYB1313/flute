@@ -415,6 +415,8 @@ export async function apiGet<T>(
  * Args:
  *   url: path relative to the API base.
  *   body: JSON payload, or undefined for an empty body.
+ *   config: optional per-request overrides (e.g. `timeout` for slow AI
+ *     endpoints whose server-side budget exceeds the global 30s default).
  *
  * Returns:
  *   Promise<T>: the envelope's `data`.
@@ -425,9 +427,10 @@ export async function apiGet<T>(
 export async function apiPost<T>(
   url: string,
   body?: Record<string, unknown>,
+  config?: AxiosRequestConfig,
 ): Promise<T> {
   try {
-    return unwrap<T>(await http.post<OkEnvelope<T>>(url, body ?? {}));
+    return unwrap<T>(await http.post<OkEnvelope<T>>(url, body ?? {}, config));
   } catch (err) {
     throw toApiError(err);
   }

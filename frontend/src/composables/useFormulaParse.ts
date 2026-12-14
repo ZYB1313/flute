@@ -115,20 +115,53 @@ const WORD_MAP: [string, string][] = [
   ...Object.entries(GREEK).map(([k, v]): [string, string] => [k, v]),
 ];
 
+/** 中文数字 → 阿拉伯数字（支持到千位与「点」小数；认不出原样交回）。 */
+function cnToNumber(s: string): string {
+  if (/^[0-9]+(?:\.[0-9]+)?$/.test(s)) return s;
+  const digits: Record<string, number> = {
+    零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+  };
+  const units: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
+  const [intPart, decPart] = s.split("点");
+  if (!intPart || ![...intPart].every((c) => c in digits || c in units)) return s;
+  let section = 0;
+  let num = 0;
+  for (const ch of intPart) {
+    if (ch in digits) num = digits[ch]!;
+    else {
+      section += (num || 1) * units[ch]!;
+      num = 0;
+    }
+  }
+  let out = String(section + num);
+  if (decPart !== undefined) {
+    const dec = [...decPart].map((c) => (c in digits ? String(digits[c]) : "")).join("");
+    if (!dec) return s;
+    out += `.${dec}`;
+  }
+  return out;
+}
+
 /**
  * 归一化：中文口述词 → 中间记号串。
  *
- * 中间记号：数字、拉丁字母、+ - * / ^ ( ) [ ] { } = < > √ ∫ ∑ _ ² ³，
+ * 中间记号：数字、拉丁字母、+ - * / ^ ( ) [ ] { } = < > √ ∫ ∑ _ ² ³ %，
  * 以及 LaTeX 命令（希腊字母等，原样透传）。平方/立方/次方在此转成 ^/²/³。
  */
 export function normalizeFormulaInput(raw: string): string {
   let text = raw.trim();
   if (!text) return "";
+  // 尾部残留除号（「a/b/」「a除以」）：学生还没写分母，先去掉尾除号给出
+  // 完整表达式候选，绝不产出缺分母的 \frac 或语法错误。
+  text = text.replace(/(?:\/|\\div|除以|除)\s*$/, "").trim();
+  if (!text) return "";
   // pi/π 无论有无中文都映射；已是 \pi 命令的不再二次替换。
   text = text.replace(/π/g, " \\pi ").replace(/(?<!\\)\bpi\b/g, " \\pi ");
   const hasCjk = /[\u3400-\u9fff]/.test(text);
+  // 裸 % 统一转义为 LaTeX 的 \%（后缀语义；透传与解析两条路都认）。
+  text = text.replace(/(?<!\\)%/g, "\\%");
   // 已是 LaTeX（含反斜杠命令）或没有中文口述特征：不翻译，原样交回。
-  if (!hasCjk && !/[（）［］【】｛｝²³√∫∑]/.test(text)) return text.trim();
+  if (!hasCjk && !/[（）［］【】｛｝²³√∫∑→]/.test(text)) return text.trim();
 
   // 全角括号/运算符 → 半角。
   text = text
@@ -154,9 +187,17 @@ export function normalizeFormulaInput(raw: string): string {
   // 「a方」单字「方」：仅在紧跟字母/数字/右括号时视为平方，避免吃掉「方程」。
   text = text.replace(/([A-Za-z0-9)\]²³])方(?![程式面法向])/g, "$1²");
 
+  // 百分数：「百分之五十」→ 50%（中文数字先转阿拉伯）；「百分之百/百分之一百」同口径。
+  text = text.replace(
+    /百分之([0-9]+(?:\.[0-9]+)?|[零一二两三四五六七八九十百千]+(?:点[零一二两三四五六七八九]+)?)/g,
+    (_m, n: string) => `${cnToNumber(n)}%`,
+  );
+
   // a分之b → (b)/(a)：分子/分母各取一个括号块或字母数字项。
   const fracPair = /(\([^()]*\)|[A-Za-z0-9.²³]+)\s*分之\s*(\([^()]*\)|[A-Za-z0-9.²³]+)/g;
   text = text.replace(fracPair, (_m, den: string, num: string) => `(${num})/(${den})`);
+  // 「a分之b+c」的整和辖域歧义在 parseFormula 里给多候选（见 fracSumVariants），
+  // 这里保持字面读法：分子只取首项。
   // 尾随「X分之」没接分子：按 1/X 兜底（学生接着写分子）。
   text = text.replace(/(\([^()]*\)|[A-Za-z0-9.²³]+)\s*分之\s*/g, "1/($1)*");
 
@@ -217,7 +258,8 @@ function parseAtom(ctx: ParseCtx): Node | null {
   }
   if (/[A-Za-z]/.test(ch)) {
     const rest = ctx.src.slice(ctx.pos);
-    const fn = /^(sin|cos|tan|ln|log|lim|exp)\b/.exec(rest);
+    // 允许「sinx」连写（无空格）：函数名后直接跟自变量也认。
+    const fn = /^(sin|cos|tan|ln|log|lim|exp)/.exec(rest);
     if (fn) {
       ctx.pos += fn[0].length;
       skipSpace(ctx);
@@ -286,12 +328,22 @@ function parseUnary(ctx: ParseCtx): Node | null {
   return atom ? applyPostfix(ctx, atom) : null;
 }
 
-/** 后缀：²/³/^N/^(组)。 */
+/** 后缀：²/³/^N/^(组)/%（百分号转义为 LaTeX 的 \%）。 */
 function applyPostfix(ctx: ParseCtx, base: Node): Node {
   let node = base;
   for (;;) {
     skipSpace(ctx);
     const ch = peek(ctx);
+    if (ch === "%") {
+      ctx.pos += 1;
+      node = { t: "atom", tex: `${nodeTex(node)}\\%` };
+      continue;
+    }
+    if (ch === "\\" && ctx.src.slice(ctx.pos).startsWith("\\%")) {
+      ctx.pos += 2;
+      node = { t: "atom", tex: `${nodeTex(node)}\\%` };
+      continue;
+    }
     if (ch === "²" || ch === "³") {
       ctx.pos += 1;
       node = { t: "pow", base: node, exp: ch === "²" ? "2" : "3" };
@@ -324,25 +376,39 @@ function parseProduct(ctx: ParseCtx): Node | null {
     skipSpace(ctx);
     const ch = peek(ctx);
     if (ch === "*") {
+      const mark = ctx.pos;
       ctx.pos += 1;
       const right = parseUnary(ctx);
-      if (!right) break;
+      if (!right) {
+        // 尾部残留乘号：回退到运算符之前，保留完整左式。
+        ctx.pos = mark;
+        break;
+      }
       left = { t: "bin", op: "*", l: left, r: right };
       continue;
     }
     if (ch === "/") {
+      const mark = ctx.pos;
       ctx.pos += 1;
       const right = parseUnary(ctx);
-      if (!right) break;
+      if (!right) {
+        // 尾部残留除号：不生成缺分母的 frac，回退保留完整左式。
+        ctx.pos = mark;
+        break;
+      }
       left = { t: "frac", num: left, den: right };
       continue;
     }
     // 显式 LaTeX 二元运算符（口述「乘/除以」词表替换的产物）。
     const opMatch = /^\\(?:times|cdot|div|pm)\b ?/.exec(ctx.src.slice(ctx.pos));
     if (opMatch) {
+      const mark = ctx.pos;
       ctx.pos += opMatch[0].length;
       const right = parseUnary(ctx);
-      if (!right) break;
+      if (!right) {
+        ctx.pos = mark;
+        break;
+      }
       const op = opMatch[0].trim();
       left =
         op === "\\div"
@@ -491,17 +557,61 @@ function divisionVariants(node: Node): Node[] {
   return out;
 }
 
-/** 化学式启发：整串是「元素符号+计数」序列（如 H2SO4、Ca(OH)2）时数字转下标。 */
-function chemistryTex(raw: string): string | null {
-  const text = raw.replace(/\s+/g, "");
-  if (!/^[A-Z][A-Za-z0-9()]*$/.test(text)) return null;
-  if (!/[A-Z][a-z]?[0-9]/.test(text) && !/\)[0-9]/.test(text)) return null;
+/** 常见物质中文小词表 → 化学式（长词在前防误切）。 */
+const CHEM_WORDS: [string, string][] = [
+  ["氢氧化钠", "NaOH"],
+  ["二氧化碳", "CO2"],
+  ["一氧化碳", "CO"],
+  ["碳酸钙", "CaCO3"],
+  ["葡萄糖", "C6H12O6"],
+  ["氧化钙", "CaO"],
+  ["硫酸", "H2SO4"],
+  ["盐酸", "HCl"],
+  ["硝酸", "HNO3"],
+  ["甲烷", "CH4"],
+  ["乙醇", "C2H5OH"],
+  ["氧气", "O2"],
+  ["氢气", "H2"],
+  ["氮气", "N2"],
+  ["氯气", "Cl2"],
+  ["水", "H2O"],
+  ["苯", "C6H6"],
+];
+
+/** 反应条件口述词 → 箭头上方文案（长词在前）。 */
+const CHEM_CONDITIONS: [string, string][] = [
+  ["MnO2催化", "MnO_{2}"],
+  ["二氧化锰催化", "MnO_{2}"],
+  ["催化剂", "催化剂"],
+  ["催化", "催化剂"],
+  ["点燃", "点燃"],
+  ["加热", "\\triangle "],
+  ["△", "\\triangle "],
+  ["高温", "高温"],
+  ["高压", "高压"],
+  ["通电", "通电"],
+  ["光照", "光照"],
+];
+
+/** 多原子离子根：结尾数字属于下标而不是电荷数（NH4+ 的 4 不是电荷）。 */
+const ION_ROOTS = ["NH4", "HCO3", "MnO4", "ClO3", "SO4", "SO3", "NO3", "NO2", "CO3", "PO4", "OH"];
+
+/** 元素+计数序列 → 下标化学式（允许前置系数；无计数且无其他化学标记时返回 null）。 */
+function chemBody(text: string): { tex: string; sawCount: boolean } | null {
+  let body = text;
+  let coeff = "";
+  const cm = /^([0-9]+)(?=[A-Z(])/.exec(body);
+  if (cm) {
+    coeff = cm[1]!;
+    body = body.slice(cm[1]!.length);
+  }
+  if (!/^[A-Z(][A-Za-z0-9()]*$/.test(body)) return null;
   let out = "";
   let i = 0;
   let sawCount = false;
-  while (i < text.length) {
-    const two = text.slice(i, i + 2);
-    const one = text.slice(i, i + 1);
+  while (i < body.length) {
+    const two = body.slice(i, i + 2);
+    const one = body.slice(i, i + 1);
     if (/^[A-Z][a-z]$/.test(two) && ELEMENTS.has(two)) {
       out += two;
       i += 2;
@@ -512,7 +622,7 @@ function chemistryTex(raw: string): string | null {
       out += one === "(" ? "\\left(" : "\\right)";
       i += 1;
     } else if (/[0-9]/.test(one)) {
-      const m = /^[0-9]+/.exec(text.slice(i));
+      const m = /^[0-9]+/.exec(body.slice(i));
       if (!m) return null;
       out += `_{${m[0]}}`;
       sawCount = true;
@@ -521,7 +631,156 @@ function chemistryTex(raw: string): string | null {
       return null;
     }
   }
-  return sawCount ? out : null;
+  return { tex: coeff + out, sawCount };
+}
+
+/**
+ * 单个化学物种：中文俗名/离子电荷/结晶水/物态后缀 → LaTeX。
+ * 例：Na+ → \mathrm{Na}^{+}；Ca2+ → \mathrm{Ca}^{2+}；SO4^2- → \mathrm{SO_{4}}^{2-}；
+ * CuSO4·5H2O → CuSO_{4} \cdot 5H_{2}O；CO2气体 → CO_{2}\uparrow。
+ */
+function chemSpecies(raw: string): string | null {
+  let text = raw.trim().replace(/\s+/g, "");
+  if (!text) return null;
+  let hitWord = false;
+  for (const [zh, formula] of CHEM_WORDS) {
+    if (text.includes(zh)) {
+      text = text.split(zh).join(formula);
+      hitWord = true;
+    }
+  }
+  // 物态后缀。
+  let stateTex = "";
+  const stateMatch = /(气体|沉淀|固态|液态|气态|水溶液|\(s\)|\(l\)|\(g\)|\(aq\)|↑|↓)$/.exec(text);
+  if (stateMatch) {
+    const s = stateMatch[1]!;
+    text = text.slice(0, text.length - s.length);
+    if (s === "气体" || s === "↑") stateTex = "\\uparrow ";
+    else if (s === "沉淀" || s === "↓") stateTex = "\\downarrow ";
+    else if (s === "固态" || s === "(s)") stateTex = "_{\\mathrm{(s)}}";
+    else if (s === "液态" || s === "(l)") stateTex = "_{\\mathrm{(l)}}";
+    else if (s === "气态" || s === "(g)") stateTex = "_{\\mathrm{(g)}}";
+    else stateTex = "_{\\mathrm{(aq)}}";
+  }
+  // 离子电荷：尾随 +/-（可带 ^n 或裸数字）。
+  let chargeTex = "";
+  const chargeMatch = /(?:\^([0-9]+)|([0-9]+))?([+-])$/.exec(text);
+  if (chargeMatch && /[A-Za-z)]/.test(text.slice(0, text.length - chargeMatch[0].length))) {
+    const explicit = chargeMatch[1];
+    const bare = chargeMatch[2];
+    const sign = chargeMatch[3]!;
+    let head = text.slice(0, text.length - chargeMatch[0].length);
+    let mag = explicit ?? "";
+    if (!explicit && bare) {
+      // NH4+ 类：数字补全离子根下标；Ca2+ / SO42- 类：数字是电荷数。
+      const belongsToRoot = ION_ROOTS.some(
+        (r) => (head + bare).endsWith(r) && !head.endsWith(r),
+      );
+      if (belongsToRoot) head += bare;
+      else mag = bare;
+    }
+    if (head) {
+      text = head;
+      chargeTex = `^{${mag}${sign}}`;
+    }
+  }
+  // 结晶水：· 分段，各段独立渲染（段首系数保留）。
+  const parts = text.split(/[·•]/);
+  const rendered: string[] = [];
+  let sawCount = false;
+  for (const part of parts) {
+    const r = chemBody(part);
+    if (!r) return null;
+    rendered.push(r.tex);
+    sawCount = sawCount || r.sawCount;
+  }
+  if (!sawCount && !hitWord && !chargeTex && !stateTex && parts.length === 1) return null;
+  let body = rendered.join(" \\cdot ");
+  if (chargeTex) body = `\\mathrm{${body}}${chargeTex}`;
+  return `${body}${stateTex}`.trim();
+}
+
+/** 化学式启发（兼容旧入口）：整串单物种时给下标读法。 */
+function chemistryTex(raw: string): string | null {
+  return chemSpecies(raw);
+}
+
+/**
+ * 化学反应式：反应物 + 条件 + 生成箭头 + 产物（含物态）。
+ * 「氢气加氧气点燃生成水」→ H_{2} + O_{2} \xrightarrow{\text{点燃}} H_{2}O（不自动配平）。
+ * 任一物种认不出即返回 null，交回数学解析兜底。
+ */
+function chemistryReaction(raw: string): string | null {
+  let text = raw.trim();
+  if (!text) return null;
+  // 已是 LaTeX 箭头（符号面板插入）且无未识别中文：原样透传。
+  if (/\\(?:xrightarrow|longrightarrow)/.test(text)) {
+    let probe = text.replace(/\\text\{[^{}]*\}/g, "").replace(/\\[A-Za-z]+/g, "");
+    for (const [zh] of CHEM_CONDITIONS) probe = probe.split(zh).join("");
+    for (const [zh] of CHEM_WORDS) probe = probe.split(zh).join("");
+    if (!/[㐀-鿿]/.test(probe)) return text.replace(/\s+/g, " ").trim();
+    return null;
+  }
+  // 条件词先摘出来（可能紧贴箭头前后）。
+  const conds: string[] = [];
+  for (const [zh, tex] of CHEM_CONDITIONS) {
+    if (text.includes(zh)) {
+      text = text.split(zh).join(" ");
+      if (!conds.includes(tex)) conds.push(tex);
+    }
+  }
+  // 反应箭头：生成/反应生成（已被上面拆词）/→/＝/=。
+  const sides = text.split(/反应生成|生成|→|＝|=/);
+  if (sides.length !== 2) return null;
+  const renderSide = (side: string): string | null => {
+    const terms = side.split(/[+＋]|加/).map((s) => s.trim()).filter(Boolean);
+    if (terms.length === 0) return null;
+    const parts: string[] = [];
+    for (const term of terms) {
+      const tex = chemSpecies(term);
+      if (!tex) return null;
+      parts.push(tex);
+    }
+    return parts.join(" + ");
+  };
+  const left = renderSide(sides[0]!);
+  const right = renderSide(sides[1]!);
+  if (!left || !right) return null;
+  let arrow: string;
+  if (conds.length > 0) {
+    const label = conds
+      .map((c) => (/[㐀-鿿]/.test(c) ? `\\text{${c}}` : c.trim()))
+      .join("\\,");
+    arrow = `\\xrightarrow{${label}}`;
+  } else {
+    arrow = "\\longrightarrow ";
+  }
+  return `${left} ${arrow} ${right}`.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * 「a分之b+c」整和辖域候选：把最左 frac 的分子扩到它右侧的和链。
+ * 返回改写后的树；没有可扩的 frac 返回 null（字面读法仍保留）。
+ */
+function fracSumVariants(node: Node): Node | null {
+  if (node.t !== "bin" || (node.op !== "+" && node.op !== "-")) return null;
+  // 找最左的 frac（沿左链下钻）。
+  const chain: Node[] = [];
+  let cur: Node = node;
+  while (cur.t === "bin" && (cur.op === "+" || cur.op === "-")) {
+    chain.push(cur);
+    cur = cur.l;
+  }
+  if (cur.t !== "frac") return null;
+  // 把该 frac 右侧的所有和项收进分子。
+  const idx = chain.length - 1;
+  const fracHost = chain[idx]! as Extract<Node, { t: "bin" }>;
+  let numerator: Node = { t: "bin", op: fracHost.op, l: cur.num, r: fracHost.r };
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    const host = chain[i]! as Extract<Node, { t: "bin" }>;
+    numerator = { t: "bin", op: host.op, l: numerator, r: host.r };
+  }
+  return { t: "frac", num: numerator, den: cur.den };
 }
 
 /**
@@ -532,6 +791,10 @@ function chemistryTex(raw: string): string | null {
 export function parseFormula(raw: string): string[] {
   const input = raw.trim();
   if (!input) return [];
+
+  // 化学反应式优先（含条件/物态；任一物种认不出即交回数学解析）。
+  const reaction = chemistryReaction(input);
+  if (reaction) return [reaction];
 
   // 纯化学式优先（H2SO4 在数学读法里是 H*2*S*O*4，必须先拦下）。
   const chem = chemistryTex(input);
@@ -601,7 +864,10 @@ export function parseFormula(raw: string): string[] {
         }),
       );
     }
-    // ③ 除法作用域提升的歧义读法。
+    // ③ 「a分之b+c」：分子辖域盖住右侧整段和式的读法（字面读法已在①）。
+    const sumVar = fracSumVariants(root);
+    if (sumVar) push(nodeTex(sumVar));
+    // ④ 除法作用域提升的歧义读法。
     for (const variant of divisionVariants(root)) {
       if (candidates.length >= FORMULA_MAX_CANDIDATES) break;
       push(nodeTex(variant));

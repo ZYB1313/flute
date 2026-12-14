@@ -119,6 +119,14 @@ beat_schedule = {
         "schedule": crontab(hour=4, minute=0),
         "options": {"queue": "maintenance"},
     },
+    # V2.0.3 APK 镜像巡检：每 30 分钟读一次 GitHub version.json（一次廉价
+    # GET），发现新版才下载 APK 到本站并删旧版；同版跳过、失败不抛。
+    # 站主诉求「适当时候自己扫描」——半小时粒度足够及时又不打爆 raw。
+    "apk-mirror-sync": {
+        "task": "app.tasks.apk_tasks.check_apk_update",
+        "schedule": crontab(minute="*/30"),
+        "options": {"queue": "maintenance"},
+    },
 }
 
 # Register the schedule on the app so `celery -A app.tasks.celery_app beat`

@@ -15,6 +15,7 @@ import type {
   ActivationBatch,
   ActivationCodeRow,
   AdminUserPage,
+  ApkCheckOut,
   BatchFailureList,
   BatchProgress,
   ChannelCreatePayload,
@@ -212,6 +213,20 @@ export function listChannelBalances(): Promise<{
   return adminGet<{ items: ChannelBalanceRow[]; floor_cny: string }>(
     "/admin/channels/balances",
   );
+}
+
+// ---------------------------------------------------------------------------
+// 大题陪写：APK 镜像更新检查
+// ---------------------------------------------------------------------------
+
+/**
+ * 触发一次 APK 上游版本检查（GitHub Releases → 镜像）。
+ *
+ * 后端端点由另一条工作线补齐；未上线时这里会以 404 报错，页面把错误如实
+ * 显示给运营，而不是假装检查成功。
+ */
+export function checkSolveApkUpdate(): Promise<ApkCheckOut> {
+  return adminPost<ApkCheckOut>("/admin/solve/apk-check", {});
 }
 
 // ---------------------------------------------------------------------------

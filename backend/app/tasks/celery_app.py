@@ -120,6 +120,8 @@ app.conf.update(
         # v1.9 试用维护（提醒邮件扫描 + 数据保留清理）：路由到 maintenance，
         # 与既有看门狗同池，entrypoint 默认队列已消费它。
         "app.tasks.trial_tasks.*": {"queue": "maintenance"},
+        # V2.0.3 APK 镜像巡检：低频网络任务，同走 maintenance 池。
+        "app.tasks.apk_tasks.*": {"queue": "maintenance"},
     },
     # Default queue for anything unrouted.
     task_default_queue="default",
@@ -177,6 +179,7 @@ app.conf.imports = (
     "app.tasks.self_build_tasks",
     "app.tasks.solve_tasks",
     "app.tasks.trial_tasks",
+    "app.tasks.apk_tasks",
     "app.tasks.beat",
 )
 

@@ -30,6 +30,8 @@ const menuOptions: MenuOption[] = [
   { label: "书籍", key: "admin-books" },
   { label: "标签管理", key: "admin-tags" },
   { label: "模型通道", key: "admin-channels" },
+  // 大题陪写紧跟模型通道：陪写通道/模型池直接引用通道列表，运营通常一起配。
+  { label: "大题陪写", key: "admin-solve" },
   // 自建库紧跟模型通道：两者都是「上游额度与拥堵」，运营通常一起看。
   { label: "自建库", key: "admin-self-build" },
   { label: "激活码批次", key: "admin-codes" },

@@ -94,11 +94,14 @@ class RoutingMode(enum.Enum):
         CHAT: 普通问答。A11 优先 250414（30 并发，扛得住并发提问）。
         FEYNMAN: 费曼讲解。A11 优先 4.7-Flash（长上下文）。
         QUIZ: 命题测验。A11 与费曼并列，同样优先 4.7-Flash（出题质量）。
+        SOLVE: 大题陪写（V2.0.3）。默认偏好与命题一致；站主可在后台为它
+            指定专属通道/模型池，经 ``preference_override`` 覆盖默认偏好。
     """
 
     CHAT = "chat"
     FEYNMAN = "feynman"
     QUIZ = "quiz"
+    SOLVE = "solve"
 
 
 #: A11 的偏好表。**写死在代码里，不做后台可配项**（A11 原文括号里的要求，
@@ -116,6 +119,9 @@ _PREFERENCE: dict[RoutingMode, tuple[str, ...]] = {
     RoutingMode.CHAT: (MODEL_FLASH_250414, MODEL_FLASH_47, MODEL_DEEPSEEK_FLASH),
     RoutingMode.FEYNMAN: (MODEL_FLASH_47, MODEL_FLASH_250414, MODEL_DEEPSEEK_FLASH),
     RoutingMode.QUIZ: (MODEL_FLASH_47, MODEL_FLASH_250414, MODEL_DEEPSEEK_FLASH),
+    # V2.0.3：大题陪写默认与命题同序（出题质量优先）；后台「AI 大题陪写」页
+    # 配置的专属通道/模型池经 rank_candidates(preference_override=...) 覆盖。
+    RoutingMode.SOLVE: (MODEL_FLASH_47, MODEL_FLASH_250414, MODEL_DEEPSEEK_FLASH),
 }
 
 
@@ -292,6 +298,7 @@ def rank_candidates(
     slots: dict[uuid.UUID, int],
     breakers: dict[uuid.UUID, CircuitBreaker],
     now: float,
+    preference_override: tuple[str, ...] | None = None,
 ) -> list[ModelChannel]:
     """按 A11 偏好与拥堵度给可用通道排序。
 
@@ -311,13 +318,17 @@ def rank_candidates(
             时没有熔断器实例，此时它显然是可用的。
         now: 判定时刻。冷却与试探租约都是时间判定，必须由调用方给定，否则测试
             只能靠 ``sleep`` 赌，会 flaky。
+        preference_override: V2.0.3 后台可配的偏好覆盖（大题陪写专属通道/模型池）。
+            非 None 时整体替代 ``_PREFERENCE[mode]``；调用方负责把默认偏好拼在
+            覆盖项之后，保证「首选不可用可降级」的 A11 语义不被覆盖破坏。
+            None（默认）时行为与 A11 写死路由完全一致。
 
     Returns:
         list[ModelChannel]: 排好序的可用候选。**可能为空列表**（调用方据此抛
         :class:`NoChannelAvailable`），本函数自己不抛 —— 排序是纯函数，把「空候选
         意味着什么」的语义留给调用方，它才知道该拒答还是该排队。
     """
-    preference = _PREFERENCE[mode]
+    preference = preference_override if preference_override is not None else _PREFERENCE[mode]
     usable: list[ModelChannel] = []
 
     for channel in channels:

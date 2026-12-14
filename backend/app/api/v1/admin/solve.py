@@ -188,3 +188,39 @@ async def review_problem(
     )
     await session.commit()
     return ok({"id": str(problem.id), "status": problem.status.value})
+
+
+@router.post("/solve/apk-check", summary="手动检查并镜像最新 APK 安装包")
+async def apk_check(
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Force one GitHub scan + mirror sync (V2.0.3 后台「检查更新」按钮).
+
+    与定时巡检同一服务函数，force=True 忽略开关与同版跳过。任何网络失败
+    都渲染成带人话 message 的正常响应（不 5xx），已镜像旧版继续可用。
+
+    Args:
+        request: incoming request (audit IP).
+        session: request-scoped session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``{latest_version, current_version, update_available,
+        message}``（前端 ApkCheckOut 契约），成功镜像时另带 filename。
+    """
+    from app.services.apk_mirror import check_and_sync
+
+    result = await check_and_sync(session, force=True)
+    await write_audit(
+        session,
+        action=AuditAction.CONFIG_UPDATE,
+        actor_user_id=current.user.id,
+        target_type="apk_mirror",
+        target_id=None,
+        ip=request_ip(request),
+        detail=result,
+    )
+    await session.commit()
+    return ok(result)

@@ -467,6 +467,69 @@ describe("平板 / 窄屏适配", () => {
   });
 });
 
+describe("悬浮模式抽屉与气泡滚轮断链修复", () => {
+  /** 从 SFC 源码抠出某条 CSS 规则的声明体（只匹配精确选择器）。 */
+  function cssRule(selector: string): string {
+    const capsule = src("../components/ai/AiCapsule.vue");
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = capsule.match(new RegExp(`${escaped}\\s*\\{([\\s\\S]*?)\\}`));
+    expect(match, `缺少 ${selector} 规则`).not.toBeNull();
+    return match![1];
+  }
+
+  it("抽屉为 absolute 悬浮层：锚定胶囊上方、不占布局高度、层级高于气泡", () => {
+    const rule = cssRule(".ai-capsule__drawer");
+    // absolute/fixed 悬浮定位，不再是 relative 占位撑高 flex 列。
+    expect(rule).toMatch(/position:\s*(absolute|fixed)/);
+    expect(rule).not.toMatch(/position:\s*relative/);
+    // 锚定在胶囊容器顶边上方（bottom:100% + 间距）。
+    expect(rule).toMatch(/bottom:\s*calc\(100%\s*\+\s*var\(--sp-2\)\)/);
+    // 层级高于气泡浮层（气泡无独立 z-index）。
+    expect(rule).toMatch(/z-index:\s*3/);
+    // 圆角卡片 + 阴影 + tokens 配色（深浅色随主题变量）。
+    expect(rule).toContain("border-radius: var(--r-lg)");
+    expect(rule).toContain("box-shadow: var(--shadow-3)");
+    expect(rule).toContain("var(--c-bg-elev)");
+  });
+
+  it("气泡内层不再是 contain 滚动器：限高截断，滚动统一交给外层历史容器", () => {
+    const inner = cssRule(".ai-capsule__bubble-text");
+    expect(inner).not.toContain("overscroll-behavior");
+    expect(inner).not.toMatch(/overflow-y:\s*auto/);
+    expect(inner).toContain("overflow: hidden");
+    expect(inner).toContain("max-height: 32vh");
+    // 外层历史容器仍是唯一纵向滚动器（悬浮气泡上滚轮可滚历史）。
+    const outer = cssRule(".ai-capsule__bubbles");
+    expect(outer).toContain("overflow-y: auto");
+    expect(outer).toContain("overscroll-behavior: contain");
+  });
+
+  it("有气泡历史时打开抽屉：两者共存，抽屉浮在气泡之上且外点收起不变", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    await wrapper.find("[data-test='capsule-bar']").trigger("click");
+    await wrapper.find("[data-test='capsule-mode-chat']").trigger("click");
+    const ai = useAiStore();
+    ai.messages.push(
+      { role: "user", content: "第一问" },
+      { role: "assistant", content: "第一答" },
+    );
+    await nextTick();
+    expect(wrapper.find("[data-test='capsule-bubbles']").exists()).toBe(true);
+    // chip 重开抽屉：气泡列表仍在 DOM（抽屉不挤占布局）。
+    await wrapper.find("[data-test='capsule-chip']").trigger("click");
+    expect(wrapper.find("[data-test='capsule-drawer']").exists()).toBe(true);
+    expect(wrapper.find("[data-test='capsule-bubbles']").exists()).toBe(true);
+    // 外点收起逻辑不变：点到胶囊之外抽屉关闭。
+    const outside = document.createElement("div");
+    document.body.appendChild(outside);
+    outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await nextTick();
+    expect(wrapper.find("[data-test='capsule-drawer']").exists()).toBe(false);
+    outside.remove();
+    wrapper.unmount();
+  });
+});
+
 describe("阅读外壳接线", () => {
   it("ReaderLayout 只在 doc 路由挂载胶囊，slug 取路由参数", () => {
     const layout = src("../views/ReaderLayout.vue");

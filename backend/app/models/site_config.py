@@ -256,6 +256,30 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # 总开关：false 时所有 solve 端点 404（功能整体不可见），回滚不动数据。
         # DB 配置优先于 env SOLVE_ENABLED（与 trial_enabled 同模式）。
         "solve_enabled",
+        # ---------- V2.0.3 AI 大题陪写专属配置 ----------
+        # 专属模型通道 id（空=走 SOLVE 默认偏好）；后台「AI 大题陪写」页可配。
+        "solve_ai_channel_id",
+        # 模型池 JSON：[{"model": "...", "weight": 10}, ...]，按 weight 降序
+        # 覆盖 SOLVE 偏好前缀；非法/空=不覆盖。
+        "solve_model_pool",
+        # 生成大题总预算秒（含重试），钳 30..180，默认 90。
+        "solve_gen_timeout_seconds",
+        # 分层提示/判定反馈单次生成秒，钳 10..60，默认 30。
+        "solve_hint_timeout_seconds",
+        # 判定后 AI 反馈气泡开关；false 时前端走静态兜底文案。
+        "solve_feedback_enabled",
+        # 自定义出题系统提示词（空=内置默认）；JSON 输出契约由代码强制拼接，
+        # 运营无法通过该键破坏解析。
+        "solve_system_prompt",
+        # ---------- V2.0.3 APK 本站镜像 ----------
+        # 巡检总开关：false 时定时任务与手动检查都只读不下载。
+        "apk_mirror_enabled",
+        # GitHub 仓库（owner/name），默认 liuhan49/bubeiwenke_update。
+        "apk_github_repo",
+        # 已镜像到本站的版本号（官网下载按钮字样来源）。
+        "apk_current_version",
+        # 已镜像的 APK 文件名（公开，供官网拼下载直链）。
+        "apk_local_filename",
     }
 )
 

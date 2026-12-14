@@ -232,6 +232,13 @@ const routes = [
         meta: { admin: true, title: "模型通道" },
       },
       {
+        // 大题陪写：陪写 AI 通道/模型池/超时/反馈/提示词 + APK 镜像。
+        path: "solve",
+        name: "admin-solve",
+        component: () => import("@/views/admin/AdminSolveView.vue"),
+        meta: { admin: true, title: "大题陪写" },
+      },
+      {
         // 自建库控制台（v1.3）：MinerU 令牌与拥堵、解析任务、用户额度、用量估算。
         path: "self-build",
         name: "admin-self-build",

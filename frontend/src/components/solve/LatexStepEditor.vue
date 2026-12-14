@@ -62,6 +62,17 @@ const SYMBOLS: { label: string; insert: string }[] = [
   { label: "→", insert: "\\to " },
 ];
 
+/** 化学快捷入口：%、气体/沉淀箭头、反应箭头与常见条件。 */
+const CHEM_SYMBOLS: { label: string; insert: string }[] = [
+  { label: "%", insert: "\\%" },
+  { label: "↑", insert: "\\uparrow " },
+  { label: "↓", insert: "\\downarrow " },
+  { label: "反应→", insert: "\\longrightarrow " },
+  { label: "点燃", insert: "\\xrightarrow{\\text{点燃}}" },
+  { label: "加热", insert: "\\xrightarrow{\\triangle}" },
+  { label: "催化剂", insert: "\\xrightarrow{\\text{催化剂}}" },
+];
+
 const panelOpen = ref(false);
 
 /** 实时预览 HTML（空输入给占位提示）。 */
@@ -133,7 +144,18 @@ function pickCandidate(tex: string): void {
  * 「/」快捷分数：在光标处把前一个「项」包进 \frac{}{}。
  * 项的取法：光标前连续的字母数字/括号块；取不到就放空的分子位。
  * 候选框开着时 ↑↓/Enter/Escape 优先走候选选择。
+ *
+ * 后悔药：刚插入的骨架分母还空着时按回车（无候选选中）→ 完整删除骨架、
+ * 恢复插入前的原文本与光标，而不是把半成品 \frac 提交成渲染错误。
  */
+interface FracSkeleton {
+  before: string;
+  next: string;
+  cursor: number;
+  tailLen: number;
+}
+const fracSkeleton = ref<FracSkeleton | null>(null);
+
 function onKeydown(event: KeyboardEvent): void {
   if (props.disabled) return;
   if (candidates.value.length > 0) {
@@ -159,6 +181,24 @@ function onKeydown(event: KeyboardEvent): void {
       return;
     }
   }
+  // 空分母骨架 + 回车（无候选选中）：整体撤销刚插入的 \frac，恢复原文本。
+  if (event.key === "Enter" && !event.isComposing && fracSkeleton.value) {
+    const sk = fracSkeleton.value;
+    const el = textarea.value;
+    const pos = el?.selectionStart ?? props.modelValue.length;
+    if (props.modelValue === sk.next && pos === sk.cursor) {
+      event.preventDefault();
+      fracSkeleton.value = null;
+      emit("update:modelValue", sk.before);
+      requestAnimationFrame(() => {
+        el?.focus();
+        const back = sk.before.length - sk.tailLen;
+        el?.setSelectionRange(back, back);
+      });
+      return;
+    }
+    fracSkeleton.value = null;
+  }
   if (event.key !== "/") return;
   const el = textarea.value;
   if (!el) return;
@@ -170,12 +210,14 @@ function onKeydown(event: KeyboardEvent): void {
   const numerator = match ? match[0] : "";
   const head = before.slice(0, before.length - numerator.length);
   const tail = value.slice(el.selectionEnd ?? pos);
-  const next = `${head}\\frac{${numerator}}{${tail}`;
+  // 分母括号立即闭合：半成品也是合法 LaTeX，预览不报语法错误。
+  const next = `${head}\\frac{${numerator}}{${tail}}`;
+  const cursor = head.length + `\\frac{${numerator}}{`.length;
+  fracSkeleton.value = { before: value, next, cursor, tailLen: tail.length };
   emit("update:modelValue", next);
   requestAnimationFrame(() => {
     el.focus();
     // 光标落在分母位，学生接着写分母。
-    const cursor = head.length + `\\frac{${numerator}}{`.length;
     el.setSelectionRange(cursor, cursor + tail.length);
   });
 }
@@ -212,7 +254,7 @@ function onKeydown(event: KeyboardEvent): void {
       >
         符号面板
       </button>
-      <span class="solve-editor__hint">可直接口述中文公式 ·「/」快捷分数</span>
+      <span class="solve-editor__hint">可直接口述中文公式 ·「/」快捷分数（空分母按回车撤销）</span>
     </div>
     <div v-if="panelOpen" class="solve-editor__panel" data-test="solve-symbol-panel">
       <button
@@ -225,6 +267,20 @@ function onKeydown(event: KeyboardEvent): void {
       >
         {{ sym.label }}
       </button>
+      <div class="solve-editor__chem-group" data-test="solve-chem-panel">
+        <span class="solve-editor__chem-title">化学</span>
+        <button
+          v-for="sym in CHEM_SYMBOLS"
+          :key="`chem-${sym.label}`"
+          type="button"
+          class="solve-editor__symbol"
+          :disabled="disabled"
+          :data-test="`solve-chem-${sym.label}`"
+          @click="insertSymbol(sym.insert)"
+        >
+          {{ sym.label }}
+        </button>
+      </div>
     </div>
     <div
       class="solve-editor__preview"
@@ -305,7 +361,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 .solve-editor__symbol {
   min-width: 44px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 var(--sp-2);
   border: 1px solid var(--c-border);
   border-radius: var(--r-sm);
@@ -319,6 +375,23 @@ function onKeydown(event: KeyboardEvent): void {
 .solve-editor__symbol:hover:not(:disabled) {
   border-color: var(--c-accent);
   color: var(--c-accent);
+}
+
+.solve-editor__chem-group {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  padding-top: var(--sp-2);
+  border-top: 1px dashed var(--c-border);
+}
+
+.solve-editor__chem-title {
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  color: var(--c-text-muted);
+  padding-right: var(--sp-1);
 }
 
 .solve-editor__preview {

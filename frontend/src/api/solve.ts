@@ -133,9 +133,12 @@ export function generateSolveProblem(
   slug: string,
   mode: "solve" | "correct",
 ): Promise<SolveGenerateResult> {
+  // V2.0.3：服务端生成预算最长 180s（后台可配），全局 30s 会把慢而正常的
+  // 生成误报成「请求超时」。190s > 180s 服务端上限，且 < nginx 200s。
   return apiPost<SolveGenerateResult>(
     `/solve/spaces/${encodeURIComponent(slug)}/generate`,
     { mode },
+    { timeout: 190_000 },
   );
 }
 
@@ -144,9 +147,11 @@ export function fetchSolveHint(
   attemptId: string,
   stepOrdinal: number,
 ): Promise<SolveHintResult> {
+  // V2.0.3：提示生成服务端预算最长 60s，65s 覆盖它且 < nginx 200s。
   return apiPost<SolveHintResult>(
     `/solve/attempts/${encodeURIComponent(attemptId)}/hint`,
     { step_ordinal: stepOrdinal },
+    { timeout: 65_000 },
   );
 }
 
@@ -173,7 +178,12 @@ export function checkSolveExpressions(
   latexA: string,
   latexB: string,
 ): Promise<SolveCheckResult> {
-  return apiPost<SolveCheckResult>("/solve/check", { latex_a: latexA, latex_b: latexB });
+  // V2.0.3：等价性兜底可能走一次短 AI 判定，40s 覆盖其服务端预算。
+  return apiPost<SolveCheckResult>(
+    "/solve/check",
+    { latex_a: latexA, latex_b: latexB },
+    { timeout: 40_000 },
+  );
 }
 
 /** 开始（或续用）一次作答。space_id 由路径 slug 服务端注入（H1）。 */
@@ -187,15 +197,32 @@ export function createSolveAttempt(
   );
 }
 
-/** 提交一步作答，返回确定性判定。 */
+/**
+ * 提交一步作答，返回确定性判定 + 可选 AI 反馈（V2.0.3）。
+ *
+ * feedback_md 是判定之外的附加引导/鼓励文案：判定本身仍是纯符号三态，
+ * 反馈生成失败时后端回退静态文案，旧后端不带该字段时前端按无反馈处理。
+ */
 export function submitSolveStep(
   attemptId: string,
   ordinal: number,
   latex: string,
-): Promise<{ ordinal: number; verdict: SolveVerdict; reason?: string }> {
-  return apiPost<{ ordinal: number; verdict: SolveVerdict; reason?: string }>(
+): Promise<{
+  ordinal: number;
+  verdict: SolveVerdict;
+  reason?: string;
+  feedback_md?: string;
+}> {
+  // V2.0.3：判定后可能追加一次短反馈生成（服务端 ≤60s），70s 覆盖它。
+  return apiPost<{
+    ordinal: number;
+    verdict: SolveVerdict;
+    reason?: string;
+    feedback_md?: string;
+  }>(
     `/solve/attempts/${encodeURIComponent(attemptId)}/steps`,
     { ordinal, latex },
+    { timeout: 70_000 },
   );
 }
 

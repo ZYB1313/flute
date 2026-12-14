@@ -393,7 +393,8 @@ async def test_generate_solve_shape_and_persistence(
     assert data["title"] == _PROBLEM_JSON["title"]
     assert data["quota"]["trial"] is True
     assert len(data["steps"]) == 4
-    assert gateway.calls and gateway.calls[0][0] == RoutingMode.QUIZ
+    # V2.0.3：出题改走 SOLVE 专属路由（后台可配通道/模型池），不再复用 QUIZ。
+    assert gateway.calls and gateway.calls[0][0] == RoutingMode.SOLVE
     problem = await db.get(SolveProblem, uuid.UUID(data["problem_id"]))
     assert problem is not None
     assert problem.source == "ai"
@@ -575,7 +576,8 @@ async def test_check_accepts_alternative_via_gateway(
     assert resp.status_code == 200, resp.text
     assert resp.json()["data"]["verdict"] == "correct"
     assert resp.json()["data"]["reason"] == "alternative_accepted"
-    assert any(mode == RoutingMode.CHAT for mode, _ in gateway.calls)
+    # V2.0.3：短判定同样走 SOLVE 专属路由。
+    assert any(mode == RoutingMode.SOLVE for mode, _ in gateway.calls)
 
 
 @pytest.mark.asyncio
@@ -684,8 +686,8 @@ async def test_corrections_generate_falls_back_to_ai(
     assert row is not None and row.attempt_id is None
     problem = await db.get(SolveProblem, row.problem_id)
     assert problem is not None and problem.source == "ai"
-    # 走了统一网关（QUIZ 出题 + 可能的短判定），不是零模型规则。
-    assert any(mode == RoutingMode.QUIZ for mode, _ in gateway.calls)
+    # 走了统一网关（V2.0.3 起 SOLVE 出题 + 可能的短判定），不是零模型规则。
+    assert any(mode == RoutingMode.SOLVE for mode, _ in gateway.calls)
 
 
 # ---------------------------------------------------------------------------

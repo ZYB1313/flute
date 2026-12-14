@@ -1,0 +1,295 @@
+/**
+ * 大题陪写控制台的接线测试。
+ *
+ * 三条最值得测的
+ * --------------
+ * 1. **加载渲染分组**：挂载并行拉 /admin/config 与通道列表，三个分组卡片
+ *    （陪写 AI / 模型池 / APK 镜像）都要在，通道下拉 label 带名称+模型+档位。
+ * 2. **保存 payload 键正确**：PUT /admin/config 批量写，键必须是后端白名单的
+ *    solve_* / apk_* 子集；只读键 apk_current_version 绝不回提交。
+ * 3. **模型池 JSON 门禁**：非法 JSON 拦下保存；合法 JSON 解析成 list[{model,weight}]。
+ *
+ * 与 admin-self-build.spec 同纪律：naive-ui 全 stub、api 全 mock，不打真实 HTTP。
+ */
+import { flushPromises, mount } from "@vue/test-utils";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
+
+const msg = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
+
+vi.mock("@/api/adminApi", () => ({
+  getAllConfig: vi.fn(),
+  putConfig: vi.fn(),
+}));
+
+vi.mock("@/api/adminConsole", () => ({
+  listChannels: vi.fn(),
+  checkSolveApkUpdate: vi.fn(),
+}));
+
+vi.mock("naive-ui", () => ({
+  NButton: {
+    name: "NButton",
+    props: ["type", "size", "secondary", "loading", "disabled"],
+    emits: ["click"],
+    template: '<button class="stub-button" @click="$emit(\'click\')"><slot /></button>',
+  },
+  NInput: {
+    name: "NInput",
+    props: ["value", "type", "placeholder", "autosize"],
+    emits: ["update:value"],
+    template:
+      '<textarea v-if="type === \'textarea\'" class="stub-input" :value="value" :placeholder="placeholder" @input="$emit(\'update:value\', $event.target.value)" />' +
+      '<input v-else class="stub-input" :value="value" :placeholder="placeholder" @input="$emit(\'update:value\', $event.target.value)" />',
+  },
+  NInputNumber: {
+    name: "NInputNumber",
+    props: ["value", "min", "max"],
+    emits: ["update:value"],
+    template:
+      '<input class="stub-number" type="number" :value="value" @input="$emit(\'update:value\', Number($event.target.value))" />',
+  },
+  NSelect: {
+    name: "NSelect",
+    props: ["value", "options", "clearable", "placeholder"],
+    emits: ["update:value"],
+    template:
+      '<select class="stub-select" :value="value" @change="$emit(\'update:value\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>',
+  },
+  NSpin: { name: "NSpin", template: '<div class="stub-spin" />' },
+  NSwitch: {
+    name: "NSwitch",
+    props: ["value"],
+    emits: ["update:value"],
+    template:
+      '<button class="stub-switch" @click="$emit(\'update:value\', !value)">{{ value ? "on" : "off" }}</button>',
+  },
+  useMessage: () => msg,
+}));
+
+import * as adminApi from "@/api/adminApi";
+import * as consoleApi from "@/api/adminConsole";
+import AdminSolveView from "@/views/admin/AdminSolveView.vue";
+
+function channelRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "ch-1",
+    name: "千问A",
+    provider: "dashscope",
+    model: "qwen3.8-flash",
+    key_mask: "sk-****abcd",
+    key_configured: true,
+    weight: 1,
+    tier: "free",
+    upstream_max_concurrency: 2,
+    upstream_max_rpm: 60,
+    upstream_max_tpm: 100000,
+    health_score: 1,
+    cooldown_until: null,
+    success_count: 10,
+    fail_count: 0,
+    enabled: true,
+    auto_disabled_reason: null,
+    created_at: null,
+    ...overrides,
+  };
+}
+
+const CONFIG_ITEMS = [
+  { key: "solve_ai_channel_id", value: "ch-1" },
+  { key: "solve_model_pool", value: [{ model: "qwen3.8-flash", weight: 2 }] },
+  { key: "solve_gen_timeout_seconds", value: 120 },
+  { key: "solve_hint_timeout_seconds", value: 45 },
+  { key: "solve_feedback_enabled", value: true },
+  { key: "solve_system_prompt", value: "你是陪写老师" },
+  { key: "apk_mirror_enabled", value: true },
+  { key: "apk_github_repo", value: "owner/repo" },
+  { key: "apk_current_version", value: "1.2.3" },
+];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(adminApi.getAllConfig).mockResolvedValue({ items: CONFIG_ITEMS } as never);
+  vi.mocked(consoleApi.listChannels).mockResolvedValue({ items: [channelRow()] } as never);
+  vi.mocked(adminApi.putConfig).mockResolvedValue({ written: [], public: {} } as never);
+  vi.mocked(consoleApi.checkSolveApkUpdate).mockResolvedValue({});
+});
+
+describe("加载与分组渲染", () => {
+  it("挂载拉配置与通道列表，渲染三个分组卡片", async () => {
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    expect(adminApi.getAllConfig).toHaveBeenCalledTimes(1);
+    expect(consoleApi.listChannels).toHaveBeenCalledTimes(1);
+    expect(wrapper.find("[data-test='solve-group-ai']").exists()).toBe(true);
+    expect(wrapper.find("[data-test='solve-group-pool']").exists()).toBe(true);
+    expect(wrapper.find("[data-test='solve-group-apk']").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("通道下拉 label 含名称+模型+档位；表单回填配置值", async () => {
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    const select = wrapper.find("[data-test='solve-channel-select']");
+    expect(select.text()).toContain("千问A");
+    expect(select.text()).toContain("qwen3.8-flash");
+    expect(select.text()).toContain("免费");
+    expect((select.element as HTMLSelectElement).value).toBe("ch-1");
+    // 桩组件根元素即控件本身（data-test 落在根上），不再嵌套 find。
+    const gen = wrapper.find("[data-test='solve-gen-timeout']");
+    expect((gen.element as HTMLInputElement).value).toBe("120");
+    const hint = wrapper.find("[data-test='solve-hint-timeout']");
+    expect((hint.element as HTMLInputElement).value).toBe("45");
+    const prompt = wrapper.find("[data-test='solve-system-prompt']");
+    expect((prompt.element as HTMLTextAreaElement).value).toBe("你是陪写老师");
+    // APK 版本只读展示，不是输入框。
+    const version = wrapper.find("[data-test='apk-version']");
+    expect(version.text()).toContain("1.2.3");
+    expect(version.find("input").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("模型池回填为 JSON 文本；空池显示为空（＝单通道）", async () => {
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    const pool = wrapper.find("[data-test='solve-pool-json']");
+    expect((pool.element as HTMLTextAreaElement).value).toContain('"model": "qwen3.8-flash"');
+    wrapper.unmount();
+
+    vi.mocked(adminApi.getAllConfig).mockResolvedValue({
+      items: [{ key: "solve_model_pool", value: [] }],
+    } as never);
+    const w2 = mount(AdminSolveView);
+    await flushPromises();
+    const pool2 = w2.find("[data-test='solve-pool-json']");
+    expect((pool2.element as HTMLTextAreaElement).value).toBe("");
+    w2.unmount();
+  });
+});
+
+describe("保存：PUT /admin/config 批量、键正确", () => {
+  it("payload 恰为白名单子集；apk_current_version 只读不回提交", async () => {
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    expect(adminApi.putConfig).toHaveBeenCalledTimes(1);
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0][0];
+    expect(Object.keys(payload).sort()).toEqual(
+      [
+        "apk_github_repo",
+        "apk_mirror_enabled",
+        "solve_ai_channel_id",
+        "solve_feedback_enabled",
+        "solve_gen_timeout_seconds",
+        "solve_hint_timeout_seconds",
+        "solve_model_pool",
+        "solve_system_prompt",
+      ].sort(),
+    );
+    expect(payload.solve_ai_channel_id).toBe("ch-1");
+    expect(payload.solve_model_pool).toEqual([{ model: "qwen3.8-flash", weight: 2 }]);
+    expect(payload.solve_gen_timeout_seconds).toBe(120);
+    expect(payload.solve_hint_timeout_seconds).toBe(45);
+    expect(payload.solve_feedback_enabled).toBe(true);
+    expect(payload.solve_system_prompt).toBe("你是陪写老师");
+    expect(payload.apk_mirror_enabled).toBe(true);
+    expect(payload.apk_github_repo).toBe("owner/repo");
+    expect(payload).not.toHaveProperty("apk_current_version");
+    // 保存成功后回读，让表单与服务器生效值一致。
+    expect(adminApi.getAllConfig).toHaveBeenCalledTimes(2);
+    expect(msg.success).toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("清空通道＝空串（跟随默认路由）；超时越界钳到边界", async () => {
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    await wrapper.find("[data-test='solve-channel-select']").setValue("");
+    await wrapper.find("[data-test='solve-gen-timeout']").setValue("999");
+    await wrapper.find("[data-test='solve-hint-timeout']").setValue("1");
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0][0];
+    expect(payload.solve_ai_channel_id).toBe("");
+    expect(payload.solve_gen_timeout_seconds).toBe(180);
+    expect(payload.solve_hint_timeout_seconds).toBe(10);
+    wrapper.unmount();
+  });
+
+  it("模型池非法 JSON 拦下保存；改合法后按 list[{model,weight}] 提交", async () => {
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    await wrapper.find("[data-test='solve-pool-json']").setValue("{不是 JSON");
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    expect(adminApi.putConfig).not.toHaveBeenCalled();
+    expect(msg.warning).toHaveBeenCalled();
+
+    await wrapper
+      .find("[data-test='solve-pool-json']")
+      .setValue('[{"model": "m-a", "weight": 3}, {"model": "m-b"}]');
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    expect(adminApi.putConfig).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(adminApi.putConfig).mock.calls[0][0].solve_model_pool).toEqual([
+      { model: "m-a", weight: 3 },
+      { model: "m-b", weight: 1 },
+    ]);
+    wrapper.unmount();
+  });
+
+  it("模型池留空＝提交空数组（单通道）", async () => {
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    await wrapper.find("[data-test='solve-pool-json']").setValue("");
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    expect(vi.mocked(adminApi.putConfig).mock.calls[0][0].solve_model_pool).toEqual([]);
+    wrapper.unmount();
+  });
+});
+
+describe("APK 立即检查更新", () => {
+  it("成功时展示后端结论并回填版本", async () => {
+    vi.mocked(consoleApi.checkSolveApkUpdate).mockResolvedValue({
+      current_version: "1.3.0",
+      latest_version: "1.3.0",
+      update_available: false,
+      message: "已是最新",
+    });
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    await wrapper.find("[data-test='apk-check']").trigger("click");
+    await flushPromises();
+    expect(consoleApi.checkSolveApkUpdate).toHaveBeenCalledTimes(1);
+    expect(msg.success).toHaveBeenCalledWith("已是最新");
+    expect(wrapper.find("[data-test='apk-version']").text()).toContain("1.3.0");
+    wrapper.unmount();
+  });
+
+  it("端点未上线（404）时如实报错，不假装成功", async () => {
+    vi.mocked(consoleApi.checkSolveApkUpdate).mockRejectedValue(new Error("接口未上线"));
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    await wrapper.find("[data-test='apk-check']").trigger("click");
+    await flushPromises();
+    expect(msg.error).toHaveBeenCalledTimes(1);
+    expect(String(msg.error.mock.calls[0][0])).toContain("接口未上线");
+    expect(msg.success).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});
+
+describe("开关与反馈接线", () => {
+  it("讲后反馈 switch 翻转后按新值提交", async () => {
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    await wrapper.find("[data-test='solve-feedback']").trigger("click");
+    await nextTick();
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    expect(vi.mocked(adminApi.putConfig).mock.calls[0][0].solve_feedback_enabled).toBe(false);
+    wrapper.unmount();
+  });
+});

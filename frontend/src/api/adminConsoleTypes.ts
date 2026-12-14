@@ -305,3 +305,22 @@ export interface AdminUserPage {
   items: AdminUserRow[];
   meta: { page: number; size: number; total: number; pages: number };
 }
+
+// ---------------------------------------------------------------------------
+// 大题陪写：APK 镜像更新检查
+// ---------------------------------------------------------------------------
+
+/**
+ * `POST /admin/solve/apk-check` 的结果。字段全部可选：后端端点由另一条工作线
+ * 落地，形状未冻结前前端只取能用的字段展示，多余字段不渲染（白名单纪律）。
+ */
+export interface ApkCheckOut {
+  /** GitHub 上游最新版本号；查不到为 null。 */
+  latest_version?: string | null;
+  /** 当前镜像已固定的版本。 */
+  current_version?: string | null;
+  /** 是否有新版本可镜像。 */
+  update_available?: boolean;
+  /** 给运营看的一句话结论。 */
+  message?: string;
+}

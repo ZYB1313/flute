@@ -69,7 +69,12 @@ from app.services.ai_gateway.metrics import (
     RequestRecord,
     record_from_channel,
 )
-from app.services.ai_gateway.routing import NoChannelAvailable, RoutingMode, rank_candidates
+from app.services.ai_gateway.routing import (
+    NoChannelAvailable,
+    RoutingMode,
+    preferred_models_for,
+    rank_candidates,
+)
 from app.services.ai_gateway.stream import (
     EventKind,
     TimeoutPolicy,
@@ -331,7 +336,13 @@ class AIGateway:
     # ------------------------------------------------------------------
     # 主流程
     # ------------------------------------------------------------------
-    async def _rank_for(self, mode: RoutingMode) -> RankedChannels:
+    async def _rank_for(
+        self,
+        mode: RoutingMode,
+        *,
+        preferred_channel_id: str | None = None,
+        preferred_models: Sequence[str] | None = None,
+    ) -> RankedChannels:
         """装载通道、算槽位与在途、按 A11 排序。
 
         抽出来是因为 :meth:`ensure_available` 与 :meth:`stream` 都要用同一份排序
@@ -340,6 +351,11 @@ class AIGateway:
 
         Args:
             mode: 路由模式。
+            preferred_channel_id: V2.0.3 后台指定的专属通道 id（大题陪写）。
+                命中某条通道时把它的 model 提到偏好首位；默认偏好仍拼在后面，
+                保住 A11「首选不可用可降级」的语义。
+            preferred_models: V2.0.3 后台指定的模型池（按权重降序）。专属通道
+                未命中时用它覆盖偏好前缀。两者都 None 时行为与 A11 完全一致。
 
         Returns:
             RankedChannels: ``(排好序的候选, channel_id → 槽位, channel_id → 明文 Key)``。
@@ -347,6 +363,21 @@ class AIGateway:
         snapshots = await self._loader()
         channels = [snap.channel for snap in snapshots]
         keys = {snap.channel.id: snap.api_key for snap in snapshots}
+
+        override: tuple[str, ...] | None = None
+        if preferred_channel_id:
+            for snap in snapshots:
+                if str(snap.channel.id) == preferred_channel_id:
+                    override = (snap.channel.model,)
+                    break
+        if override is None and preferred_models:
+            override = tuple(preferred_models)
+        if override is not None:
+            # 覆盖项在前、默认偏好去重补尾：专属通道熔断时仍能降级到免费通道，
+            # 而不是直接拒答（A11 的字面要求）。
+            override = override + tuple(
+                name for name in preferred_models_for(mode) if name not in override
+            )
 
         # A11 路由排序（只读熔断状态，不烧试探名额，见 routing docstring）。
         slots_map = self._slots_map(channels)
@@ -358,10 +389,17 @@ class AIGateway:
             slots=slots_map,
             breakers=dict(self._breakers),
             now=_now(),
+            preference_override=override,
         )
         return ranked, slots_map, keys
 
-    async def ensure_available(self, mode: RoutingMode) -> None:
+    async def ensure_available(
+        self,
+        mode: RoutingMode,
+        *,
+        preferred_channel_id: str | None = None,
+        preferred_models: Sequence[str] | None = None,
+    ) -> None:
         """**在开流之前**确认至少有一条可用通道，否则抛拒答（A11）。
 
         为什么必须有这个显式预检，而不是靠 :meth:`stream` 自己抛
@@ -377,11 +415,17 @@ class AIGateway:
 
         Args:
             mode: 路由模式。
+            preferred_channel_id: 后台指定的专属通道 id（None 走默认偏好）。
+            preferred_models: 后台模型池（权重降序；None 走默认偏好）。
 
         Raises:
             NoChannelAvailable: 没有任何可用通道。
         """
-        ranked, _slots, _keys = await self._rank_for(mode)
+        ranked, _slots, _keys = await self._rank_for(
+            mode,
+            preferred_channel_id=preferred_channel_id,
+            preferred_models=preferred_models,
+        )
         if not ranked:
             raise NoChannelAvailable
 
@@ -393,6 +437,8 @@ class AIGateway:
         request_id: str | None = None,
         enable_search: bool = False,
         enable_thinking: bool | None = None,
+        preferred_channel_id: str | None = None,
+        preferred_models: Sequence[str] | None = None,
     ) -> AsyncIterator[GatewayEvent]:
         """跑一个用户请求，产出事件流（A1）。
 
@@ -405,6 +451,9 @@ class AIGateway:
             enable_thinking: v2.0.1 命题提速：非 None 时透传给上游客户端的
                 ``enable_thinking``（False 关思考省 reasoning tokens）。默认
                 None 不传该参数，既有调用形状与请求体零变化。
+            preferred_channel_id: V2.0.3 大题陪写专属通道 id，透传 :meth:`_rank_for`。
+            preferred_models: V2.0.3 大题陪写模型池（权重降序），透传 :meth:`_rank_for`。
+                两者默认 None，既有调用形状与路由结果零变化。
 
         Yields:
             AsyncIterator[GatewayEvent]: DELTA / USAGE / QUEUED / DONE / ERROR。
@@ -422,7 +471,11 @@ class AIGateway:
             只会让前端看到一条断流，而 ERROR 事件能带人话消息）。
         """
         rid = request_id or uuid.uuid4().hex
-        ranked, slots_map, keys = await self._rank_for(mode)
+        ranked, slots_map, keys = await self._rank_for(
+            mode,
+            preferred_channel_id=preferred_channel_id,
+            preferred_models=preferred_models,
+        )
         if not ranked:
             raise NoChannelAvailable
 

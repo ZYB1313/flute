@@ -75,7 +75,10 @@ describe("parseFormula：化学式下标", () => {
 describe("parseFormula：记号覆盖", () => {
   it("a分之b → 分数（分子分母方向正确）", () => {
     expect(parseFormula("a分之b")).toEqual(["\\frac{b}{a}"]);
-    expect(parseFormula("3分之x加1")).toEqual(["\\frac{x}{3} + 1"]);
+    // 字面读法仍是第一候选；整和辖域读法作为歧义候选一并提供。
+    const out = parseFormula("3分之x加1");
+    expect(out[0]).toBe("\\frac{x}{3} + 1");
+    expect(out).toContain("\\frac{x + 1}{3}");
   });
 
   it("平方/立方/N次方", () => {
@@ -149,6 +152,134 @@ describe("parseFormula：失败兜底", () => {
     ];
     for (const input of inputs) {
       for (const tex of parseFormula(input)) {
+        expect(() =>
+          katex.renderToString(tex, { throwOnError: true, trust: false }),
+        ).not.toThrow();
+      }
+    }
+  });
+});
+
+describe("parseFormula：百分号（后缀运算符，不再当未识别残留）", () => {
+  it("中文百分数：百分之X / 百分之百 / 百分之一百", () => {
+    expect(parseFormula("百分之五十")).toEqual(["50\\%"]);
+    expect(parseFormula("百分之百")).toEqual(["100\\%"]);
+    expect(parseFormula("百分之一百")).toEqual(["100\\%"]);
+    expect(parseFormula("百分之十二点五")).toEqual(["12.5\\%"]);
+  });
+
+  it("裸百分号与混合运算", () => {
+    expect(parseFormula("100%")).toEqual(["100\\%"]);
+    expect(parseFormula("50%加10%")).toEqual(["50\\% + 10\\%"]);
+    expect(parseFormula("x乘以20%")).toEqual(["x \\times 20\\%"]);
+  });
+});
+
+describe("parseFormula：尾部残留除号（去掉尾除号给完整表达式）", () => {
+  it("「a/b/」→ a/b 的分数形式，不缺分母不报错", () => {
+    expect(parseFormula("a/b/")).toEqual(["\\frac{a}{b}"]);
+    expect(parseFormula("a/b除以")).toEqual(["\\frac{a}{b}"]);
+  });
+
+  it("「a除以」「x加y除」→ 去掉尾除号的完整左式", () => {
+    expect(parseFormula("a除以")).toEqual(["a"]);
+    expect(parseFormula("x加y除")).toEqual(["x + y"]);
+    expect(parseFormula("括号a加b除以")).toContain("\\left(a + b\\right)");
+  });
+});
+
+describe("parseFormula：括号补全与辖域", () => {
+  it("未闭合左括号在末尾隐式闭合，且闭括号读法排序靠前", () => {
+    const out = parseFormula("(a+b");
+    expect(out[0]).toBe("\\left(a + b\\right)");
+    expect(out).toContain("a + b");
+    expect(parseFormula("括号x加y")[0]).toBe("\\left(x + y\\right)");
+  });
+
+  it("「a分之b+c」：字面与整和辖域两种合理候选", () => {
+    const out = parseFormula("a分之b+c");
+    expect(out).toContain("\\frac{b}{a} + c");
+    expect(out).toContain("\\frac{b + c}{a}");
+  });
+
+  it("「sinx」连写 → \\sin x", () => {
+    expect(parseFormula("sinx")).toEqual(["\\sin\\left(x\\right)"]);
+    expect(parseFormula("cosx加1")).toEqual(["\\cos\\left(x\\right) + 1"]);
+  });
+});
+
+describe("parseFormula：化学式扩展（离子/结晶水/有机式/俗名）", () => {
+  it("离子电荷：Na+ / Ca2+ / SO4^2- / NH4+", () => {
+    expect(parseFormula("Na+")).toEqual(["\\mathrm{Na}^{+}"]);
+    expect(parseFormula("Ca2+")).toEqual(["\\mathrm{Ca}^{2+}"]);
+    expect(parseFormula("SO4^2-")).toEqual(["\\mathrm{SO_{4}}^{2-}"]);
+    expect(parseFormula("NH4+")).toEqual(["\\mathrm{NH_{4}}^{+}"]);
+  });
+
+  it("结晶水与有机式", () => {
+    expect(parseFormula("CuSO4·5H2O")).toEqual(["CuSO_{4} \\cdot 5H_{2}O"]);
+    expect(parseFormula("CH3COOH")).toEqual(["CH_{3}COOH"]);
+    expect(parseFormula("C2H5OH")).toEqual(["C_{2}H_{5}OH"]);
+  });
+
+  it("常见物质中文小词表", () => {
+    expect(parseFormula("水")).toEqual(["H_{2}O"]);
+    expect(parseFormula("二氧化碳")).toEqual(["CO_{2}"]);
+    expect(parseFormula("碳酸钙")).toEqual(["CaCO_{3}"]);
+    expect(parseFormula("苯")).toEqual(["C_{6}H_{6}"]);
+  });
+});
+
+describe("parseFormula：化学反应（条件箭头/物态，不自动配平）", () => {
+  it("口述反应：条件写在箭头上方", () => {
+    expect(parseFormula("氢气加氧气点燃生成水")).toEqual([
+      "H_{2} + O_{2} \\xrightarrow{\\text{点燃}} H_{2}O",
+    ]);
+    expect(parseFormula("碳酸钙加热生成氧化钙加二氧化碳气体")).toEqual([
+      "CaCO_{3} \\xrightarrow{\\triangle} CaO + CO_{2}\\uparrow",
+    ]);
+  });
+
+  it("符号箭头与已配平系数", () => {
+    expect(parseFormula("H2+O2→H2O")).toEqual([
+      "H_{2} + O_{2} \\longrightarrow H_{2}O",
+    ]);
+    expect(parseFormula("2H2+O2点燃生成2H2O")).toEqual([
+      "2H_{2} + O_{2} \\xrightarrow{\\text{点燃}} 2H_{2}O",
+    ]);
+  });
+
+  it("物态后缀：气体↑ / 沉淀↓ / (aq)", () => {
+    expect(parseFormula("CO2气体")).toEqual(["CO_{2}\\uparrow"]);
+    expect(parseFormula("AgCl沉淀")).toEqual(["AgCl\\downarrow"]);
+    expect(parseFormula("NaCl(aq)")).toEqual(["NaCl_{\\mathrm{(aq)}}"]);
+  });
+
+  it("化学候选全部可被 KaTeX 渲染（trust:false 不抛）", () => {
+    const inputs = [
+      "Na+",
+      "Ca2+",
+      "SO4^2-",
+      "NH4+",
+      "CuSO4·5H2O",
+      "CH3COOH",
+      "氢气加氧气点燃生成水",
+      "碳酸钙加热生成氧化钙加二氧化碳气体",
+      "H2+O2→H2O",
+      "CO2气体",
+      "AgCl沉淀",
+      "NaCl(aq)",
+      "百分之五十",
+      "100%",
+      "a/b/",
+      "(a+b",
+      "a分之b+c",
+      "sinx",
+    ];
+    for (const input of inputs) {
+      const out = parseFormula(input);
+      expect(out.length).toBeGreaterThan(0);
+      for (const tex of out) {
         expect(() =>
           katex.renderToString(tex, { throwOnError: true, trust: false }),
         ).not.toThrow();

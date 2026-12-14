@@ -330,7 +330,13 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/* 外壳主区 overflow:hidden + body 锁滚：页面自己必须是全高滚动容器
+   （与 HomeView / SolveView 同惯例），否则整页滚不动。 */
 .correct {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--sp-5) var(--sp-4);
 }
 

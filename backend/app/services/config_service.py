@@ -277,6 +277,12 @@ PUBLIC_KEYS: frozenset[str] = frozenset(
         # V2.0.0：前端顶栏「大题刷题/改错题」按钮的显隐依据。布尔开关，
         # 非敏感；关闭时后端端点也 404，前端隐藏只是表现层。
         "solve_enabled",
+        # V2.0.3：官网静态页（无 Vue 运行时）fetch 本投影渲染 APK 下载按钮：
+        # 镜像开关 + 版本号字样 + 本地文件名。三者均非敏感；陪写通道/模型池/
+        # 提示词等运营细节不公开。
+        "apk_mirror_enabled",
+        "apk_current_version",
+        "apk_local_filename",
     }
 )
 
@@ -593,6 +599,11 @@ async def public_payload(session: AsyncSession) -> dict[str, Any]:
     payload.setdefault("trial_days", env.trial_days)
     # V2.0.0：solve 总开关同口径 env 兜底（未写配置行时按 env 判定）。
     payload.setdefault("solve_enabled", env.solve_enabled)
+    # V2.0.3：APK 镜像默认值。未写配置行时官网仍显示既有版本字样并回退
+    # GitHub 直链（filename 空 → 前端走回退分支），不会渲染出坏按钮。
+    payload.setdefault("apk_mirror_enabled", True)
+    payload.setdefault("apk_current_version", "1.7.1")
+    payload.setdefault("apk_local_filename", "")
     return payload
 
 
