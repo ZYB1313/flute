@@ -476,6 +476,18 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
         >
           答题窗口
         </button>
+        <!-- v2.0.5 需求2：「回到费曼模式」入条，与「答题窗口」按钮同构
+             （原 bar 外独立浮按钮已移除）。显隐仍由 showResumeFeynman 决定。 -->
+        <button
+          v-if="showResumeFeynman"
+          type="button"
+          class="ai-capsule__resume"
+          data-test="capsule-resume-feynman"
+          aria-label="回到费曼模式"
+          @click.stop="resumeFeynman"
+        >
+          回到费曼模式
+        </button>
         <button
           type="button"
           class="ai-capsule__send"
@@ -495,19 +507,6 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
           </svg>
         </button>
       </div>
-    </Transition>
-
-    <!-- 需求10：关闭费曼边栏后若存在可恢复轮次，显示「回到费曼模式」按钮。 -->
-    <Transition name="capsule-fade">
-      <button
-        v-if="showResumeFeynman"
-        type="button"
-        class="ai-capsule__resume"
-        data-test="capsule-resume-feynman"
-        @click="resumeFeynman"
-      >
-        回到费曼模式
-      </button>
     </Transition>
   </div>
 </template>
@@ -647,25 +646,23 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   color: var(--c-text-inverse);
 }
 
-/* 需求10：回到费曼模式按钮——关闭边栏后存在可恢复轮次时显示。 */
+/* 需求10＋v2.0.5 需求2：回到费曼模式按钮——入条后与「答题窗口」同构
+   （accent 边＋accent-soft 底胶囊，不再独立浮层/自带玻璃底与阴影）。 */
 .ai-capsule__resume {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  align-self: center;
+  flex: none;
   min-height: 44px;
-  padding: 0 var(--sp-5);
+  padding: 0 var(--sp-3);
   border: 1px solid var(--c-accent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--c-bg-elev) 82%, transparent);
-  backdrop-filter: blur(28px) saturate(1.6);
-  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  background: var(--c-accent-soft);
   color: var(--c-accent);
   font-size: var(--fs-sm);
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;
-  box-shadow: var(--shadow-2);
+  white-space: nowrap;
   transition: background var(--t-fast), color var(--t-fast);
 }
 

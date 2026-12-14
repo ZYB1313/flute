@@ -26,6 +26,7 @@ vi.mock("@/api/solve", () => ({
   generateSolveProblem: vi.fn(),
   fetchSolveHint: vi.fn(),
   revealSolveSteps: vi.fn(),
+  skipSolveStep: vi.fn(),
 }));
 
 import {
@@ -39,6 +40,7 @@ import {
   generateSolveCorrection,
   generateSolveProblem,
   revealSolveSteps,
+  skipSolveStep,
   solveErrorStep1,
   solveErrorStep3,
   streamSolveExplanation,
@@ -348,6 +350,7 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
   const mockedGenSolve = vi.mocked(generateSolveProblem);
   const mockedHint = vi.mocked(fetchSolveHint);
   const mockedReveal = vi.mocked(revealSolveSteps);
+  const mockedSkip = vi.mocked(skipSolveStep);
 
   const GEN: SolveGenerateResult = {
     problem_id: "gp1",
@@ -366,6 +369,7 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     mockedReveal.mockResolvedValue({ steps: [{ ordinal: 2, kind: "routine", step_md: "$2x$" }] });
     mockedHint.mockResolvedValue({ level: 1, max_level: 3, hint_md: "想想中值定理" });
     mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "correct" });
+    mockedSkip.mockResolvedValue({ step_ordinal: 1, verdict: "skipped", already_skipped: false });
   });
 
   it("generate 只铺 key 步槽；routine 不预铺；额度随响应更新", async () => {
@@ -496,6 +500,47 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     expect(store.solvingSteps[0]!.verdict).toBe("correct");
     expect(store.activeKeyStep?.ordinal).toBe(3);
     expect(store.attemptError).toContain("补写失败");
+  });
+
+  it("V2.0.5 跳过本步：verdict=skipped，不弹鼓励，补写 routine 并推进下一槽", async () => {
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    await store.skipStep(1);
+    expect(mockedSkip).toHaveBeenCalledWith("a1", 1);
+    expect(store.solvingSteps[0]!.verdict).toBe("skipped");
+    expect(store.cheerSeq).toBe(0);
+    expect(mockedReveal).toHaveBeenCalledWith("a1", 1);
+    expect(store.revealedSteps.map((s) => s.ordinal)).toEqual([2]);
+    expect(store.activeKeyStep?.ordinal).toBe(3);
+    // 跳过不是写错：不请求提示兜底。
+    expect(mockedHint).not.toHaveBeenCalled();
+  });
+
+  it("V2.0.5 已写对/已跳过的步拒绝再跳；busy 中不重复请求", async () => {
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    store.setStepLatex(1, "x");
+    await store.submitStep(1); // correct
+    await store.skipStep(1);
+    expect(mockedSkip).not.toHaveBeenCalled();
+    await store.skipStep(3);
+    expect(mockedSkip).toHaveBeenCalledTimes(1);
+    await store.skipStep(3); // 已 skipped，幂等拒绝
+    expect(mockedSkip).toHaveBeenCalledTimes(1);
+  });
+
+  it("V2.0.5 跳过失败给人话错误，停留本槽不推进", async () => {
+    mockedSkip.mockRejectedValue(new ApiError("网络失败", -1, null, null));
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    await store.skipStep(1);
+    expect(store.attemptError).toBe("网络失败");
+    expect(store.solvingSteps[0]!.verdict).toBeNull();
+    expect(store.activeKeyStep?.ordinal).toBe(1);
+    expect(mockedReveal).not.toHaveBeenCalled();
   });
 
   it("切书清陪写态：另一本书的生成题不跟过来", async () => {

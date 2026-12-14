@@ -225,6 +225,14 @@ class RevealRequest(BaseModel):
     upto_ordinal: int = Field(ge=1, le=_MAX_STEPS_PER_ATTEMPT)
 
 
+class SkipRequest(BaseModel):
+    """V2.0.5: skip one key step after the student's second confirmation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step_ordinal: int = Field(ge=1, le=_MAX_STEPS_PER_ATTEMPT)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -730,6 +738,68 @@ async def attempt_reveal(
     return ok({"steps": out, "generated": ai_generated})
 
 
+@router.post("/attempts/{attempt_id}/skip")
+async def attempt_skip(
+    attempt_id: str,
+    current: CurrentUser,
+    body: SkipRequest,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Skip one key step after the student's explicit second confirmation.
+
+    V2.0.5：「AI提示」下的「跳过本步」。只允许关键步（routine 由 AI 填充，
+    不存在跳过语义）；落 verdict=skipped（不扣分、不产错题，V-D2 同阵营），
+    事件留痕 step_skipped。同一步重复跳过幂等回放，不重复写事件。
+    已判 correct 的步骤不允许跳过（无需跳过）。零模型调用。
+    """
+    await require_solve_enabled(session)
+    aid = parse_uuid_param(attempt_id, what="attempt_id")
+    attempt = await load_owned_attempt(session, user_id=current.user.id, attempt_id=aid)
+    if not attempt_is_active(attempt):
+        raise Conflict("该作答已结束")
+    refs = await _ref_steps(session, attempt.problem_id)
+    ref = next(
+        (step for step in refs if step.ordinal == body.step_ordinal and step.kind == "key"),
+        None,
+    )
+    if ref is None:
+        raise NotFound("该步骤不存在或不是关键步")
+    existing = (
+        await session.execute(
+            select(SolveStep).where(
+                SolveStep.attempt_id == attempt.id, SolveStep.ordinal == body.step_ordinal
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None and existing.verdict == SolveVerdict.CORRECT:
+        raise Conflict("该步骤已判对，无需跳过")
+    if existing is not None and existing.verdict == SolveVerdict.SKIPPED:
+        return ok(
+            {"step_ordinal": body.step_ordinal, "verdict": "skipped", "already_skipped": True}
+        )
+    previous = existing.verdict.value if existing is not None else None
+    if existing is not None:
+        existing.latex = ""
+        existing.verdict = SolveVerdict.SKIPPED
+    else:
+        session.add(
+            SolveStep(
+                attempt_id=attempt.id,
+                ordinal=body.step_ordinal,
+                latex="",
+                verdict=SolveVerdict.SKIPPED,
+            )
+        )
+    await _append_event(
+        session,
+        attempt_id=attempt.id,
+        kind="step_skipped",
+        payload={"step_ordinal": body.step_ordinal, "previous_verdict": previous},
+    )
+    await session.commit()
+    return ok({"step_ordinal": body.step_ordinal, "verdict": "skipped", "already_skipped": False})
+
+
 @router.post("/attempts/{attempt_id}/steps")
 async def submit_step(
     attempt_id: str,
@@ -882,6 +952,7 @@ async def complete_attempt(
         "correct": sum(1 for s in steps if s.verdict == SolveVerdict.CORRECT),
         "incorrect": sum(1 for s in steps if s.verdict == SolveVerdict.INCORRECT),
         "uncertain": sum(1 for s in steps if s.verdict == SolveVerdict.UNCERTAIN),
+        "skipped": sum(1 for s in steps if s.verdict == SolveVerdict.SKIPPED),
     }
     problem = await session.get(SolveProblem, attempt.problem_id)
     already_done = attempt.status == SolveAttemptStatus.COMPLETED

@@ -641,15 +641,18 @@ async def test_learning_entries_columns(migrated_url: str) -> None:
 
 
 async def test_learning_entries_is_append_only_shaped(migrated_url: str) -> None:
-    """C1「只追加」在表结构上的落地：没有 updated_at，也没有软删列。
+    """C1「只追加」在表结构上的落地：没有 updated_at。
 
     只追加不是注释里的一句愿望，而是**结构上无法表达修改**：没有 updated_at
-    就没有「这条记录被改过」的位置，没有 deleted_at 就没有「这条被撤回了」的
-    位置。C6 的超限处理是「归档老条目」而不是改或删，正与此一致。
+    就没有「这条记录被改过」的位置。C6 的超限处理是「归档老条目」而不是改或删。
+
+    v1.9 D3 起 ``deleted_at`` 是**账号清退**的逻辑删除标记（到期超 30 天未
+    激活，同 highlights），属合规清退而非学习过程中的修改/撤回，与只追加
+    不冲突——故本门禁只禁 updated_at，deleted_at 必须存在且可空。
     """
     columns = await _columns(migrated_url, "learning_entries")
-    for forbidden in ("updated_at", "deleted_at"):
-        assert forbidden not in columns, f"learning_entries 出现 {forbidden}，违反只追加"
+    assert "updated_at" not in columns, "learning_entries 出现 updated_at，违反只追加"
+    assert "deleted_at" in columns, "v1.9 D3 账号清退需要 deleted_at 逻辑删除标记"
     assert "created_at" in columns, "只追加表仍必须有 created_at 用于排序与归档"
 
 

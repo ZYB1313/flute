@@ -43,6 +43,7 @@ const VERDICT_LABEL: Record<SolveVerdict, string> = {
   correct: "正确",
   incorrect: "错误",
   uncertain: "待确认",
+  skipped: "已跳过",
 };
 
 function statementHtml(md: string): string {

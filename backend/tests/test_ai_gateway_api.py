@@ -208,16 +208,27 @@ def _app(gateway: object) -> FastAPI:
     async def _override_user() -> AuthContext:
         return _auth_context()
 
+    class _StubResult:
+        """空查询结果：配置键一律视为未设置（走端点默认值）。"""
+
+        def scalar_one_or_none(self) -> None:
+            return None
+
     class _StubSession:
-        """只支持 commit 的占位会话。
+        """支持 commit 与空配置查询的占位会话。
 
         v1.2.4 起 chat 端点在落提问台账后**显式 commit**（流式响应体运行时
         请求会话已被 FastAPI 关闭，见 ai.py 注释），None 占位会在 commit 处炸
         NoneType。检索/画像/台账函数都已打桩不碰会话，给个 no-op commit 即可。
+        v2.0.5：端点还会 get_config 读联网开关/系统提示词（_get_row →
+        session.execute），占位会话补一个返回空结果的 execute，配置走默认。
         """
 
         async def commit(self) -> None:
             return None
+
+        async def execute(self, *args: Any, **kwargs: Any) -> _StubResult:
+            return _StubResult()
 
     async def _override_db() -> AsyncIterator[Any]:
         # 端点用会话查检索与画像，但本文件把两者都打桩了（见 ``_stub_rag``），

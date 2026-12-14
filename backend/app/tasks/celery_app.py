@@ -180,6 +180,10 @@ app.conf.imports = (
     "app.tasks.solve_tasks",
     "app.tasks.trial_tasks",
     "app.tasks.apk_tasks",
+    # v2.0.5 修复：resource_tasks 一直缺席这份清单——beat 每分钟调度
+    # check_resource_watermarks，worker 却从未 import 它，日志每分钟报
+    # unregistered task（线上实锤）。任务定义、调度条目都在，唯独漏了注册。
+    "app.tasks.resource_tasks",
     "app.tasks.beat",
 )
 

@@ -41,6 +41,13 @@ from app.models.ai_channel import ChannelUsage, ModelChannel
 from app.models.enums import AuditAction
 from app.schemas.common import ok
 from app.services.audit import write_audit
+from app.services.channel_probe import (
+    PROBE_TTL,
+    probe_channel_row,
+    probe_selfbuild,
+    read_channel_probes,
+    read_selfbuild_probes,
+)
 
 __all__ = ["router"]
 
@@ -540,3 +547,100 @@ async def list_channel_balances(
             }
         )
     return ok({"items": items, "floor_cny": str(balance_floor_cny())})
+
+
+# ---------------------------------------------------------------------------
+# v2.0.5 连通性检测：网站自动巡检（beat）＋后台手动按钮。
+# 泄漏门禁同样适用：探测结果只回状态/延迟/固定文案，绝不回 base_url/Key/上游原文。
+#
+# 路由顺序：/selfbuild/probe(s) 必须先于 /{channel_id}/probe 注册——FastAPI 按
+# 注册序匹配，否则 "selfbuild" 会被当成 channel_id 解析 UUID 而 400。
+# ---------------------------------------------------------------------------
+
+
+@router.post("/selfbuild/probe", summary="手动检测自建库主通道与模型池")
+async def probe_selfbuild_pool(
+    _admin: CurrentAdmin,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Probe the self-build main channel and every pool entry, live.
+
+    This is the pool that actually hangs builds — it does NOT live in
+    ``model_channels``, so the channel probes below cannot see it. Results
+    are cached per target for the list view.
+
+    Returns:
+        dict[str, Any]: ``{"items": [...]}`` with target/model/label plus the
+        fixed probe shape. No base_url or Key in any item.
+    """
+    return ok(await probe_selfbuild(session))
+
+
+@router.get("/selfbuild/probes", summary="自建库通道最近一次连通性结果（读缓存）")
+async def list_selfbuild_probes(
+    _admin: CurrentAdmin,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Cached self-build probe verdicts (no upstream calls).
+
+    Returns:
+        dict[str, Any]: ``{"items": [...]}`` in main-then-pool order; targets
+        never probed are absent.
+    """
+    return ok({"items": await read_selfbuild_probes(session)})
+
+
+@router.post("/{channel_id}/probe", summary="手动检测单通道连通性")
+async def probe_channel(
+    channel_id: str,
+    _admin: CurrentAdmin,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Probe one channel live with a minimal non-streaming request.
+
+    The result is cached (same key the automatic sweep writes) so the list
+    view shows the fresh verdict without a second upstream call. Disabled
+    channels CAN be probed — an operator debugging a disabled row needs the
+    answer most. No mutation: probing never enables/disables or scores.
+
+    Args:
+        channel_id: target channel UUID.
+        _admin: admin-only.
+        session: request session.
+
+    Returns:
+        dict[str, Any]: ``{id, ok, reachable, latency_ms, error_kind, message,
+        checked_at, status}``.
+
+    Raises:
+        NotFound: no such channel.
+    """
+    from app.core.cache import Cache, get_cache
+
+    cid = parse_uuid_param(channel_id, what="channel_id")
+    row = (
+        await session.execute(select(ModelChannel).where(ModelChannel.id == cid))
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFound("通道不存在", code=ErrorCode.NOT_FOUND)
+
+    result = await probe_channel_row(row, _fernet())
+    await get_cache().set_json(Cache.key("channel_probe", str(cid)), result, PROBE_TTL)
+    return ok({"id": str(cid), **result})
+
+
+@router.get("/probes", summary="全部通道最近一次连通性结果（读缓存）")
+async def list_channel_probes(
+    _admin: CurrentAdmin,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Cached probe verdicts for the channel list (no upstream calls).
+
+    Written by the 5-minute automatic sweep and by manual probes. Channels
+    never probed are absent — the UI renders 「未检测」 for them.
+
+    Returns:
+        dict[str, Any]: ``{"items": [...]}``, each item ``channel_id`` plus the
+        fixed probe shape.
+    """
+    return ok({"items": await read_channel_probes(session)})

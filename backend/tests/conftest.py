@@ -26,12 +26,20 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import uuid
 from collections.abc import AsyncGenerator, Iterator
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
+
+# Windows 开发机 sympy 子进程冷启动实测 8-10s，8s 判定预算会把所有确定性
+# 判定降级成 uncertain（连带模型裁决替身失配）。测试环境放宽到 30s；
+# Linux 生产默认 8s 不变（symbolic.py 读取 SOLVE_CHECK_TIMEOUT）。
+if sys.platform == "win32":
+    os.environ.setdefault("SOLVE_CHECK_TIMEOUT", "30")
+
 from redis import asyncio as aioredis
 from redis.exceptions import RedisError
 from sqlalchemy import text

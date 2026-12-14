@@ -22,6 +22,8 @@ import type {
   ChannelRow,
   ChannelBalanceOut,
   ChannelBalanceRow,
+  ChannelProbeOut,
+  ChannelProbeRow,
   ChannelUsageRow,
   CodeBatchCreatePayload,
   CodeBatchResult,
@@ -30,6 +32,7 @@ import type {
   SpaceDetail,
   SpaceRow,
   SpaceTagRow,
+  SelfBuildProbeRow,
   SolvePoolStatus,
   SpaceTreeNode,
   SystemStatus,
@@ -223,6 +226,30 @@ export function listChannelBalances(): Promise<{
   return adminGet<{ items: ChannelBalanceRow[]; floor_cny: string }>(
     "/admin/channels/balances",
   );
+}
+
+// ---------------------------------------------------------------------------
+// v2.0.5 连通性检测：手动探测（真实打上游）＋读缓存（自动巡检每 5 分钟写入）
+// ---------------------------------------------------------------------------
+
+/** 手动检测单通道连通性。结果同时写入后端缓存，列表刷新即可见。 */
+export function probeChannel(channelId: string): Promise<{ id: string } & ChannelProbeOut> {
+  return adminPost<{ id: string } & ChannelProbeOut>(`/admin/channels/${channelId}/probe`);
+}
+
+/** 全部通道最近一次探测结果（读缓存，不打上游）。未探测过的通道缺席。 */
+export function listChannelProbes(): Promise<{ items: ChannelProbeRow[] }> {
+  return adminGet<{ items: ChannelProbeRow[] }>("/admin/channels/probes");
+}
+
+/** 手动检测自建库主通道与模型池全部条目（真实打上游）。 */
+export function probeSelfBuild(): Promise<{ items: SelfBuildProbeRow[] }> {
+  return adminPost<{ items: SelfBuildProbeRow[] }>("/admin/channels/selfbuild/probe");
+}
+
+/** 自建库通道最近一次探测结果（读缓存，不打上游）。 */
+export function listSelfBuildProbes(): Promise<{ items: SelfBuildProbeRow[] }> {
+  return adminGet<{ items: SelfBuildProbeRow[] }>("/admin/channels/selfbuild/probes");
 }
 
 // ---------------------------------------------------------------------------

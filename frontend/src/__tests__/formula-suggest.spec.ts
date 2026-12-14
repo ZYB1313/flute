@@ -41,7 +41,8 @@ describe("LatexStepEditor：口述公式候选拉出框", () => {
     expect(box.exists()).toBe(true);
     const items = box.findAll('[role="option"]');
     expect(items.length).toBeGreaterThanOrEqual(3);
-    expect(items.length).toBeLessThanOrEqual(5);
+    // V2.0.5：候选上限提到 8（函数记法/乘积等歧义给足猜测）。
+    expect(items.length).toBeLessThanOrEqual(8);
     expect(items[0]!.element.querySelector(".katex")).not.toBeNull();
     // 认不出的输入：框收起。
     await typeAndSettle(wrapper, "今天天气不错");

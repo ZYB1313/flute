@@ -380,7 +380,12 @@ class _RecordingGateway:
             raise NoChannelAvailable
 
     async def stream(
-        self, *, mode: RoutingMode, messages: Any, request_id: str | None = None
+        self,
+        *,
+        mode: RoutingMode,
+        messages: Any,
+        request_id: str | None = None,
+        enable_search: bool = False,
     ) -> AsyncIterator[GatewayEvent]:
         """Record the messages and emit one answer.
 
@@ -388,6 +393,7 @@ class _RecordingGateway:
             mode: routing mode.
             messages: the assembled context.
             request_id: request id.
+            enable_search: v1.2.4 适度联网开关；替身只收下不联网。
 
         Yields:
             AsyncIterator[GatewayEvent]: one delta then done.

@@ -152,6 +152,10 @@ describe("加载与分组渲染", () => {
     const version = wrapper.find("[data-test='apk-version']");
     expect(version.text()).toContain("1.2.3");
     expect(version.find("input").exists()).toBe(false);
+    // v2.0.5：仓库写死只读展示固定值，不再是输入框。
+    const repo = wrapper.find("[data-test='apk-repo']");
+    expect(repo.text()).toContain("liuhan49/bubeiwenke_update");
+    expect(repo.find("input").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -189,7 +193,6 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
     const payload = vi.mocked(adminApi.putConfig).mock.calls[0][0];
     expect(Object.keys(payload).sort()).toEqual(
       [
-        "apk_github_repo",
         "apk_mirror_enabled",
         "solve_ai_channel_id",
         "solve_feedback_enabled",
@@ -209,7 +212,8 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
     expect(payload.solve_feedback_enabled).toBe(true);
     expect(payload.solve_system_prompt).toBe("你是陪写老师");
     expect(payload.apk_mirror_enabled).toBe(true);
-    expect(payload.apk_github_repo).toBe("owner/repo");
+    // v2.0.5：仓库已写死在服务端，本页只读展示、绝不回提交。
+    expect(payload).not.toHaveProperty("apk_github_repo");
     expect(payload).not.toHaveProperty("apk_current_version");
     // 保存成功后回读，让表单与服务器生效值一致。
     expect(adminApi.getAllConfig).toHaveBeenCalledTimes(2);

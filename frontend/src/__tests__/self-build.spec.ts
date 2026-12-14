@@ -611,6 +611,8 @@ describe("自建库页：进度与失败重试", () => {
     const badge = wrapper.find("[data-test='sb-engine']");
     expect(badge.exists()).toBe(true);
     expect(badge.text()).toContain("全视觉模型");
+    // v2.0.5：删去「当前解析模式」说明文字，仅保留模式名。
+    expect(badge.text()).not.toContain("当前解析模式");
     wrapper.unmount();
   });
 

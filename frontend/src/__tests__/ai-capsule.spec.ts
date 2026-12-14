@@ -299,6 +299,8 @@ describe("V2.0.1 需求10：费曼边栏开合与胶囊收放", () => {
     expect(wrapper.find("[data-test='capsule-bar']").exists()).toBe(true);
     const resume = wrapper.find("[data-test='capsule-resume-feynman']");
     expect(resume.exists()).toBe(true);
+    // v2.0.5 需求2：按钮必须在对话条内（与「答题窗口」同构），不再是 bar 外浮按钮。
+    expect(resume.element.closest(".ai-capsule__bar")).not.toBeNull();
     // 点击：resumeRound 恢复轮次并广播既有开面板事件；胶囊再次收起。
     const events: string[] = [];
     window.addEventListener("kbsite:capsule-open-panel", () => events.push("expand"));
@@ -310,6 +312,26 @@ describe("V2.0.1 需求10：费曼边栏开合与胶囊收放", () => {
     expect(wrapper.find("[data-test='capsule-bar']").exists()).toBe(false);
     wrapper.unmount();
     feynman.reset();
+  });
+
+  it("v2.0.5 需求2：恢复按钮样式与「答题窗口」同构（条内胶囊，无独立浮层）", () => {
+    const capsule = src("../components/ai/AiCapsule.vue");
+    const block = capsule.slice(
+      capsule.indexOf(".ai-capsule__resume {"),
+      capsule.indexOf(".ai-capsule__resume:hover"),
+    );
+    expect(block).toContain("background: var(--c-accent-soft)");
+    expect(block).toContain("border: 1px solid var(--c-accent)");
+    expect(block).toContain("flex: none");
+    expect(block).toContain("white-space: nowrap");
+    // 不再自带玻璃底/阴影/独立居中（原 bar 外浮按钮样式已移除）。
+    expect(block).not.toContain("backdrop-filter");
+    expect(block).not.toContain("box-shadow");
+    expect(block).not.toContain("align-self");
+    // 模板中按钮位于 bar 内（quiz-window 之后、send 之前）。
+    const tpl = capsule.slice(capsule.indexOf("<template>"), capsule.indexOf("<style"));
+    expect(tpl.indexOf("capsule-resume-feynman")).toBeGreaterThan(tpl.indexOf("capsule-quiz-window"));
+    expect(tpl.indexOf("capsule-resume-feynman")).toBeLessThan(tpl.indexOf("capsule-send"));
   });
 
   it("需求9：切书真中止在途 SSE（ai.cancel + feynman.close + quiz.reset）", async () => {

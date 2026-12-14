@@ -66,6 +66,7 @@ __all__ = [
     "check_channel_balances_task",
     "flush_channel_usage",
     "flush_channel_usage_async",
+    "probe_channels_task",
 ]
 
 logger = logging.getLogger("kbsite.tasks.ai_gateway")
@@ -247,3 +248,61 @@ def check_channel_balances_task() -> dict[str, Any]:
         dict[str, Any]: ``{"checked": int, "suspended": int, "resumed": int}``。
     """
     return run_async(_check_balances_async())
+
+
+async def _probe_channels_async(session: AsyncSession | None = None) -> dict[str, Any]:
+    """Worker path: probe gateway channels AND the self-build pool (v2.0.5).
+
+    两套体系都探：``model_channels`` 的启用行＋自建库主通道/模型池（后者才是
+    建库卡死场景里真正会坏的那条路）。结果只写 Redis 缓存供管理端展示，
+    **不改任何通道状态**——探测是观测，不是处置；自动停用有余额看门狗与熔断器
+    各管各的，探测再插一手只会让运营分不清是谁动的手。
+
+    Args:
+        session: 会话；生产传 None（task_session 开 worker 会话），测试传夹具会话。
+
+    Returns:
+        dict[str, Any]: ``{"channels_checked", "channels_ok", "selfbuild_checked",
+        "selfbuild_ok"}``。单侧失败只记日志，不连累另一侧。
+    """
+    from app.core.config import get_settings
+    from app.core.security import derive_fernet_key
+    from app.services.channel_probe import probe_model_channels, probe_selfbuild
+
+    summary: dict[str, Any] = {
+        "channels_checked": 0,
+        "channels_ok": 0,
+        "selfbuild_checked": 0,
+        "selfbuild_ok": 0,
+    }
+    async with task_session(session) as owned:
+        try:
+            channels = await probe_model_channels(
+                owned, derive_fernet_key(get_settings().secret_key)
+            )
+            summary["channels_checked"] = channels["checked"]
+            summary["channels_ok"] = channels["ok"]
+        except Exception:
+            logger.warning("channel connectivity sweep failed", exc_info=True)
+        try:
+            sb = await probe_selfbuild(owned)
+            items = sb["items"]
+            summary["selfbuild_checked"] = len(items)
+            summary["selfbuild_ok"] = sum(1 for item in items if item["ok"])
+        except Exception:
+            logger.warning("selfbuild connectivity sweep failed", exc_info=True)
+    return summary
+
+
+@app.task(name="app.tasks.ai_gateway_tasks.probe_channels")
+def probe_channels_task() -> dict[str, Any]:
+    """Celery entry point: connectivity sweep (every 5 minutes, v2.0.5).
+
+    beat 每 5 分钟调度它（见 :mod:`app.tasks.beat`）。站主要求「网站可以自动
+    检测模型通道连通性」：上游大面积失败（如监控台当日成功率 5%）时，管理端
+    列表五分钟内就能看到红牌，而不是等用户报障。只观测不处置、失败不抛。
+
+    Returns:
+        dict[str, Any]: 两侧巡检的计数汇总。
+    """
+    return run_async(_probe_channels_async())

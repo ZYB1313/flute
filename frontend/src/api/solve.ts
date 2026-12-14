@@ -15,8 +15,11 @@
 import { fetchSseWithRefresh } from "./aiStream";
 import { ApiError, apiGet, apiPost, BASE_URL } from "./client";
 
-/** 单步判定三态（与后端 SolveVerdict 的 wire 值一致）。 */
-export type SolveVerdict = "correct" | "incorrect" | "uncertain";
+/**
+ * 单步判定四态（与后端 SolveVerdict 的 wire 值一致）。
+ * skipped（V2.0.5）：学生二次确认后主动跳过，不扣分、不产错题。
+ */
+export type SolveVerdict = "correct" | "incorrect" | "uncertain" | "skipped";
 
 /** 改错三台阶进度（与后端 SolveErrorStage 的 wire 值一致）。 */
 export type SolveErrorStage = "none" | "located" | "explained" | "corrected";
@@ -77,6 +80,8 @@ export interface SolveCompleteSummary {
   correct: number;
   incorrect: number;
   uncertain: number;
+  /** V2.0.5 主动跳过的关键步数；旧后端不带该字段时按 0 处理。 */
+  skipped?: number;
   already_completed: boolean;
 }
 
@@ -152,6 +157,20 @@ export function fetchSolveHint(
     `/solve/attempts/${encodeURIComponent(attemptId)}/hint`,
     { step_ordinal: stepOrdinal },
     { timeout: 65_000 },
+  );
+}
+
+/**
+ * V2.0.5 跳过本步（学生二次确认后）：只允许关键步，落 verdict=skipped，
+ * 不扣分、不产错题；重复跳过幂等回放（already_skipped=true）。零模型调用。
+ */
+export function skipSolveStep(
+  attemptId: string,
+  stepOrdinal: number,
+): Promise<{ step_ordinal: number; verdict: "skipped"; already_skipped: boolean }> {
+  return apiPost<{ step_ordinal: number; verdict: "skipped"; already_skipped: boolean }>(
+    `/solve/attempts/${encodeURIComponent(attemptId)}/skip`,
+    { step_ordinal: stepOrdinal },
   );
 }
 

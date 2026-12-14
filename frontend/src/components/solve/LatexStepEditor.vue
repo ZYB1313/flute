@@ -10,10 +10,10 @@
  * 与 useMarkdown 同口径；写错的公式就地显示红色源码，不抛异常不白屏。
  */
 import katex from "katex";
-import { computed, ref, toRef } from "vue";
+import { computed, ref, toRef, watch } from "vue";
 
 import FormulaSuggest from "@/components/solve/FormulaSuggest.vue";
-import { useFormulaParse } from "@/composables/useFormulaParse";
+import { extractFormulaSegments, useFormulaParse, type FormulaSegment } from "@/composables/useFormulaParse";
 
 const props = withDefaults(
   defineProps<{
@@ -125,11 +125,74 @@ function insertSymbol(insert: string): void {
 }
 
 // ---- V2.0.1 口述公式候选（纯本地解析，debounce≤120ms） ----------------------
-const { candidates } = useFormulaParse(toRef(props, "modelValue"));
+const { candidates: wholeCandidates } = useFormulaParse(toRef(props, "modelValue"));
 const suggestIndex = ref(-1);
 
-/** 点选/回车选中候选：整体替换输入（口述串 → LaTeX）。 */
+// ---- V2.0.5 长文本分段高亮：提取可转写段，点击切换候选 ----------------------
+const segments = ref<FormulaSegment[]>([]);
+const activeSeg = ref(-1);
+let segTimer: ReturnType<typeof setTimeout> | null = null;
+
+watch(
+  () => props.modelValue,
+  (v) => {
+    if (segTimer !== null) clearTimeout(segTimer);
+    segTimer = setTimeout(() => {
+      segTimer = null;
+      try {
+        segments.value = extractFormulaSegments(v);
+      } catch {
+        segments.value = [];
+      }
+      if (activeSeg.value >= segments.value.length) activeSeg.value = -1;
+    }, 120);
+  },
+  { immediate: true },
+);
+
+/**
+ * 高亮块行：多段必显；单段若是整句的一部分也显。
+ * 单段恰好就是整串时，仅当它的候选与整串候选不同才显（避免重复行）。
+ */
+const showSegRow = computed(() => {
+  const list = segments.value;
+  if (list.length === 0) return false;
+  if (list.length > 1) return true;
+  const only = list[0]!;
+  if (only.text.trim() !== props.modelValue.trim()) return true;
+  return JSON.stringify(only.candidates) !== JSON.stringify(wholeCandidates.value);
+});
+
+/** 候选框数据源：选中高亮块 → 该段候选；否则整串候选（既有行为）。 */
+const candidates = computed(() =>
+  activeSeg.value >= 0 ? (segments.value[activeSeg.value]?.candidates ?? []) : wholeCandidates.value,
+);
+
+function pickSegment(i: number): void {
+  activeSeg.value = activeSeg.value === i ? -1 : i;
+  suggestIndex.value = -1;
+}
+
+/**
+ * 点选/回车选中候选：
+ * * 选中了高亮块 → 只替换该段原文（其余推理文字保留）；
+ * * 未选中 → 整体替换输入（口述串 → LaTeX，V2.0.1 契约不变）。
+ */
 function pickCandidate(tex: string): void {
+  const seg = activeSeg.value >= 0 ? segments.value[activeSeg.value] : undefined;
+  if (seg && props.modelValue.slice(seg.start, seg.end) === seg.text) {
+    const next = props.modelValue.slice(0, seg.start) + tex + props.modelValue.slice(seg.end);
+    emit("update:modelValue", next);
+    activeSeg.value = -1;
+    suggestIndex.value = -1;
+    const el = textarea.value;
+    requestAnimationFrame(() => {
+      el?.focus();
+      const pos = seg.start + tex.length;
+      el?.setSelectionRange(pos, pos);
+    });
+    return;
+  }
   emit("update:modelValue", tex);
   suggestIndex.value = -1;
   const el = textarea.value;
@@ -232,6 +295,25 @@ function onKeydown(event: KeyboardEvent): void {
       :active-index="suggestIndex"
       @pick="pickCandidate"
     />
+    <!-- V2.0.5 可转写段高亮块：点击切换该段的公式候选，再点一次取消。 -->
+    <div v-if="showSegRow && !disabled" class="solve-editor__segs" data-test="solve-formula-segments">
+      <span class="solve-editor__segs-label">可转写段：</span>
+      <button
+        v-for="(seg, i) in segments"
+        :key="`${seg.start}-${seg.end}-${seg.text}`"
+        type="button"
+        class="solve-editor__seg"
+        :class="{
+          'solve-editor__seg--active': i === activeSeg,
+          'solve-editor__seg--chem': seg.kind === 'chem',
+        }"
+        :data-test="`solve-formula-seg-${i}`"
+        :title="seg.kind === 'chem' ? '化学段：点击预览候选' : '数学段：点击预览候选'"
+        @click="pickSegment(i)"
+      >
+        {{ seg.text }}
+      </button>
+    </div>
     <textarea
       ref="textarea"
       class="solve-editor__input"
@@ -319,6 +401,44 @@ function onKeydown(event: KeyboardEvent): void {
 .solve-editor__input:focus {
   outline: none;
   border-color: var(--c-accent);
+}
+
+.solve-editor__segs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.solve-editor__segs-label {
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
+}
+
+.solve-editor__seg {
+  max-width: 240px;
+  min-height: 28px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-sm);
+  background: var(--c-accent-soft);
+  color: var(--c-text);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.solve-editor__seg--chem {
+  background: color-mix(in srgb, var(--c-success, #2e7d32) 14%, transparent);
+}
+
+.solve-editor__seg:hover,
+.solve-editor__seg--active {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
 }
 
 .solve-editor__toolbar {

@@ -274,7 +274,8 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # ---------- V2.0.3 APK 本站镜像 ----------
         # 巡检总开关：false 时定时任务与手动检查都只读不下载。
         "apk_mirror_enabled",
-        # GitHub 仓库（owner/name），默认 liuhan49/bubeiwenke_update。
+        # GitHub 仓库（owner/name）。V2.0.5 起写死 liuhan49/bubeiwenke_update，
+        # 本键保留仅为兼容旧数据，镜像服务不再读取。
         "apk_github_repo",
         # 已镜像到本站的版本号（官网下载按钮字样来源）。
         "apk_current_version",

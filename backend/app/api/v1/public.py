@@ -90,8 +90,10 @@ async def site_config(session: DbSession) -> dict[str, Any]:
 async def apk_download(session: DbSession) -> FileResponse:
     r"""Serve the mirrored APK from this server (V2.0.3 官网高速下载).
 
-    官网下载按钮优先指向本端点（同域、不受 GitHub raw 网速影响）；未镜像
-    时 404，前端脚本回退 GitHub 直链。文件名来自后台配置但经白名单正则
+    V2.0.5：本站是**唯一**下载通路——官网按钮不再回退 GitHub。本地还没有
+    镜像文件时按需强制抓取一次（force=True 忽略巡检开关：用户显式点了
+    下载，理应拿到包），成功后立即服务；抓取失败才 404，文案引导稍后
+    重试而不是把用户推去 GitHub 慢通路。文件名来自配置但经白名单正则
     校验（``^[\\w.-]+\\.apk$``），路径穿越不可能；只读镜像目录这一个文件。
 
     Args:
@@ -101,21 +103,29 @@ async def apk_download(session: DbSession) -> FileResponse:
         FileResponse: the APK with an attachment filename.
 
     Raises:
-        NotFound: mirror disabled, no mirrored file, or the file is missing.
+        NotFound: the on-demand mirror fetch failed and no file is servable.
     """
-    from app.services.apk_mirror import FILENAME_RE, apk_dir
+    from app.services.apk_mirror import FILENAME_RE, apk_dir, check_and_sync
 
-    enabled = await config_service.get_config(session, "apk_mirror_enabled", default=True)
-    filename = str(
-        await config_service.get_config(session, "apk_local_filename", default="") or ""
-    )
-    if not enabled or not filename or not FILENAME_RE.match(filename):
-        raise NotFound("安装包尚未镜像到本站，请前往 GitHub 下载")
-    path = apk_dir() / filename
-    if not path.is_file():
-        raise NotFound("安装包尚未镜像到本站，请前往 GitHub 下载")
+    async def _servable_filename() -> str:
+        name = str(
+            await config_service.get_config(session, "apk_local_filename", default="") or ""
+        )
+        if not name or not FILENAME_RE.match(name):
+            return ""
+        return name if (apk_dir() / name).is_file() else ""
+
+    filename = await _servable_filename()
+    if not filename:
+        # 按需镜像：check_and_sync 失败不抛（人话 message），这里只看结果。
+        result = await check_and_sync(session, force=True)
+        await session.commit()
+        if result.get("update_available"):
+            filename = await _servable_filename()
+    if not filename:
+        raise NotFound("安装包正在准备中，请稍后重试")
     return FileResponse(
-        path,
+        apk_dir() / filename,
         media_type="application/vnd.android.package-archive",
         filename=filename,
     )

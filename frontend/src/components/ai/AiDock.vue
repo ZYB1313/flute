@@ -456,7 +456,10 @@ defineExpose({ openTab, openQuiz, open });
   }
 }
 
-/* v1.8：树收起态的明显入口（宽屏浮角标；≤640 保证 44px 命中区）。 */
+/* v1.8：树收起态的明显入口（宽屏浮角标；≤640 保证 44px 命中区）。
+   v2.0.5 需求4：默认浅色（站点默认态）——此前硬编码深底，浅色模式下
+   「展开对话树」角标颜色异常深（站主反馈）。深色值挪到文末
+   html[data-theme="dark"] 覆盖块，与 FeynmanTree 同款双主题范式。 */
 .ai-dock__tree-launch {
   position: fixed;
   top: 84px;
@@ -469,13 +472,13 @@ defineExpose({ openTab, openQuiz, open });
   min-height: 44px;
   padding: 8px 14px;
   font-size: 13px;
-  color: var(--c-text, #e8ecf6);
+  color: var(--c-text, #1f2328);
   cursor: pointer;
-  border: 1px solid rgb(255 255 255 / 14%);
+  border: 1px solid rgb(15 19 33 / 12%);
   border-radius: 14px;
-  background: rgb(15 19 33 / 55%);
+  background: rgb(255 255 255 / 78%);
   backdrop-filter: blur(28px) saturate(1.6);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 30%);
+  box-shadow: 0 8px 24px rgb(16 22 26 / 14%);
 }
 
 /* 抽屉内角标：贴 pane 右上，不遮正文。 */
@@ -488,8 +491,21 @@ defineExpose({ openTab, openQuiz, open });
 .ai-dock__tree-badge {
   padding: 1px 7px;
   font-size: 11px;
-  color: #ffd76a;
-  border: 1px solid rgb(255 215 106 / 45%);
+  color: #b8860b;
+  border: 1px solid rgb(184 134 11 / 45%);
   border-radius: 999px;
+}
+
+/* ---- 深色主题覆盖（v2.0.5）：站点深色由 html[data-theme="dark"] 驱动。 ---- */
+html[data-theme="dark"] .ai-dock__tree-launch {
+  color: var(--c-text, #e8ecf6);
+  border-color: rgb(255 255 255 / 14%);
+  background: rgb(15 19 33 / 55%);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 30%);
+}
+
+html[data-theme="dark"] .ai-dock__tree-badge {
+  color: #ffd76a;
+  border-color: rgb(255 215 106 / 45%);
 }
 </style>

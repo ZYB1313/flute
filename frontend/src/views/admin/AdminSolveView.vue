@@ -51,7 +51,6 @@ interface SolveConfig {
   solve_feedback_enabled: boolean;
   solve_system_prompt: string;
   apk_mirror_enabled: boolean;
-  apk_github_repo: string;
 }
 
 function emptyConfig(): SolveConfig {
@@ -63,7 +62,6 @@ function emptyConfig(): SolveConfig {
     solve_feedback_enabled: true,
     solve_system_prompt: "",
     apk_mirror_enabled: false,
-    apk_github_repo: "",
   };
 }
 
@@ -94,7 +92,6 @@ function applyConfig(items: { key: string; value: unknown }[]): void {
     switch (item.key) {
       case "solve_ai_channel_id":
       case "solve_system_prompt":
-      case "apk_github_repo":
         if (typeof item.value === "string") next[item.key] = item.value;
         break;
       case "solve_model_pool":
@@ -225,7 +222,6 @@ async function save(): Promise<void> {
       solve_feedback_enabled: c.solve_feedback_enabled,
       solve_system_prompt: c.solve_system_prompt,
       apk_mirror_enabled: c.apk_mirror_enabled,
-      apk_github_repo: c.apk_github_repo.trim(),
     });
     message.success("已保存大题陪写配置");
     await refresh();
@@ -413,22 +409,21 @@ onMounted(() => {
       <section class="asv__block" data-test="solve-group-apk">
         <h2 class="asv__block-title">APK 镜像</h2>
         <p class="asv__hint">
-          开启后从指定 GitHub 仓库镜像安卓安装包，供站内下载；版本号由镜像流程写入，
-          此处只读。「立即检查更新」触发一次上游版本核对（接口未上线时会如实报错）。
+          开启后从固定 GitHub 仓库镜像安卓安装包，供站内高速下载（V2.0.5 起仓库已写死，
+          用户一律走本站下载）；版本号由镜像流程写入，此处只读。「立即检查更新」触发一次
+          上游版本核对（接口未上线时会如实报错）。
         </p>
         <div class="asv__form">
           <label class="asv__field">
             <span>启用 APK 镜像</span>
             <NSwitch v-model:value="cfg.apk_mirror_enabled" data-test="apk-enabled" />
           </label>
-          <label class="asv__field asv__field--wide">
-            <span>GitHub 仓库（owner/repo）</span>
-            <NInput
-              v-model:value="cfg.apk_github_repo"
-              placeholder="例如 HKUDS/DeepTutor"
-              data-test="apk-repo"
-            />
-          </label>
+          <div class="asv__field asv__field--wide">
+            <span>GitHub 仓库（已写死，只读）</span>
+            <span class="asv__readonly" data-test="apk-repo">
+              liuhan49/bubeiwenke_update
+            </span>
+          </div>
           <div class="asv__field">
             <span>当前镜像版本（只读）</span>
             <span class="asv__readonly" data-test="apk-version">

@@ -209,9 +209,9 @@ main{position:relative;z-index:1;background:#000}
         <p>导入自己的资料，AI 解析生成背诵卡片，每日设定时间督促背诵和复习。</p>
         <p class="meta" id="flard-meta" aria-live="polite">正在获取最新版本…</p>
         <a class="btn is-loading" id="flard-download" data-test="flard-download"
-           href="https://github.com/liuhan49/bubeiwenke_update"
+           href="/api/v1/site/apk-download"
            aria-disabled="true"><span class="spin" aria-hidden="true"></span>获取最新版本…</a>
-        <p class="hint" id="flard-hint" hidden>获取最新版本失败，点击前往仓库下载页</p>
+        <p class="hint" id="flard-hint" hidden>安装包正在准备中，请稍后重试</p>
       </article>
     </div>
   </section>
@@ -631,16 +631,16 @@ void main(){
 </script>
 
 <script>
-/* 系列产品 · Flard 最新版 APK（V2.0.3）：优先本站镜像直链（后台每 30 分钟扫描
-   GitHub 并把新版 APK 暂存到本站，下载不再受 GitHub raw 网速影响）；本站尚未
-   镜像时回退 GitHub version.json 拼 raw 直链；两者都失败才降级为仓库页链接。 */
+/* 系列产品 · Flard 最新版 APK（V2.0.5）：本站是唯一下载通路。仓库地址已在
+   服务端写死，后台定期抓取最新 APK 存本站；下载端点无镜像时会按需抓取一次。
+   前端不再回退 GitHub（raw 直链与仓库页在国内手机上经常失败）。配置接口仅用
+   于展示版本号；拉取失败时按钮仍指站内直链，提示稍后重试。 */
 (function () {
   var btn = document.getElementById('flard-download');
   var meta = document.getElementById('flard-meta');
   var hint = document.getElementById('flard-hint');
   if (!btn || !meta || !hint) return;
-  var REPO_PAGE = 'https://github.com/liuhan49/bubeiwenke_update';
-  var RAW_ROOT = 'https://raw.githubusercontent.com/liuhan49/bubeiwenke_update/main/';
+  var SITE_APK = '/api/v1/site/apk-download';
 
   function settle() {
     btn.classList.remove('is-loading');
@@ -649,8 +649,8 @@ void main(){
   function fail() {
     settle();
     btn.removeAttribute('download');
-    btn.href = REPO_PAGE;
-    btn.textContent = '前往下载页';
+    btn.href = SITE_APK;
+    btn.textContent = '重试下载';
     meta.textContent = '';
     hint.hidden = false;
   }
@@ -660,30 +660,6 @@ void main(){
     return fetch(url, { signal: ctrl ? ctrl.signal : undefined }).finally(function () {
       if (timer) clearTimeout(timer);
     });
-  }
-  function fromGithub() {
-    /* 加时间戳防 CDN 缓存旧清单，保证拿到的是最新版本号 */
-    return timedFetch(RAW_ROOT + 'version.json?t=' + Date.now(), 12000)
-      .then(function (res) {
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return res.json();
-      })
-      .then(function (info) {
-        var version = String(info.versionName || '').trim();
-        if (!version) throw new Error('no versionName');
-        /* 优先从清单 apkUrl 取文件名（contents API 路径末段），否则按命名约定拼 */
-        var name = '';
-        var url = String(info.apkUrl || '');
-        var m = url.match(/\/([^\/?#]+\.apk)(?:[?#]|$)/i);
-        if (m) name = m[1];
-        if (!name) name = 'bubei-wenke-' + version + '.apk';
-        if (!/^[\w.-]+\.apk$/i.test(name)) throw new Error('bad apk name');
-        settle();
-        btn.href = RAW_ROOT + name;
-        btn.setAttribute('download', name);
-        btn.textContent = '下载最新版 APK';
-        meta.textContent = '最新版 v' + version + ' · Android 安装包';
-      });
   }
   timedFetch('/api/v1/site/config', 8000)
     .then(function (res) {
@@ -698,12 +674,12 @@ void main(){
         throw new Error('no mirror');
       }
       settle();
-      btn.href = '/api/v1/site/apk-download';
+      btn.href = SITE_APK;
       btn.setAttribute('download', filename);
       btn.textContent = '下载最新版 v' + version;
       meta.textContent = '最新版 v' + version + ' · 本站高速下载';
     })
-    .catch(function () { return fromGithub().catch(fail); });
+    .catch(fail);
 })();
 </script>
 </body>

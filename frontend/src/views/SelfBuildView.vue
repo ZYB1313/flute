@@ -448,10 +448,9 @@ onBeforeUnmount(stopPolling);
             <span class="sb__quota-value">{{ quota.used_pages }}</span>
             <span class="sb__quota-label">累计已用</span>
           </div>
-          <!-- v1.2.4 J：当前解析模式（管理员后台可一键切换）。 -->
+          <!-- v1.2.4 J：解析模式徽标（管理员后台可一键切换）；v2.0.5 应要求删去说明文字。 -->
           <div v-if="engineLabel" class="sb__quota-item" data-test="sb-engine">
             <span class="sb__quota-value sb__quota-value--engine">{{ engineLabel }}</span>
-            <span class="sb__quota-label">当前解析模式</span>
           </div>
           <p class="sb__quota-hint">
             每解析成功 1 页消耗 {{ creditsPerPage }} Credits；失败与重试不扣。

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any, Final
@@ -22,11 +23,14 @@ __all__ = ["CHECK_TIMEOUT_SECONDS", "check_expressions"]
 logger = logging.getLogger("kbsite.solve.symbolic")
 
 #: Wall-clock ceiling for one check (V-E1), INCLUDING interpreter + sympy
-#: cold start (~2s measured on the 2GB box). The COMPUTE phase itself is
+#: cold start (~2s measured on the 2GB Linux box). The COMPUTE phase itself is
 #: bounded separately at 1s inside the worker (signal alarm), so a slow
 #: import never eats the judgement budget and a runaway simplification
 #: never eats the box. Anything undecided at the ceiling is ``uncertain``.
-CHECK_TIMEOUT_SECONDS: Final[float] = 8.0
+#: ``SOLVE_CHECK_TIMEOUT`` overrides it: Windows dev boxes cold-start sympy
+#: in 8-10s (measured), which would degrade EVERY deterministic verdict to
+#: uncertain there; the test conftest raises it, production keeps 8.0.
+CHECK_TIMEOUT_SECONDS: float = float(os.environ.get("SOLVE_CHECK_TIMEOUT", "8.0"))
 
 #: Compute-phase budget handed to the worker (post-import).
 _COMPUTE_BUDGET_SECONDS: Final[float] = 1.0

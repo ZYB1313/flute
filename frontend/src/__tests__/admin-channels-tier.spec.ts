@@ -18,8 +18,13 @@ const consoleApi = vi.hoisted(() => ({
   listChannelBalances: vi.fn(),
   getChannelBalance: vi.fn(),
   deleteChannel: vi.fn(),
+  probeChannel: vi.fn(),
+  listChannelProbes: vi.fn(),
 }));
 vi.mock("@/api/adminConsole", () => consoleApi);
+
+// 首个用例要冷加载视图与路由模块，慢机器上 5s 不够；整文件放宽到 20s。
+vi.setConfig({ testTimeout: 20000 });
 
 vi.mock("naive-ui", () => ({
   NSpin: { name: "NSpin", props: ["show"], template: '<div class="stub-spin"><slot /></div>' },
@@ -123,6 +128,7 @@ describe("通道页免费/付费分类", () => {
     });
     consoleApi.listChannelUsage.mockResolvedValue({ items: [] });
     consoleApi.listChannelBalances.mockResolvedValue({ items: [], floor_cny: "1" });
+    consoleApi.listChannelProbes.mockResolvedValue({ items: [] });
   });
 
   it("列表渲染免费/付费标签，运营能看见每条通道的分类", async () => {
@@ -186,6 +192,7 @@ describe("V2.0.4：删除通道", () => {
     });
     consoleApi.listChannelUsage.mockResolvedValue({ items: [] });
     consoleApi.listChannelBalances.mockResolvedValue({ items: [], floor_cny: "1" });
+    consoleApi.listChannelProbes.mockResolvedValue({ items: [] });
   });
 
   it("每行有删除入口；确认后才调删除接口并刷新列表", async () => {
@@ -216,6 +223,83 @@ describe("V2.0.4：删除通道", () => {
     await vi.waitFor(() => expect(consoleApi.deleteChannel).toHaveBeenCalledWith("c1"));
     // 失败不触发额外刷新。
     expect(consoleApi.listChannels).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+});
+describe("V2.0.5：连通性检测", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    document.body.replaceChildren();
+    consoleApi.listChannels.mockResolvedValue({
+      items: [channelRow(), channelRow({ id: "c2", name: "DeepSeek", tier: "paid" })],
+    });
+    consoleApi.listChannelUsage.mockResolvedValue({ items: [] });
+    consoleApi.listChannelBalances.mockResolvedValue({ items: [], floor_cny: "1" });
+    consoleApi.listChannelProbes.mockResolvedValue({ items: [] });
+  });
+
+  function probeOut(over: Record<string, unknown> = {}) {
+    return {
+      ok: true,
+      reachable: true,
+      latency_ms: 120,
+      error_kind: "ok",
+      message: "通道连通",
+      checked_at: "2026-12-14T12:00:00+00:00",
+      status: 200,
+      ...over,
+    };
+  }
+
+  it("每行有检测按钮；点击后调探测接口并渲染连通徽标", async () => {
+    consoleApi.probeChannel.mockResolvedValue({ id: "c1", ...probeOut() });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll("[data-test='channel-row']").length).toBe(2));
+
+    const btns = wrapper.findAll("[data-test='channel-probe']");
+    expect(btns.length).toBe(2);
+    // 未探测过：显示「未检测」占位。
+    expect(wrapper.findAll("[data-test='channel-probe-status']")[0].text()).toContain("未检测");
+
+    await btns[0].trigger("click");
+    await vi.waitFor(() => expect(consoleApi.probeChannel).toHaveBeenCalledWith("c1"));
+    await vi.waitFor(() =>
+      expect(wrapper.findAll("[data-test='channel-probe-status']")[0].text()).toContain("连通"),
+    );
+    wrapper.unmount();
+  });
+
+  it("进页顺带读缓存渲染徽标；Key 无效显示可达但异常", async () => {
+    consoleApi.listChannelProbes.mockResolvedValue({
+      items: [
+        { channel_id: "c1", ...probeOut() },
+        {
+          channel_id: "c2",
+          ...probeOut({ ok: false, error_kind: "auth", message: "Key 无效或已过期", status: 401 }),
+        },
+      ],
+    });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll("[data-test='channel-row']").length).toBe(2));
+    await vi.waitFor(() =>
+      expect(wrapper.findAll("[data-test='channel-probe-status']")[1].text()).toContain(
+        "可达但异常",
+      ),
+    );
+    // 读缓存不打上游。
+    expect(consoleApi.probeChannel).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("探测结果与页面 DOM 不泄漏接口地址或 Key", async () => {
+    consoleApi.listChannelProbes.mockResolvedValue({
+      items: [{ channel_id: "c1", ...probeOut() }],
+    });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll("[data-test='channel-row']").length).toBe(2));
+    const html = wrapper.html();
+    expect(html).not.toContain("base_url");
+    expect(html).not.toContain("sk-probe");
     wrapper.unmount();
   });
 });

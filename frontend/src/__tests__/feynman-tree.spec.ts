@@ -10,7 +10,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { mount } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
 
 import type { TreeNodeData } from "@/api/feynman";
 import FeynmanTree, { type FeynmanTreeNodeData } from "@/components/ai/FeynmanTree.vue";
@@ -84,6 +85,16 @@ describe("layoutTree：确定性树形布局（不用力导）", () => {
     expect(related).toHaveLength(1);
     expect([related[0].from, related[0].to].sort()).toEqual([1, 2]);
   });
+});
+
+/** v2.0.5：提示 Teleport 到 body，wrapper.find 找不到——统一查 document。 */
+function tipEl(): HTMLElement | null {
+  return document.body.querySelector<HTMLElement>("[data-test='tree-tip']");
+}
+
+afterEach(() => {
+  // 传送内容随卸载移除；兜底清残留，避免用例间串扰。
+  document.body.querySelectorAll("[data-test='tree-tip']").forEach((n) => n.remove());
 });
 
 describe("FeynmanTree：渲染与交互", () => {
@@ -160,18 +171,26 @@ describe("FeynmanTree：渲染与交互", () => {
       }),
       ...NODES.slice(1),
     ];
-    const wrapper = mount(FeynmanTree, { props: { nodes, chapter: "原电池" } });
+    const wrapper = mount(FeynmanTree, {
+      props: { nodes, chapter: "原电池" },
+      attachTo: document.body,
+    });
     await wrapper.find("[data-test='tree-node-1']").trigger("mouseenter");
-    const tip = wrapper.find("[data-test='tree-tip']");
-    expect(tip.exists()).toBe(true);
+    await nextTick();
+    const tip = tipEl();
+    expect(tip).not.toBeNull();
+    // v2.0.5：提示必须挂在 body（脱离 backdrop-filter containing block 与
+    // stage overflow:hidden），不得留在浮窗/裁剪容器内。
+    expect(tip!.parentElement).toBe(document.body);
+    expect(tip!.closest(".feynman-tree__stage")).toBeNull();
     // v-html 内容不在 wrapper.text()，断言 element.textContent。
-    const text = tip.element.textContent ?? "";
+    const text = tip!.textContent ?? "";
     expect(text).toContain("氧化数");
     expect(text).toContain("就是化合价");
     // markdown 加粗真的渲染成 <strong>，公式真的渲染成 katex。
-    expect(tip.find(".feynman-tree__tip-q strong").exists()).toBe(true);
-    expect(tip.find(".feynman-tree__tip-q .katex").exists()).toBe(true);
-    expect(tip.find(".feynman-tree__tip-a .katex").exists()).toBe(true);
+    expect(tip!.querySelector(".feynman-tree__tip-q strong")).not.toBeNull();
+    expect(tip!.querySelector(".feynman-tree__tip-q .katex")).not.toBeNull();
+    expect(tip!.querySelector(".feynman-tree__tip-a .katex")).not.toBeNull();
     // 裸 markdown 源码不得原样上屏。
     expect(text).not.toContain("**");
     expect(text).not.toContain("$x^2$");
@@ -179,15 +198,20 @@ describe("FeynmanTree：渲染与交互", () => {
   });
 
   it("触屏点按节点切换提示：点开出问答，再点收起", async () => {
-    const wrapper = mount(FeynmanTree, { props: { nodes: NODES, chapter: "原电池" } });
-    expect(wrapper.find("[data-test='tree-tip']").exists()).toBe(false);
+    const wrapper = mount(FeynmanTree, {
+      props: { nodes: NODES, chapter: "原电池" },
+      attachTo: document.body,
+    });
+    expect(tipEl()).toBeNull();
     await wrapper.find("[data-test='tree-node-1']").trigger("click");
-    const tip = wrapper.find("[data-test='tree-tip']");
-    expect(tip.exists()).toBe(true);
-    expect(tip.element.textContent).toContain("氧化数是什么");
+    await nextTick();
+    const tip = tipEl();
+    expect(tip).not.toBeNull();
+    expect(tip!.textContent).toContain("氧化数是什么");
     // 再点同一节点收起。
     await wrapper.find("[data-test='tree-node-1']").trigger("click");
-    expect(wrapper.find("[data-test='tree-tip']").exists()).toBe(false);
+    await nextTick();
+    expect(tipEl()).toBeNull();
     wrapper.unmount();
   });
 
@@ -209,9 +233,17 @@ describe("FeynmanTree：渲染与交互", () => {
 describe("FeynmanTree：浮窗标题栏拖动（v2.0.1 需求3）", () => {
   const NODES: FeynmanTreeNodeData[] = [node(1), node(2)];
 
-  /** 造带 clientX/clientY 的 pointer 事件（happy-dom 不布局，只验状态/样式）。 */
+  /** 造带 clientX/clientY 的 pointer 事件（happy-dom 不布局，只验状态/样式）。
+      显式 pointerType:"mouse"——合成 PointerEvent 缺省可能落 "touch"。 */
   function pointerInit(x: number, y: number): Record<string, unknown> {
-    return { clientX: x, clientY: y, pointerId: 1 };
+    return { clientX: x, clientY: y, pointerId: 1, pointerType: "mouse" };
+  }
+
+  /** v2.0.5：给浮窗 stub 一个真实矩形（happy-dom 不布局，默认全 0）。 */
+  function stubRootRect(wrapper: ReturnType<typeof mount>): void {
+    const el = wrapper.find(".feynman-tree").element as HTMLElement;
+    el.getBoundingClientRect = () =>
+      ({ left: 100, top: 100, right: 500, bottom: 400, width: 400, height: 300, x: 100, y: 100 }) as DOMRect;
   }
 
   it("标题栏 pointerdown→move 拖动整个浮窗：left/top 随位移更新", async () => {
@@ -284,6 +316,76 @@ describe("FeynmanTree：浮窗标题栏拖动（v2.0.1 需求3）", () => {
     wrapper.unmount();
   });
 
+  it("v2.0.5：边缘带（≤16px）按下即拖窗，画布中心仍归平移", async () => {
+    const wrapper = mount(FeynmanTree, {
+      props: { nodes: NODES, chapter: "原电池" },
+      attachTo: document.body,
+    });
+    const root = wrapper.find(".feynman-tree");
+    stubRootRect(wrapper);
+    // 左边缘带内按下（距左边 6px）→ 进入拖窗，位移生效。
+    await root.trigger("pointerdown", pointerInit(106, 250));
+    expect(root.classes()).toContain("feynman-tree--dragging");
+    await root.trigger("pointermove", pointerInit(166, 310));
+    const style = root.attributes("style") ?? "";
+    expect(style).toContain("left: 160px");
+    expect(style).toContain("top: 160px");
+    await root.trigger("pointerup", pointerInit(166, 310));
+    expect(root.classes()).not.toContain("feynman-tree--dragging");
+    // 画布中心（距四边 >16px）按下：不进入拖窗，仍归平移/点选。
+    await root.trigger("pointerdown", pointerInit(300, 250));
+    expect(root.classes()).not.toContain("feynman-tree--dragging");
+    await root.trigger("pointerup", pointerInit(300, 250));
+    wrapper.unmount();
+  });
+
+  it("v2.0.5：触屏长按标题栏 400ms 启动拖窗；快速抬手/大位移取消", async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = mount(FeynmanTree, {
+        props: { nodes: NODES, chapter: "原电池" },
+        attachTo: document.body,
+      });
+      const root = wrapper.find(".feynman-tree");
+      stubRootRect(wrapper);
+      const head = wrapper.find("[data-test='tree-head']");
+      const touch = (x: number, y: number) => ({ clientX: x, clientY: y, pointerId: 1, pointerType: "touch" });
+      await head.trigger("pointerdown", touch(500, 100));
+      // 未满 400ms：不进入长按拖窗（鼠标式即时拖动已由 pointerType 区分）。
+      vi.advanceTimersByTime(300);
+      await nextTick();
+      expect(root.classes()).not.toContain("feynman-tree--dragging");
+      vi.advanceTimersByTime(150);
+      await nextTick();
+      expect(root.classes()).toContain("feynman-tree--dragging");
+      await head.trigger("pointermove", touch(450, 160));
+      // 起点为 stub 矩形 (100,100)，位移 (-50,+60) → (50,160)。
+      const style = root.attributes("style") ?? "";
+      expect(style).toContain("left: 50px");
+      expect(style).toContain("top: 160px");
+      await head.trigger("pointerup", touch(450, 160));
+      expect(root.classes()).not.toContain("feynman-tree--dragging");
+
+      // 快速抬手：计时器取消，不进入拖窗。
+      await head.trigger("pointerdown", touch(500, 100));
+      await head.trigger("pointerup", touch(500, 100));
+      vi.advanceTimersByTime(600);
+      await nextTick();
+      expect(root.classes()).not.toContain("feynman-tree--dragging");
+
+      // 按住即大幅移动（>10px）：视为滑动，取消长按。
+      await head.trigger("pointerdown", touch(500, 100));
+      await head.trigger("pointermove", touch(540, 100));
+      vi.advanceTimersByTime(600);
+      await nextTick();
+      expect(root.classes()).not.toContain("feynman-tree--dragging");
+      await head.trigger("pointerup", touch(540, 100));
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("全屏覆盖态（expanded/≤900）不拖窗", async () => {
     const wrapper = mount(FeynmanTree, {
       props: { nodes: NODES, chapter: "原电池", expanded: true },
@@ -332,6 +434,19 @@ describe("FeynmanTree：霓虹视觉与断点（样式源契约）", () => {
     const dock = src("../components/ai/AiDock.vue");
     expect(dock).toContain("FeynmanTree");
     expect(dock).toContain("tree-launch");
+  });
+
+  it("v2.0.5：收起角标默认浅色（站点默认态），深色值走 data-theme 覆盖块", () => {
+    const dock = src("../components/ai/AiDock.vue");
+    // 默认块：浅底深字（此前硬编码深底导致浅色模式角标异常深）。
+    expect(dock).toContain("background: rgb(255 255 255 / 78%)");
+    expect(dock).toContain("color: var(--c-text, #1f2328)");
+    // 深色覆盖块保留原深底观感。
+    expect(dock).toContain('html[data-theme="dark"] .ai-dock__tree-launch');
+    expect(dock).toContain("background: rgb(15 19 33 / 55%)");
+    // 徽标浅色深金、深色亮金。
+    expect(dock).toContain("color: #b8860b");
+    expect(dock).toContain('html[data-theme="dark"] .ai-dock__tree-badge');
   });
 });
 

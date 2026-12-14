@@ -156,6 +156,35 @@ export interface ChannelBalanceRow {
   balance: string | null;
 }
 
+/**
+ * v2.0.5 连通性探测结果（固定形状）。
+ *
+ * 泄漏门禁同样适用：只有状态/延迟/固定文案，**没有** base_url、Key、上游原文。
+ */
+export interface ChannelProbeOut {
+  ok: boolean;
+  /** 网络可达但业务失败（限流/Key 无效/上游报错）也算 reachable。 */
+  reachable: boolean;
+  latency_ms: number | null;
+  error_kind: string;
+  message: string;
+  checked_at: string | null;
+  status: number | null;
+}
+
+/** 通道列表用的探测结果（带通道 id）。 */
+export interface ChannelProbeRow extends ChannelProbeOut {
+  channel_id: string;
+}
+
+/** 自建库主通道/模型池条目的探测结果。 */
+export interface SelfBuildProbeRow extends ChannelProbeOut {
+  /** "main" 或 "pool:{index}"。 */
+  target: string;
+  model: string;
+  label: string;
+}
+
 /** 新增通道的入参。base_url 只进不出。 */
 export interface ChannelCreatePayload {
   name: string;

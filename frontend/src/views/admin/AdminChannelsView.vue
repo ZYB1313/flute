@@ -22,13 +22,16 @@ import {
   deleteChannel,
   getChannelBalance,
   listChannelBalances,
+  listChannelProbes,
   listChannelUsage,
   listChannels,
+  probeChannel,
   rotateChannelKey,
   toggleChannel,
 } from "@/api/adminConsole";
 import type {
   ChannelBalanceOut,
+  ChannelProbeOut,
   ChannelRow,
   ChannelUsageRow,
 } from "@/api/adminConsoleTypes";
@@ -49,6 +52,10 @@ const usageDay = ref("");
  */
 const balances = ref<Record<string, ChannelBalanceOut>>({});
 const balanceLoading = ref("");
+
+/** v2.0.5：各通道最近一次连通性探测结果（读缓存，不打上游）。键为通道 id。 */
+const probes = ref<Record<string, ChannelProbeOut>>({});
+const probeLoading = ref("");
 
 /** 新增表单。提交后整体清空，绝不把凭据留在内存或 DOM 里。 */
 const adding = ref(false);
@@ -108,6 +115,17 @@ async function refresh(): Promise<void> {
     } catch {
       balances.value = {};
     }
+    // 连通性结果顺带读缓存；失败只让徽标缺席（显示「未检测」），不整页报错。
+    try {
+      const p = await listChannelProbes();
+      const map: Record<string, ChannelProbeOut> = {};
+      for (const item of p.items) {
+        map[item.channel_id] = item;
+      }
+      probes.value = map;
+    } catch {
+      probes.value = {};
+    }
   } catch (err) {
     message.error(toApiError(err).message);
   } finally {
@@ -126,6 +144,20 @@ async function onRefreshBalance(channelId: string): Promise<void> {
     message.error(toApiError(err).message);
   } finally {
     balanceLoading.value = "";
+  }
+}
+
+/** v2.0.5：手动检测单通道连通性（真实打一次上游，最小请求）。 */
+async function onProbe(channelId: string): Promise<void> {
+  probeLoading.value = channelId;
+  try {
+    probes.value = { ...probes.value, [channelId]: await probeChannel(channelId) };
+    const p = probes.value[channelId];
+    message.success(p.ok ? "通道连通" : p.message);
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    probeLoading.value = "";
   }
 }
 
@@ -305,6 +337,18 @@ function fmtDate(iso: string | null): string {
               >
                 余额不足已自动停用
               </NTag>
+              <NTag
+                v-if="probes[row.id]"
+                size="small"
+                :type="probes[row.id].ok ? 'success' : probes[row.id].reachable ? 'warning' : 'error'"
+                class="ch-auto-tag"
+                :bordered="false"
+                data-test="channel-probe-status"
+                :title="probes[row.id].message"
+              >
+                {{ probes[row.id].ok ? "连通" : probes[row.id].reachable ? "可达但异常" : "不可达" }}
+              </NTag>
+              <span v-else class="ch-probe-na" data-test="channel-probe-status">未检测</span>
             </td>
             <td>{{ row.model }}</td>
             <td>
@@ -349,6 +393,16 @@ function fmtDate(iso: string | null): string {
               />
             </td>
             <td class="ch-ops">
+              <NButton
+                size="tiny"
+                quaternary
+                data-test="channel-probe"
+                :loading="probeLoading === row.id"
+                title="检测连通性（真实请求一次上游）"
+                @click="onProbe(row.id)"
+              >
+                检测
+              </NButton>
               <NButton size="tiny" data-test="channel-rotate" @click="openRotate(row.id)">
                 改 Key
               </NButton>
@@ -508,6 +562,12 @@ function fmtDate(iso: string | null): string {
 .ch-auto-tag {
   margin-left: var(--sp-1);
   vertical-align: middle;
+}
+
+.ch-probe-na {
+  margin-left: var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--c-text-faint);
 }
 
 .ch-ops {

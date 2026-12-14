@@ -167,7 +167,7 @@ class SolveAttempt(UUIDPkMixin, TimestampMixin, Base):
 class SolveStep(UUIDPkMixin, Base):
     """作答中的一个步骤（用户态，随 attempt 级联）。
 
-    verdict 三态见 :class:`SolveVerdict`；uncertain 不扣分（V-D2）。
+    verdict 四态见 :class:`SolveVerdict`；uncertain/skipped 不扣分（V-D2）。
     """
 
     __tablename__ = "solve_steps"

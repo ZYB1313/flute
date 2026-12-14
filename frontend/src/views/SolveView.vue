@@ -18,7 +18,7 @@
  * 平板/电脑适配：≤900 单列、触控 ≥44px；做题区底部留白，不被胶囊遮挡。
  */
 import { NButton, NSelect, NSpin } from "naive-ui";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import { renderMarkdown } from "@/composables/useMarkdown";
@@ -57,6 +57,7 @@ const VERDICT_LABEL: Record<SolveVerdict, string> = {
   correct: "正确",
   incorrect: "错误",
   uncertain: "待确认",
+  skipped: "已跳过",
 };
 
 function verdictClass(verdict: SolveVerdict | null): string {
@@ -177,6 +178,55 @@ function onLeaveConfirm(): void {
   store.leaveProblem();
 }
 
+/** V2.0.5 跳过本步：先弹二次确认，确认才调 store.skipStep（不扣分不产错题）。 */
+const skipConfirmOrdinal = ref<number | null>(null);
+
+function onSkipAsk(ordinal: number): void {
+  skipConfirmOrdinal.value = ordinal;
+}
+
+function onSkipCancel(): void {
+  skipConfirmOrdinal.value = null;
+}
+
+async function onSkipConfirm(): Promise<void> {
+  const ordinal = skipConfirmOrdinal.value;
+  skipConfirmOrdinal.value = null;
+  if (ordinal !== null) await store.skipStep(ordinal);
+}
+
+/** V2.0.5 提示气泡落地后自动下滚：滚到气泡下缘可见，保证看全提示。 */
+const panelScrollRef = ref<HTMLElement | null>(null);
+const lastHintSig = new Map<number, string>();
+watch(
+  () => store.hints,
+  (hints) => {
+    const entries = Object.entries(hints);
+    if (entries.length === 0) {
+      lastHintSig.clear();
+      return;
+    }
+    let target: number | null = null;
+    for (const [key, h] of entries) {
+      const ordinal = Number(key);
+      const sig = `${h.level}:${h.hint_md}`;
+      if (h.hint_md && lastHintSig.get(ordinal) !== sig) {
+        lastHintSig.set(ordinal, sig);
+        target = ordinal;
+      }
+    }
+    if (target === null) return;
+    const ordinal = target;
+    void nextTick(() => {
+      const el = panelScrollRef.value?.querySelector(`[data-test="solve-hint-md-${ordinal}"]`);
+      if (el && typeof (el as HTMLElement).scrollIntoView === "function") {
+        (el as HTMLElement).scrollIntoView({ block: "end", behavior: "smooth" });
+      }
+    });
+  },
+  { deep: true },
+);
+
 /** 反馈气泡正文：correct 用鼓励语；wrong 优先后端 feedback_md，缺省用
  *  第一层 hint 兜底（submitStep 已自动请求）；uncertain 给申诉引导。 */
 function bubbleBody(ordinal: number): string {
@@ -185,6 +235,9 @@ function bubbleBody(ordinal: number): string {
   if (step.verdict === "correct") return store.cheerText || "写对了，漂亮！继续保持这个节奏。";
   if (step.verdict === "uncertain") {
     return "这一步暂时判不了，记为「待确认」，不扣分。觉得写法等价可以点「申诉复核」。";
+  }
+  if (step.verdict === "skipped") {
+    return "这一步已跳过：不扣分、不进改错队列。AI 已补写中间过程，回看一遍理解思路即可。";
   }
   const hint = store.hints[ordinal];
   if (step.feedbackMd) return step.feedbackMd;
@@ -339,7 +392,7 @@ onMounted(async () => {
         aria-label="作答面板"
         data-test="solve-panel"
       >
-        <div class="solve-panel__scroll" data-test="solve-panel-scroll">
+        <div ref="panelScrollRef" class="solve-panel__scroll" data-test="solve-panel-scroll">
           <div class="solve-panel__content">
             <div class="solve-panel__top">
               <button
@@ -420,6 +473,7 @@ onMounted(async () => {
                 :disabled="
                   solvingStep(row.ordinal)?.busy ||
                   solvingStep(row.ordinal)?.verdict === 'correct' ||
+                  solvingStep(row.ordinal)?.verdict === 'skipped' ||
                   !!store.summary
                 "
                 placeholder="写出这一步关键式（可口述中文公式，如：括号a方加5减b立方除以3）…"
@@ -427,7 +481,10 @@ onMounted(async () => {
               />
                 </div>
                 <div
-                  v-if="solvingStep(row.ordinal)?.verdict !== 'correct'"
+                  v-if="
+                    solvingStep(row.ordinal)?.verdict !== 'correct' &&
+                    solvingStep(row.ordinal)?.verdict !== 'skipped'
+                  "
                   class="solve__orb-col"
                 >
                   <button
@@ -451,6 +508,15 @@ onMounted(async () => {
                             : "提示"
                     }}
                   </span>
+                  <button
+                    type="button"
+                    class="solve__skip-btn"
+                    :disabled="solvingStep(row.ordinal)?.busy"
+                    :data-test="`solve-skip-${row.ordinal}`"
+                    @click="onSkipAsk(row.ordinal)"
+                  >
+                    跳过本步
+                  </button>
                 </div>
               </div>
 
@@ -479,7 +545,9 @@ onMounted(async () => {
                       ? "写对了"
                       : solvingStep(row.ordinal)?.verdict === "uncertain"
                         ? "待确认 · 不扣分"
-                        : "再想想"
+                        : solvingStep(row.ordinal)?.verdict === "skipped"
+                          ? "已跳过 · 不扣分"
+                          : "再想想"
                   }}
                 </span>
                 <AiMarkdown :text="bubbleBody(row.ordinal)" />
@@ -504,6 +572,7 @@ onMounted(async () => {
                     solvingStep(row.ordinal)?.busy ||
                     !solvingStep(row.ordinal)?.latex.trim() ||
                     solvingStep(row.ordinal)?.verdict === 'correct' ||
+                    solvingStep(row.ordinal)?.verdict === 'skipped' ||
                     !!store.summary
                   "
                   :data-test="`solve-submit-${row.ordinal}`"
@@ -512,9 +581,11 @@ onMounted(async () => {
                   {{
                     solvingStep(row.ordinal)?.verdict === "correct"
                       ? "已写对"
-                      : solvingStep(row.ordinal)?.busy
-                        ? "判定中…"
-                        : "提交关键步"
+                      : solvingStep(row.ordinal)?.verdict === "skipped"
+                        ? "已跳过"
+                        : solvingStep(row.ordinal)?.busy
+                          ? "判定中…"
+                          : "提交关键步"
                   }}
                 </NButton>
               </div>
@@ -530,11 +601,11 @@ onMounted(async () => {
             data-test="solve-complete"
             @click="onComplete"
           >
-            {{ store.completing ? "收尾中…" : store.activeKeyStep ? "先写对全部关键步" : "完成本题" }}
+            {{ store.completing ? "收尾中…" : store.activeKeyStep ? "先完成全部关键步" : "完成本题" }}
           </NButton>
         </div>
 
-        <!-- 收尾汇总：uncertain 单列，绝不并入错误数 -->
+        <!-- 收尾汇总：uncertain/skipped 单列，绝不并入错误数 -->
         <div v-if="store.summary" class="solve__summary" data-test="solve-summary">
           <h3 class="solve__summary-title">本题完成</h3>
           <p class="solve__summary-line">
@@ -547,6 +618,9 @@ onMounted(async () => {
             </span>
             <span class="solve__verdict solve__verdict--uncertain">
               待确认 {{ store.summary.uncertain }}
+            </span>
+            <span v-if="store.summary.skipped" class="solve__verdict solve__verdict--skipped">
+              跳过 {{ store.summary.skipped }}
             </span>
           </p>
           <p v-if="store.summary.incorrect > 0" class="solve__summary-note">
@@ -604,7 +678,9 @@ onMounted(async () => {
                     ? "写对了"
                     : step.verdict === "uncertain"
                       ? "待确认 · 不扣分"
-                      : "再想想"
+                      : step.verdict === "skipped"
+                        ? "已跳过 · 不扣分"
+                        : "再想想"
                 }}
               </span>
               <AiMarkdown :text="bubbleBody(step.ordinal)" />
@@ -649,7 +725,7 @@ onMounted(async () => {
           </NButton>
         </div>
 
-        <!-- 收尾汇总：uncertain 单列，绝不并入错误数 -->
+        <!-- 收尾汇总：uncertain/skipped 单列，绝不并入错误数 -->
         <div v-if="store.summary" class="solve__summary" data-test="solve-summary">
           <h3 class="solve__summary-title">本题完成</h3>
           <p class="solve__summary-line">
@@ -662,6 +738,9 @@ onMounted(async () => {
             </span>
             <span class="solve__verdict solve__verdict--uncertain">
               待确认 {{ store.summary.uncertain }}
+            </span>
+            <span v-if="store.summary.skipped" class="solve__verdict solve__verdict--skipped">
+              跳过 {{ store.summary.skipped }}
             </span>
           </p>
           <p v-if="store.summary.incorrect > 0" class="solve__summary-note">
@@ -715,6 +794,34 @@ onMounted(async () => {
             </NButton>
             <NButton size="small" type="primary" data-test="solve-leave-ok" @click="onLeaveConfirm">
               退出作答
+            </NButton>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- V2.0.5 跳过本步二次确认：取消不跳；确认才 skipStep（不扣分不产错题）。 -->
+    <Transition name="solve-panel">
+      <div
+        v-if="skipConfirmOrdinal !== null"
+        class="solve-leave-confirm"
+        role="dialog"
+        aria-modal="true"
+        aria-label="跳过本步确认"
+        data-test="solve-skip-confirm"
+      >
+        <div class="solve-leave-confirm__backdrop" data-test="solve-skip-backdrop" @click="onSkipCancel" />
+        <div class="solve-leave-confirm__card">
+          <h3 class="solve-leave-confirm__title">跳过本步？</h3>
+          <p class="solve-leave-confirm__desc">
+            跳过后不扣分、不进改错队列；AI 会补写中间过程并推进到下一关键步。确定跳过吗？
+          </p>
+          <div class="solve-leave-confirm__actions">
+            <NButton size="small" secondary data-test="solve-skip-cancel" @click="onSkipCancel">
+              继续作答
+            </NButton>
+            <NButton size="small" type="primary" data-test="solve-skip-ok" @click="onSkipConfirm">
+              确定跳过
             </NButton>
           </div>
         </div>
@@ -961,6 +1068,12 @@ onMounted(async () => {
   color: var(--co-notice-title);
 }
 
+/* 已跳过=中性灰（主动放弃态，不是错误，不刺眼）。 */
+.solve__verdict--skipped {
+  background: color-mix(in srgb, var(--c-text-muted) 14%, transparent);
+  color: var(--c-text-muted);
+}
+
 .solve__step-actions {
   display: flex;
   justify-content: flex-end;
@@ -1176,6 +1289,31 @@ onMounted(async () => {
   text-align: center;
 }
 
+/* V2.0.5 跳过本步：提示球下方的小胶囊按钮（触控 ≥44px）。 */
+.solve__skip-btn {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.solve__skip-btn:hover:not(:disabled) {
+  color: var(--c-text);
+  border-color: var(--c-text-muted);
+}
+
+.solve__skip-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 @keyframes solve-orb-glow {
   0%,
   100% {
@@ -1262,6 +1400,34 @@ onMounted(async () => {
 .solve__appeal-btn {
   margin-top: var(--sp-2);
   min-height: 44px;
+}
+
+/* 已跳过气泡：中性纸感，不长得像错误。 */
+.solve__bubble--skipped {
+  background: color-mix(in srgb, var(--c-bg-elev) 86%, transparent);
+  border-color: var(--c-border);
+}
+
+.solve__bubble--skipped .solve__bubble-tag {
+  color: var(--c-text-muted);
+}
+
+/* V2.0.5 入场动画：气泡/AI 补写块/判分徽标出现时轻升淡入，交互不再生硬。 */
+@keyframes solve-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.solve__bubble,
+.solve__routine,
+.solve__verdict {
+  animation: solve-rise-in 0.28s ease;
 }
 
 /* AI 补写的 routine 只读块：与 key 槽视觉区分（虚线 + AI 徽标）。 */
@@ -1664,6 +1830,12 @@ onMounted(async () => {
   }
 
   .solve__hint-orb {
+    animation: none;
+  }
+
+  .solve__bubble,
+  .solve__routine,
+  .solve__verdict {
     animation: none;
   }
 }

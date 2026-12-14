@@ -17,22 +17,17 @@
 
 import { onScopeDispose, ref, watch, type Ref } from "vue";
 
-/** 候选上限：多于 5 个反而挑花眼，也拖慢渲染。 */
-export const FORMULA_MAX_CANDIDATES = 5;
+import { ELEMENTS, namedChemTex } from "./chemNomenclature";
+import { cnToNumber, extendMathNotation, physchemTex, splitMathSegments, stripMathFillers } from "./formulaLang";
+
+export { ELEMENTS };
+export { splitMathSegments, stripMathFillers } from "./formulaLang";
+
+/** 候选上限：V2.0.5 提到 8——函数记法/乘积等歧义要给足猜测（用户要求更多候选）。 */
+export const FORMULA_MAX_CANDIDATES = 8;
 
 /** debounce 上限（用户极在意响应速度：≤120ms）。 */
 export const FORMULA_DEBOUNCE_MS = 100;
-
-/** 化学元素符号表。 */
-const ELEMENTS = new Set(
-  (
-    "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn " +
-    "Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La " +
-    "Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po " +
-    "At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg " +
-    "Cn Nh Fl Mc Lv Ts Og"
-  ).split(" "),
-);
 
 /** 希腊字母口述名 → LaTeX 命令。 */
 const GREEK: Record<string, string> = {
@@ -64,6 +59,24 @@ const GREEK: Record<string, string> = {
 /** 单词级替换表：中文口述词 → 中间记号（长词在前防误切）。 */
 const WORD_MAP: [string, string][] = [
   ["自然对数", "ln "],
+  ["反正弦", "arcsin "],
+  ["反余弦", "arccos "],
+  ["反正切", "arctan "],
+  ["双曲正弦", "sinh "],
+  ["双曲余弦", "cosh "],
+  ["双曲正切", "tanh "],
+  ["余切", "cot "],
+  ["正割", "sec "],
+  ["余割", "csc "],
+  ["不小于", " \\geq "],
+  ["不大于", " \\leq "],
+  ["不等于", " \\neq "],
+  ["远小于", " \\ll "],
+  ["远大于", " \\gg "],
+  ["正比于", " \\propto "],
+  ["相似于", " \\sim "],
+  ["平行于", " \\parallel "],
+  ["垂直于", " \\perp "],
   ["大于等于", " \\geq "],
   ["小于等于", " \\leq "],
   ["不等于", " \\neq "],
@@ -77,7 +90,11 @@ const WORD_MAP: [string, string][] = [
   ["加减", " \\pm "],
   ["趋于", " \\to "],
   ["趋向", " \\to "],
+  ["不属于", " \\notin "],
   ["属于", " \\in "],
+  ["真包含于", " \\subset "],
+  ["包含于", " \\subseteq "],
+  ["空集", " \\emptyset "],
   ["叉乘", " \\times "],
   ["点乘", " \\cdot "],
   ["乘以", " \\times "],
@@ -116,33 +133,6 @@ const WORD_MAP: [string, string][] = [
   ...Object.entries(GREEK).map(([k, v]): [string, string] => [k, v]),
 ];
 
-/** 中文数字 → 阿拉伯数字（支持到千位与「点」小数；认不出原样交回）。 */
-function cnToNumber(s: string): string {
-  if (/^[0-9]+(?:\.[0-9]+)?$/.test(s)) return s;
-  const digits: Record<string, number> = {
-    零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
-  };
-  const units: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
-  const [intPart, decPart] = s.split("点");
-  if (!intPart || ![...intPart].every((c) => c in digits || c in units)) return s;
-  let section = 0;
-  let num = 0;
-  for (const ch of intPart) {
-    if (ch in digits) num = digits[ch]!;
-    else {
-      section += (num || 1) * units[ch]!;
-      num = 0;
-    }
-  }
-  let out = String(section + num);
-  if (decPart !== undefined) {
-    const dec = [...decPart].map((c) => (c in digits ? String(digits[c]) : "")).join("");
-    if (!dec) return s;
-    out += `.${dec}`;
-  }
-  return out;
-}
-
 /**
  * 归一化：中文口述词 → 中间记号串。
  *
@@ -162,7 +152,14 @@ export function normalizeFormulaInput(raw: string): string {
   // 裸 % 统一转义为 LaTeX 的 \%（后缀语义；透传与解析两条路都认）。
   text = text.replace(/(?<!\\)%/g, "\\%");
   // 已是 LaTeX（含反斜杠命令）或没有中文口述特征：不翻译，原样交回。
-  if (!hasCjk && !/[（）［］【】｛｝²³√∫∑→]/.test(text)) return text.trim();
+  // V2.0.5：|…| 绝对值、! 阶乘、∂ 偏导、dz/dt 导数记号也进转写通路。
+  const hasNotation =
+    /[（）［］【】｛｝²³√∫∑→∂|!]/.test(text) ||
+    /\bd[A-Za-z]\s*\/\s*d[A-Za-z]\b/.test(text) ||
+    // 组合/排列的纯 ASCII 写法：C(5,2)、A_n^k（无中文也要进转写通路）。
+    /[CA]\s*\(\s*[A-Za-z0-9]+\s*[,，]\s*[A-Za-z0-9]+\s*\)/.test(text) ||
+    /[CA]_[A-Za-z0-9]+\^[A-Za-z0-9]+/.test(text);
+  if (!hasCjk && !hasNotation) return text.trim();
 
   // 全角括号/运算符 → 半角。
   text = text
@@ -179,9 +176,9 @@ export function normalizeFormulaInput(raw: string): string {
     .replace(/＝/g, "=")
     .replace(/∞/g, " \\infty ");
 
-  // 后置积分：「sin(x)的不定积分」→「积分sin(x)」，复用 ∫ 前缀通路。
-  // 非贪婪取最近的「的积分/的不定积分」，同串多处各自重排。
-  text = text.replace(/(.*?)的(不定积分|积分)/g, "积分$1");
+  // V2.0.5 数学语言层：后置积分、定积分上下限、导数/偏导/微分、极限、
+  // 求和上下限、n 次根、绝对值、阶乘、组合/排列、对数底、向量。
+  text = extendMathNotation(text);
 
   // 「N次方/次幂」→ ^N。
   text = text.replace(/的?\s*([0-9]+)\s*次(?:方|幂)/g, "^$1");
@@ -235,7 +232,9 @@ type Node =
   | { t: "pow"; base: Node; exp: string };
 
 function peek(ctx: ParseCtx): string {
-  return ctx.src[ctx.pos] ?? "";
+  // 按完整码点读：𝕕/𝕡/𝔸 等是增补平面字符（代理对），src[pos] 只给半个。
+  const cp = ctx.src.codePointAt(ctx.pos);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
 }
 
 function skipSpace(ctx: ParseCtx): void {
@@ -264,13 +263,47 @@ function parseAtom(ctx: ParseCtx): Node | null {
   if (/[A-Za-z]/.test(ch)) {
     const rest = ctx.src.slice(ctx.pos);
     // 允许「sinx」连写（无空格）：函数名后直接跟自变量也认。
-    const fn = /^(sin|cos|tan|ln|log|lim|exp)/.exec(rest);
+    // V2.0.5：反三角/双曲/余切等全函数族；长名在前防误切。
+    const fn = /^(arcsinh|arccosh|arctanh|arcsin|arccos|arctan|sinh|cosh|tanh|sin|cos|tan|cot|sec|csc|ln|log|lim|exp)/.exec(rest);
     if (fn) {
       ctx.pos += fn[0].length;
       skipSpace(ctx);
+      // log_2(x)：对数底作为下标渲染。
+      let baseTex = "";
+      if (fn[1] === "log" && peek(ctx) === "_") {
+        ctx.pos += 1;
+        skipSpace(ctx);
+        const bm = /^[A-Za-z0-9]+/.exec(ctx.src.slice(ctx.pos));
+        if (bm) {
+          ctx.pos += bm[0].length;
+          baseTex = bm[0].length > 1 ? `_{${bm[0]}}` : `_${bm[0]}`;
+        }
+      }
       const arg = parseUnary(ctx);
       const argTex = arg ? nodeTex(arg) : "{}";
-      return { t: "atom", tex: `\\${fn[1]}\\left(${argTex}\\right)` };
+      return { t: "atom", tex: `\\${fn[1]}${baseTex}\\left(${argTex}\\right)` };
+    }
+    // V2.0.5 函数记法：h(t)、f(x,y) 显式括号 → 函数调用而非隐式乘法。
+    const call = /^([A-Za-z](?:_\{?[A-Za-z0-9]+\}?)?)\s*\(/.exec(rest);
+    if (call) {
+      ctx.pos += call[0].length;
+      // 逗号分隔的多实参：f(x,y) 逐个解析，避免在逗号处截断。
+      const args: string[] = [];
+      const first = parseRelation(ctx);
+      if (first) args.push(nodeTex(first));
+      skipSpace(ctx);
+      while (peek(ctx) === ",") {
+        ctx.pos += 1;
+        const a = parseRelation(ctx);
+        if (a) args.push(nodeTex(a));
+        skipSpace(ctx);
+      }
+      const closed = peek(ctx) === ")";
+      if (closed) ctx.pos += 1;
+      let name = call[1]!;
+      const sub = /_([A-Za-z0-9]+)$/.exec(name);
+      if (sub && sub[1] && sub[1].length > 1) name = name.replace(/_[A-Za-z0-9]+$/, `_{${sub[1]}}`);
+      return { t: "atom", tex: `${name}\\left(${args.join(", ")}\\right)` };
     }
     const m = /^[A-Za-z](?:_\{?[A-Za-z0-9]+\}?)?/.exec(rest);
     if (!m) return null;
@@ -278,6 +311,28 @@ function parseAtom(ctx: ParseCtx): Node | null {
     let tex = m[0];
     const sub = /_([A-Za-z0-9]+)$/.exec(tex);
     if (sub && sub[1] && sub[1].length > 1) tex = tex.replace(/_[A-Za-z0-9]+$/, `_{${sub[1]}}`);
+    // 撇号导数：f' / f'' → f^{\prime}；f'(x) 整体是导函数调用。
+    const primes = /^'+/.exec(ctx.src.slice(ctx.pos));
+    if (primes) {
+      ctx.pos += primes[0].length;
+      tex = `${tex}^{${primes[0].length === 1 ? "\\prime" : "\\prime\\prime"}}`;
+      skipSpace(ctx);
+      if (peek(ctx) === "(") {
+        ctx.pos += 1;
+        const args: string[] = [];
+        const first = parseRelation(ctx);
+        if (first) args.push(nodeTex(first));
+        skipSpace(ctx);
+        while (peek(ctx) === ",") {
+          ctx.pos += 1;
+          const a = parseRelation(ctx);
+          if (a) args.push(nodeTex(a));
+          skipSpace(ctx);
+        }
+        if (peek(ctx) === ")") ctx.pos += 1;
+        tex = `${tex}\\left(${args.join(", ")}\\right)`;
+      }
+    }
     return { t: "atom", tex };
   }
   return null;
@@ -291,7 +346,8 @@ function parseGroup(ctx: ParseCtx): Node | null {
   const close = closeMap[open];
   if (!close) return null;
   ctx.pos += 1;
-  const inner = parseSum(ctx);
+  // 组内按完整关系式解析：f(x,y) 逗号项、∑_{n=1} 的等号、lim_{x \to 0} 都能消费。
+  const inner = parseRelation(ctx);
   skipSpace(ctx);
   const closed = peek(ctx) === close;
   if (closed) ctx.pos += 1;
@@ -313,17 +369,153 @@ function parseUnary(ctx: ParseCtx): Node | null {
   if (ch === "√") {
     ctx.pos += 1;
     skipSpace(ctx);
+    // n 次根：√[3](…)。
+    let index = "";
+    if (peek(ctx) === "[") {
+      const close = ctx.src.indexOf("]", ctx.pos);
+      if (close > ctx.pos) {
+        index = ctx.src.slice(ctx.pos + 1, close).trim();
+        ctx.pos = close + 1;
+        skipSpace(ctx);
+      }
+    }
     const body =
       peek(ctx) === "(" || peek(ctx) === "[" || peek(ctx) === "{"
         ? parseGroup(ctx)
         : parseUnary(ctx);
-    return body ? { t: "sqrt", body } : null;
+    if (!body) return null;
+    return index
+      ? { t: "atom", tex: `\\sqrt[${index}]{${groupInnerTex(body)}}` }
+      : { t: "sqrt", body };
   }
   if (ch === "∫" || ch === "∑") {
     ctx.pos += 1;
-    const cmd = ch === "∫" ? "\\int " : "\\sum ";
+    let cmd = ch === "∫" ? "\\int" : "\\sum";
+    // 上下限：∫_{a}^{b} / ∑_{n=1}^{\infty}（花括号组）。
+    skipSpace(ctx);
+    if (peek(ctx) === "_") {
+      ctx.pos += 1;
+      skipSpace(ctx);
+      if (peek(ctx) === "{") {
+        const g = parseGroup(ctx);
+        cmd += `_{${groupInnerTex(g ?? { t: "atom", tex: "" }).replace(/ = /g, "=").trim()}}`;
+      } else {
+        const m = /^[A-Za-z0-9]+/.exec(ctx.src.slice(ctx.pos));
+        if (m) {
+          ctx.pos += m[0].length;
+          cmd += `_{${m[0]}}`;
+        }
+      }
+    }
+    skipSpace(ctx);
+    if (peek(ctx) === "^") {
+      ctx.pos += 1;
+      skipSpace(ctx);
+      if (peek(ctx) === "{") {
+        const g = parseGroup(ctx);
+        cmd += `^{${groupInnerTex(g ?? { t: "atom", tex: "" }).trim()}}`;
+      } else {
+        const m = /^[A-Za-z0-9]+/.exec(ctx.src.slice(ctx.pos));
+        if (m) {
+          ctx.pos += m[0].length;
+          cmd += `^{${m[0]}}`;
+        }
+      }
+    }
     const body = parseSum(ctx);
-    return { t: "atom", tex: `${cmd}${body ? nodeTex(body) : ""}` };
+    return { t: "atom", tex: `${cmd} ${body ? nodeTex(body) : ""}`.trim() };
+  }
+  // 极限趋向：lim_{x \to 0}（花括号组内是关系式）。
+  if (ctx.src.slice(ctx.pos).startsWith("lim_{")) {
+    ctx.pos += 4; // "lim_" 四字符，左花括号留给 parseGroup 消费。
+    const g = parseGroup(ctx);
+    const inner = g ? groupInnerTex(g) : "";
+    const body = parseSum(ctx);
+    return { t: "atom", tex: `\\lim_{${inner}} ${body ? nodeTex(body) : ""}`.trim() };
+  }
+  // 绝对值 |…|（成对扫描，避免内层把右竖线当新绝对值起点）。
+  if (ch === "|") {
+    const close = ctx.src.indexOf("|", ctx.pos + 1);
+    if (close > ctx.pos) {
+      const innerSrc = ctx.src.slice(ctx.pos + 1, close);
+      const sub: ParseCtx = { src: innerSrc, pos: 0 };
+      const inner = parseRelation(sub);
+      ctx.pos = close + 1;
+      return { t: "atom", tex: `\\left|${inner ? nodeTex(inner) : ""}\\right|` };
+    }
+    ctx.pos += 1;
+    const inner = parseSum(ctx);
+    return { t: "atom", tex: `\\left|${inner ? nodeTex(inner) : ""}\\right|` };
+  }
+  // 成对绝对值记号 𝔸(…)（「x的绝对值」归一化产物）。
+  if (ch === "𝔸") {
+    ctx.pos += ch.length;
+    skipSpace(ctx);
+    if (peek(ctx) !== "(") return null;
+    const g = parseGroup(ctx);
+    return { t: "atom", tex: `\\left|${g ? groupInnerTex(g) : ""}\\right|` };
+  }
+  // 微分算子 ⅆy → \mathrm{d}y；导数 𝕕(y,x[,n]) / 偏导 𝕡。
+  if (ch === "ⅆ") {
+    ctx.pos += 1;
+    skipSpace(ctx);
+    const v = parseUnary(ctx);
+    return { t: "atom", tex: `\\mathrm{d}${v ? nodeTex(v) : ""}` };
+  }
+  if (ch === "𝕕" || ch === "𝕡") {
+    const partial = ch === "𝕡";
+    ctx.pos += ch.length;
+    skipSpace(ctx);
+    if (peek(ctx) !== "(") return null;
+    ctx.pos += 1;
+    const y = parseSum(ctx);
+    skipSpace(ctx);
+    if (peek(ctx) !== ",") return null;
+    ctx.pos += 1;
+    const x = parseSum(ctx);
+    skipSpace(ctx);
+    let order = "";
+    if (peek(ctx) === ",") {
+      ctx.pos += 1;
+      const om = /^[0-9n]+/.exec(ctx.src.slice(ctx.pos).trim());
+      if (om) {
+        ctx.pos = ctx.src.indexOf(om[0], ctx.pos) + om[0].length;
+        order = om[0];
+      }
+    }
+    skipSpace(ctx);
+    if (peek(ctx) === ")") ctx.pos += 1;
+    const d = partial ? "\\partial " : "\\mathrm{d}";
+    const yTex = y ? nodeTex(y) : "";
+    const xTex = x ? nodeTex(x) : "";
+    if (!yTex) return { t: "atom", tex: `\\frac{${d}}{${d}${xTex}}` };
+    return {
+      t: "atom",
+      tex: `\\frac{${d}${order ? `^{${order}}` : ""}${yTex}}{${d}${xTex}${order ? `^{${order}}` : ""}}`,
+    };
+  }
+  // 组合 ℂ(n,k) / 排列 ℙ(n,k)。
+  if (ch === "ℂ" || ch === "ℙ") {
+    const binom = ch === "ℂ";
+    ctx.pos += 1;
+    skipSpace(ctx);
+    if (peek(ctx) !== "(") return null;
+    ctx.pos += 1;
+    const nn = parseSum(ctx);
+    skipSpace(ctx);
+    if (peek(ctx) === ",") ctx.pos += 1;
+    const kk = parseSum(ctx);
+    skipSpace(ctx);
+    if (peek(ctx) === ")") ctx.pos += 1;
+    const nTex = nn ? nodeTex(nn) : "n";
+    const kTex = kk ? nodeTex(kk) : "k";
+    return {
+      t: "atom",
+      tex: binom ? `\\binom{${nTex}}{${kTex}}` : `A_{${nTex}}^{${kTex}}`,
+    };
+  }
+  if (ch === "\\" && /^\\(vec|hat|bar|overline|dot|tilde)\b/.test(ctx.src.slice(ctx.pos))) {
+    return parseAccent(ctx);
   }
   if (ch === "(" || ch === "[" || ch === "{") {
     const g = parseGroup(ctx);
@@ -352,6 +544,11 @@ function applyPostfix(ctx: ParseCtx, base: Node): Node {
     if (ch === "²" || ch === "³") {
       ctx.pos += 1;
       node = { t: "pow", base: node, exp: ch === "²" ? "2" : "3" };
+      continue;
+    }
+    if (ch === "!") {
+      ctx.pos += 1;
+      node = { t: "atom", tex: `${nodeTex(node)}!` };
       continue;
     }
     if (ch === "^") {
@@ -421,8 +618,13 @@ function parseProduct(ctx: ParseCtx): Node | null {
           : { t: "bin", op: `${op} `, l: left, r: right };
       continue;
     }
-    // 隐式乘法：2x、3(a+b)、(a)(b)。
-    if (ch && /[0-9A-Za-z\\(√\[]/.test(ch)) {
+    // 关系/箭头命令（\to \leq…）不是因子：留给 parseRelation 消费，
+    // 否则 lim_{x \to 0} 组内的箭头会被隐式乘法吞成 x·(→0)。
+    if (/^\\(?:to|neq|leq|geq|approx|equiv|pm|notin|subseteq|subset|in|ll|gg|propto|sim|parallel|perp)\b/.test(ctx.src.slice(ctx.pos))) {
+      break;
+    }
+    // 隐式乘法：2x、3(a+b)、(a)(b)；V2.0.5 追加微分算子 ⅆ 与绝对值 |。
+    if (ch && /[0-9A-Za-z\\(√\[|ⅆ𝔸]/.test(ch)) {
       const right = parseUnary(ctx);
       if (!right) break;
       left = { t: "bin", op: "*", l: left, r: right };
@@ -431,6 +633,17 @@ function parseProduct(ctx: ParseCtx): Node | null {
     break;
   }
   return left;
+}
+
+/** 向量/上箭头修饰：\vec a → \vec{a}（作为乘积项参与运算）。 */
+function parseAccent(ctx: ParseCtx): Node | null {
+  const m = /^\\(vec|hat|bar|overline|dot|tilde)\b ?/.exec(ctx.src.slice(ctx.pos));
+  if (!m) return null;
+  ctx.pos += m[0].length;
+  skipSpace(ctx);
+  const arg = parseUnary(ctx);
+  if (!arg) return null;
+  return applyPostfix(ctx, { t: "atom", tex: `\\${m[1]}{${nodeTex(arg)}}` });
 }
 
 function parseSum(ctx: ParseCtx): Node | null {
@@ -457,7 +670,7 @@ function parseRelation(ctx: ParseCtx): Node | null {
   for (;;) {
     skipSpace(ctx);
     const rest = ctx.src.slice(ctx.pos);
-    const m = /^(<=|>=|!=|=|<|>|\\neq |\\leq |\\geq |\\approx |\\equiv |\\to |\\pm |\\in )/.exec(rest);
+    const m = /^(<=|>=|!=|=|<|>|\\neq |\\leq |\\geq |\\approx |\\equiv |\\to |\\pm |\\notin |\\subseteq |\\subset |\\in |\\ll |\\gg |\\propto |\\sim |\\parallel |\\perp )/.exec(rest);
     if (!m) break;
     ctx.pos += m[0].length;
     const right = parseSum(ctx);
@@ -811,8 +1024,91 @@ function fracSumVariants(node: Node): Node | null {
   return { t: "frac", num: numerator, den: cur.den };
 }
 
+/** 递归收集「隐式乘积」节点（显式 ×/· 不算歧义）。 */
+function collectImplicitProducts(node: Node, out: Extract<Node, { t: "bin" }>[]): void {
+  switch (node.t) {
+    case "bin":
+      if (node.op === "*") out.push(node);
+      collectImplicitProducts(node.l, out);
+      collectImplicitProducts(node.r, out);
+      break;
+    case "group":
+      if (node.inner) collectImplicitProducts(node.inner, out);
+      break;
+    case "frac":
+      collectImplicitProducts(node.num, out);
+      collectImplicitProducts(node.den, out);
+      break;
+    case "sqrt":
+      collectImplicitProducts(node.body, out);
+      break;
+    case "pow":
+      collectImplicitProducts(node.base, out);
+      break;
+    default:
+      break;
+  }
+}
+
+/** 把树中某个乘积节点换成函数调用读法（返回新树，不改原树）。 */
+function mapProductToCall(node: Node, target: Node, dir: "right" | "left"): Node {
+  if (node === target && node.t === "bin") {
+    const name = dir === "right" ? node.l : node.r;
+    const arg = dir === "right" ? node.r : node.l;
+    return { t: "atom", tex: `${nodeTex(name)}\\left(${nodeTex(arg)}\\right)` };
+  }
+  switch (node.t) {
+    case "bin": {
+      const l = mapProductToCall(node.l, target, dir);
+      const r = mapProductToCall(node.r, target, dir);
+      return l === node.l && r === node.r ? node : { t: "bin", op: node.op, l, r };
+    }
+    case "group": {
+      if (!node.inner) return node;
+      const inner = mapProductToCall(node.inner, target, dir);
+      return inner === node.inner ? node : { t: "group", inner, closed: node.closed };
+    }
+    case "frac": {
+      const num = mapProductToCall(node.num, target, dir);
+      const den = mapProductToCall(node.den, target, dir);
+      return num === node.num && den === node.den ? node : { t: "frac", num, den };
+    }
+    case "sqrt": {
+      const body = mapProductToCall(node.body, target, dir);
+      return body === node.body ? node : { t: "sqrt", body };
+    }
+    case "pow": {
+      const base = mapProductToCall(node.base, target, dir);
+      return base === node.base ? node : { t: "pow", base, exp: node.exp };
+    }
+    default:
+      return node;
+  }
+}
+
 /**
- * 解析入口：中文口述式/化学式/LaTeX 混写 → LaTeX 候选（≤5，按括号语义优先）。
+ * 函数记法歧义候选（用户核心诉求：Y=H×T 很可能想表达 Y=H(T)）。
+ * 每个隐式乘积给「右因子当函数自变量」与「左因子当函数名」两种读法。
+ */
+function functionCallVariants(root: Node): string[] {
+  const prods: Extract<Node, { t: "bin" }>[] = [];
+  collectImplicitProducts(root, prods);
+  const single = /^[A-Za-z](?:_\{?[A-Za-z0-9]+\}?)?$/;
+  const out: string[] = [];
+  for (const p of prods) {
+    if (p.l.t === "atom" && single.test(p.l.tex.trim())) {
+      out.push(nodeTex(mapProductToCall(root, p, "right")));
+    }
+    if (p.r.t === "atom" && single.test(p.r.tex.trim())) {
+      out.push(nodeTex(mapProductToCall(root, p, "left")));
+    }
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+/**
+ * 解析入口：中文口述式/化学式/LaTeX 混写 → LaTeX 候选（≤8，按括号语义优先）。
  *
  * 失败（认不出、空输入）返回 []，调用方展示「继续用符号面板」兜底。
  */
@@ -828,11 +1124,24 @@ export function parseFormula(raw: string): string[] {
   const chem = chemistryTex(input);
   if (chem) return [chem];
 
+  // 命名化学（无机组合生成/有机系统命名/俗名）：硫酸铝、2-甲基丁烷…
+  const named = namedChemTex(input);
+  if (named.length > 0) return named;
+
+  // 物理化学术语：反应1的标准吉布斯自由能 → ΔrGm,1⊖。
+  const phys = physchemTex(input);
+  if (phys) return [phys];
+
   const normalized = normalizeFormulaInput(input);
   if (!normalized) return [];
 
   // 已是成熟 LaTeX（含命令且无中文/口述残留）：原样单候选。
-  if (/\\[A-Za-z]+/.test(normalized) && !/[\u3400-\u9fff²³√∫∑]/.test(normalized)) {
+  // 口述归一化产物（lim_{x \to 0} 体、ⅆ/𝕕/𝕡/𝔸 记号）不算成熟，必须进解析器。
+  if (
+    /\\[A-Za-z]+/.test(normalized) &&
+    !/[\u3400-\u9fff²³√∫∑|ⅆ𝕕𝕡𝔸]/.test(normalized) &&
+    !/^(?:\\lim|lim)_\{/.test(normalized)
+  ) {
     return [normalized.replace(/\s+/g, " ").trim()];
   }
 
@@ -895,15 +1204,80 @@ export function parseFormula(raw: string): string[] {
     // ③ 「a分之b+c」：分子辖域盖住右侧整段和式的读法（字面读法已在①）。
     const sumVar = fracSumVariants(root);
     if (sumVar) push(nodeTex(sumVar));
-    // ④ 除法作用域提升的歧义读法。
+    // ④ 除法作用域提升的歧义读法（给函数记法候选留 2 个名额）。
     for (const variant of divisionVariants(root)) {
-      if (candidates.length >= FORMULA_MAX_CANDIDATES) break;
+      if (candidates.length >= FORMULA_MAX_CANDIDATES - 2) break;
       push(nodeTex(variant));
     }
   }
-  // ③ 平铺读法（去掉不改变次序的冗余括号）。
+  // ⑤ 平铺读法（去掉不改变次序的冗余括号）。
   push(flatTex(root));
+  // ⑥ 函数记法歧义：Y=H·T 也给 Y=H(T)（用户可能把 H 当函数名）。
+  for (const v of functionCallVariants(root)) push(v);
   return candidates.slice(0, FORMULA_MAX_CANDIDATES);
+}
+
+// ---------------------------------------------------------------------------
+// 长文本分段提取：供编辑器高亮「可转写段」
+// ---------------------------------------------------------------------------
+
+export interface FormulaSegment {
+  start: number;
+  end: number;
+  text: string;
+  kind: "math" | "chem";
+  candidates: string[];
+}
+
+/** 化学物种判定（与 parseFormula 同口径，但不跑数学解析）。 */
+function isChemSpecies(text: string): boolean {
+  return Boolean(chemistryReaction(text) || chemistryTex(text) || namedChemTex(text).length > 0);
+}
+
+/**
+ * 从整段自然语言推理里提取可转写的数学/化学段（保留原文索引）。
+ *
+ * * 按标点/连接词切段，剥掉「设/求/其中/当…时」等无数学含义的填充词；
+ * * 每段先试化学（物种/反应/命名），再试数学；认不出的段丢弃；
+ * * 返回顺序即原文顺序，编辑器据此渲染高亮块并支持点击切换。
+ */
+export function extractFormulaSegments(raw: string): FormulaSegment[] {
+  if (!raw.trim()) return [];
+  const out: FormulaSegment[] = [];
+  const pushSeg = (seg: { start: number; end: number; text: string }): void => {
+    const cands = parseFormula(seg.text);
+    if (cands.length === 0) return;
+    out.push({ ...seg, kind: isChemSpecies(seg.text) ? "chem" : "math", candidates: cands });
+  };
+  // 整段先试化学命名/反应：化学名里的连接字（溶/反应…）不该被切分规则拆散。
+  const whole = stripMathFillers(raw.trim());
+  if (whole && isChemSpecies(whole)) {
+    const off = raw.indexOf(whole);
+    pushSeg({ start: off >= 0 ? off : 0, end: (off >= 0 ? off : 0) + whole.length, text: whole });
+    return out;
+  }
+  for (const seg of splitMathSegments(raw)) {
+    // 含中文的段先试命名化学（硫酸铜溶于水这类带尾缀的整段）。
+    if (/[㐀-鿿]/.test(seg.text)) {
+      const named = namedChemTex(seg.text);
+      if (named.length > 0) {
+        out.push({ ...seg, kind: "chem", candidates: named });
+        continue;
+      }
+      // 整段认不出 → 从长到短试前缀，把「硫酸铜」从「硫酸铜溶于水」里剥出来。
+      let hit = false;
+      for (let len = seg.text.length - 1; len >= 2 && !hit; len -= 1) {
+        const head = seg.text.slice(0, len);
+        const cands = namedChemTex(head);
+        if (cands.length === 0) continue;
+        out.push({ start: seg.start, end: seg.start + len, text: head, kind: "chem", candidates: cands });
+        hit = true;
+      }
+      if (hit) continue;
+    }
+    pushSeg(seg);
+  }
+  return out;
 }
 
 /**

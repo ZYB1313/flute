@@ -268,7 +268,6 @@ def _assemble(
     remaining = max(0, budget - fixed)
 
     parts = [system_prompt]
-    used = estimate_tokens(system_prompt)
 
     if history_first:
         # 费曼：本轮问答记录是判定与收尾清单的直接依据，先占预算；资料拿剩余。
@@ -292,15 +291,21 @@ def _assemble(
         # 对话：按 C5 的列举顺序分配，检索段是回答问题的直接依据，优先级最高。
         # 反过来（历史先占）会让一场长对话把书内资料整块挤掉，模型只能凭聊天记录
         # 自由发挥 —— 那正是 C4 要禁的形状。
-        passage_block = _render_passages(passages, remaining - used - _SEP_COST)
+        # remaining 已扣除 system 与 query（「永不裁」的两端），这里**不得**再减
+        # used（system），否则系统提示被扣两次：900 预算下资料块拿到的余量凭空少
+        # 一整个 system 的开销，历史窗口会被整块裁光 —— 与费曼 1.1 修过的同款
+        # 根因形状（见 history_first 分支的同款注释）。
+        passage_block = _render_passages(passages, remaining - _SEP_COST)
+        passage_cost = estimate_tokens(passage_block) + _SEP_COST if passage_block else 0
         if passage_block:
             parts.append(passage_block)
-            used += estimate_tokens(passage_block) + _SEP_COST
-        history_room = max(0, remaining - used)
+        history_room = max(0, remaining - passage_cost)
         while window and sum(estimate_tokens(m["content"]) for m in window) > history_room:
             window = _drop_oldest_turn(window)
         history_cost = sum(estimate_tokens(m["content"]) for m in window)
-        profile_block = _render_profile(profile, remaining - used - history_cost - _SEP_COST)
+        profile_block = _render_profile(
+            profile, remaining - passage_cost - history_cost - _SEP_COST
+        )
     if profile_block:
         parts.append(profile_block)
 

@@ -2,7 +2,7 @@
 /**
  * V2.0.1 自然语言公式候选拉出框（前端 D 组）。
  *
- * 输入区上方拉出：实时列出 ≤5 个 LaTeX 候选（KaTeX renderToString，
+ * 输入区上方拉出：实时列出 ≤8 个 LaTeX 候选（KaTeX renderToString，
  * trust:false 与全站同口径），点选填入编辑器；无候选时整框不渲染。
  * 键盘上下+Enter 的选择逻辑在 LatexStepEditor 的 textarea 上（焦点在那里），
  * 本组件只负责展示与点选，暴露 activeIndex 供高亮联动。

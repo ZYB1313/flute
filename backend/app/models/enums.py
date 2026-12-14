@@ -157,15 +157,20 @@ class SolveProblemStatus(StrEnum):
 
 
 class SolveVerdict(StrEnum):
-    """单步判定三态（V-D2：严禁冤枉）。
+    """单步判定四态（V-D2：严禁冤枉）。
 
     ``uncertain`` 不是错误态而是诚实态：符号检查超时、白名单外表达式、
     数值抽样不一致都落它——不扣分、可申诉，绝不把「判不了」当成「答错」。
+
+    ``skipped``（V2.0.5）：学生经二次确认后主动跳过的关键步。与 uncertain
+    同属「不惩罚」阵营——不扣分、不产错题；区别是它由学生显式选择而非
+    系统判不了，完成汇总里单独计数。
     """
 
     CORRECT = "correct"
     INCORRECT = "incorrect"
     UNCERTAIN = "uncertain"
+    SKIPPED = "skipped"
 
 
 class SolveAttemptStatus(StrEnum):

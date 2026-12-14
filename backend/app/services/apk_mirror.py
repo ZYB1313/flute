@@ -31,11 +31,9 @@ __all__ = ["DEFAULT_REPO", "apk_dir", "check_and_sync"]
 
 logger = logging.getLogger("kbsite.apk_mirror")
 
-#: 默认仓库（owner/name），后台 apk_github_repo 可改。
+#: 上游仓库（owner/name）。V2.0.5 站主要求**写死**：抓取源恒为本仓库，
+#: 后台不再提供可编辑入口（apk_github_repo 配置键保留但不再被读取）。
 DEFAULT_REPO: Final[str] = "liuhan49/bubeiwenke_update"
-
-#: 仓库字面校验：只允许 owner/name，防配置注入路径或 URL。
-_REPO_RE: Final[re.Pattern[str]] = re.compile(r"^[\w.-]+/[\w.-]+$")
 
 #: 文件名校验：只允许安全字符 + .apk 后缀（防路径穿越，公开下载端点同用）。
 FILENAME_RE: Final[re.Pattern[str]] = re.compile(r"^[\w.-]+\.apk$", re.IGNORECASE)
@@ -98,7 +96,6 @@ async def check_and_sync(
     from app.services.config_service import get_config, set_many
 
     enabled = await get_config(session, "apk_mirror_enabled", default=True)
-    raw_repo = await get_config(session, "apk_github_repo", default=DEFAULT_REPO)
     stored_version = str(await get_config(session, "apk_current_version", default="1.7.1"))
     stored_filename = str(await get_config(session, "apk_local_filename", default="") or "")
 
@@ -111,9 +108,7 @@ async def check_and_sync(
     if not enabled and not force:
         result["message"] = "APK 镜像已关闭"
         return result
-    repo = raw_repo.strip() if isinstance(raw_repo, str) else DEFAULT_REPO
-    if not _REPO_RE.match(repo):
-        repo = DEFAULT_REPO
+    repo = DEFAULT_REPO
     raw_root = f"https://raw.githubusercontent.com/{repo}/main/"
 
     try:

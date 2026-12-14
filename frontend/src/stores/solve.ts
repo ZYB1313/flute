@@ -31,6 +31,7 @@ import {
   generateSolveCorrection,
   generateSolveProblem,
   revealSolveSteps,
+  skipSolveStep,
   solveErrorStep1,
   solveErrorStep3,
   streamSolveExplanation,
@@ -165,10 +166,12 @@ export const useSolveStore = defineStore("solve", () => {
       .sort((a, b) => a - b),
   );
 
-  /** 当前待写关键步槽位：第一个未判 correct/uncertain 的 key 槽；全过为 null。 */
+  /** 当前待写关键步槽位：第一个未判 correct/uncertain/skipped 的 key 槽；全过为 null。 */
   const activeKeyStep = computed(() => {
     for (const step of solvingSteps.value) {
-      if (step.verdict !== "correct" && step.verdict !== "uncertain") return step;
+      if (step.verdict !== "correct" && step.verdict !== "uncertain" && step.verdict !== "skipped") {
+        return step;
+      }
     }
     return null;
   });
@@ -434,6 +437,28 @@ export const useSolveStore = defineStore("solve", () => {
       revealedSteps.value.sort((a, b) => a.ordinal - b.ordinal);
     } catch (err) {
       attemptError.value = `常规过程补写失败：${toApiError(err).message}（不影响继续作答）`;
+    }
+  }
+
+  /**
+   * V2.0.5 跳过本步（视图层二次确认后调用）：落 verdict=skipped，
+   * 不扣分、不产错题；与写对同口径补写 routine 中间步，推进下一 key 槽。
+   */
+  async function skipStep(ordinal: number): Promise<void> {
+    if (!attemptId.value) return;
+    const step = solvingSteps.value.find((s) => s.ordinal === ordinal);
+    if (!step || step.busy || step.verdict === "correct" || step.verdict === "skipped") return;
+    step.busy = true;
+    attemptError.value = null;
+    try {
+      await skipSolveStep(attemptId.value, ordinal);
+      step.verdict = "skipped";
+      step.feedbackMd = null;
+      await revealAfter(ordinal);
+    } catch (err) {
+      attemptError.value = toApiError(err).message;
+    } finally {
+      step.busy = false;
     }
   }
 
@@ -723,6 +748,7 @@ export const useSolveStore = defineStore("solve", () => {
     generateSolving,
     requestHint,
     revealAfter,
+    skipStep,
     loadErrorItems,
     openErrorItem,
     closeErrorItem,

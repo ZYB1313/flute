@@ -37,6 +37,8 @@ import {
   type MineruGroupRow,
   type MineruTokenRow,
 } from "@/api/adminSelfBuild";
+import { listSelfBuildProbes, probeSelfBuild } from "@/api/adminConsole";
+import type { SelfBuildProbeRow } from "@/api/adminConsoleTypes";
 import { adminHttp } from "@/api/adminClient";
 import { toApiError } from "@/api/client";
 
@@ -91,6 +93,10 @@ function emptyAiConfig(): SelfBuildAiConfig {
 }
 const aiCfg = ref<SelfBuildAiConfig>(emptyAiConfig());
 const aiSaving = ref(false);
+
+/** v2.0.5：主通道＋模型池最近一次连通性探测结果（读缓存；手动按钮实时打上游）。 */
+const sbProbes = ref<SelfBuildProbeRow[]>([]);
+const sbProbeLoading = ref(false);
 
 function applySelfBuildConfig(items: { key: string; value: unknown }[]): void {
   const next = emptyAiConfig();
@@ -247,10 +253,29 @@ async function refresh(): Promise<void> {
     summary.value = j;
     quotas.value = q;
     applySelfBuildConfig(cfg.items);
+    // 连通性结果顺带读缓存；失败只让列表缺席，不整页报错。
+    try {
+      sbProbes.value = (await listSelfBuildProbes()).items;
+    } catch {
+      sbProbes.value = [];
+    }
   } catch (err) {
     errorMsg.value = toApiError(err).message;
   } finally {
     loading.value = false;
+  }
+}
+
+/** v2.0.5：手动检测主通道与模型池全部条目（真实打一次上游，最小请求）。 */
+async function onProbeSelfBuild(): Promise<void> {
+  sbProbeLoading.value = true;
+  try {
+    sbProbes.value = (await probeSelfBuild()).items;
+    message.success("检测完成");
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    sbProbeLoading.value = false;
   }
 }
 
@@ -564,6 +589,15 @@ onBeforeUnmount(() => {
             <NButton size="tiny" secondary data-test="pool-add" @click="addPoolRow">
               添加模型
             </NButton>
+            <NButton
+              size="tiny"
+              secondary
+              data-test="selfbuild-probe"
+              :loading="sbProbeLoading"
+              @click="onProbeSelfBuild"
+            >
+              检测连通性
+            </NButton>
           </div>
           <p class="asb__hint">
             配置多个模型后，任务按繁忙程度自动分配：在途调用少、权重高的模型优先承接；
@@ -571,6 +605,18 @@ onBeforeUnmount(() => {
             每条可配独立 API Key（留空共用上方主 Key）；已配置的 Key 显示 ***set***，
             原样提交即保持不变。同名模型配多条时请用不同条目名称区分。需支持图片输入。
           </p>
+          <!-- v2.0.5：连通性探测结果（主通道＋池条目）。只回状态/延迟/固定文案。 -->
+          <ul v-if="sbProbes.length" class="asb__probes" data-test="selfbuild-probe-list">
+            <li v-for="p in sbProbes" :key="p.target" data-test="selfbuild-probe-row">
+              <NTag size="small" :type="p.ok ? 'success' : p.reachable ? 'warning' : 'error'">
+                {{ p.ok ? "连通" : p.reachable ? "可达但异常" : "不可达" }}
+              </NTag>
+              <span>{{ p.label }}（{{ p.model }}）</span>
+              <span class="asb__hint">
+                {{ p.message }}{{ p.latency_ms != null ? ` · ${p.latency_ms}ms` : "" }}
+              </span>
+            </li>
+          </ul>
           <div
             v-for="(entry, i) in aiCfg.selfbuild_model_pool"
             :key="i"
@@ -1107,5 +1153,23 @@ onBeforeUnmount(() => {
 .asb__stats span {
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
+}
+
+/* v2.0.5：连通性探测结果列表。 */
+.asb__probes {
+  list-style: none;
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.asb__probes li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  font-size: var(--fs-sm);
 }
 </style>

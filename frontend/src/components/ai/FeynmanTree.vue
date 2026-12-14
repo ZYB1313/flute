@@ -210,6 +210,105 @@ function onWinDragEnd(): void {
   winDragging.value = false;
 }
 
+// ---- v2.0.5 需求4：浮窗可任意拖移——边缘带即拖 + 触屏长按标题栏拖 ----
+/** 边缘带宽度：距浮窗四边 ≤16px 按下即拖（画布中心仍是平移/点选）。 */
+const EDGE_BAND = 16;
+
+function onRootPointerDown(event: PointerEvent): void {
+  if (isFullCover.value || winDragging.value) {
+    return;
+  }
+  const el = rootRef.value;
+  if (el === null) {
+    return;
+  }
+  const rect = el.getBoundingClientRect();
+  // happy-dom / 未布局：rect 全 0，不进入边缘拖动（画布平移测试不受影响）。
+  if (rect.width === 0 && rect.height === 0) {
+    return;
+  }
+  const nearEdge =
+    event.clientX - rect.left <= EDGE_BAND ||
+    rect.right - event.clientX <= EDGE_BAND ||
+    event.clientY - rect.top <= EDGE_BAND ||
+    rect.bottom - event.clientY <= EDGE_BAND;
+  if (!nearEdge) {
+    return;
+  }
+  // 画布中心保留给平移/点选；边缘带即使落在 svg 上也拖窗。
+  event.stopPropagation();
+  if (event.pointerType === "touch") {
+    // 触屏边缘带：长按拖（与标题栏一致），不抢点按/滚动。
+    startLongPress(event);
+    return;
+  }
+  onWinDragStart(event);
+}
+
+/** 触屏长按标题栏/提示行 400ms 启动拖窗；移动 >10px 或抬手即取消。 */
+const LONG_PRESS_MS = 400;
+let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+let longPressOrigin: { x: number; y: number } | null = null;
+
+function cancelLongPress(): void {
+  if (longPressTimer !== null) {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+  longPressOrigin = null;
+}
+
+/** 启动长按计时（标题栏/提示行/边缘带共用；已有计时不重复启动）。 */
+function startLongPress(event: PointerEvent): void {
+  if (isFullCover.value || longPressTimer !== null) {
+    return;
+  }
+  longPressOrigin = { x: event.clientX, y: event.clientY };
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null;
+    if (longPressOrigin === null || isFullCover.value) {
+      return;
+    }
+    const el = rootRef.value;
+    if (el === null) {
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const base = winPos.value ?? { x: rect.left, y: rect.top };
+    // 长按落在画布上时可能已启动平移：停掉，避免窗与画布双重移动。
+    dragging = false;
+    winDragging.value = true;
+    winDragStart = { x: longPressOrigin.x, y: longPressOrigin.y, winX: base.x, winY: base.y };
+    if (typeof el.setPointerCapture === "function") {
+      el.setPointerCapture(event.pointerId);
+    }
+  }, LONG_PRESS_MS);
+}
+
+function onHeadPointerDown(event: PointerEvent): void {
+  if (event.pointerType === "touch") {
+    // 触屏：不立即拖（点按/滚动优先），长按 400ms 才启动拖窗。
+    startLongPress(event);
+    return;
+  }
+  onWinDragStart(event);
+}
+
+function onHeadPointerMove(event: PointerEvent): void {
+  if (
+    longPressOrigin !== null &&
+    Math.hypot(event.clientX - longPressOrigin.x, event.clientY - longPressOrigin.y) > 10
+  ) {
+    cancelLongPress();
+  }
+  onWinDragMove(event);
+}
+
+function onHeadPointerEnd(): void {
+  cancelLongPress();
+  onWinDragEnd();
+}
+
 // ---- v2.0.1 需求3：提示跟随节点 + clamp 视口 ----
 const TIP_WIDTH = 340;
 const tipPos = ref<{ x: number; y: number } | null>(null);
@@ -233,11 +332,27 @@ function updateTipPos(): void {
     tipPos.value = null;
     return;
   }
-  const vb = svg.viewBox.baseVal;
-  const sx = rect.width / Math.max(vb.width, 1);
-  const sy = rect.height / Math.max(vb.height, 1);
-  const nodeX = rect.left + (pan.value.x + zoom.value * p.x) * sx;
-  const nodeY = rect.top + (pan.value.y + zoom.value * p.y) * sy;
+  const ux = pan.value.x + zoom.value * p.x;
+  const uy = pan.value.y + zoom.value * p.y;
+  let nodeX: number;
+  let nodeY: number;
+  // v2.0.5：优先走 SVG 屏幕矩阵（含 preserveAspectRatio letterbox 与 viewBox
+  // 映射）；原 sx/sy 线性换算在非等比容器下把提示推偏。无 CTM 环境回退线性式。
+  const ctm = typeof svg.getScreenCTM === "function" ? svg.getScreenCTM() : null;
+  if (ctm !== null && typeof svg.createSVGPoint === "function") {
+    const pt = svg.createSVGPoint();
+    pt.x = ux;
+    pt.y = uy;
+    const sp = pt.matrixTransform(ctm);
+    nodeX = sp.x;
+    nodeY = sp.y;
+  } else {
+    const vb = svg.viewBox.baseVal;
+    const sx = rect.width / Math.max(vb.width, 1);
+    const sy = rect.height / Math.max(vb.height, 1);
+    nodeX = rect.left + ux * sx;
+    nodeY = rect.top + uy * sy;
+  }
   const maxX = Math.max(WIN_MARGIN, window.innerWidth - TIP_WIDTH - WIN_MARGIN);
   const maxY = Math.max(WIN_MARGIN, window.innerHeight - 120 - WIN_MARGIN);
   tipPos.value = {
@@ -322,6 +437,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   svgRef.value?.removeEventListener("wheel", onWheel);
+  cancelLongPress();
 });
 
 const viewWidth = computed(() => Math.max(layout.value.width, 260));
@@ -340,14 +456,18 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
     :style="winStyle"
     role="complementary"
     aria-label="费曼对话树"
+    @pointerdown="onRootPointerDown"
+    @pointermove="onWinDragMove"
+    @pointerup="onWinDragEnd"
+    @pointercancel="onWinDragEnd"
   >
     <header
       class="feynman-tree__head"
       data-test="tree-head"
-      @pointerdown="onWinDragStart"
-      @pointermove="onWinDragMove"
-      @pointerup="onWinDragEnd"
-      @pointercancel="onWinDragEnd"
+      @pointerdown="onHeadPointerDown"
+      @pointermove="onHeadPointerMove"
+      @pointerup="onHeadPointerEnd"
+      @pointercancel="onHeadPointerEnd"
     >
       <span class="feynman-tree__title">对话树 · {{ chapter }}</span>
       <button
@@ -360,7 +480,13 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
         收起 ✕
       </button>
     </header>
-    <p class="feynman-tree__hint">点 ★ 分叉继续追问 · 悬停/点按看当时问答 · 滚轮缩放 · 拖标题栏移动</p>
+    <p
+      class="feynman-tree__hint"
+      @pointerdown="onHeadPointerDown"
+      @pointermove="onHeadPointerMove"
+      @pointerup="onHeadPointerEnd"
+      @pointercancel="onHeadPointerEnd"
+    >点 ★ 分叉继续追问 · 悬停/点按看当时问答 · 滚轮缩放 · 拖标题栏/边缘移动（触屏长按标题栏）</p>
     <div class="feynman-tree__stage">
       <p v-if="layout.nodes.length === 0" class="feynman-tree__empty">
         本轮还没有轨迹，答题后这里会长出对话树。
@@ -434,8 +560,13 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
           </g>
         </g>
       </svg>
-      <!-- v2.0.1 需求3：完整问答走 markdown/KaTeX 渲染；限宽+限高滚动；
-           位置跟随节点并 clamp 视口（无布局环境退回左下角兜底）。 -->
+    </div>
+    <!-- v2.0.1 需求3：完整问答走 markdown/KaTeX 渲染；限宽+限高滚动；
+         位置跟随节点并 clamp 视口（无布局环境退回浮窗左下角兜底）。
+         v2.0.5 需求4：Teleport 到 body——根元素 backdrop-filter 会成为 fixed
+         后代的 containing block，且 stage overflow:hidden 裁剪提示，导致悬停
+         文字偏进右侧边栏。挂 body 后 position:fixed 真正相对视口。 -->
+    <Teleport to="body">
       <div
         v-if="tipNode !== null"
         class="feynman-tree__tip"
@@ -456,7 +587,7 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
         </div>
         <p v-if="tipNode.drift" class="feynman-tree__tip-drift">这一问偏出了本章范围</p>
       </div>
-    </div>
+    </Teleport>
   </section>
 </template>
 
@@ -529,6 +660,10 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
   margin: 6px 0 4px;
   font-size: 11px;
   opacity: 0.65;
+  /* v2.0.5：提示行也是拖窗把手（触屏长按）。 */
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
 
 .feynman-tree__stage {
@@ -683,8 +818,8 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
 }
 
 /* ---- 悬停问答提示（v2.0.1：限宽 340px + 限高滚动，完整问答可看全） ----
-   兜底位置在浮窗左下角（无布局环境/未定位时）；有坐标时由 tipStyle 切
-   position:fixed 跟随节点。允许指针事件：长内容可滚动。 */
+   v2.0.5：Teleport 到 body 后兜底位置为视口左下角（无布局环境/未定位时）；
+   有坐标时由 tipStyle 切 position:fixed 跟随节点。允许指针事件：长内容可滚动。 */
 .feynman-tree__tip {
   position: absolute;
   left: 8px;
@@ -699,7 +834,7 @@ const viewHeight = computed(() => Math.max(layout.value.height, 180));
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(12px);
   font-size: 12px;
-  z-index: 2;
+  z-index: calc(var(--z-drawer, 40) + 2);
 }
 
 .feynman-tree__tip p {

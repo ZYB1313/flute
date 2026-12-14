@@ -30,6 +30,7 @@ vi.mock("@/api/solve", () => ({
   generateSolveProblem: vi.fn(),
   fetchSolveHint: vi.fn(),
   revealSolveSteps: vi.fn(),
+  skipSolveStep: vi.fn(),
 }));
 
 // 购买流程组件桩：额度弹窗用例只验证「弹出来/收回去」，真实支付链路
@@ -88,6 +89,7 @@ import {
   generateSolveCorrection,
   generateSolveProblem,
   revealSolveSteps,
+  skipSolveStep,
   solveErrorStep1,
   streamSolveExplanation,
   submitSolveStep,
@@ -468,6 +470,7 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
   const mockedGenSolve = vi.mocked(generateSolveProblem);
   const mockedHint = vi.mocked(fetchSolveHint);
   const mockedReveal = vi.mocked(revealSolveSteps);
+  const mockedSkip = vi.mocked(skipSolveStep);
 
   const GEN: SolveGenerateResult = {
     problem_id: "gp1",
@@ -488,6 +491,7 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     });
     mockedHint.mockResolvedValue({ level: 1, max_level: 2, hint_md: "想想**中值定理**" });
     mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "correct" });
+    mockedSkip.mockResolvedValue({ step_ordinal: 1, verdict: "skipped", already_skipped: false });
   });
 
   async function mountAndGenerate() {
@@ -608,6 +612,70 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="solve-quota-modal"]').exists()).toBe(false);
     wrapper.unmount();
+  });
+
+  it("V2.0.5 跳过本步：先弹二次确认，取消不调接口；确认后 skipped 徽标 + routine 补写 + 推进", async () => {
+    const wrapper = await mountAndGenerate();
+    const skipBtn = wrapper.find('[data-test="solve-skip-1"]');
+    expect(skipBtn.exists()).toBe(true);
+    expect(skipBtn.text()).toContain("跳过本步");
+    await skipBtn.trigger("click");
+    await flushPromises();
+    const confirm = wrapper.find('[data-test="solve-skip-confirm"]');
+    expect(confirm.exists()).toBe(true);
+    // 取消：不调跳过接口，弹窗收起。
+    await wrapper.find('[data-test="solve-skip-cancel"]').trigger("click");
+    await flushPromises();
+    expect(mockedSkip).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-test="solve-skip-confirm"]').exists()).toBe(false);
+    // 确认：落 skipped，补写 routine，推进下一槽。
+    await wrapper.find('[data-test="solve-skip-1"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="solve-skip-ok"]').trigger("click");
+    await flushPromises();
+    expect(mockedSkip).toHaveBeenCalledWith("a1", 1);
+    expect(wrapper.find('[data-test="solve-verdict-1"]').text()).toBe("已跳过");
+    expect(wrapper.find('[data-test="solve-routine-2"]').exists()).toBe(true);
+    const feedback = wrapper.find('[data-test="solve-feedback-1"]');
+    expect(feedback.element.textContent).toContain("不扣分");
+    // 第一槽编辑器与提交锁定、提示球列隐藏；第二槽可写。
+    const inputs = wrapper.findAll('[data-test="solve-latex-input"]');
+    expect(inputs[0]!.attributes("disabled")).toBeDefined();
+    expect(inputs[1]!.attributes("disabled")).toBeUndefined();
+    expect(wrapper.find('[data-test="solve-skip-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="solve-hint-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="solve-submit-1"]').attributes("disabled")).toBeDefined();
+    wrapper.unmount();
+  });
+
+  it("V2.0.5 已写对的关键步不显示跳过按钮", async () => {
+    const wrapper = await mountAndGenerate();
+    expect(wrapper.find('[data-test="solve-skip-1"]').exists()).toBe(true);
+    await wrapper.findAll('[data-test="solve-latex-input"]')[0]!.setValue("f'(\\xi)=1");
+    await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-skip-1"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("V2.0.5 提示落地后自动下滚到提示气泡（scrollIntoView 被调用）", async () => {
+    const spy = vi.fn();
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = spy;
+    try {
+      const wrapper = await mountAndGenerate();
+      await wrapper.find('[data-test="solve-hint-1"]').trigger("click");
+      await flushPromises();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(spy).toHaveBeenCalled();
+      wrapper.unmount();
+    } finally {
+      if (orig) {
+        Element.prototype.scrollIntoView = orig;
+      } else {
+        delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      }
+    }
   });
 
   it("旧列表题通路保留：开始作答仍按参考步数铺全步骤", async () => {

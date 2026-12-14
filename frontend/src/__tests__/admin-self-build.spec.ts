@@ -32,6 +32,12 @@ vi.mock("@/api/adminApi", () => ({
   putConfig: vi.fn(),
 }));
 
+// v2.0.5：池区块新增连通性检测；不模拟会真实发 HTTP。
+vi.mock("@/api/adminConsole", () => ({
+  probeSelfBuild: vi.fn(),
+  listSelfBuildProbes: vi.fn(),
+}));
+
 vi.mock("naive-ui", () => ({
   NButton: {
     name: "NButton",
@@ -79,6 +85,7 @@ vi.mock("naive-ui", () => ({
 import AdminSelfBuildView from "@/views/admin/AdminSelfBuildView.vue";
 import * as api from "@/api/adminSelfBuild";
 import * as adminApi from "@/api/adminApi";
+import * as consoleApi from "@/api/adminConsole";
 
 const SECRET = "sk-super-secret-mineru-token";
 
@@ -178,6 +185,86 @@ beforeEach(() => {
       month_key: "2026-11-01",
     },
   ] as never);
+  vi.mocked(consoleApi.listSelfBuildProbes).mockResolvedValue({ items: [] } as never);
+});
+
+describe("V2.0.5：自建库连通性检测", () => {
+  it("池区块有检测按钮；点击后调探测接口并渲染逐条结果", async () => {
+    vi.mocked(consoleApi.probeSelfBuild).mockResolvedValue({
+      items: [
+        {
+          target: "main",
+          model: "qwen3.8-flash",
+          label: "主通道",
+          ok: false,
+          reachable: true,
+          latency_ms: 80,
+          error_kind: "rate_limited",
+          message: "上游限流，稍后重试",
+          checked_at: "2026-12-14T12:00:00+00:00",
+          status: 429,
+        },
+        {
+          target: "pool:0",
+          model: "glm-4-flash",
+          label: "千问A",
+          ok: true,
+          reachable: true,
+          latency_ms: 120,
+          error_kind: "ok",
+          message: "通道连通",
+          checked_at: "2026-12-14T12:00:00+00:00",
+          status: 200,
+        },
+      ],
+    } as never);
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+
+    const btn = wrapper.find("[data-test='selfbuild-probe']");
+    expect(btn.exists()).toBe(true);
+    await btn.trigger("click");
+    await flushPromises();
+    expect(consoleApi.probeSelfBuild).toHaveBeenCalledTimes(1);
+
+    const rows = wrapper.findAll("[data-test='selfbuild-probe-row']");
+    expect(rows.length).toBe(2);
+    expect(rows[0].text()).toContain("可达但异常");
+    expect(rows[0].text()).toContain("上游限流");
+    expect(rows[1].text()).toContain("连通");
+    expect(rows[1].text()).toContain("千问A");
+    wrapper.unmount();
+  });
+
+  it("进页读缓存渲染结果；探测失败如实报错不崩页", async () => {
+    vi.mocked(consoleApi.listSelfBuildProbes).mockResolvedValue({
+      items: [
+        {
+          target: "main",
+          model: "qwen3.8-flash",
+          label: "主通道",
+          ok: true,
+          reachable: true,
+          latency_ms: 90,
+          error_kind: "ok",
+          message: "通道连通",
+          checked_at: "2026-12-14T12:00:00+00:00",
+          status: 200,
+        },
+      ],
+    } as never);
+    vi.mocked(consoleApi.probeSelfBuild).mockRejectedValue(new Error("网络异常"));
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    expect(wrapper.findAll("[data-test='selfbuild-probe-row']").length).toBe(1);
+
+    await wrapper.find("[data-test='selfbuild-probe']").trigger("click");
+    await flushPromises();
+    // 失败不清空既有结果、不整页报错。
+    expect(wrapper.findAll("[data-test='selfbuild-probe-row']").length).toBe(1);
+    expect(wrapper.find(".asb__pool").exists()).toBe(true);
+    wrapper.unmount();
+  });
 });
 
 describe("自建库控制台", () => {

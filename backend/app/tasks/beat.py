@@ -81,6 +81,14 @@ beat_schedule = {
         "schedule": crontab(minute="*/5"),
         "options": {"queue": "maintenance"},
     },
+    # v2.0.5 连通性巡检：每 5 分钟对启用的网关通道＋自建库主通道/模型池各发一次
+    # 最小非流式请求（max_tokens=1），结果写 Redis 供管理端展示。只观测不处置：
+    # 不改启停、不动健康分。五分钟粒度让「上游大面积失败」在用户报障前就可见。
+    "channel-connectivity-probe": {
+        "task": "app.tasks.ai_gateway_tasks.probe_channels",
+        "schedule": crontab(minute="*/5"),
+        "options": {"queue": "maintenance"},
+    },
     # Activation-code pool watchdog. Ten minutes: an empty pool does not warn
     # anyone -- it shows up as a buyer who PAID and then could not get a code.
     # Ten minutes bounds that exposure while staying far cheaper than the
