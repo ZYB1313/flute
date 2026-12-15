@@ -29,6 +29,7 @@ vi.mock("@/api/solve", () => ({
   generateSolveCorrection: vi.fn(),
   generateSolveProblem: vi.fn(),
   fetchSolveHint: vi.fn(),
+  fetchSolveErrorHint: vi.fn(),
   revealSolveSteps: vi.fn(),
   skipSolveStep: vi.fn(),
 }));
@@ -82,6 +83,7 @@ vi.mock("naive-ui", () => ({
 
 import {
   createSolveAttempt,
+  fetchSolveErrorHint,
   fetchSolveErrorItems,
   fetchSolveHint,
   fetchSolveProblems,
@@ -346,6 +348,108 @@ describe("CorrectView：三台阶与防泄露", () => {
     await flushPromises();
     expect(wrapper.text()).toContain("再看看");
     expect(wrapper.find('[data-test="correct-explain"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe("CorrectView：V2.0.6 全屏订正面板与分级 AI 提示", () => {
+  const mockedErrorHint = vi.mocked(fetchSolveErrorHint);
+
+  it("点开条目进全屏面板：说明卡在场、返回后消失；步骤不预标对错", async () => {
+    const wrapper = await mountCorrectPicked();
+    expect(wrapper.find('[data-test="correct-panel"]').exists()).toBe(false);
+    await wrapper.find('[data-test="correct-open-e1"]').trigger("click");
+    await flushPromises();
+    const panel = wrapper.find('[data-test="correct-panel"]');
+    expect(panel.exists()).toBe(true);
+    expect(panel.attributes("role")).toBe("dialog");
+    expect(wrapper.find(".correct-panel__scroll").exists()).toBe(true);
+    expect(wrapper.find('[data-test="correct-mode-card"]').text()).toContain("分级 AI 提示");
+    // V2.0.6：步骤上不再直接标注「正确 / 错误」徽章。
+    expect(wrapper.find(".correct__mini-verdict").exists()).toBe(false);
+    await wrapper.find('[data-test="correct-back"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="correct-panel"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("步骤公式走 KaTeX 渲染：复杂 LaTeX 不再是裸露源码", async () => {
+    const complex = {
+      ...structuredClone(ERROR_ITEM),
+      steps: [
+        {
+          ordinal: 1,
+          latex: "\\text{总路线} \\underbrace{a+b}_{c}",
+          verdict: "incorrect",
+        },
+      ],
+    };
+    mockedErrorItems.mockImplementation(async () => ({ items: [complex] as never }));
+    const wrapper = await mountCorrectPicked();
+    await wrapper.find('[data-test="correct-open-e1"]').trigger("click");
+    await flushPromises();
+    const step = wrapper.find(".correct__step-latex");
+    expect(step.element.querySelector(".katex")).not.toBeNull();
+    // 可见渲染层不含裸源码（MathML annotation 里保留原 TeX 是 KaTeX 正常行为）。
+    const visible = step.element.querySelector(".katex-html");
+    expect(visible).not.toBeNull();
+    expect(visible!.textContent).not.toContain("\\underbrace");
+    wrapper.unmount();
+  });
+
+  it("题旁 AI 提示球：逐级递增、气泡渲染、到顶禁用改文案", async () => {
+    mockedErrorHint.mockResolvedValue({ level: 1, max_level: 3, hint_md: "先想想**方向**" });
+    const wrapper = await mountCorrectPicked();
+    await wrapper.find('[data-test="correct-open-e1"]').trigger("click");
+    await flushPromises();
+    const orb = wrapper.find('[data-test="correct-hint"]');
+    expect(orb.classes()).toContain("correct__hint-orb");
+    await orb.trigger("click");
+    await flushPromises();
+    expect(mockedErrorHint).toHaveBeenCalledWith("e1");
+    const bubble = wrapper.find('[data-test="correct-hint-md"]');
+    expect(bubble.exists()).toBe(true);
+    expect(bubble.text()).toContain("1/3");
+    // AiMarkdown 有渲染节流，等一个窗口让加粗落地。
+    await new Promise((r) => setTimeout(r, 160));
+    await flushPromises();
+    expect(bubble.element.textContent).toContain("方向");
+    expect(bubble.element.querySelector("strong")).not.toBeNull();
+    expect(wrapper.find('[data-test="correct-hint"]').element.parentElement!.textContent).toContain(
+      "再直白一点",
+    );
+
+    mockedErrorHint.mockResolvedValue({ level: 3, max_level: 3, hint_md: "最直白的提示" });
+    await wrapper.find('[data-test="correct-hint"]').trigger("click");
+    await flushPromises();
+    const maxed = wrapper.find('[data-test="correct-hint"]');
+    expect(maxed.element.parentElement!.textContent).toContain("已是最直白提示");
+    expect(maxed.attributes("disabled")).toBeDefined();
+    wrapper.unmount();
+  });
+
+  it("命制超时不再误报失败：刷新队列捞回成品并直接打开", async () => {
+    const { ApiError } = await import("@/api/client");
+    const fresh = { ...structuredClone(ERROR_ITEM), id: "e-new", source: "auto" };
+    // 首次队列只有旧条目；超时后刷新时后台成品已落库（倒序最新在前）。
+    mockedErrorItems
+      .mockImplementationOnce(async () => ({ items: [structuredClone(ERROR_ITEM)] as never }))
+      .mockImplementation(async () => ({
+        items: [structuredClone(fresh), structuredClone(ERROR_ITEM)] as never,
+      }));
+    // 客户端 abort 归一化形状：httpStatus=null、文案含「请求超时」。
+    mockedGenerate.mockRejectedValue(
+      new ApiError("请求超时：网络或服务响应过慢，请稍后重试", 0, null, null),
+    );
+    const wrapper = mount(CorrectView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find('[data-test="correct-generate"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="correct-pick-book-a"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="correct-panel"]').exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("请求超时");
+    expect(wrapper.find('[data-test="correct-steps"]').exists()).toBe(true);
     wrapper.unmount();
   });
 });

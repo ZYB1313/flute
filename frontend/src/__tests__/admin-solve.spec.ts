@@ -27,6 +27,8 @@ vi.mock("@/api/adminConsole", () => ({
   listChannels: vi.fn(),
   checkSolveApkUpdate: vi.fn(),
   getSolvePoolStatus: vi.fn(),
+  probeSolvePool: vi.fn(),
+  listSolvePoolProbes: vi.fn(),
 }));
 
 vi.mock("naive-ui", () => ({
@@ -49,7 +51,7 @@ vi.mock("naive-ui", () => ({
     props: ["value", "min", "max"],
     emits: ["update:value"],
     template:
-      '<input class="stub-number" type="number" :value="value" @input="$emit(\'update:value\', Number($event.target.value))" />',
+      '<input class="stub-number" type="number" :value="value" :min="min" :max="max" @input="$emit(\'update:value\', Number($event.target.value))" />',
   },
   NSelect: {
     name: "NSelect",
@@ -65,6 +67,11 @@ vi.mock("naive-ui", () => ({
     emits: ["update:value"],
     template:
       '<button class="stub-switch" @click="$emit(\'update:value\', !value)">{{ value ? "on" : "off" }}</button>',
+  },
+  NTag: {
+    name: "NTag",
+    props: ["type", "size"],
+    template: '<span class="stub-tag" :data-type="type"><slot /></span>',
   },
   useMessage: () => msg,
 }));
@@ -119,6 +126,108 @@ beforeEach(() => {
     configured: false,
     entries: [],
   } as never);
+  vi.mocked(consoleApi.listSolvePoolProbes).mockResolvedValue({ items: [] } as never);
+});
+
+describe("V2.0.6：池健康检测与权重（需求⑧⑪）", () => {
+  it("池区有检测健康按钮；点击后调探测接口、渲染结果并刷新繁忙度", async () => {
+    const probeItems = [
+      {
+        label: "千问A",
+        model: "qwen3.8-flash",
+        ok: true,
+        reachable: true,
+        latency_ms: 100,
+        error_kind: "ok",
+        message: "通道连通",
+        checked_at: "2026-12-14T12:00:00+00:00",
+        status: 200,
+      },
+      {
+        label: "千问B",
+        model: "glm-4-flash",
+        ok: false,
+        reachable: false,
+        latency_ms: null,
+        error_kind: "unreachable",
+        message: "接口不可达",
+        checked_at: "2026-12-14T12:00:00+00:00",
+        status: null,
+      },
+    ];
+    vi.mocked(consoleApi.probeSolvePool).mockResolvedValue({ items: probeItems } as never);
+    // 探测成功后 refresh() 会回读缓存：后端探测即写缓存，替身保持一致。
+    vi.mocked(consoleApi.listSolvePoolProbes).mockResolvedValue({ items: probeItems } as never);
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+
+    const btn = wrapper.find("[data-test='solve-pool-probe']");
+    expect(btn.exists()).toBe(true);
+    await btn.trigger("click");
+    await flushPromises();
+    expect(consoleApi.probeSolvePool).toHaveBeenCalledTimes(1);
+
+    const rows = wrapper.findAll("[data-test='solve-pool-probe-row']");
+    expect(rows.length).toBe(2);
+    expect(rows[0].text()).toContain("健康");
+    expect(rows[0].text()).toContain("千问A");
+    expect(rows[1].text()).toContain("不可达");
+    expect(rows[1].text()).toContain("接口不可达");
+    // 探通即解除冷却：探测后 refresh() 会再读一次探测缓存（挂载 1 + 探测后 1）。
+    expect(consoleApi.listSolvePoolProbes).toHaveBeenCalledTimes(2);
+    // 泄漏门禁：结果区不渲染接口地址与 Key。
+    expect(wrapper.find("[data-test='solve-pool-probe-list']").text()).not.toContain("sk-");
+    expect(wrapper.find("[data-test='solve-pool-probe-list']").text()).not.toContain("http");
+    wrapper.unmount();
+  });
+
+  it("进页读缓存渲染探测结果；探测失败如实报错不清空不崩页", async () => {
+    vi.mocked(consoleApi.listSolvePoolProbes).mockResolvedValue({
+      items: [
+        {
+          label: "千问A",
+          model: "qwen3.8-flash",
+          ok: true,
+          reachable: true,
+          latency_ms: 90,
+          error_kind: "ok",
+          message: "通道连通",
+          checked_at: "2026-12-14T12:00:00+00:00",
+          status: 200,
+        },
+      ],
+    } as never);
+    vi.mocked(consoleApi.probeSolvePool).mockRejectedValue(new Error("网络异常"));
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    expect(wrapper.findAll("[data-test='solve-pool-probe-row']").length).toBe(1);
+
+    await wrapper.find("[data-test='solve-pool-probe']").trigger("click");
+    await flushPromises();
+    // 失败不清空既有结果、不整页报错。
+    expect(wrapper.findAll("[data-test='solve-pool-probe-row']").length).toBe(1);
+    expect(wrapper.find("[data-test='solve-group-pool']").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("每条池条目权重可编辑（1–100），保存载荷携带新权重（需求⑪钉住）", async () => {
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    const row = wrapper.findAll("[data-test='solve-pool-row']")[0]!;
+    const weight = row.find("[data-test='solve-pool-weight']");
+    expect((weight.element as HTMLInputElement).value).toBe("2");
+    expect(weight.attributes("min")).toBe("1");
+    expect(weight.attributes("max")).toBe("100");
+    await weight.setValue("7");
+    const save = wrapper.find("[data-test='solve-save']");
+    await save.trigger("click");
+    await flushPromises();
+    expect(adminApi.putConfig).toHaveBeenCalled();
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0]![0] as Record<string, unknown>;
+    const pool = payload.solve_model_pool as { model: string; weight: number }[];
+    expect(pool[0]).toMatchObject({ model: "qwen3.8-flash", weight: 7 });
+    wrapper.unmount();
+  });
 });
 
 describe("加载与分组渲染", () => {

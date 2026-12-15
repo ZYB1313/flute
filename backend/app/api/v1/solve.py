@@ -217,6 +217,16 @@ class HintRequest(BaseModel):
     step_ordinal: int = Field(ge=1, le=_MAX_STEPS_PER_ATTEMPT)
 
 
+class ErrorHintRequest(BaseModel):
+    """V2.0.6: ask for the next leveled hint on one correction item.
+
+    空体：层级由服务端按已发放缓存推进（与 attempt hint 同口径），
+    学生不能跳级或指定层级。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class RevealRequest(BaseModel):
     """Reveal the routine window after a correctly-written key step."""
 
@@ -1061,14 +1071,22 @@ async def generate_correction(
             break
     if chosen is None:
         # V2.0.1：无可用抽取题 → AI 命制一道再注入错步（correction 额度闸口）。
-        ai_generated = await ai_problem.generate_ai_problem(
-            session,
-            gateway=gateway,
-            user=current.user,
-            scope=scope,
-            space_id=space.space_id,
-            quota_mode="correction",
-        )
+        # V2.0.6：与陪写生成同口径包总预算墙钟（后台 solve_gen_timeout_seconds）。
+        gen_timeout, _hint_timeout = await _solve_timeouts(session)
+        try:
+            ai_generated = await asyncio.wait_for(
+                ai_problem.generate_ai_problem(
+                    session,
+                    gateway=gateway,
+                    user=current.user,
+                    scope=scope,
+                    space_id=space.space_id,
+                    quota_mode="correction",
+                ),
+                timeout=gen_timeout,
+            )
+        except TimeoutError as exc:
+            raise ServiceUnavailable("生成超时，请稍后重试") from exc
         ai_refs = await _ref_steps(session, ai_generated.id)
         ai_item = await ai_problem.create_ai_error_item(
             session,
@@ -1189,6 +1207,58 @@ async def error_step1(
     await session.flush()
     await session.commit()
     return ok({"accepted": accepted})
+
+
+@router.post("/error-items/{item_id}/hint")
+async def error_hint(
+    item_id: str,
+    current: CurrentUser,
+    body: ErrorHintRequest,
+    gateway: Gateway,
+    session: DbSession,
+) -> dict[str, Any]:
+    """V2.0.6: next leveled hint on one correction item (direction → concept → type).
+
+    与 attempt hint 同构：三级越来越直白（max_level=3），同 item 同 level
+    幂等回放缓存不重复付费。缓存在 ``item.hint_history``（append-only），
+    自动命制项（attempt_id=NULL）同样可缓存。V-F3：提示由模型按纪律
+    生成，绝不报 first_error_idx 下标、不整段泄 standard_reason。
+    """
+    await require_solve_enabled(session)
+    iid = parse_uuid_param(item_id, what="item_id")
+    item = await load_owned_error_item(session, user_id=current.user.id, item_id=iid)
+    cached = list(item.hint_history or [])
+    level = min(len(cached) + 1, ai_problem.HINT_MAX_LEVEL)
+    hit = next((row for row in cached if row.get("level") == level), None)
+    if hit is not None:
+        # 幂等：同 item 同 level 直接回放缓存，不再调模型。
+        return ok(
+            {
+                "level": level,
+                "max_level": ai_problem.HINT_MAX_LEVEL,
+                "hint_md": str(hit.get("hint_md", "")),
+            }
+        )
+    problem = await session.get(SolveProblem, item.problem_id)
+    snapshot_md = json.dumps(item.wrong_steps, ensure_ascii=False)
+    _gen_timeout, hint_timeout = await _solve_timeouts(session)
+    channel_id, models = await ai_problem.solve_routing_prefs(session)
+    hint_md = await ai_problem.request_error_hint_text(
+        gateway,
+        session,
+        statement_md=problem.statement_md if problem is not None else "",
+        snapshot_md=snapshot_md,
+        reason_md=item.standard_reason or "",
+        level=level,
+        request_id=uuid.uuid4().hex,
+        timeout=hint_timeout,
+        preferred_channel_id=channel_id,
+        preferred_models=models,
+    )
+    # jsonb 列表原地 append 不触发脏标记：整体重赋新列表。
+    item.hint_history = [*cached, {"level": level, "hint_md": hint_md}]
+    await session.commit()
+    return ok({"level": level, "max_level": ai_problem.HINT_MAX_LEVEL, "hint_md": hint_md})
 
 
 @router.post("/error-items/{item_id}/step2")

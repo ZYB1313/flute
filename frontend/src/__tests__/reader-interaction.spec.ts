@@ -353,6 +353,55 @@ describe("标签云点击（Bug 7）", () => {
     expect(router.currentRoute.value.path).toBe("/tags/detail");
     wrapper.unmount();
   });
+
+  it("v2.0.6：切换书籍后按该书重查词云，计数来自服务端", async () => {
+    const { useReaderStore } = await import("@/stores/reader");
+    const store = useReaderStore();
+    store.spaces = SPACES;
+    vi.mocked(contentApi.listTags).mockResolvedValue([tag("重点", 4)]);
+    const TagsView = (await import("@/views/TagsView.vue")).default;
+    const wrapper: VueWrapper = mount(TagsView, {
+      global: { plugins: [pinia, router] },
+    });
+    await vi.waitFor(() => {
+      expect(wrapper.findAll("button.tag-chip").length).toBe(1);
+    });
+    // 默认全部书籍：不带 space 参数（旧行为不变）。
+    expect(contentApi.listTags).toHaveBeenCalledWith(undefined);
+
+    vi.mocked(contentApi.listTags).mockResolvedValue([tag("力学专题", 2)]);
+    const select = wrapper.find("select.stub-select");
+    expect(select.exists()).toBe(true);
+    await select.setValue("physics");
+    await vi.waitFor(() => {
+      expect(contentApi.listTags).toHaveBeenCalledWith("physics");
+    });
+    await vi.waitFor(() => {
+      expect(wrapper.find("button.tag-chip").text()).toContain("力学专题");
+    });
+    wrapper.unmount();
+  });
+
+  it("v2.0.6：选书后点标签，详情页链接带上该书 slug", async () => {
+    const { useReaderStore } = await import("@/stores/reader");
+    useReaderStore().spaces = SPACES;
+    const wrapper = await mountTags([tag("数学/分析", 3)]);
+    await wrapper.find("select.stub-select").setValue("math");
+    await vi.waitFor(() => {
+      expect(contentApi.listTags).toHaveBeenCalledWith("math");
+    });
+    // 切书会短暂进入加载态（云面换成 spinner），等词重新渲染出来再点。
+    await vi.waitFor(() => {
+      expect(wrapper.findAll("button.tag-chip").length).toBe(1);
+    });
+    await wrapper.find("button.tag-chip").trigger("click");
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.name).toBe("tag-detail");
+    });
+    expect(router.currentRoute.value.query.tag).toBe("数学/分析");
+    expect(router.currentRoute.value.query.space).toBe("math");
+    wrapper.unmount();
+  });
 });
 
 describe("标签详情页（Bug 7）", () => {
@@ -376,6 +425,23 @@ describe("标签详情页（Bug 7）", () => {
     await nextTick();
     expect(wrapper.findAll(".tag-row").length).toBe(1);
     expect(wrapper.text()).toContain("极限与连续");
+    wrapper.unmount();
+  });
+
+  it("v2.0.6：查询参数带 space 时详情页只向服务端要该书的笔记", async () => {
+    vi.mocked(contentApi.getTagNodes).mockResolvedValue({
+      tag: "数学/分析",
+      nodes: [node({ id: "n1", title: "极限与连续" })],
+    });
+
+    const TagDetailView = (await import("@/views/TagDetailView.vue")).default;
+    await router.push({ name: "tag-detail", query: { tag: "数学/分析", space: "math" } });
+    const wrapper: VueWrapper = mount(TagDetailView, {
+      global: { plugins: [pinia, router] },
+    });
+    await vi.waitFor(() => {
+      expect(contentApi.getTagNodes).toHaveBeenCalledWith("数学/分析", "math");
+    });
     wrapper.unmount();
   });
 
@@ -1233,6 +1299,27 @@ describe("笔记页滚动与浮动收藏（Bug 2）", () => {
     await nextTick();
 
     expect(wrapper.find(".doc-view__star-float").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("v2.0.6：收藏按钮在标签行内、排在所有标签最前面", async () => {
+    const wrapper = await mountDoc();
+    const tagsRow = wrapper.find(".doc-view__tags");
+    expect(tagsRow.exists()).toBe(true);
+    const children = tagsRow.element.children;
+    expect(children[0]?.classList.contains("doc-view__star")).toBe(true);
+    expect(children[1]?.classList.contains("doc-view__tag")).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("v2.0.6：没有标签时收藏按钮仍然显示（行恒显）", async () => {
+    const wrapper = await mountDoc();
+    const { useReaderStore } = await import("@/stores/reader");
+    useReaderStore().docTags = [];
+    await nextTick();
+    expect(wrapper.find(".doc-view__tags").exists()).toBe(true);
+    expect(wrapper.find(".doc-view__star").exists()).toBe(true);
+    expect(wrapper.find(".doc-view__tag").exists()).toBe(false);
     wrapper.unmount();
   });
 

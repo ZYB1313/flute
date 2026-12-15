@@ -278,7 +278,12 @@ async def test_pooled_call_empty_pool_falls_back(monkeypatch: pytest.MonkeyPatch
 
 @pytest.mark.asyncio
 async def test_rate_limited_cools_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    # v2.0.6（需求⑧）行为变更：恒限流时调用内立即把任务分发给其余条目，
+    # 全部失败后回退主通道一次；每个被试过的池条目都进入冷却。
+    seen: list[str] = []
+
     async def fake_call(client: Any, **kwargs: Any) -> tuple[str, int, Any]:
+        seen.append(str(kwargs["model"]))
         return "", 0, mineru_client.PARSE_ERRORS["rate_limited"]
 
     monkeypatch.setattr(self_build_service, "call_build_model", fake_call)
@@ -289,11 +294,12 @@ async def test_rate_limited_cools_the_model(monkeypatch: pytest.MonkeyPatch) -> 
             client, config=cfg, messages=[]
         )
     assert err is not None and err.code == "rate_limited"
-    state = self_build_service._POOL_STATE["m1"]
-    assert state["cooldown_until"] > time.monotonic(), "被限流的模型应进入冷却"
-    assert state["inflight"] == 0, "调用结束后在途计数必须归零"
-    picked = self_build_service.pick_pool_model(pool)
-    assert picked is not None and picked["model"] == "m2", "下一次应避开冷却中的 m1"
+    assert seen == ["m1", "m2", "qwen3.8-flash"], "失败应立即换条目，试尽再回退主通道"
+    for label in ("m1", "m2"):
+        state = self_build_service._POOL_STATE[label]
+        assert state["cooldown_until"] > time.monotonic(), "被限流的模型应进入冷却"
+        assert state["inflight"] == 0, "调用结束后在途计数必须归零"
+    assert self_build_service.pick_pool_model(pool) is None, "全冷却时挑选应为空"
 
 
 # ---------------------------------------------------------------------------

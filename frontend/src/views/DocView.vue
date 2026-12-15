@@ -536,7 +536,19 @@ watch(
                 <span v-if="doc.word_count">{{ doc.word_count }} 字</span>
               </div>
 
-              <div v-if="docTags.length" class="doc-view__tags">
+              <!-- v2.0.6 需求1：收藏按钮并入标签行、排在所有标签最前面；
+                   没有标签时这一行也保留（收藏入口不能因无标签而消失）。
+                   按钮仍是 observeStar 的观察目标：向上滚出后浮动副本接管。 -->
+              <div class="doc-view__tags">
+                <button
+                  ref="starSentinel"
+                  class="doc-view__star"
+                  type="button"
+                  :class="{ 'doc-view__star--on': doc.is_starred }"
+                  @click="store.toggleStar(doc.id, !doc.is_starred)"
+                >
+                  {{ doc.is_starred ? "★ 已收藏" : "☆ 收藏" }}
+                </button>
                 <button
                   v-for="tag in docTags"
                   :key="tag"
@@ -548,19 +560,6 @@ watch(
                   #{{ tag }}
                 </button>
               </div>
-
-              <!-- Observed by `observeStar`: once this scrolls out above, the
-                   floating copy takes over. It stays in flow rather than being
-                   hidden, so the head keeps its natural shape at the top. -->
-              <button
-                ref="starSentinel"
-                class="doc-view__star"
-                type="button"
-                :class="{ 'doc-view__star--on': doc.is_starred }"
-                @click="store.toggleStar(doc.id, !doc.is_starred)"
-              >
-                {{ doc.is_starred ? "★ 已收藏" : "☆ 收藏" }}
-              </button>
 
               <!-- AI 坞站入口（K5）。三个面板此前只有费曼接了页面，问答与
                    命题组件根本没被挂载过；统一由坞站按视口决定形态：
@@ -939,6 +938,7 @@ watch(
 .doc-view__tags {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--sp-2);
   margin-top: var(--sp-3);
 }
@@ -955,7 +955,7 @@ watch(
 }
 
 .doc-view__star {
-  margin-top: var(--sp-4);
+  /* v2.0.6 需求1：与标签同行（行容器负责外边距），按钮自身不再另起一行。 */
   border: 1px solid var(--c-border);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);

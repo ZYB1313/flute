@@ -24,6 +24,7 @@ import {
   checkSolveExpressions,
   completeSolveAttempt,
   createSolveAttempt,
+  fetchSolveErrorHint,
   fetchSolveErrorItems,
   fetchSolveHint,
   fetchSolveProblems,
@@ -125,6 +126,8 @@ export const useSolveStore = defineStore("solve", () => {
   const progress = ref<Record<string, ErrorItemProgress>>({});
   /** 台阶一最近一次反馈（accepted=false 时提示再试，不扣分）。 */
   const step1Feedback = ref<string | null>(null);
+  /** V2.0.6 各错题条目的分级 AI 提示状态（key=itemId，形状与陪写 hints 一致）。 */
+  const errorHints = ref<Record<string, SolveHintState>>({});
 
   // ---- 试用额度与购买弹窗（V2.0.0 补充需求） -------------------------------
   /** 额度视图：非试用态 trial=false，视图不展示额度条。 */
@@ -320,6 +323,17 @@ export const useSolveStore = defineStore("solve", () => {
   }
 
   /**
+   * V2.0.6 生成类失败是否属于「慢而非坏」：客户端超时（ECONNABORTED 归一化
+   * 后 httpStatus=null、文案含超时）、网关 504、后端 50300 生成超时。
+   * 这类失败后台往往仍会落库——调用方应刷新列表把成品捞回来，而不是
+   * 只甩一句「请求超时」（学生刷新后才看到题的根因）。
+   */
+  function isGenerateTimeout(api: ReturnType<typeof toApiError>): boolean {
+    if (api.httpStatus === 504 || api.code === 50300) return true;
+    return api.httpStatus === null && api.message.includes("超时");
+  }
+
+  /**
    * AI 生成一道大题并直接开答（V2.0.1 新语义）。
    *
    * 只铺 key 步输入槽；routine 步等学生写对关键步后由 reveal 补写。
@@ -358,10 +372,24 @@ export const useSolveStore = defineStore("solve", () => {
     } catch (err) {
       const api = toApiError(err);
       if (!handleQuotaBlock(api)) {
-        solvingGenerateError.value =
-          api.httpStatus === 404
-            ? "本书暂时生成不了大题，稍后再试或先去题列表练几道。"
-            : api.message;
+        if (api.httpStatus === 404) {
+          solvingGenerateError.value = "本书暂时生成不了大题，稍后再试或先去题列表练几道。";
+        } else if (isGenerateTimeout(api)) {
+          // 慢而非坏：后台可能仍在命制，刷新列表把成品捞回来。
+          // 不走 loadProblems（它会清空当前作答态），只换列表数据。
+          const target = slug.value;
+          if (target) {
+            try {
+              const out = await fetchSolveProblems(target);
+              problems.value = Array.isArray(out.problems) ? out.problems : [];
+            } catch {
+              // 刷新失败静默：保留原列表与原错误提示路径。
+            }
+          }
+          solvingGenerateError.value = "生成用时较长，已为你刷新题目列表；若新题已出现可直接开练。";
+        } else {
+          solvingGenerateError.value = api.message;
+        }
       }
     } finally {
       solvingGenerating.value = false;
@@ -492,6 +520,36 @@ export const useSolveStore = defineStore("solve", () => {
     }
   }
 
+  /**
+   * V2.0.6 某错题条目的分级提示状态（不存在时给空态）。
+   * 与 hintFor 同理：必须返回 reactive 代理，否则「生成中」不会更新。
+   */
+  function errorHintFor(itemId: string): SolveHintState {
+    if (!errorHints.value[itemId]) {
+      errorHints.value[itemId] = { level: 0, max_level: 0, hint_md: "", busy: false, error: null };
+    }
+    return errorHints.value[itemId]!;
+  }
+
+  /** 点改错面板「提示」球：level 递增到 max_level；到顶后视图禁用。 */
+  async function requestErrorHint(itemId: string): Promise<void> {
+    const entry = errorHintFor(itemId);
+    if (entry.busy) return;
+    if (entry.max_level > 0 && entry.level >= entry.max_level) return;
+    entry.busy = true;
+    entry.error = null;
+    try {
+      const out = await fetchSolveErrorHint(itemId);
+      entry.level = out.level;
+      entry.max_level = out.max_level;
+      entry.hint_md = out.hint_md;
+    } catch (err) {
+      entry.error = toApiError(err).message;
+    } finally {
+      entry.busy = false;
+    }
+  }
+
   /** 收尾：一条学习汇总；错题由后端入队，前端随后刷新队列。 */
   async function completeAttempt(): Promise<void> {
     if (!attemptId.value || completing.value) return;
@@ -569,6 +627,22 @@ export const useSolveStore = defineStore("solve", () => {
         void loadQuota();
       } else if (api.httpStatus === 404) {
         generateError.value = "本书暂无可自动命制的题目，先去大题陪写练几道吧。";
+      } else if (isGenerateTimeout(api)) {
+        // V2.0.6 慢而非坏：后端在客户端断开后仍会 commit，刷新队列
+        // 把成品捞回来；捞到最新一条就直接打开（学生不再「刷新才见题」）。
+        const before = new Set(errorItems.value.map((i) => i.id));
+        await loadErrorItems(slug.value);
+        // 队列按 created_at 倒序：只有最新一条是新增时才认定后台成品，
+        // 避免把并发出现的旧条目误当新题打开。
+        const newest = errorItems.value[0];
+        const fresh = newest && !before.has(newest.id) ? newest : null;
+        if (fresh) {
+          openErrorItem(fresh.id);
+          generateError.value = null;
+        } else {
+          generateError.value =
+            "生成用时较长，后台可能仍在命制；已刷新队列，稍后再点一次即可看到新题。";
+        }
       } else {
         generateError.value = api.message;
       }
@@ -690,6 +764,7 @@ export const useSolveStore = defineStore("solve", () => {
     errorListError.value = null;
     currentItemId.value = null;
     progress.value = {};
+    errorHints.value = {};
     step1Feedback.value = null;
     quota.value = null;
     quotaBlocked.value = false;
@@ -752,6 +827,9 @@ export const useSolveStore = defineStore("solve", () => {
     loadErrorItems,
     openErrorItem,
     closeErrorItem,
+    errorHints,
+    errorHintFor,
+    requestErrorHint,
     progressFor,
     submitStep1,
     runStep2,

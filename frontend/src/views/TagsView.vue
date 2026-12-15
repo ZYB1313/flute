@@ -11,7 +11,7 @@
  * library is small (tens, not thousands), and re-querying on every keystroke
  * would be slower than filtering in memory while offering nothing more.
  */
-import { NButton, NSpin } from "naive-ui";
+import { NButton, NSelect, NSpin } from "naive-ui";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
@@ -23,6 +23,40 @@ const router = useRouter();
 
 const filter = ref("");
 const loading = ref(false);
+
+/**
+ * v2.0.6 需求9：分书籍词云。null = 全部书籍（默认，保持旧行为）；
+ * 选中一本书后由服务端把计数收窄到该书可见笔记，前端不自行过滤可见性。
+ */
+const selectedSpace = ref<string | null>(null);
+
+/** 下拉选项：全部书籍 + 每本可见书。 */
+const spaceOptions = computed(() => [
+  { value: "", label: "全部书籍" },
+  ...store.spaces.map((s) => ({ value: s.slug, label: s.name })),
+]);
+
+/** 重新拉取当前选择下的词云（书名列表为空时顺带补拉一次）。 */
+async function reloadCloud(): Promise<void> {
+  loading.value = true;
+  try {
+    await store.loadTags(selectedSpace.value ?? undefined);
+  } finally {
+    loading.value = false;
+  }
+}
+
+/**
+ * 切换书籍：空值回到全部书籍；同值忽略。切换后清掉文字筛选，
+ * 避免旧书的筛选词把新书的云筛成「无结果」的假象。
+ */
+function onSpaceChange(value: string | null): void {
+  const next = value || null;
+  if (next === selectedSpace.value) return;
+  selectedSpace.value = next;
+  filter.value = "";
+  void reloadCloud();
+}
 
 /**
  * Open one tag's note list.
@@ -38,7 +72,10 @@ function openTag(name: string): void {
   if (!name) return;
   // Query, not params: hierarchical tags contain slashes, which a `:tag` path
   // segment cannot carry. See the `tag-detail` route.
-  void router.push({ name: "tag-detail", query: { tag: name } });
+  // v2.0.6 需求9：选了书就带上 space，详情页只列该书笔记，与云上计数一致。
+  const query: Record<string, string> = { tag: name };
+  if (selectedSpace.value) query.space = selectedSpace.value;
+  void router.push({ name: "tag-detail", query });
 }
 
 /**
@@ -121,12 +158,9 @@ const visibleTags = computed(() => {
 });
 
 onMounted(async () => {
-  loading.value = true;
-  try {
-    await store.loadTags();
-  } finally {
-    loading.value = false;
-  }
+  // 书目供选择器用；已加载过（如从首页进来）就不重复请求。
+  const spacesReady = store.spaces.length ? Promise.resolve() : store.loadSpaces();
+  await Promise.all([spacesReady, reloadCloud()]);
 });
 </script>
 
@@ -138,13 +172,25 @@ onMounted(async () => {
         <p class="tags-view__subtitle">
           按主题浏览文档。
         </p>
-        <input
-          v-model="filter"
-          class="tags-view__filter"
-          type="search"
-          placeholder="筛选标签…"
-          aria-label="筛选标签"
-        />
+        <!-- v2.0.6 需求9：分书籍选择。默认全部书籍；选书后计数与详情页同书。 -->
+        <div class="tags-view__controls">
+          <NSelect
+            class="tags-view__space"
+            data-test="tags-space"
+            :value="selectedSpace ?? ''"
+            :options="spaceOptions"
+            :consistent-menu-width="false"
+            aria-label="选择书籍"
+            @update:value="onSpaceChange"
+          />
+          <input
+            v-model="filter"
+            class="tags-view__filter"
+            type="search"
+            placeholder="筛选标签…"
+            aria-label="筛选标签"
+          />
+        </div>
       </header>
 
       <div v-if="loading" class="tags-view__loading">
@@ -155,7 +201,11 @@ onMounted(async () => {
         v-else-if="!cloudSource.length"
         variant="empty"
         title="还没有标签"
-        description="文档尚未标注标签。标签来自文档属性与正文中的标记。"
+        :description="
+          selectedSpace
+            ? '这本书的可见笔记还没有标签（或都被归入了领域大类词）。换一本书或选「全部书籍」看看。'
+            : '文档尚未标注标签。标签来自文档属性与正文中的标记。'
+        "
       />
 
       <EmptyState
@@ -228,6 +278,19 @@ onMounted(async () => {
   color: var(--c-text-muted);
 }
 
+/* v2.0.6 需求9：书籍选择 + 文字筛选同一行；窄屏（平板竖屏/手机）纵排不挤压。 */
+.tags-view__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.tags-view__space {
+  width: 200px;
+  max-width: 100%;
+}
+
 .tags-view__filter {
   width: min(320px, 100%);
   height: 34px;
@@ -238,6 +301,17 @@ onMounted(async () => {
   color: var(--c-text);
   font-family: inherit;
   font-size: var(--fs-sm);
+}
+
+@media (max-width: 640px) {
+  .tags-view__controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .tags-view__space,
+  .tags-view__filter {
+    width: 100%;
+  }
 }
 
 .tags-view__filter:focus {

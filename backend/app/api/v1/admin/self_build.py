@@ -153,6 +153,43 @@ async def list_tokens(session: DbSession, current: CurrentAdmin) -> dict[str, An
     )
 
 
+@router.post("/probe-tokens", summary="实时检测 MinerU 令牌健康")
+async def probe_tokens(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """Probe every enabled MinerU token live (v2.0.6 需求⑩).
+
+    探测不创建任务、不耗配额；证明恢复健康的令牌立即解除冷却。结果只含
+    固定分类文案与延迟，绝不回显令牌明文/密文。
+
+    Args:
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with ``items``（token_id/name＋探测形状）。
+    """
+    from app.services.channel_probe import probe_mineru_tokens
+
+    result = await probe_mineru_tokens(session)
+    await session.commit()
+    return ok(result)
+
+
+@router.get("/token-probes", summary="MinerU 令牌健康缓存")
+async def token_probes(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """Cached MinerU token probe results (no upstream calls).
+
+    Args:
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with ``items``；未检测过的令牌缺席。
+    """
+    from app.services.channel_probe import read_mineru_token_probes
+
+    return ok({"items": await read_mineru_token_probes(session)})
+
+
 class TokenIn(BaseModel):
     """Create or update a MinerU token."""
 

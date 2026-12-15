@@ -46,10 +46,15 @@ __all__ = [
     "PROBE_TTL",
     "probe_channel_row",
     "probe_endpoint",
+    "probe_mineru_token",
+    "probe_mineru_tokens",
     "probe_model_channels",
     "probe_selfbuild",
+    "probe_solve_pool",
     "read_channel_probes",
+    "read_mineru_token_probes",
     "read_selfbuild_probes",
+    "read_solve_pool_probes",
 ]
 
 logger = logging.getLogger("kbsite.services.channel_probe")
@@ -286,14 +291,20 @@ async def probe_selfbuild(session: AsyncSession) -> dict[str, Any]:
         dict[str, Any]: ``{"items": [...]}``; each item carries target/model/
         label plus the fixed probe shape. Credentials never leave this call.
     """
-    from app.services.self_build_service import build_config
+    from app.services.self_build_service import build_config, clear_pool_cooldown
 
     cfg = await build_config(session)
+    pool = cfg.get("pool") or []
     items: list[dict[str, Any]] = []
     for t in _selfbuild_targets(cfg):
         result = await probe_endpoint(
             base_url=t["base_url"], api_key=t["api_key"], model=t["model"]
         )
+        # v2.0.6（需求⑧）：探测证明条目恢复健康 → 立即解除冷却，不必等 30 秒
+        # 自然到期。探测是观测＋恢复，不改在途计数、不动通道启停。
+        if result["ok"] and t["target"].startswith("pool:"):
+            entry = pool[int(t["target"].split(":", 1)[1])]
+            clear_pool_cooldown(str(entry.get("label") or entry.get("model") or ""))
         await _store(("selfbuild_probe", t["target"]), result)
         items.append(
             {
@@ -351,4 +362,186 @@ async def read_selfbuild_probes(session: AsyncSession) -> list[dict[str, Any]]:
             items.append(
                 {"target": t["target"], "model": t["model"], "label": t["label"], **cached}
             )
+    return items
+
+
+async def probe_solve_pool(session: AsyncSession) -> dict[str, Any]:
+    """Probe the solve companion pool live (v2.0.6 需求⑧).
+
+    条目带 base_url → 最小非流式 ping；探测证明健康 → 立即解除该条目冷却
+    （clear_cooldown），让恢复的 API 马上重新参与调度。不带 base_url 的条目
+    走统一网关 SOLVE 路由，由网关通道巡检覆盖，这里只标注不重复探测。
+
+    Args:
+        session: database session.
+
+    Returns:
+        dict[str, Any]: ``{"items": [...]}``；每项带 label/model 加固定探测
+        形状。凭据绝不离开本调用。
+    """
+    from app.services.config_service import get_secret
+    from app.services.solve import pool as solve_pool
+
+    entries = await solve_pool.solve_pool_entries(session)
+    items: list[dict[str, Any]] = []
+    for index, entry in enumerate(entries):
+        label = str(entry.get("label") or entry["model"])
+        if not entry.get("base_url"):
+            result = _result("not_configured", None)
+            result["message"] = "走默认网关路由，由通道巡检覆盖。"
+        else:
+            fallback_key = str(entry.get("api_key") or "")
+            if not fallback_key:
+                try:
+                    fallback_key = str(await get_secret(session, "ai_api_key") or "")
+                except Exception:
+                    fallback_key = ""
+            result = await probe_endpoint(
+                base_url=str(entry["base_url"]),
+                api_key=fallback_key,
+                model=str(entry["model"]),
+            )
+            if result["ok"]:
+                solve_pool.clear_cooldown(label)
+        await _store(("solve_probe", str(index)), result)
+        items.append({"label": label, "model": str(entry["model"]), **result})
+    return {"items": items}
+
+
+async def read_solve_pool_probes(session: AsyncSession) -> list[dict[str, Any]]:
+    """Cached probe results for the solve pool (no upstream calls)."""
+    from app.services.solve import pool as solve_pool
+
+    entries = await solve_pool.solve_pool_entries(session)
+    cache = get_cache()
+    items: list[dict[str, Any]] = []
+    for index, entry in enumerate(entries):
+        cached = await cache.get_json(Cache.key("solve_probe", str(index)))
+        if isinstance(cached, dict):
+            items.append(
+                {
+                    "label": str(entry.get("label") or entry["model"]),
+                    "model": str(entry["model"]),
+                    **cached,
+                }
+            )
+    return items
+
+
+async def probe_mineru_token(
+    token: str, *, timeout: float = PROBE_TIMEOUT, client: httpx.AsyncClient | None = None
+) -> dict[str, Any]:
+    """One cheap health probe against MinerU (v2.0.6 需求⑩), zero quota cost.
+
+    GET 一个**故意不存在**的 batch_id：不创建任务、不上传文件、不耗任何配额。
+    服务器只要应答（哪怕说 batch 不存在）就证明网络＋鉴权是通的；401/403 说明
+    令牌失效，429 说明被限流，5xx/超时/连不上按对应类别如实报告。
+
+    Args:
+        token: plaintext MinerU token, server-side only, never echoed.
+        timeout: total wall-clock bound for the whole call.
+        client: optional shared/test client; a passed-in client is NOT closed.
+
+    Returns:
+        dict[str, Any]: the fixed probe shape. Never raises.
+    """
+    from app.services.mineru_client import MINERU_BASE
+
+    if not token.strip():
+        return _result("no_key", None)
+    url = f"{MINERU_BASE}/extract-results/batch/kbsite-health-probe"
+    headers = {"Authorization": f"Bearer {token}"}
+    start = time.perf_counter()
+
+    async def _get(c: httpx.AsyncClient) -> httpx.Response:
+        return await asyncio.wait_for(c.get(url, headers=headers), timeout=timeout)
+
+    try:
+        if client is not None:
+            resp = await _get(client)
+        else:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as owned:
+                resp = await _get(owned)
+    except (TimeoutError, httpx.TimeoutException):
+        return _result("timeout", int((time.perf_counter() - start) * 1000))
+    except httpx.HTTPError:
+        return _result("unreachable", int((time.perf_counter() - start) * 1000))
+
+    latency_ms = int((time.perf_counter() - start) * 1000)
+    status = resp.status_code
+    if status in (401, 403):
+        return _result("auth", latency_ms, status=status)
+    if status == 429:
+        return _result("rate_limited", latency_ms, status=status)
+    if status >= 500:
+        return _result("upstream_error", latency_ms, status=status)
+    # 2xx/3xx/404 等：服务器活着且认得这把钥匙（batch 不存在是预期内的）。
+    return _result("ok", latency_ms, status=status)
+
+
+async def probe_mineru_tokens(session: AsyncSession) -> dict[str, Any]:
+    """Probe every enabled configured MinerU token; heal the ones proven ok.
+
+    v2.0.6（需求⑩）：探测证明令牌恢复健康 → 立即清掉它的冷却与最近错误，
+    不必等指数退避自然到期。成功/失败计数不动——探测不算业务成功。
+
+    Args:
+        session: database session.
+
+    Returns:
+        dict[str, Any]: ``{"items": [...]}``；每项带 token_id/name 加固定探测
+        形状。令牌明文/密文绝不出现在结果里。
+    """
+    from app.models.self_build import MinerUToken
+    from app.services.self_build_service import token_plaintext
+
+    rows = (
+        (
+            await session.execute(
+                select(MinerUToken)
+                .where(MinerUToken.enabled.is_(True))
+                .order_by(MinerUToken.name)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        if not row.token_encrypted:
+            result = _result("no_key", None)
+        else:
+            plaintext = await token_plaintext(session, row.id)
+            if not plaintext:
+                result = _result("key_unreadable", None)
+            else:
+                try:
+                    result = await probe_mineru_token(plaintext)
+                except Exception:
+                    logger.warning("mineru token probe failed id=%s", row.id, exc_info=True)
+                    result = _result("upstream_error", None)
+        if result["ok"] and row.cooldown_until is not None:
+            row.cooldown_until = None
+            row.last_error = ""
+            await session.flush()
+        await _store(("mineru_token_probe", str(row.id)), result)
+        items.append({"token_id": str(row.id), "name": row.name, **result})
+    return {"items": items}
+
+
+async def read_mineru_token_probes(session: AsyncSession) -> list[dict[str, Any]]:
+    """Cached probe results for MinerU tokens (no upstream calls)."""
+    from app.models.self_build import MinerUToken
+
+    rows = (
+        (await session.execute(select(MinerUToken).order_by(MinerUToken.name)))
+        .scalars()
+        .all()
+    )
+    cache = get_cache()
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        cached = await cache.get_json(Cache.key("mineru_token_probe", str(row.id)))
+        if isinstance(cached, dict):
+            items.append({"token_id": str(row.id), "name": row.name, **cached})
     return items

@@ -17,12 +17,18 @@
  *   「立即检查更新」调 POST /admin/solve/apk-check（端点由另一条工作线落地，
  *   未上线时如实报错，不假装成功）。
  */
-import { NButton, NInput, NInputNumber, NSelect, NSpin, NSwitch, useMessage } from "naive-ui";
+import { NButton, NInput, NInputNumber, NSelect, NSpin, NSwitch, NTag, useMessage } from "naive-ui";
 import { computed, onMounted, ref } from "vue";
 
 import { getAllConfig, putConfig } from "@/api/adminApi";
-import { checkSolveApkUpdate, getSolvePoolStatus, listChannels } from "@/api/adminConsole";
-import type { ChannelRow, SolvePoolStatusEntry } from "@/api/adminConsoleTypes";
+import {
+  checkSolveApkUpdate,
+  getSolvePoolStatus,
+  listChannels,
+  listSolvePoolProbes,
+  probeSolvePool,
+} from "@/api/adminConsole";
+import type { ChannelRow, SolvePoolProbeRow, SolvePoolStatusEntry } from "@/api/adminConsoleTypes";
 import { toApiError } from "@/api/client";
 
 const message = useMessage();
@@ -71,6 +77,9 @@ const apkCurrentVersion = ref("");
 const channels = ref<ChannelRow[]>([]);
 /** v2.0.4：池实时繁忙度（只读展示；拉取失败不影响配置编辑）。 */
 const poolStatus = ref<SolvePoolStatusEntry[]>([]);
+/** v2.0.6（需求⑧）：池条目最近一次健康探测结果（读缓存；手动按钮实时打上游）。 */
+const poolProbes = ref<SolvePoolProbeRow[]>([]);
+const poolProbeLoading = ref(false);
 const loading = ref(false);
 const saving = ref(false);
 const checking = ref(false);
@@ -157,6 +166,11 @@ async function refresh(): Promise<void> {
     poolStatus.value = (await getSolvePoolStatus()).entries;
   } catch {
     poolStatus.value = [];
+  }
+  try {
+    poolProbes.value = (await listSolvePoolProbes()).items;
+  } catch {
+    poolProbes.value = [];
   }
 }
 
@@ -253,6 +267,23 @@ async function checkApkUpdate(): Promise<void> {
   }
 }
 
+/**
+ * v2.0.6（需求⑧）：手动检测池全部条目（真实打一次上游，最小请求）。
+ * 探通的条目立即解除冷却恢复分配；探测后刷新繁忙度让运营马上看到。
+ */
+async function onProbePool(): Promise<void> {
+  poolProbeLoading.value = true;
+  try {
+    poolProbes.value = (await probeSolvePool()).items;
+    message.success("检测完成");
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    poolProbeLoading.value = false;
+  }
+}
+
 onMounted(() => {
   void refresh();
 });
@@ -330,14 +361,36 @@ onMounted(() => {
           <NButton size="tiny" secondary data-test="solve-pool-add" @click="addPoolRow">
             添加模型
           </NButton>
+          <NButton
+            size="tiny"
+            secondary
+            data-test="solve-pool-probe"
+            :loading="poolProbeLoading"
+            @click="onProbePool"
+          >
+            检测健康
+          </NButton>
         </div>
         <p class="asv__hint">
           直接填表即可，不用写 JSON。配置多个模型后，网关按繁忙程度自动分配任务：
-          在途调用少、权重高的模型优先承接；被限流的模型短暂冷却，期间自动换用其他模型。
+          在途调用少、权重高的模型优先承接；调用失败的条目立即换用其余条目重试，
+          瞬时故障短暂冷却，「检测健康」探通即恢复分配。
           池为空＝单通道（只走上方通道）。每条可配独立接口地址与 API Key（留空共用主通道）；
           已配置的 Key 显示 ***set***，原样保存即保持不变。深度思考可按条目单独开关，
           并发上限限制同时调用数（1–8）。
         </p>
+        <!-- v2.0.6：池健康探测结果。只回状态/延迟/固定文案，无地址与 Key。 -->
+        <ul v-if="poolProbes.length" class="asv__probes" data-test="solve-pool-probe-list">
+          <li v-for="p in poolProbes" :key="p.label" data-test="solve-pool-probe-row">
+            <NTag size="small" :type="p.ok ? 'success' : p.reachable ? 'warning' : 'error'">
+              {{ p.ok ? "健康" : p.reachable ? "可达但异常" : "不可达" }}
+            </NTag>
+            <span>{{ p.label }}（{{ p.model }}）</span>
+            <span class="asv__hint">
+              {{ p.message }}{{ p.latency_ms != null ? ` · ${p.latency_ms}ms` : "" }}
+            </span>
+          </li>
+        </ul>
         <div
           v-for="(entry, i) in cfg.solve_model_pool"
           :key="i"
@@ -574,6 +627,24 @@ onMounted(() => {
   font-size: var(--fs-xs);
   color: var(--c-text-faint);
   white-space: nowrap;
+}
+
+/* v2.0.6：池健康探测结果列表（与自建库控制台 asb__probes 同范式）。 */
+.asv__probes {
+  list-style: none;
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.asv__probes li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  font-size: var(--fs-sm);
 }
 
 .asv__readonly {

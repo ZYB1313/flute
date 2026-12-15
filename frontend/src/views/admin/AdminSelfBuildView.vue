@@ -27,14 +27,17 @@ import {
   createMineruToken,
   deleteMineruToken,
   listMineruTokens,
+  listMineruTokenProbes,
   listSelfBuildJobs,
   listSelfBuildQuotas,
   patchSelfBuildQuota,
+  probeMineruTokens,
   signSelfBuildFile,
   updateMineruToken,
   type AdminJobSummary,
   type AdminQuotaRow,
   type MineruGroupRow,
+  type MineruTokenProbeRow,
   type MineruTokenRow,
 } from "@/api/adminSelfBuild";
 import { listSelfBuildProbes, probeSelfBuild } from "@/api/adminConsole";
@@ -97,6 +100,10 @@ const aiSaving = ref(false);
 /** v2.0.5：主通道＋模型池最近一次连通性探测结果（读缓存；手动按钮实时打上游）。 */
 const sbProbes = ref<SelfBuildProbeRow[]>([]);
 const sbProbeLoading = ref(false);
+
+/** v2.0.6（需求⑩）：MinerU 令牌最近一次健康探测结果（读缓存；手动按钮实时打上游）。 */
+const tokenProbes = ref<MineruTokenProbeRow[]>([]);
+const tokenProbeLoading = ref(false);
 
 function applySelfBuildConfig(items: { key: string; value: unknown }[]): void {
   const next = emptyAiConfig();
@@ -259,6 +266,11 @@ async function refresh(): Promise<void> {
     } catch {
       sbProbes.value = [];
     }
+    try {
+      tokenProbes.value = (await listMineruTokenProbes()).items;
+    } catch {
+      tokenProbes.value = [];
+    }
   } catch (err) {
     errorMsg.value = toApiError(err).message;
   } finally {
@@ -276,6 +288,23 @@ async function onProbeSelfBuild(): Promise<void> {
     message.error(toApiError(err).message);
   } finally {
     sbProbeLoading.value = false;
+  }
+}
+
+/**
+ * v2.0.6（需求⑩）：手动检测全部 MinerU 令牌的健康度（真实打一次上游）。
+ * 不消耗页数配额；探通的令牌立即解除冷却，所以探测后刷新令牌表让运营马上看到。
+ */
+async function onProbeTokens(): Promise<void> {
+  tokenProbeLoading.value = true;
+  try {
+    tokenProbes.value = (await probeMineruTokens()).items;
+    message.success("检测完成");
+    await refresh();
+  } catch (err) {
+    message.error(toApiError(err).message);
+  } finally {
+    tokenProbeLoading.value = false;
   }
 }
 
@@ -672,7 +701,32 @@ onBeforeUnmount(() => {
           <NButton size="small" type="primary" secondary @click="adding = !adding">
             {{ adding ? "取消新增" : "新增令牌" }}
           </NButton>
+          <NButton
+            size="small"
+            secondary
+            data-test="mineru-probe"
+            :loading="tokenProbeLoading"
+            @click="onProbeTokens"
+          >
+            检测健康
+          </NButton>
         </div>
+        <p class="asb__hint">
+          「检测健康」对每把已配置令牌发一次最小请求（不消耗页数配额）：探通即解除冷却、
+          恢复参与分配；任务中失败的令牌也会立即换用其余令牌重试。结果只含状态与固定文案。
+        </p>
+        <!-- v2.0.6：令牌健康探测结果（手动探测或自动巡检写入）。无令牌明文/密文。 -->
+        <ul v-if="tokenProbes.length" class="asb__probes" data-test="mineru-probe-list">
+          <li v-for="p in tokenProbes" :key="p.token_id" data-test="mineru-probe-row">
+            <NTag size="small" :type="p.ok ? 'success' : p.reachable ? 'warning' : 'error'">
+              {{ p.ok ? "健康" : p.reachable ? "可达但异常" : "不可达" }}
+            </NTag>
+            <span>{{ p.name }}</span>
+            <span class="asb__hint">
+              {{ p.message }}{{ p.latency_ms != null ? ` · ${p.latency_ms}ms` : "" }}
+            </span>
+          </li>
+        </ul>
 
         <div v-if="adding" class="asb__form" data-test="token-add-form">
           <label class="asb__field">

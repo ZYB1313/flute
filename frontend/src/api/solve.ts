@@ -280,8 +280,26 @@ export function fetchSolveTrialQuota(): Promise<SolveTrialQuota> {
 export function generateSolveCorrection(
   slug: string,
 ): Promise<{ item: SolveErrorItem }> {
+  // V2.0.6：改错命制走 AI 兜底时与陪写同预算（服务端最长 180s）。
+  // 全局 30s 会把慢而正常的生成误报成「请求超时」，而后台仍会落库
+  // ——这正是「报超时但刷新后题目出现」的根因。190s > 180s 且 < nginx 200s。
   return apiPost<{ item: SolveErrorItem }>(
     `/solve/spaces/${encodeURIComponent(slug)}/corrections/generate`,
+    undefined,
+    { timeout: 190_000 },
+  );
+}
+
+/**
+ * V2.0.6 改错题分级 AI 提示：重复调用 level 递增到 max_level，
+ * 越来越直白（方向 → 概念名 → 错误类型），但绝不报出错步下标（V-F3）。
+ */
+export function fetchSolveErrorHint(itemId: string): Promise<SolveHintResult> {
+  // 提示生成服务端预算最长 60s，65s 覆盖它且 < nginx 200s。
+  return apiPost<SolveHintResult>(
+    `/solve/error-items/${encodeURIComponent(itemId)}/hint`,
+    {},
+    { timeout: 65_000 },
   );
 }
 

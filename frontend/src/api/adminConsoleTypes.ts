@@ -185,6 +185,13 @@ export interface SelfBuildProbeRow extends ChannelProbeOut {
   label: string;
 }
 
+/** v2.0.6：大题陪写专用模型池条目的探测结果（需求⑧）。只有名称/模型，无地址与 Key。 */
+export interface SolvePoolProbeRow extends ChannelProbeOut {
+  /** 条目名称（缺省为模型名）。 */
+  label: string;
+  model: string;
+}
+
 /** 新增通道的入参。base_url 只进不出。 */
 export interface ChannelCreatePayload {
   name: string;

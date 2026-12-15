@@ -10,6 +10,7 @@
  * 台阶二是 solve 唯一的 AI 入口（SSE）；失败降级「已记录暂不判定」，
  * 学生仍可继续台阶三，不被一次网络抖动卡死。
  */
+import katex from "katex";
 import { NButton, NSelect, NSpin } from "naive-ui";
 import { computed, onMounted, ref } from "vue";
 
@@ -48,6 +49,22 @@ const VERDICT_LABEL: Record<SolveVerdict, string> = {
 
 function statementHtml(md: string): string {
   return renderMarkdown(md);
+}
+
+/**
+ * V2.0.6：步骤公式走 KaTeX 渲染（throwOnError:false、trust:false），
+ * 渲染异常时回退为转义后的原文，绝不把 LaTeX 源码裸露在界面上。
+ */
+function stepHtml(latex: string): string {
+  try {
+    return katex.renderToString(latex, { throwOnError: false, trust: false });
+  } catch {
+    const escaped = latex
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    return `<code>${escaped}</code>`;
+  }
 }
 
 async function onSpaceChange(next: string): Promise<void> {
@@ -112,6 +129,21 @@ const entry = computed(() =>
   store.currentItemId ? store.progressFor(store.currentItemId) : null,
 );
 
+// ---- V2.0.6 分级 AI 提示：不在步骤上直接标对错，点题旁小球逐级给提示 --------
+const hintState = computed(() =>
+  store.currentItemId ? store.errorHintFor(store.currentItemId) : null,
+);
+
+const hintMaxed = computed(() => {
+  const s = hintState.value;
+  return !!s && s.max_level > 0 && s.level >= s.max_level;
+});
+
+async function onHint(): Promise<void> {
+  if (!store.currentItemId) return;
+  await store.requestErrorHint(store.currentItemId);
+}
+
 onMounted(async () => {
   void store.loadQuota();
   if (reader.spaces.length === 0) {
@@ -157,8 +189,8 @@ onMounted(async () => {
 
       <NSpin v-else-if="store.errorLoading" class="correct__spin" />
 
-      <!-- 队列 -->
-      <template v-else-if="!store.currentItem">
+      <!-- 队列（订正面板打开时隐藏，面板是全屏覆盖层） -->
+      <template v-else>
         <div class="correct__queue-tools">
           <NButton
             size="small"
@@ -217,24 +249,63 @@ onMounted(async () => {
         </ul>
       </template>
 
-      <!-- 三台阶 -->
-      <template v-else>
-        <div class="correct__detail-head">
-          <h2 class="correct__detail-title">{{ store.currentItem.problem_title }}</h2>
-          <NButton size="small" secondary data-test="correct-back" @click="onClose">
-            返回队列
-          </NButton>
-        </div>
+    </div>
 
-        <div class="correct__statement" v-html="statementHtml(store.currentItem.statement_md)" />
+    <!-- V2.0.6 全屏订正面板：米色点状纸背景，与大题陪写同款；进入放大、离开缩小。 -->
+    <Transition name="correct-panel">
+      <div
+        v-if="store.currentItem"
+        class="correct-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label="订正面板"
+        data-test="correct-panel"
+      >
+        <div class="correct-panel__scroll">
+          <div class="correct-panel__content">
+            <div class="correct-panel__top">
+              <button
+                type="button"
+                class="correct-panel__back"
+                aria-label="返回队列"
+                data-test="correct-back"
+                @click="onClose"
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M15 5l-7 7 7 7"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <span class="correct-panel__top-label">订正中 · 猜错不扣分</span>
+            </div>
 
-        <!-- 台阶一：定位错步。只展示学生自己的作答快照（V-F3）。 -->
-        <section class="correct__stage-block" aria-label="第一步：定位错步">
+            <div class="correct__mode-card" data-test="correct-mode-card">
+              <h3 class="correct__mode-card-title">改错题怎么玩</h3>
+              <ul class="correct__mode-card-list">
+                <li><strong>三步订正</strong>：先自己找出第一个错步，再看错因解释，最后写出正确步骤。</li>
+                <li><strong>不直接标对错</strong>：步骤上不会预先标注「正确 / 错误」，要你自己判断。</li>
+                <li><strong>分级 AI 提示</strong>：卡住时点题目旁的 AI 小球，提示一级比一级直白，最多三级。</li>
+                <li><strong>猜错不扣分</strong>：判不了的步骤也不扣分，放心大胆猜。</li>
+              </ul>
+            </div>
+
+            <h2 class="correct__detail-title">{{ store.currentItem.problem_title }}</h2>
+            <div class="correct__statement" v-html="statementHtml(store.currentItem.statement_md)" />
+
+            <!-- 台阶一：定位错步。只展示学生自己的作答快照（V-F3）。 -->
+            <section class="correct__stage-block" aria-label="第一步：定位错步">
           <h3 class="correct__stage-title">
             第一步 · 找出第一个出错的步骤
             <span v-if="entry?.located" class="correct__done">已完成</span>
           </h3>
-          <ol class="correct__steps" data-test="correct-steps">
+          <div class="correct__stage-row">
+            <div class="correct__stage-main">
+              <ol class="correct__steps" data-test="correct-steps">
             <li
               v-for="(step, idx) in store.currentItem.steps"
               :key="step.ordinal"
@@ -252,20 +323,55 @@ onMounted(async () => {
                 @click="onGuess(idx)"
               >
                 <span class="correct__step-ordinal">步骤 {{ step.ordinal }}</span>
-                <code class="correct__step-latex">{{ step.latex }}</code>
-                <span
-                  class="correct__mini-verdict"
-                  :class="`correct__mini-verdict--${step.verdict}`"
-                >
-                  {{ VERDICT_LABEL[step.verdict] }}
-                </span>
+                <span class="correct__step-latex" v-html="stepHtml(step.latex)" />
               </button>
             </li>
-          </ol>
+              </ol>
+            </div>
+            <div class="correct__orb-col">
+              <button
+                type="button"
+                class="correct__hint-orb"
+                :disabled="hintState?.busy || hintMaxed"
+                :aria-label="hintMaxed ? '提示已给完' : '获取提示'"
+                data-test="correct-hint"
+                @click="onHint"
+              >
+                <span class="correct__orb-core" aria-hidden="true">AI</span>
+              </button>
+              <span class="correct__orb-label" aria-hidden="true">
+                {{
+                  hintMaxed
+                    ? "已是最直白提示"
+                    : hintState?.busy
+                      ? "提示生成中…"
+                      : hintState?.level
+                        ? `提示 ${hintState.level}/${hintState.max_level} · 再直白一点`
+                        : "提示"
+                }}
+              </span>
+            </div>
+          </div>
+
+          <!-- 分级提示气泡：一级比一级直白，布局内占位不遮挡步骤。 -->
+          <div
+            v-if="hintState?.hint_md"
+            class="correct__bubble correct__bubble--hint"
+            data-test="correct-hint-md"
+          >
+            <span class="correct__bubble-tag">
+              提示 {{ hintState.level }}/{{ hintState.max_level }}
+            </span>
+            <AiMarkdown :text="hintState.hint_md" />
+          </div>
+          <p v-if="hintState?.error" class="correct__hint-error" role="alert">
+            {{ hintState.error }}
+          </p>
+
           <p v-if="store.step1Feedback" class="correct__feedback" role="status">
             {{ store.step1Feedback }}
           </p>
-        </section>
+            </section>
 
         <!-- 台阶二：错因解释（SSE，唯一 AI 入口） -->
         <section
@@ -345,9 +451,11 @@ onMounted(async () => {
           <p v-if="entry.correctedVerdict === 'incorrect'" class="correct__note">
             与参考思路不一致，再想想这一步的依据。
           </p>
-        </section>
-      </template>
-    </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </Transition>
 
     <!-- V2.0.4 出题选书弹窗：点「自动命制」先在这里选知识库。 -->
     <Transition name="correct-pick">
@@ -514,14 +622,6 @@ onMounted(async () => {
   color: var(--co-hint-title);
 }
 
-.correct__detail-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  flex-wrap: wrap;
-}
-
 .correct__detail-title {
   margin: 0;
   font-size: var(--fs-lg);
@@ -616,31 +716,13 @@ onMounted(async () => {
 
 .correct__step-latex {
   flex: 1;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  min-width: 0;
   font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
 
-.correct__mini-verdict {
-  flex: none;
-  font-size: var(--fs-xs);
-  padding: 1px 8px;
-  border-radius: 999px;
-}
-
-.correct__mini-verdict--correct {
-  background: var(--co-answer-bg);
-  color: var(--co-answer-title);
-}
-
-.correct__mini-verdict--incorrect {
-  background: var(--co-danger-bg);
-  color: var(--co-danger-title);
-}
-
-.correct__mini-verdict--uncertain {
-  background: var(--co-neutral-bg);
-  color: var(--co-neutral-title);
+.correct__step-latex :deep(.katex-display) {
+  margin: 0;
 }
 
 .correct__feedback {
@@ -692,6 +774,251 @@ onMounted(async () => {
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
+}
+
+/* ---- V2.0.6 全屏订正面板：米色点状纸背景（与大题陪写 .solve-panel 同配方） ---- */
+.correct-panel {
+  position: fixed;
+  inset: 0;
+  /* 高于外壳（header/drawer/overlay），低于选书弹窗（+60）与额度购买弹窗。 */
+  z-index: calc(var(--z-overlay) + 40);
+  background-color: var(--c-paper-bg, var(--c-bg));
+  background-image: radial-gradient(
+    var(--c-paper-dot, var(--c-border)) 1px,
+    transparent 1.4px
+  );
+  background-size: 22px 22px;
+}
+
+.correct-panel__scroll {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+}
+
+.correct-panel__content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: var(--sp-5) var(--sp-5) calc(var(--sp-7) + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.correct-panel__top {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.correct-panel__back {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-1);
+}
+
+.correct-panel__back:hover {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+}
+
+.correct-panel__top-label {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+/* 面板内卡片：圆角 16px、细边框，与陪写面板一致。 */
+.correct-panel .correct__statement,
+.correct-panel .correct__stage-block {
+  padding: var(--sp-4);
+  border: 1px solid var(--c-border);
+  border-radius: 16px;
+  background: var(--c-bg-elev);
+  box-shadow: var(--shadow-1);
+}
+
+.correct-panel .correct__stage-block {
+  background: color-mix(in srgb, var(--c-bg-elev) 92%, transparent);
+}
+
+/* 进入动效：0.92 缩放 + 透明 → 1；离开缩小消失（reduced-motion 关闭）。 */
+.correct-panel-enter-active {
+  transition: opacity 340ms ease-out, transform 340ms ease-out;
+}
+
+.correct-panel-leave-active {
+  transition: opacity 200ms ease-in, transform 200ms ease-in;
+}
+
+.correct-panel-enter-from,
+.correct-panel-leave-to {
+  opacity: 0;
+  transform: scale(0.92);
+}
+
+/* ---- 模式说明卡（配方同陪写 .solve__mode-card） ---- */
+.correct__mode-card {
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid color-mix(in srgb, var(--c-accent) 35%, transparent);
+  border-radius: var(--r-lg);
+  background: var(--c-accent-soft);
+}
+
+.correct-panel .correct__mode-card {
+  border-radius: 16px;
+  box-shadow: var(--shadow-1);
+}
+
+.correct__mode-card-title {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-base);
+  font-weight: 650;
+}
+
+.correct__mode-card-list {
+  margin: 0;
+  padding-left: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-prose);
+}
+
+/* ---- 台阶一行：步骤列表 + 题旁 AI 提示球 ---- */
+.correct__stage-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+}
+
+.correct__stage-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.correct__orb-col {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+  width: 96px;
+  padding-top: var(--sp-1);
+}
+
+.correct__hint-orb {
+  width: 48px;
+  height: 48px;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  color: var(--c-text-inverse);
+  background: linear-gradient(
+    135deg,
+    var(--c-accent),
+    color-mix(in srgb, var(--c-accent) 55%, var(--co-summary-edge))
+  );
+  animation: correct-orb-glow 2.6s ease-in-out infinite;
+}
+
+.correct__hint-orb:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.correct__hint-orb:disabled {
+  cursor: default;
+  animation: none;
+  filter: grayscale(0.55);
+  opacity: 0.6;
+}
+
+.correct__orb-core {
+  font-size: var(--fs-xs);
+  font-weight: 750;
+  letter-spacing: 0.04em;
+}
+
+.correct__orb-label {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  color: var(--c-text-muted);
+  text-align: center;
+}
+
+@keyframes correct-orb-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-accent) 35%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 18px 5px color-mix(in srgb, var(--c-accent) 38%, transparent);
+  }
+}
+
+/* ---- 分级提示气泡：布局内占位，带小尾巴，随主题纸感/玻璃感 ---- */
+.correct__bubble {
+  position: relative;
+  margin-top: var(--sp-2);
+  margin-left: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: 14px;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-prose);
+  color: var(--c-text);
+  background: color-mix(in srgb, var(--c-bg-elev) 82%, transparent);
+  backdrop-filter: blur(14px) saturate(1.3);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+}
+
+.correct__bubble::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: 22px;
+  width: 10px;
+  height: 10px;
+  transform: rotate(45deg);
+  background: inherit;
+  border-left: 1px solid var(--c-border);
+  border-top: 1px solid var(--c-border);
+}
+
+.correct__bubble-tag {
+  display: inline-block;
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  color: var(--c-text-muted);
+}
+
+.correct__bubble--hint {
+  background: color-mix(in srgb, var(--co-hint-bg) 86%, transparent);
+  border-color: color-mix(in srgb, var(--co-hint-edge) 35%, transparent);
+}
+
+.correct__bubble--hint .correct__bubble-tag {
+  color: var(--co-hint-title);
+}
+
+.correct__hint-error {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--co-danger-title);
 }
 
 /* V2.0.4 出题选书弹窗（遮罩/卡片配方与刷题页一致）。 */
@@ -801,6 +1128,17 @@ onMounted(async () => {
   justify-content: flex-end;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .correct-panel-enter-active,
+  .correct-panel-leave-active {
+    transition: none;
+  }
+
+  .correct__hint-orb {
+    animation: none;
+  }
+}
+
 @media (max-width: 900px) {
   .correct {
     padding: var(--sp-4) var(--sp-3);
@@ -808,6 +1146,15 @@ onMounted(async () => {
 
   .correct__space {
     max-width: none;
+  }
+
+  .correct-panel__content {
+    padding: var(--sp-4) var(--sp-3) calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
+    gap: var(--sp-3);
+  }
+
+  .correct-panel .correct__statement {
+    font-size: var(--fs-sm);
   }
 }
 
@@ -820,6 +1167,28 @@ onMounted(async () => {
   .correct__stage-actions :deep(.n-button) {
     min-height: 44px;
     flex: 1;
+  }
+
+  .correct-panel__content {
+    padding: var(--sp-3) var(--sp-2) calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .correct__stage-row {
+    flex-direction: column;
+  }
+
+  .correct__orb-col {
+    flex-direction: row;
+    width: auto;
+    gap: var(--sp-2);
+  }
+
+  .correct__orb-label {
+    text-align: left;
+  }
+
+  .correct__bubble {
+    margin-left: var(--sp-1);
   }
 }
 </style>

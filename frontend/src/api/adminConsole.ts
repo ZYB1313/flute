@@ -33,6 +33,7 @@ import type {
   SpaceRow,
   SpaceTagRow,
   SelfBuildProbeRow,
+  SolvePoolProbeRow,
   SolvePoolStatus,
   SpaceTreeNode,
   SystemStatus,
@@ -274,6 +275,20 @@ export function checkSolveApkUpdate(): Promise<ApkCheckOut> {
  */
 export function getSolvePoolStatus(): Promise<SolvePoolStatus> {
   return adminGet<SolvePoolStatus>("/admin/solve/pool-status");
+}
+
+/**
+ * v2.0.6（需求⑧）：手动检测大题专用模型池全部条目（真实打上游，最小请求）。
+ *
+ * 探通的条目立即解除冷却恢复分配；结果只含状态/延迟/固定文案，无地址与 Key。
+ */
+export function probeSolvePool(): Promise<{ items: SolvePoolProbeRow[] }> {
+  return adminPost<{ items: SolvePoolProbeRow[] }>("/admin/solve/pool-probe", {});
+}
+
+/** 大题模型池最近一次探测结果（读缓存，不打上游）。未探测过的条目缺席。 */
+export function listSolvePoolProbes(): Promise<{ items: SolvePoolProbeRow[] }> {
+  return adminGet<{ items: SolvePoolProbeRow[] }>("/admin/solve/pool-probes");
 }
 
 // ---------------------------------------------------------------------------

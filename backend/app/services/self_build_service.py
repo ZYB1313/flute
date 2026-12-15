@@ -145,6 +145,16 @@ _POOL_STATE: dict[str, dict[str, Any]] = {}
 #: would strand a single-model pool.
 _POOL_COOLDOWN_SECONDS: Final[float] = 30.0
 
+#: v2.0.6（需求⑧）：一次调用内最多尝试的不同池条目数。瞬态失败立即换下一个
+#: 健康条目；试满仍失败则回退主通道一次，避免全坏池无限烧配额。
+_MAX_POOL_ATTEMPTS: Final[int] = 3
+
+#: 值得换条目重试的错误类别：通道/网络/密钥/限流类故障。契约、截断等确定性
+#: 失败不重试——换条目只会为同一个失败再烧一次配额。
+_POOL_FAILOVER_CODES: Final[frozenset[str]] = frozenset(
+    {"network", "timeout", "rate_limited", "model_error", "model_key"}
+)
+
 #: Redis key parts for the cross-job slot counter.
 _SLOT_KEY_PARTS: Final[tuple[str, ...]] = ("selfbuild", "model_slots")
 
@@ -1320,11 +1330,15 @@ def _pool_state(model: str) -> dict[str, Any]:
     return _POOL_STATE.setdefault(model, {"inflight": 0, "cooldown_until": 0.0})
 
 
-def pick_pool_model(pool: list[dict[str, Any]]) -> dict[str, Any] | None:
+def pick_pool_model(
+    pool: list[dict[str, Any]], *, exclude: set[str] | None = None
+) -> dict[str, Any] | None:
     """Pick the least busy pool model (in-flight / weight), skipping cooldowns.
 
     Args:
         pool: normalised pool entries (``model`` required, ``weight`` >= 1).
+        exclude: entry labels already tried by the current call (v2.0.6
+            failover); skipped even when not cooling down yet.
 
     Returns:
         dict | None: the chosen entry, or None when the pool is empty or every
@@ -1339,7 +1353,10 @@ def pick_pool_model(pool: list[dict[str, Any]]) -> dict[str, Any] | None:
         # v1.2.5: busy state is keyed by the entry LABEL (falling back to the
         # model name), so two entries of the same model with different keys
         # cool down independently.
-        state = _POOL_STATE.get(str(entry.get("label") or model)) or {}
+        label = str(entry.get("label") or model)
+        if exclude and label in exclude:
+            continue
+        state = _POOL_STATE.get(label) or {}
         if float(state.get("cooldown_until") or 0.0) > now:
             continue
         try:
@@ -1363,6 +1380,17 @@ def reset_pool_state() -> None:
     calls are still running and decrement themselves when they finish.
     """
     for state in _POOL_STATE.values():
+        state["cooldown_until"] = 0.0
+
+
+def clear_pool_cooldown(label: str) -> None:
+    """Lift one entry's cooldown after a probe proves it healthy again (v2.0.6).
+
+    In-flight counters are untouched: a probe success says nothing about calls
+    that are still running.
+    """
+    state = _POOL_STATE.get(label)
+    if state is not None:
         state["cooldown_until"] = 0.0
 
 
@@ -1461,8 +1489,11 @@ async def call_pooled_model(
     """One build/vision call routed through the model pool and the slot gate.
 
     Selection: least busy pool entry (in-flight / weight), skipping entries in
-    cooldown after a 429/empty reply. An empty pool falls back to the main
-    channel model, so single-model deployments behave exactly as before.
+    cooldown after a failure. v2.0.6 (需求⑧): a transient failure hands the
+    task to the next healthy entry immediately (at most ``_MAX_POOL_ATTEMPTS``
+    distinct entries), cooling the failed one so later picks skip it. An
+    empty/exhausted pool falls back to the main channel model once, so
+    single-model deployments behave exactly as before.
     v1.2.5: each entry may carry its own API key (decrypted by build_config);
     entries without one share the main channel key. Busy state is keyed by the
     entry label so same-model entries with different keys isolate cooldowns.
@@ -1482,40 +1513,59 @@ async def call_pooled_model(
         :func:`call_build_model`.
     """
     pool = config.get("pool") or []
-    entry = pick_pool_model(pool)
-    if entry is not None:
-        model = str(entry["model"])
-        base_url = str(entry.get("base_url") or config["base_url"])
-        state: dict[str, Any] | None = _pool_state(str(entry.get("label") or model))
-        api_key = str(entry.get("api_key") or config["api_key"])
-    else:
-        model = str(config["model"])
-        base_url = str(config["base_url"])
-        state = None
-        api_key = str(config["api_key"])
     limit = int(config.get("max_concurrency") or 1)
-    held = await _acquire_slot(limit, should_cancel=should_cancel)
-    if state is not None:
+    # v2.0.6 (需求⑧): bounded in-call failover. A transient failure on one entry
+    # immediately hands the task to the next healthy entry instead of failing
+    # the whole part; the failed entry cools down so later picks skip it.
+    tried: set[str] = set()
+    for _ in range(_MAX_POOL_ATTEMPTS):
+        entry = pick_pool_model(pool, exclude=tried)
+        if entry is None:
+            break
+        model = str(entry["model"])
+        label = str(entry.get("label") or model)
+        tried.add(label)
+        base_url = str(entry.get("base_url") or config["base_url"])
+        api_key = str(entry.get("api_key") or config["api_key"])
+        state = _pool_state(label)
+        held = await _acquire_slot(limit, should_cancel=should_cancel)
         state["inflight"] = int(state.get("inflight") or 0) + 1
+        try:
+            text, tokens, err = await call_build_model(
+                client,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                messages=messages,
+                max_tokens=max_tokens,
+                usage_sink=usage_sink,
+            )
+        finally:
+            state["inflight"] = max(0, int(state.get("inflight") or 0) - 1)
+            if held:
+                await _release_slot()
+        if err is None:
+            return text, tokens, err
+        if err.code not in _POOL_FAILOVER_CODES:
+            # 契约/截断类错误不是通道故障：换条目重试只会为同一个确定性失败烧配额。
+            return text, tokens, err
+        state["cooldown_until"] = time.monotonic() + _POOL_COOLDOWN_SECONDS
+        logger.warning("selfbuild: pool entry %s failed (%s), failing over", label, err.code)
+    # 空池、全部冷却或尝试用尽：回退主通道一次（单模型部署行为与从前完全一致）。
+    held = await _acquire_slot(limit, should_cancel=should_cancel)
     try:
-        text, tokens, err = await call_build_model(
+        return await call_build_model(
             client,
-            base_url=base_url,
-            api_key=api_key,
-            model=model,
+            base_url=str(config["base_url"]),
+            api_key=str(config["api_key"]),
+            model=str(config["model"]),
             messages=messages,
             max_tokens=max_tokens,
             usage_sink=usage_sink,
         )
     finally:
-        if state is not None:
-            state["inflight"] = max(0, int(state.get("inflight") or 0) - 1)
         if held:
             await _release_slot()
-    if entry is not None and state is not None and err is not None:
-        if err.code == "rate_limited":
-            state["cooldown_until"] = time.monotonic() + _POOL_COOLDOWN_SECONDS
-    return text, tokens, err
 
 
 def progress_for(stage: str, *, done: int = 0, total: int = 1) -> int:

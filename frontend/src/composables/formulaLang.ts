@@ -17,6 +17,8 @@
  * * ⅆx：微分算子 d x；ℂ(n,k) / ℙ(n,k)：组合/排列。
  */
 
+import { formulaToTex, namedChemTex } from "./chemNomenclature";
+
 /** 中文数字 → 阿拉伯数字（支持到千位与「点」小数；认不出原样交回）。 */
 export function cnToNumber(s: string): string {
   if (/^[0-9]+(?:\.[0-9]+)?$/.test(s)) return s;
@@ -260,8 +262,31 @@ const PHYSCHEM_TERMS: [string, string][] = [
 ];
 
 /**
+ * 物种名 → LaTeX 符号：已知元素中文名 → \mathrm{符号}；
+ * 可命名化合物 → 化学式；认不出 → \text{原名}（保证 KaTeX 可渲染）。
+ */
+export function speciesTex(name: string): string {
+  const ELEMENT_CN: Record<string, string> = {
+    氢: "H", 氦: "He", 锂: "Li", 铍: "Be", 硼: "B", 碳: "C", 氮: "N", 氧: "O",
+    氟: "F", 氖: "Ne", 钠: "Na", 镁: "Mg", 铝: "Al", 硅: "Si", 磷: "P", 硫: "S",
+    氯: "Cl", 氩: "Ar", 钾: "K", 钙: "Ca", 钪: "Sc", 钛: "Ti", 钒: "V", 铬: "Cr",
+    锰: "Mn", 铁: "Fe", 钴: "Co", 镍: "Ni", 铜: "Cu", 锌: "Zn", 溴: "Br", 银: "Ag",
+    锡: "Sn", 碘: "I", 钡: "Ba", 铂: "Pt", 金: "Au", 汞: "Hg", 铅: "Pb", 铀: "U",
+  };
+  const sym = ELEMENT_CN[name];
+  if (sym) return `\\mathrm{${sym}}`;
+  const named = namedChemTex(name);
+  if (named.length > 0) return named[0]!;
+  const flat = formulaToTex(name);
+  if (flat) return flat;
+  return `\\text{${name}}`;
+}
+
+/**
  * 整串物理化学术语转写：「反应1的标准吉布斯自由能」→ \Delta_{r}G_{m,1}^{\ominus}。
- * 只认整串（允许「反应N的」前缀），混在算式里的术语交给分段器。
+ * 允许「反应N的」或「<物种>的」前缀（碳的/水的/铁的…）：物种渲染为下标符号
+ * （已知元素 → \mathrm{C}，化合物 → 化学式，认不出 → \text{物种}）。
+ * 混在算式里的术语交给分段器。
  */
 export function physchemTex(raw: string): string | null {
   const input = raw.trim().replace(/\s+/g, "");
@@ -269,15 +294,72 @@ export function physchemTex(raw: string): string | null {
   const m = /^(?:反应([0-9一二三四五六七八九十]+)的)?(.+)$/.exec(input);
   if (!m) return null;
   const idx = m[1] ? cnToNumber(m[1]) : "";
-  const term = m[2]!;
+  let term = m[2]!;
+  // 「<物种>的<术语>」前缀（反应N的 已在上面消费；物种名不含「的」）。
+  let species = "";
+  const sm = /^([^的]{1,12})的(.+)$/.exec(term);
+  if (!idx && sm) {
+    const head = sm[1]!;
+    const tail = sm[2]!;
+    if (PHYSCHEM_TERMS.some(([zh]) => tail === zh || tail === `${zh}变`)) {
+      species = speciesTex(head);
+      term = tail;
+    }
+  }
   for (const [zh, tex] of PHYSCHEM_TERMS) {
     if (term === zh || term === `${zh}变`) {
-      if (!idx) return tex;
-      // 反应序号拼入下标：G_{m} → G_{m,1}；E^{\ominus} → E_{1}^{\ominus}。
-      if (tex.includes("_{m}")) return tex.replace("_{m}", `_{m,${idx}}`);
-      if (tex.includes("^{\\ominus}")) return tex.replace("^{\\ominus}", `_{${idx}}^{\\ominus}`);
-      return `${tex}_{${idx}}`;
+      let body = tex;
+      if (species) {
+        // 物种拼入下标：\Delta_{r}G_{m} → \Delta_{r}G_{m}(\mathrm{C})；
+        // 用括号注记而不是改写热力学下标语义（生成焓 ≠ 反应焓）。
+        body = `${tex}\\left(${species}\\right)`;
+      } else if (idx) {
+        // 反应序号拼入下标：G_{m} → G_{m,1}；E^{\ominus} → E_{1}^{\ominus}。
+        if (tex.includes("_{m}")) body = tex.replace("_{m}", `_{m,${idx}}`);
+        else if (tex.includes("^{\\ominus}")) body = tex.replace("^{\\ominus}", `_{${idx}}^{\\ominus}`);
+        else body = `${tex}_{${idx}}`;
+      }
+      return body;
     }
   }
   return null;
+}
+
+/**
+ * 混合 LaTeX+中文净化：把 \text{…}/\mathrm{…} 等文本组之外的裸中文串
+ * 包进 \text{…}，让「碳的…\longrightarrow \xrightarrow{\text{催化剂}}」
+ * 这类混写能直接过 KaTeX，而不是掉进递归下降解析器报错。
+ *
+ * 规则（确定性、幂等）：
+ * * 已在 \text/\textrm/\textbf/\textit/\mathrm/\operatorname 花括号内的中文原样保留；
+ * * 其余连续中文（含中文标点）包成 \text{…}，前后补空格与命令隔开；
+ * * 无反斜杠命令的纯中文句子也整段包 \text{…}（优雅文本候选，绝不红色报错）。
+ */
+export function wrapBareCjkForLatex(raw: string): string {
+  const CJK = "[\\u3400-\\u9fff\\u3000-\\u303f\\uff00-\\uffef]";
+  const cjkRun = new RegExp(`${CJK}+`, "g");
+  // 先标出受保护文本组（\text{…} 等，含一层嵌套花括号）的区间。
+  const protectedRanges: [number, number][] = [];
+  const groupRe = /\\(?:text|textrm|textbf|textit|mathrm|operatorname)\s*\{(?:[^{}]|\{[^{}]*\})*\}/g;
+  let gm: RegExpExecArray | null;
+  while ((gm = groupRe.exec(raw)) !== null) {
+    protectedRanges.push([gm.index, gm.index + gm[0].length]);
+  }
+  const isProtected = (i: number): boolean =>
+    protectedRanges.some(([s, e]) => i >= s && i < e);
+  let out = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+  cjkRun.lastIndex = 0;
+  while ((m = cjkRun.exec(raw)) !== null) {
+    if (isProtected(m.index)) continue;
+    out += raw.slice(last, m.index);
+    // 与前文命令/字符隔开（KaTeX 中 \alpha 后直接跟 \text 没问题，但空格更稳）。
+    const needSpaceBefore = out.length > 0 && !/\s$/.test(out);
+    out += `${needSpaceBefore ? " " : ""}\\text{${m[0]}}`;
+    last = m.index + m[0].length;
+  }
+  out += raw.slice(last);
+  // 中文串后面紧跟字母命令时补空格（\text{碳}\longrightarrow 已自带反斜杠边界）。
+  return out.replace(/\}(?=[A-Za-z0-9])/g, "} ").replace(/\s+/g, " ").trim();
 }

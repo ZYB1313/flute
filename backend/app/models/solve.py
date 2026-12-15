@@ -260,4 +260,11 @@ class SolveErrorItem(UUIDPkMixin, TimestampMixin, Base):
     )
     explanation: Mapped[str] = mapped_column(Text, nullable=False, default="")
     corrected_latex: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    #: V2.0.6 分级 AI 提示缓存（[{level, hint_md}]，append-only）。
+    #: 同 level 幂等回放不重复付费；不进学生端投影/导出（学生经
+    #: hint 端点逐级领取）。attempt_id 可空的自动项也能缓存，
+    #: 故落本表而非 solve_events（其 attempt_id 非空）。
+    hint_history: Mapped[list[Any]] = mapped_column(
+        JsonDict, nullable=False, default=list, server_default=text("'[]'")
+    )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

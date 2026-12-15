@@ -111,6 +111,10 @@ _VISION_BATCH_RETRYABLE = frozenset(
     {"network", "timeout", "model_error", "rate_limited", "upstream_error"}
 )
 
+#: v2.0.6（需求⑩）：一个分片瞬态失败后最多尝试的令牌数（含首次）。有界重试，
+#: 失败令牌冷却＋排除，保证「迅速分发给其余 API」而不是无限烧配额。
+_PART_TOKEN_ATTEMPTS = 3
+
 #: 阶段中文名（失败详情里告诉用户/运维死在哪一步；与前端 STAGE_LABELS 同口径）。
 _STAGE_LABELS: dict[str, str] = {
     "uploaded": "上传",
@@ -375,14 +379,23 @@ async def _parse_parts_for_file(
 
     pending = [i for i, item in enumerate(state) if not item.get("done")]
 
-    async def _attempt_part(index: int) -> mineru_client.ParseErrorInfo | None:
+    async def _attempt_part(
+        index: int, *, exclude: set[uuid.UUID] | None = None
+    ) -> mineru_client.ParseErrorInfo | None:
         """Run one part's upload→poll→download→charge chain once.
 
         Returns None on success (state/zips mutated), else the explanation.
+        v2.0.6（需求⑩）：``exclude`` 传入本片已失败过的令牌 id，重试立即换钥匙。
         """
-        pick = await pick_token(session)
+        # 首次尝试保持单参调用形状（既有测试替身按位置参数伪造 pick_token）。
+        pick = (
+            await pick_token(session)
+            if not exclude
+            else await pick_token(session, exclude=exclude)
+        )
         if pick is None:
             return mineru_client.PARSE_ERRORS["no_token"]
+        state[index]["token_id"] = str(pick.token_id)
         token = await self_build_service.token_plaintext(session, pick.token_id)
         if not token:
             await record_token_result(
@@ -474,12 +487,18 @@ async def _parse_parts_for_file(
             # upstream calls (or charges) for a job the operator stopped.
             first_error = first_error or mineru_client.PARSE_ERRORS["cancelled"]
             break
-        err = await _attempt_part(index)
-        # 整片级瞬断重试：客户端内部重试之外，再给一次「换令牌重跑整片」的机会。
+        # v2.0.6（需求⑩）：瞬态失败立即换令牌重跑整片，不再干等 3 秒。失败令牌
+        # 已被 record_token_result 冷却，exclude 再保证本片重试不会撞回同一把钥匙。
         # 只对网络/超时/上游类错误重试；凭据、坏文件、额度类不重试（重试也无意义）。
-        if err is not None and err.code in part_retryable:
-            await asyncio.sleep(3.0)
-            err = await _attempt_part(index)
+        tried_tokens: set[uuid.UUID] = set()
+        err = await _attempt_part(index)
+        attempts = 1
+        while err is not None and err.code in part_retryable and attempts < _PART_TOKEN_ATTEMPTS:
+            last_pick = state[index].get("token_id")
+            if last_pick:
+                tried_tokens.add(uuid.UUID(str(last_pick)))
+            err = await _attempt_part(index, exclude=tried_tokens)
+            attempts += 1
         if err is not None:
             first_error = first_error or err
             if err.code in ("no_token", "token_invalid"):

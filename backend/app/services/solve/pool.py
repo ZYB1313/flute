@@ -37,6 +37,7 @@ from app.core.security import decrypt_secret, derive_fernet_key
 __all__ = [
     "acquire_slot",
     "call_entry_http",
+    "clear_cooldown",
     "pick_solve_entry",
     "pool_status",
     "release_slot",
@@ -136,11 +137,15 @@ def _entry_state(label: str) -> dict[str, Any]:
     return _POOL_STATE.setdefault(label, {"inflight": 0, "cooldown_until": 0.0})
 
 
-def pick_solve_entry(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+def pick_solve_entry(
+    entries: list[dict[str, Any]], *, exclude: set[str] | None = None
+) -> dict[str, Any] | None:
     """Pick the least busy entry (in-flight / weight), skipping cooldowns.
 
     Args:
         entries: normalised pool entries.
+        exclude: entry labels already tried by the current call (v2.0.6
+            failover); skipped even when not cooling down yet.
 
     Returns:
         dict | None: the chosen entry, or None when every entry is cooling
@@ -149,7 +154,10 @@ def pick_solve_entry(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
     now = time.monotonic()
     candidates: list[tuple[float, int, dict[str, Any]]] = []
     for index, entry in enumerate(entries):
-        state = _POOL_STATE.get(str(entry.get("label") or entry["model"])) or {}
+        label = str(entry.get("label") or entry["model"])
+        if exclude and label in exclude:
+            continue
+        state = _POOL_STATE.get(label) or {}
         if float(state.get("cooldown_until") or 0.0) > now:
             continue
         weight = max(1, int(entry.get("weight", 1)))
@@ -164,6 +172,16 @@ def pick_solve_entry(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
 def mark_cooldown(label: str) -> None:
     """Cool one entry down after a 429 / empty reply (best effort)."""
     _entry_state(label)["cooldown_until"] = time.monotonic() + _POOL_COOLDOWN_SECONDS
+
+
+def clear_cooldown(label: str) -> None:
+    """Lift one entry's cooldown after a probe proves it healthy (v2.0.6).
+
+    In-flight counters are untouched: a probe says nothing about running calls.
+    """
+    state = _POOL_STATE.get(label)
+    if state is not None:
+        state["cooldown_until"] = 0.0
 
 
 def bump_inflight(label: str, delta: int) -> None:

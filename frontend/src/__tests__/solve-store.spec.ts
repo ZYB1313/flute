@@ -25,6 +25,7 @@ vi.mock("@/api/solve", () => ({
   generateSolveCorrection: vi.fn(),
   generateSolveProblem: vi.fn(),
   fetchSolveHint: vi.fn(),
+  fetchSolveErrorHint: vi.fn(),
   revealSolveSteps: vi.fn(),
   skipSolveStep: vi.fn(),
 }));
@@ -33,6 +34,7 @@ import {
   checkSolveExpressions,
   completeSolveAttempt,
   createSolveAttempt,
+  fetchSolveErrorHint,
   fetchSolveErrorItems,
   fetchSolveHint,
   fetchSolveProblems,
@@ -597,5 +599,76 @@ describe("solve store：V2.0.4 弹窗选书直接传 slug（无需先加载列�
     expect(mockedGenerate).toHaveBeenCalledWith("book-b");
     expect(store.slug).toBe("book-b");
     expect(store.currentItemId).toBe("e-auto");
+  });
+});
+
+describe("solve store：V2.0.6 分级提示与命制超时恢复", () => {
+  const mockedErrorHint = vi.mocked(fetchSolveErrorHint);
+  const mockedGenSolve = vi.mocked(generateSolveProblem);
+
+  it("改错分级提示：level 递增到顶后不再请求；失败给人话", async () => {
+    mockedErrorHint
+      .mockResolvedValueOnce({ level: 1, max_level: 3, hint_md: "方向提示" })
+      .mockResolvedValueOnce({ level: 3, max_level: 3, hint_md: "最直白提示" });
+    const store = useSolveStore();
+    await store.requestErrorHint("e1");
+    expect(mockedErrorHint).toHaveBeenCalledWith("e1");
+    expect(store.errorHintFor("e1").level).toBe(1);
+    expect(store.errorHintFor("e1").hint_md).toBe("方向提示");
+    await store.requestErrorHint("e1");
+    expect(store.errorHintFor("e1").level).toBe(3);
+    await store.requestErrorHint("e1"); // 到顶幂等拒绝
+    expect(mockedErrorHint).toHaveBeenCalledTimes(2);
+
+    mockedErrorHint.mockRejectedValue(new ApiError("提示生成失败，请稍后重试", 50300, null, 503));
+    await store.requestErrorHint("e2");
+    expect(store.errorHintFor("e2").error).toContain("提示生成失败");
+    expect(store.errorHintFor("e2").busy).toBe(false);
+  });
+
+  it("陪写命制超时：刷新题列表捞回成品，不清空在写作答", async () => {
+    mockedGenSolve.mockRejectedValue(
+      new ApiError("请求超时：网络或服务响应过慢，请稍后重试", 0, null, null),
+    );
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.startProblem("p1");
+    store.setStepLatex(1, "x");
+    await store.generateSolving();
+    expect(store.solvingGenerateError).toContain("生成用时较长");
+    // 在写作答不被误清（不走 loadProblems 的 resetAttempt）。
+    expect(store.attemptId).toBe("a1");
+    expect(store.steps[0]!.latex).toBe("x");
+    expect(store.problems).toHaveLength(1);
+  });
+
+  it("改错命制超时：最新一条是新增才打开；无新题给人话", async () => {
+    mockedGenerate.mockRejectedValue(new ApiError("请求超时：网络或服务响应过慢", 0, null, null));
+    const fresh = {
+      id: "e-new",
+      problem_id: "p1",
+      problem_title: "求极限",
+      statement_md: "题面",
+      steps: [{ ordinal: 1, latex: "x", verdict: "incorrect" }],
+      stage: "none",
+      created_at: null,
+      source: "auto",
+    };
+    const old = { ...fresh, id: "e-old", source: "manual" };
+    const store = useSolveStore();
+    // 先有旧条目：超时刷新后最新一条是新增，才认定后台成品。
+    mockedErrorItems.mockResolvedValue({ items: [old] as never });
+    await store.loadErrorItems("book-a");
+    mockedErrorItems.mockResolvedValue({ items: [fresh, old] as never });
+    await store.generateCorrection("book-a");
+    expect(store.currentItemId).toBe("e-new");
+    expect(store.generateError).toBeNull();
+
+    // 无新题：队列仍只有旧条目，不打开、给人话提示。
+    store.closeErrorItem();
+    mockedErrorItems.mockResolvedValue({ items: [old] as never });
+    await store.generateCorrection("book-a");
+    expect(store.currentItemId).toBeNull();
+    expect(store.generateError).toContain("生成用时较长");
   });
 });

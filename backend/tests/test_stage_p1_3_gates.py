@@ -679,14 +679,23 @@ async def test_gate_2_qps_limit_prevents_upstream_429(
     await _seed_channel(
         db, name="gate-qps", model=MODEL_FLASH_250414, upstream=30, qps_limit=1
     )
-    upstream = _MockUpstream(rate_limit_per_second=1)
+    # v2.0.6 加固（不弱化任何断言）：第 1 条用 hold **占住槽位**，第 2、3 条必然被
+    # 在途维度拦成 queued —— 不再赌「三次请求恰好落在同一个 1 秒 qps 窗口里」。
+    # qps 窗口是墙钟 1 秒：负载高时第 1 条的 _collect 可能耗时 >1s，窗口翻滚后第 2 条
+    # 被**合法**放行（qps_limit=1 的语义本就是「每秒 1 个」），queued 断言假失败。
+    # 这与门禁 5 用 hold 钉住「阀路占槽、多一路排队」中间态是同一手法。
+    hold = asyncio.Event()
+    upstream = _MockUpstream(rate_limit_per_second=1, hold=hold)
     gateway = _make_gateway(
         session_factory, AdmissionGate(client=redis_client), upstream, queue_wait=0.2
     )
 
-    first = await _collect(gateway.stream(mode=RoutingMode.CHAT, messages=_MESSAGES))
-    assert _text_of(first) == "答"
-    assert upstream.calls == 1
+    first_task = asyncio.create_task(
+        _collect(gateway.stream(mode=RoutingMode.CHAT, messages=_MESSAGES))
+    )
+    assert await _wait_until(lambda: upstream.calls >= 1, timeout=5.0), (
+        "第 1 条请求没有打到上游"
+    )
 
     positions: list[int | None] = []
     for i in range(2):
@@ -696,6 +705,11 @@ async def test_gate_2_qps_limit_prevents_upstream_429(
         queued = [e for e in events if e.kind is GatewayEventKind.QUEUED]
         assert queued, "第 2、3 条应当被本地拦成 queued，而不是发给上游"
         positions.append(queued[0].position)
+
+    hold.set()
+    first = await first_task
+    assert _text_of(first) == "答"
+    assert upstream.calls == 1
 
     # 上游**从未因超额而 429** —— 这才是本门禁真正的、与测试负载无关的不变量。
     #
@@ -949,8 +963,12 @@ async def test_gate_5_overflow_goes_to_queue_without_blocking_the_loop(
 
     # 确定性地等到「阀 路占住槽、第 阀+1 路在排队」这个中间态。用轮询而不是固定
     # sleep：见 _wait_until 的 docstring（固定 sleep 会因机器负载与用例顺序而假失败）。
-    reached = await _wait_until(lambda: upstream.calls >= valve, timeout=5.0)
-    assert reached, f"5s 内没有 {valve} 路打到上游（可能槽位数算错了）"
+    # v2.0.6 加固：按**实际到达数**等（calls >= valve），不再按任务数等——冷启动/
+    # 高负载下个别任务的首次 DB/Redis 往返可能超过 5s，按任务数等会在它到达前就断言，
+    # 得到 queued==0 的假失败。阀路占住槽后第 valve+1 路必然在队列里轮询（QUEUED
+    # 事件在放行后才发出），所以等到 calls==valve 时中间态一定已成立。
+    reached = await _wait_until(lambda: upstream.calls >= valve, timeout=20.0)
+    assert reached, f"20s 内没有 {valve} 路打到上游（可能槽位数算错了）"
 
     # --- 关键断言都在放行**之前**做：此刻阀值正把并发压在 valve ---
     # 恰好「阀」路打到上游（不是 valve+1）：第 valve+1 路被 A5 的全局阀挡在本地。

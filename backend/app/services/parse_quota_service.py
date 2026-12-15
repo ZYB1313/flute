@@ -297,13 +297,20 @@ def _roll_day(row: MinerUToken) -> None:
         row.day_pages = 0
 
 
-async def pick_token(session: AsyncSession) -> TokenPick | None:
+async def pick_token(
+    session: AsyncSession, *, exclude: set[uuid.UUID] | None = None
+) -> TokenPick | None:
     """Choose the least-congested usable token.
 
     Congestion is measured **per account group**, not per token: tokens of one
     account share its daily priority budget, so summing them would triple-count
     capacity. Within the best group the least-recently-used token wins, which
     spreads wear and avoids hammering one key.
+
+    Args:
+        session: database session.
+        exclude: token ids that already failed for the current part (v2.0.6
+            需求⑩); they are skipped so the retry immediately uses another key.
 
     Returns:
         TokenPick | None: the pick, or None when no token is configured/enabled.
@@ -321,6 +328,8 @@ async def pick_token(session: AsyncSession) -> TokenPick | None:
     now = datetime.now(UTC)
     usable: list[MinerUToken] = []
     for row in rows:
+        if exclude and row.id in exclude:
+            continue  # v2.0.6: 本片已失败过的令牌，立即换另一把钥匙
         if not row.token_encrypted:
             continue  # unconfigured: never send an empty key upstream
         if row.expires_at is not None and row.expires_at <= now:

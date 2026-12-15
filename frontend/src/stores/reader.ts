@@ -323,9 +323,16 @@ export const useReaderStore = defineStore("reader", () => {
     }
   }
 
-  async function loadTags(): Promise<void> {
+  /**
+   * Load the tag cloud (B5).
+   *
+   * Args:
+   *   space: optional library slug (v2.0.6 需求9). The server narrows the
+   *     counts; the frontend never filters visibility itself.
+   */
+  async function loadTags(space?: string): Promise<void> {
     try {
-      const list = await contentApi.listTags();
+      const list = await contentApi.listTags(space);
       tags.value = Array.isArray(list) ? list : [];
     } catch (err) {
       error.value = toApiError(err).message;

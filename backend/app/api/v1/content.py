@@ -497,16 +497,26 @@ async def search(
 
 
 @router.get("/tags", summary="标签云")
-async def tags(session: DbSession, current: CurrentUser) -> dict[str, Any]:
+async def tags(
+    session: DbSession,
+    current: CurrentUser,
+    space: Annotated[str | None, Query(max_length=120)] = None,
+) -> dict[str, Any]:
     """Tags in use across the visible corpus (B5).
 
     Counts are derived from the visible set rather than the cached
     ``Tag.node_count`` column, which counts the whole vault and would leak the
     size of hidden collections.
 
+    v2.0.6 需求9: ``space`` narrows the cloud to one library (the tag page's
+    book picker), mirroring ``/graph`` and ``/tags/nodes``. A slug the caller
+    cannot see is indistinguishable from one that does not exist: both are
+    404, so the parameter cannot probe private libraries.
+
     Args:
         session: request-scoped database session.
         current: the authenticated principal.
+        space: optional library slug to narrow the cloud.
 
     Returns:
         dict[str, Any]: ``ok`` envelope with a list of :class:`TagOut`,
@@ -514,9 +524,17 @@ async def tags(session: DbSession, current: CurrentUser) -> dict[str, Any]:
 
     Raises:
         LicenseExpired: when the licence gate failed (A6).
+        NotFound: when the optional ``space`` slug names no visible library.
     """
     scope = scope_from_context(current)
-    rows = await list_tags(session, scope)
+    space_id: uuid.UUID | None = None
+    if space:
+        spaces = await list_visible_spaces(session, scope)
+        match = next((s for s in spaces if s.slug == space), None)
+        if match is None:
+            raise NotFound("知识库不存在", code=ErrorCode.NOT_FOUND)
+        space_id = match.id
+    rows = await list_tags(session, scope, space_id=space_id)
     return ok([t.model_dump() for t in rows])
 
 

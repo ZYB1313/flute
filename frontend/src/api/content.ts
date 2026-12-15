@@ -141,12 +141,17 @@ export function search(q: string, page = 1, size = 20): Promise<SearchOut> {
 /**
  * The tag cloud over the visible corpus (B5).
  *
+ * Args:
+ *   space: optional library slug (v2.0.6 需求9 book picker). When given, the
+ *     cloud counts only that library's visible notes, agreeing with the tag
+ *     list opened inside the same library.
+ *
  * Returns:
  *   Promise<TagOut[]>: most-used first. Counts exclude anything the caller
  *     cannot see, so a hidden collection's size never leaks.
  */
-export function listTags(): Promise<TagOut[]> {
-  return apiGet<TagOut[]>("/tags");
+export function listTags(space?: string): Promise<TagOut[]> {
+  return apiGet<TagOut[]>("/tags", space ? { space } : undefined);
 }
 
 /**

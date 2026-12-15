@@ -14,6 +14,7 @@ import { computed, ref, toRef, watch } from "vue";
 
 import FormulaSuggest from "@/components/solve/FormulaSuggest.vue";
 import { extractFormulaSegments, useFormulaParse, type FormulaSegment } from "@/composables/useFormulaParse";
+import { wrapBareCjkForLatex } from "@/composables/formulaLang";
 
 const props = withDefaults(
   defineProps<{
@@ -79,14 +80,29 @@ const panelOpen = ref(false);
 const previewHtml = computed(() => {
   const tex = props.modelValue.trim();
   if (!tex) return "";
-  try {
-    return katex.renderToString(tex, {
+  const render = (src: string): string =>
+    katex.renderToString(src, {
       displayMode: true,
       throwOnError: false,
       output: "html",
       strict: false,
       trust: false,
     });
+  try {
+    let html = render(tex);
+    // V2.0.6 混写兜底：KaTeX 报红且含中文 → 裸中文包 \text{…} 重渲。
+    if (html.includes("katex-error") && /[㐀-鿿]/.test(tex)) {
+      const wrapped = wrapBareCjkForLatex(tex);
+      if (wrapped && wrapped !== tex) html = render(wrapped);
+    }
+    // 仍报错 → 中性原文展示（不红色吓人、不抛异常）。
+    if (html.includes("katex-error")) {
+      return `<code class="solve-editor__fallback">${tex
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")}</code>`;
+    }
+    return html;
   } catch {
     return `<code class="solve-editor__fallback">${tex
       .replace(/&/g, "&amp;")
@@ -96,6 +112,8 @@ const previewHtml = computed(() => {
 });
 
 function onInput(event: Event): void {
+  // 手动键入改动文本后，符号模块登记作废（退格回到逐字删除）。
+  insertedModules.value = [];
   emit("update:modelValue", (event.target as HTMLTextAreaElement).value);
 }
 
@@ -111,6 +129,11 @@ function insertAtCursor(text: string): void {
   const end = el.selectionEnd ?? value.length;
   const next = value.slice(0, start) + text + value.slice(end);
   emit("update:modelValue", next);
+  // V2.0.6 登记刚插入的符号模块（退格整块删除用）；只保留最近 16 个。
+  insertedModules.value = [
+    ...insertedModules.value.slice(-15),
+    { text, start, end: start + text.length, value: next },
+  ];
   // 光标落在插入文本之后（模板里的 {} 占位由学生自己填）。
   requestAnimationFrame(() => {
     el.focus();
@@ -219,6 +242,19 @@ interface FracSkeleton {
 }
 const fracSkeleton = ref<FracSkeleton | null>(null);
 
+/**
+ * V2.0.6 符号模块原子删除：符号面板插入的整串（\frac{}{}、\xrightarrow{…}…）
+ * 在紧随其后按退格时整块删掉，而不是一个字符一个字符删出语法错误。
+ * 只认「插入后原文未再改动」的模块；学生编辑过内部就走普通逐字删除。
+ */
+interface InsertedModule {
+  text: string;
+  start: number;
+  end: number;
+  value: string;
+}
+const insertedModules = ref<InsertedModule[]>([]);
+
 function onKeydown(event: KeyboardEvent): void {
   if (props.disabled) return;
   if (candidates.value.length > 0) {
@@ -261,6 +297,30 @@ function onKeydown(event: KeyboardEvent): void {
       return;
     }
     fracSkeleton.value = null;
+  }
+  // V2.0.6 退格整块删除符号模块（光标紧随模块末尾且原文未再改动）。
+  if (event.key === "Backspace" && !event.isComposing) {
+    const el = textarea.value;
+    const value = props.modelValue;
+    const pos = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? pos;
+    if (el && pos === end) {
+      const hit = insertedModules.value.find(
+        (m) => m.value === value && m.end === pos && value.slice(m.start, m.end) === m.text,
+      );
+      if (hit) {
+        event.preventDefault();
+        insertedModules.value = insertedModules.value.filter((m) => m !== hit);
+        emit("update:modelValue", value.slice(0, hit.start) + value.slice(hit.end));
+        requestAnimationFrame(() => {
+          el.focus();
+          el.setSelectionRange(hit.start, hit.start);
+        });
+        return;
+      }
+    }
+    // 普通退格会改动文本：所有已登记模块作废，避免误删学生编辑过的内容。
+    insertedModules.value = [];
   }
   if (event.key !== "/") return;
   const el = textarea.value;
@@ -529,7 +589,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 .solve-editor__fallback {
-  color: var(--c-danger);
+  color: var(--c-text-muted);
   font-size: var(--fs-xs);
   word-break: break-all;
 }

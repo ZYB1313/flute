@@ -441,7 +441,12 @@ async def spaces_to_out(
     ]
 
 
-async def _visible_ids(session: AsyncSession, scope: ContentScope) -> list[uuid.UUID]:
+async def _visible_ids(
+    session: AsyncSession,
+    scope: ContentScope,
+    *,
+    space_id: uuid.UUID | None = None,
+) -> list[uuid.UUID]:
     """Ids of every node the principal may read (B5/B6 shared step).
 
     SQL does the heavy lifting via :func:`apply_node_scope`; the ``users``
@@ -451,6 +456,8 @@ async def _visible_ids(session: AsyncSession, scope: ContentScope) -> list[uuid.
     Args:
         session: database session.
         scope: the resolved scope.
+        space_id: restrict to one library when given (v2.0.6 book-scoped tag
+            cloud). The F2 gate still applies inside that library.
 
     Returns:
         list[uuid.UUID]: visible node ids.
@@ -459,6 +466,8 @@ async def _visible_ids(session: AsyncSession, scope: ContentScope) -> list[uuid.
         LicenseExpired: when the licence gate failed (A6).
     """
     stmt = select(Node.id, Node.visible_scope, Node.visible_user_ids)
+    if space_id is not None:
+        stmt = stmt.where(Node.space_id == space_id)
     stmt = apply_node_scope(stmt, scope)
     rows = (await session.execute(stmt)).all()
     out: list[uuid.UUID] = []
@@ -489,7 +498,12 @@ def _id_visible(vis_scope: object, allow: object, scope: ContentScope) -> bool:
     return str(scope.user_id) in {str(x) for x in allow}
 
 
-async def list_tags(session: AsyncSession, scope: ContentScope) -> list[TagOut]:
+async def list_tags(
+    session: AsyncSession,
+    scope: ContentScope,
+    *,
+    space_id: uuid.UUID | None = None,
+) -> list[TagOut]:
     """Tag cloud over the visible corpus only (B5).
 
     Counts are computed from the visible-id set, not from ``Tag.node_count``:
@@ -499,6 +513,9 @@ async def list_tags(session: AsyncSession, scope: ContentScope) -> list[TagOut]:
     Args:
         session: database session.
         scope: the resolved scope.
+        space_id: restrict the cloud to one library when given (v2.0.6 需求9
+            book picker). Counts then agree with ``list_nodes_by_tag`` opened
+            inside the same library.
 
     Returns:
         list[TagOut]: tags used by visible nodes, most-used first.
@@ -506,7 +523,7 @@ async def list_tags(session: AsyncSession, scope: ContentScope) -> list[TagOut]:
     Raises:
         LicenseExpired: when the licence gate failed (A6).
     """
-    ids = await _visible_ids(session, scope)
+    ids = await _visible_ids(session, scope, space_id=space_id)
     if not ids:
         return []
     stmt = (

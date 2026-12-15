@@ -201,3 +201,30 @@ export function signSelfBuildFile(
 ): Promise<{ url: string; expires_at: number; filename: string }> {
   return adminPost(`/admin/self-build/jobs/${jobId}/files/${fileIndex}/sign`, {});
 }
+
+// ---------------------------------------------------------------------------
+// v2.0.6 MinerU 健康检测（需求⑩）：手动探测（真实打上游）＋读缓存
+// ---------------------------------------------------------------------------
+
+/** 一把 MinerU 令牌的探测结果（与通道探测同一 wire 形状，无 Key/密文）。 */
+export interface MineruTokenProbeRow {
+  token_id: string;
+  name: string;
+  ok: boolean;
+  reachable: boolean;
+  latency_ms: number | null;
+  error_kind: string;
+  message: string;
+  checked_at: string | null;
+  status: number | null;
+}
+
+/** 手动检测全部已配置令牌的健康度；不消耗页数配额，探通即解除冷却。 */
+export function probeMineruTokens(): Promise<{ items: MineruTokenProbeRow[] }> {
+  return adminPost<{ items: MineruTokenProbeRow[] }>("/admin/self-build/probe-tokens", {});
+}
+
+/** 令牌最近一次探测结果（读缓存，不打上游）。未探测过的令牌缺席。 */
+export function listMineruTokenProbes(): Promise<{ items: MineruTokenProbeRow[] }> {
+  return adminGet<{ items: MineruTokenProbeRow[] }>("/admin/self-build/token-probes");
+}

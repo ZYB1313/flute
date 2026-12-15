@@ -215,6 +215,48 @@ async def pool_status_view(
     return ok(await pool_status(session))
 
 
+@router.post("/solve/pool-probe", summary="实时检测大题模型池健康")
+async def pool_probe(
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Probe every solve pool entry live (v2.0.6 需求⑧).
+
+    探测证明恢复健康的条目立即解除冷却，马上重新参与调度；走默认网关的
+    条目由通道巡检覆盖，这里只标注。结果只含固定分类文案与延迟，绝不回显
+    base_url 与 api_key。
+
+    Args:
+        session: request-scoped session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with ``items``（label/model＋探测形状）。
+    """
+    from app.services.channel_probe import probe_solve_pool
+
+    return ok(await probe_solve_pool(session))
+
+
+@router.get("/solve/pool-probes", summary="大题模型池健康缓存")
+async def pool_probes(
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Cached solve pool probe results (no upstream calls).
+
+    Args:
+        session: request-scoped session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with ``items``；未检测过的条目缺席。
+    """
+    from app.services.channel_probe import read_solve_pool_probes
+
+    return ok({"items": await read_solve_pool_probes(session)})
+
+
 @router.post("/solve/apk-check", summary="手动检查并镜像最新 APK 安装包")
 async def apk_check(
     request: Request,

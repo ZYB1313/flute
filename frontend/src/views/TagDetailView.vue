@@ -58,6 +58,20 @@ const tag = computed<string>(() => {
   return "";
 });
 
+/**
+ * v2.0.6 需求9：词云选了书再点标签时带 `?space=`，详情页只列该书笔记，
+ * 与云上的单书计数一致。无此参数保持旧行为（全库）。取值规则同 tag。
+ */
+const spaceSlug = computed<string>(() => {
+  const raw = route.query.space;
+  if (typeof raw === "string") return raw;
+  if (Array.isArray(raw)) {
+    const first = raw[0];
+    return typeof first === "string" ? first : "";
+  }
+  return "";
+});
+
 /** Folder name for each note, so a reader can tell two same-titled notes apart. */
 const folderName = computed<Map<string, string>>(() => {
   const map = new Map<string, string>();
@@ -102,7 +116,7 @@ function backToTags(): void {
   void router.push({ name: "tags" });
 }
 
-async function load(name: string): Promise<void> {
+async function load(name: string, space?: string): Promise<void> {
   if (!name) {
     nodes.value = [];
     return;
@@ -110,7 +124,10 @@ async function load(name: string): Promise<void> {
   loading.value = true;
   errorMsg.value = null;
   try {
-    const out = await contentApi.getTagNodes(name);
+    // 无 space 时保持单参调用形状（旧契约）；有 space 才透传第二参。
+    const out = space
+      ? await contentApi.getTagNodes(name, space)
+      : await contentApi.getTagNodes(name);
     nodes.value = out.nodes;
   } catch (err) {
     nodes.value = [];
@@ -120,16 +137,22 @@ async function load(name: string): Promise<void> {
   }
 }
 
-// Refetch on every tag change, including the first render (`immediate`), so
-// back/forward between tag pages cannot show the previous tag's notes.
-watch(tag, (name) => void load(name), { immediate: true });
+// Refetch on every tag OR book change, including the first render (`immediate`),
+// so back/forward between tag pages cannot show the previous tag's notes.
+watch(
+  [tag, spaceSlug],
+  ([name, space]) => void load(name, space),
+  { immediate: true },
+);
 
 // The space list loads asynchronously in the layout; if it arrives after this
 // view mounted, group labels that were "其他知识库" can now resolve properly.
 watch(
   () => store.spaces.length,
   () => {
-    if (store.spaces.length && !nodes.value.length && tag.value) void load(tag.value);
+    if (store.spaces.length && !nodes.value.length && tag.value) {
+      void load(tag.value, spaceSlug.value);
+    }
   },
 );
 </script>

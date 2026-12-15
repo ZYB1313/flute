@@ -251,29 +251,38 @@ def check_channel_balances_task() -> dict[str, Any]:
 
 
 async def _probe_channels_async(session: AsyncSession | None = None) -> dict[str, Any]:
-    """Worker path: probe gateway channels AND the self-build pool (v2.0.5).
+    """Worker path: probe gateway channels, self-build pool, solve pool, MinerU.
 
-    两套体系都探：``model_channels`` 的启用行＋自建库主通道/模型池（后者才是
-    建库卡死场景里真正会坏的那条路）。结果只写 Redis 缓存供管理端展示，
-    **不改任何通道状态**——探测是观测，不是处置；自动停用有余额看门狗与熔断器
-    各管各的，探测再插一手只会让运营分不清是谁动的手。
+    四套体系都探：``model_channels`` 的启用行＋自建库主通道/模型池＋陪写模型池
+    ＋MinerU 令牌（v2.0.6 需求⑧⑩）。结果写 Redis 缓存供管理端展示；探测证明
+    恢复健康的池条目/令牌由探测函数**立即解除冷却**（恢复健康状态），但不改
+    通道启停——自动停用有余额看门狗与熔断器各管各的。
 
     Args:
         session: 会话；生产传 None（task_session 开 worker 会话），测试传夹具会话。
 
     Returns:
-        dict[str, Any]: ``{"channels_checked", "channels_ok", "selfbuild_checked",
-        "selfbuild_ok"}``。单侧失败只记日志，不连累另一侧。
+        dict[str, Any]: 各侧 ``*_checked``/``*_ok`` 计数汇总。单侧失败只记
+        日志，不连累另一侧。
     """
     from app.core.config import get_settings
     from app.core.security import derive_fernet_key
-    from app.services.channel_probe import probe_model_channels, probe_selfbuild
+    from app.services.channel_probe import (
+        probe_mineru_tokens,
+        probe_model_channels,
+        probe_selfbuild,
+        probe_solve_pool,
+    )
 
     summary: dict[str, Any] = {
         "channels_checked": 0,
         "channels_ok": 0,
         "selfbuild_checked": 0,
         "selfbuild_ok": 0,
+        "solve_checked": 0,
+        "solve_ok": 0,
+        "mineru_checked": 0,
+        "mineru_ok": 0,
     }
     async with task_session(session) as owned:
         try:
@@ -291,6 +300,20 @@ async def _probe_channels_async(session: AsyncSession | None = None) -> dict[str
             summary["selfbuild_ok"] = sum(1 for item in items if item["ok"])
         except Exception:
             logger.warning("selfbuild connectivity sweep failed", exc_info=True)
+        try:
+            sp = await probe_solve_pool(owned)
+            items = sp["items"]
+            summary["solve_checked"] = len(items)
+            summary["solve_ok"] = sum(1 for item in items if item["ok"])
+        except Exception:
+            logger.warning("solve pool connectivity sweep failed", exc_info=True)
+        try:
+            mt = await probe_mineru_tokens(owned)
+            items = mt["items"]
+            summary["mineru_checked"] = len(items)
+            summary["mineru_ok"] = sum(1 for item in items if item["ok"])
+        except Exception:
+            logger.warning("mineru token connectivity sweep failed", exc_info=True)
     return summary
 
 

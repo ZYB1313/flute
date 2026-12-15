@@ -96,20 +96,32 @@ async def test_entry_without_key_uses_main_key(monkeypatch: pytest.MonkeyPatch) 
 async def test_same_model_different_labels_isolate_cooldown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # v2.0.6 需求⑧：甲被限流后**立即**换用其余条目重试（不再原地等冷却）。
+    # 替身改成「首次失败、第二次成功」：既钉住 failover 真的发生（调用序甲→乙），
+    # 又保留本用例的原始意图——冷却记在甲的 label 上，乙不被牵连、照常接活。
+    # call_build_model 不接收 label，用逐条 Key（v1.2.5 能力）区分两条同名模型。
+    seen: list[str] = []
+
     async def fake_call(client: Any, **kwargs: Any) -> tuple[str, int, Any]:
-        return "", 0, mineru_client.PARSE_ERRORS["rate_limited"]
+        seen.append(str(kwargs.get("api_key") or ""))
+        if len(seen) == 1:
+            return "", 0, mineru_client.PARSE_ERRORS["rate_limited"]
+        return "ok", 1, None
 
     monkeypatch.setattr(self_build_service, "call_build_model", fake_call)
     pool = [
-        {"model": "same-model", "label": "甲"},
-        {"model": "same-model", "label": "乙"},
+        {"model": "same-model", "label": "甲", "api_key": "sk-jia"},
+        {"model": "same-model", "label": "乙", "api_key": "sk-yi"},
     ]
     cfg = _config(pool=pool, max_concurrency=2)
     async with httpx.AsyncClient() as client:
-        _text, _tokens, err = await self_build_service.call_pooled_model(
+        text, _tokens, err = await self_build_service.call_pooled_model(
             client, config=cfg, messages=[]
         )
-    assert err is not None and err.code == "rate_limited"
+    assert err is None and text == "ok", "甲失败后应立即换乙重试成功，而不是整体报错"
+    assert seen == ["sk-jia", "sk-yi"], (
+        "failover 必须真的换到另一条（同名模型、不同 label、各自的 Key）"
+    )
     state = self_build_service._POOL_STATE.get("甲")
     assert state is not None and state["cooldown_until"] > time.monotonic(), (
         "冷却应记在条目名称「甲」上，而不是模型名上"

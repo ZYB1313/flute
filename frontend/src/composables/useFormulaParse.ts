@@ -18,7 +18,14 @@
 import { onScopeDispose, ref, watch, type Ref } from "vue";
 
 import { ELEMENTS, namedChemTex } from "./chemNomenclature";
-import { cnToNumber, extendMathNotation, physchemTex, splitMathSegments, stripMathFillers } from "./formulaLang";
+import {
+  cnToNumber,
+  extendMathNotation,
+  physchemTex,
+  splitMathSegments,
+  stripMathFillers,
+  wrapBareCjkForLatex,
+} from "./formulaLang";
 
 export { ELEMENTS };
 export { splitMathSegments, stripMathFillers } from "./formulaLang";
@@ -142,6 +149,12 @@ const WORD_MAP: [string, string][] = [
 export function normalizeFormulaInput(raw: string): string {
   let text = raw.trim();
   if (!text) return "";
+  // V2.0.6 引导词剥离：「令a=h的t次幂」的「令」不是数学记号，先剥掉
+  // （与 stripMathFillers 同口径；只剥前缀，绝不碰式子内部）。
+  if (/[㐀-鿿]/.test(text)) {
+    text = text.replace(/^(?:设函数|设|令|已知|若|当|求(?!和|导)|计算|证明|解[:：]?|由题意(?:可得)?)+/, "").trim();
+    if (!text) return "";
+  }
   // 尾部残留除号（「a/b/」「a除以」）：学生还没写分母，先去掉尾除号给出
   // 完整表达式候选，绝不产出缺分母的 \frac 或语法错误。
   text = text.replace(/(?:\/|\\div|除以|除)\s*$/, "").trim();
@@ -154,7 +167,7 @@ export function normalizeFormulaInput(raw: string): string {
   // 已是 LaTeX（含反斜杠命令）或没有中文口述特征：不翻译，原样交回。
   // V2.0.5：|…| 绝对值、! 阶乘、∂ 偏导、dz/dt 导数记号也进转写通路。
   const hasNotation =
-    /[（）［］【】｛｝²³√∫∑→∂|!]/.test(text) ||
+    /[（）［］【】｛｝²³√∫∑→∂|!÷×＝∞－＋]/.test(text) ||
     /\bd[A-Za-z]\s*\/\s*d[A-Za-z]\b/.test(text) ||
     // 组合/排列的纯 ASCII 写法：C(5,2)、A_n^k（无中文也要进转写通路）。
     /[CA]\s*\(\s*[A-Za-z0-9]+\s*[,，]\s*[A-Za-z0-9]+\s*\)/.test(text) ||
@@ -180,8 +193,11 @@ export function normalizeFormulaInput(raw: string): string {
   // 求和上下限、n 次根、绝对值、阶乘、组合/排列、对数底、向量。
   text = extendMathNotation(text);
 
-  // 「N次方/次幂」→ ^N。
-  text = text.replace(/的?\s*([0-9]+)\s*次(?:方|幂)/g, "^$1");
+  // 「N次方/次幂」→ ^N；V2.0.6 扩到字母/括号指数（h的t次幂、2的(n+1)次方）。
+  text = text.replace(/的?\s*(\([^()]*\)|[A-Za-z0-9.]+)\s*次(?:方|幂)/g, (_m, e: string) => {
+    const inner = e.startsWith("(") && e.endsWith(")") ? e.slice(1, -1) : e;
+    return `^{${inner}}`;
+  });
   // 平方/立方 → 上标标记（主解析里按项收尾）。
   text = text.replace(/的平方|平方/g, "²");
   text = text.replace(/的立方|立方/g, "³");
@@ -226,7 +242,7 @@ interface ParseCtx {
 type Node =
   | { t: "atom"; tex: string }
   | { t: "group"; inner: Node | null; closed: boolean }
-  | { t: "bin"; op: string; l: Node; r: Node }
+  | { t: "bin"; op: string; l: Node; r: Node; explicit?: boolean }
   | { t: "frac"; num: Node; den: Node }
   | { t: "sqrt"; body: Node }
   | { t: "pow"; base: Node; exp: string };
@@ -586,7 +602,7 @@ function parseProduct(ctx: ParseCtx): Node | null {
         ctx.pos = mark;
         break;
       }
-      left = { t: "bin", op: "*", l: left, r: right };
+      left = { t: "bin", op: "*", l: left, r: right, explicit: true };
       continue;
     }
     if (ch === "/") {
@@ -615,7 +631,7 @@ function parseProduct(ctx: ParseCtx): Node | null {
       left =
         op === "\\div"
           ? { t: "frac", num: left, den: right }
-          : { t: "bin", op: `${op} `, l: left, r: right };
+          : { t: "bin", op: `${op} `, l: left, r: right, explicit: true };
       continue;
     }
     // 关系/箭头命令（\to \leq…）不是因子：留给 parseRelation 消费，
@@ -772,6 +788,159 @@ function divisionVariants(node: Node): Node[] {
     }
   };
   walk(node);
+  return out;
+}
+
+/** 隐式乘积的左结合因子链（bin* 左链展开；显式乘号不算隐式链）。 */
+function productFactors(node: Node): Node[] | null {
+  if (node.t === "bin" && node.op === "*") {
+    if (node.explicit) return [node];
+    const left = productFactors(node.l);
+    const right = productFactors(node.r);
+    if (!left || !right) return null;
+    return [...left, ...right];
+  }
+  return [node];
+}
+
+/** 因子链 → 左结合乘积树（单因子原样返回）。 */
+function chainProduct(factors: Node[]): Node {
+  let acc = factors[0]!;
+  for (let i = 1; i < factors.length; i += 1) {
+    acc = { t: "bin", op: "*", l: acc, r: factors[i]! };
+  }
+  return acc;
+}
+
+/** 替换树中某个节点（引用相等定位），返回新树。 */
+function replaceNode(node: Node, target: Node, replacement: Node): Node {
+  if (node === target) return replacement;
+  switch (node.t) {
+    case "bin": {
+      const l = replaceNode(node.l, target, replacement);
+      const r = replaceNode(node.r, target, replacement);
+      return l === node.l && r === node.r
+        ? node
+        : { t: "bin", op: node.op, l, r, ...(node.explicit ? { explicit: true } : {}) };
+    }
+    case "group": {
+      if (!node.inner) return node;
+      const inner = replaceNode(node.inner, target, replacement);
+      return inner === node.inner ? node : { t: "group", inner, closed: node.closed };
+    }
+    case "frac": {
+      const num = replaceNode(node.num, target, replacement);
+      const den = replaceNode(node.den, target, replacement);
+      return num === node.num && den === node.den ? node : { t: "frac", num, den };
+    }
+    case "sqrt": {
+      const body = replaceNode(node.body, target, replacement);
+      return body === node.body ? node : { t: "sqrt", body };
+    }
+    case "pow": {
+      const base = replaceNode(node.base, target, replacement);
+      return base === node.base ? node : { t: "pow", base, exp: node.exp };
+    }
+    default:
+      return node;
+  }
+}
+
+/**
+ * V2.0.6 除法 × 隐式乘积的全辖域歧义（用户核心诉求：10-Y÷4Y 不能只给一种读法）。
+ *
+ * 解析器里「/」「÷」只吃单个因子做分母，尾部隐式乘因子留在分数外面，
+ * 字面树形如 (Y/4)·Y。这里把「A ÷ B·C」的除法辖域歧义补全：分母可以
+ * 继续吸收隐式乘积链的前 k 个尾因子（k=1…n-1），剩余因子留在外面乘；
+ * 再对每个变体走和式除法提升，把「(10-Y)/(4Y)」这类读法也带上。
+ * 显式乘号（*、×、\cdot）不构成隐式链，不造歧义。
+ */
+function implicitDenVariants(root: Node): Node[] {
+  type Chain = { node: Node; factors: Node[]; host: Node | null };
+  const chains: Chain[] = [];
+  const collect = (n: Node, parent: Node | null): void => {
+    if (n.t === "bin" && n.op === "*" && !n.explicit) {
+      const parentIsImplicit =
+        parent !== null && parent.t === "bin" && parent.op === "*" && !parent.explicit;
+      if (!parentIsImplicit) {
+        const factors = productFactors(n);
+        if (factors && factors.length >= 2) chains.push({ node: n, factors, host: parent });
+      }
+    }
+    switch (n.t) {
+      case "bin":
+        collect(n.l, n);
+        collect(n.r, n);
+        break;
+      case "frac":
+        collect(n.num, n);
+        collect(n.den, n);
+        break;
+      case "group":
+        if (n.inner) collect(n.inner, n);
+        break;
+      case "sqrt":
+        collect(n.body, n);
+        break;
+      case "pow":
+        collect(n.base, n);
+        break;
+      default:
+        break;
+    }
+  };
+  collect(root, null);
+  const out: Node[] = [];
+  for (const { node, factors, host } of chains) {
+    const first = factors[0]!;
+    // 沿首因子右脊找 frac（首因子本身是 frac 最常见：a÷2b → (a/2)·b）。
+    let frac: Extract<Node, { t: "frac" }> | null = null;
+    let cur: Node = first;
+    for (;;) {
+      if (cur.t === "frac") {
+        frac = cur;
+        break;
+      }
+      if (cur.t === "bin" && cur.op === "*" && !cur.explicit) {
+        cur = cur.r;
+        continue;
+      }
+      break;
+    }
+    if (!frac) continue;
+    const f = frac;
+    for (let k = 1; k < factors.length; k += 1) {
+      const absorbed = factors.slice(1, k + 1);
+      const rest = factors.slice(k + 1);
+      const newF: Node = { t: "frac", num: f.num, den: chainProduct([f.den, ...absorbed]) };
+      const variant = rest.length > 0 ? chainProduct([newF, ...rest]) : newF;
+      const full = replaceNode(root, node, variant);
+      out.push(full);
+      // 吸收后的树再走和式除法提升：10-Y/(4Y) → (10-Y)/(4Y)。
+      for (const lifted of divisionVariants(full)) out.push(lifted);
+      // 和式提升读法：链是和式右支且首因子即 frac 时，(10-Y)/4·Y。
+      if (
+        host &&
+        host.t === "bin" &&
+        (host.op === "+" || host.op === "-") &&
+        host.r === node &&
+        first === f
+      ) {
+        const liftedSum: Node = {
+          t: "frac",
+          num: { t: "bin", op: host.op, l: host.l, r: f.num },
+          den: f.den,
+        };
+        const tail = factors.slice(1);
+        const v2: Node =
+          tail.length > 0 ? { t: "bin", op: "*", l: liftedSum, r: chainProduct(tail) } : liftedSum;
+        const full2 = replaceNode(root, host, v2);
+        out.push(full2);
+        for (const lifted of divisionVariants(full2)) out.push(lifted);
+      }
+      if (out.length >= FORMULA_MAX_CANDIDATES * 2) return out;
+    }
+  }
   return out;
 }
 
@@ -1128,9 +1297,31 @@ export function parseFormula(raw: string): string[] {
   const named = namedChemTex(input);
   if (named.length > 0) return named;
 
+  // V2.0.6 动词前缀：「生成硫酸铜」→ 先给保留动词的整句读法，再给纯化学式。
+  // chemistryReaction 要求箭头两侧都有物种，空左支（只有产物）在这里兜住。
+  const verb = /^(生成|得到|产生|析出|沉淀出)(.+)$/.exec(input);
+  if (verb) {
+    const tailNamed = namedChemTex(verb[2]!);
+    const tailSpecies = chemSpecies(verb[2]!);
+    const tailTex = tailNamed[0] ?? tailSpecies;
+    if (tailTex) {
+      const out = [`\\text{${verb[1]}}${tailTex}`];
+      if (tailNamed.length === 0) out.push(tailTex);
+      else out.push(...tailNamed);
+      return [...new Set(out)].slice(0, FORMULA_MAX_CANDIDATES);
+    }
+  }
+
   // 物理化学术语：反应1的标准吉布斯自由能 → ΔrGm,1⊖。
   const phys = physchemTex(input);
   if (phys) return [phys];
+
+  // V2.0.6 混合 LaTeX+中文：符号面板插入的命令与口述中文混写时，把裸中文
+  // 包进 \text{…} 后单候选透传（绝不掉进解析器报红色源码）。
+  if (/\\[A-Za-z]+/.test(input) && /[㐀-鿿]/.test(input)) {
+    const wrapped = wrapBareCjkForLatex(input);
+    if (wrapped) return [wrapped];
+  }
 
   const normalized = normalizeFormulaInput(input);
   if (!normalized) return [];
@@ -1204,9 +1395,15 @@ export function parseFormula(raw: string): string[] {
     // ③ 「a分之b+c」：分子辖域盖住右侧整段和式的读法（字面读法已在①）。
     const sumVar = fracSumVariants(root);
     if (sumVar) push(nodeTex(sumVar));
-    // ④ 除法作用域提升的歧义读法（给函数记法候选留 2 个名额）。
+    // ④ 除法作用域提升的歧义读法。
     for (const variant of divisionVariants(root)) {
       if (candidates.length >= FORMULA_MAX_CANDIDATES - 2) break;
+      push(nodeTex(variant));
+    }
+    // ④b V2.0.6 除法×隐式乘积全辖域：10-Y÷4Y 给 (10-Y)/(4Y)、10-(Y/4)·Y、
+    // (10-Y)/4·Y 等多种猜测，而不是只给「Y分之四再乘Y」一种。
+    for (const variant of implicitDenVariants(root)) {
+      if (candidates.length >= FORMULA_MAX_CANDIDATES - 1) break;
       push(nodeTex(variant));
     }
   }
@@ -1246,8 +1443,9 @@ export function extractFormulaSegments(raw: string): FormulaSegment[] {
   const out: FormulaSegment[] = [];
   const pushSeg = (seg: { start: number; end: number; text: string }): void => {
     const cands = parseFormula(seg.text);
-    if (cands.length === 0) return;
-    out.push({ ...seg, kind: isChemSpecies(seg.text) ? "chem" : "math", candidates: cands });
+    if (cands.length > 0) {
+      out.push({ ...seg, kind: isChemSpecies(seg.text) ? "chem" : "math", candidates: cands });
+    }
   };
   // 整段先试化学命名/反应：化学名里的连接字（溶/反应…）不该被切分规则拆散。
   const whole = stripMathFillers(raw.trim());
@@ -1276,6 +1474,17 @@ export function extractFormulaSegments(raw: string): FormulaSegment[] {
       if (hit) continue;
     }
     pushSeg(seg);
+  }
+  // V2.0.6 文本兜底：已有可转写段的混排句里，认不出的中文段也给 \text{…}
+  // 文本候选（不再整段丢弃）；纯文字句（无任何可转写段）仍按原契约返回空。
+  if (out.length > 0) {
+    for (const seg of splitMathSegments(raw)) {
+      if (out.some((s) => s.start === seg.start && s.end === seg.end)) continue;
+      if (!/[㐀-鿿]/.test(seg.text) || /\\[A-Za-z]+/.test(seg.text)) continue;
+      const wrapped = wrapBareCjkForLatex(seg.text);
+      if (wrapped) out.push({ ...seg, kind: "math", candidates: [wrapped] });
+    }
+    out.sort((a, b) => a.start - b.start);
   }
   return out;
 }

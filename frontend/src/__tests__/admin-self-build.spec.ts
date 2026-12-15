@@ -23,6 +23,8 @@ vi.mock("@/api/adminSelfBuild", () => ({
   listSelfBuildQuotas: vi.fn(),
   patchSelfBuildQuota: vi.fn(),
   signSelfBuildFile: vi.fn(),
+  probeMineruTokens: vi.fn(),
+  listMineruTokenProbes: vi.fn(),
 }));
 
 // v1.2.4：控制台新增「解析引擎与 AI 模型」卡片，挂载时并行拉后台配置。
@@ -186,6 +188,7 @@ beforeEach(() => {
     },
   ] as never);
   vi.mocked(consoleApi.listSelfBuildProbes).mockResolvedValue({ items: [] } as never);
+  vi.mocked(api.listMineruTokenProbes).mockResolvedValue({ items: [] } as never);
 });
 
 describe("V2.0.5：自建库连通性检测", () => {
@@ -263,6 +266,87 @@ describe("V2.0.5：自建库连通性检测", () => {
     // 失败不清空既有结果、不整页报错。
     expect(wrapper.findAll("[data-test='selfbuild-probe-row']").length).toBe(1);
     expect(wrapper.find(".asb__pool").exists()).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("V2.0.6：MinerU 令牌健康检测（需求⑩）", () => {
+  it("令牌区有检测健康按钮；点击后调探测接口、渲染逐条结果并刷新令牌表", async () => {
+    const probeItems = [
+      {
+        token_id: "t1",
+        name: "mineru-1",
+        ok: true,
+        reachable: true,
+        latency_ms: 120,
+        error_kind: "ok",
+        message: "令牌有效",
+        checked_at: "2026-12-14T12:00:00+00:00",
+        status: 200,
+      },
+      {
+        token_id: "t2",
+        name: "mineru-2",
+        ok: false,
+        reachable: true,
+        latency_ms: 80,
+        error_kind: "rate_limited",
+        message: "上游限流，稍后重试",
+        checked_at: "2026-12-14T12:00:00+00:00",
+        status: 429,
+      },
+    ];
+    vi.mocked(api.probeMineruTokens).mockResolvedValue({ items: probeItems } as never);
+    // 探测成功后 refresh() 会回读缓存：后端探测即写缓存，替身保持一致。
+    vi.mocked(api.listMineruTokenProbes).mockResolvedValue({ items: probeItems } as never);
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+
+    const btn = wrapper.find("[data-test='mineru-probe']");
+    expect(btn.exists()).toBe(true);
+    await btn.trigger("click");
+    await flushPromises();
+    expect(api.probeMineruTokens).toHaveBeenCalledTimes(1);
+
+    const rows = wrapper.findAll("[data-test='mineru-probe-row']");
+    expect(rows.length).toBe(2);
+    expect(rows[0].text()).toContain("健康");
+    expect(rows[0].text()).toContain("mineru-1");
+    expect(rows[1].text()).toContain("可达但异常");
+    expect(rows[1].text()).toContain("上游限流");
+    // 探通即解除冷却：探测后 refresh() 会再读一次令牌探测缓存（挂载 1 + 探测后 1）。
+    expect(api.listMineruTokenProbes).toHaveBeenCalledTimes(2);
+    // 泄漏门禁：探测结果区不出现令牌明文/密文。
+    expect(wrapper.text()).not.toContain(SECRET);
+    wrapper.unmount();
+  });
+
+  it("进页读缓存渲染令牌探测结果；探测失败如实报错不清空不崩页", async () => {
+    vi.mocked(api.listMineruTokenProbes).mockResolvedValue({
+      items: [
+        {
+          token_id: "t1",
+          name: "mineru-1",
+          ok: true,
+          reachable: true,
+          latency_ms: 90,
+          error_kind: "ok",
+          message: "令牌有效",
+          checked_at: "2026-12-14T12:00:00+00:00",
+          status: 200,
+        },
+      ],
+    } as never);
+    vi.mocked(api.probeMineruTokens).mockRejectedValue(new Error("网络异常"));
+    const wrapper = mount(AdminSelfBuildView);
+    await flushPromises();
+    expect(wrapper.findAll("[data-test='mineru-probe-row']").length).toBe(1);
+
+    await wrapper.find("[data-test='mineru-probe']").trigger("click");
+    await flushPromises();
+    // 失败不清空既有结果、不整页报错。
+    expect(wrapper.findAll("[data-test='mineru-probe-row']").length).toBe(1);
+    expect(wrapper.find("[data-test='token-add-form']").exists()).toBe(false);
     wrapper.unmount();
   });
 });
