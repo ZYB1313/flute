@@ -28,6 +28,20 @@
   --c-paper-bg: #f6f1e7;
   --c-paper-dot: #d8cdb8;
 
+  /* --- V2.1.1 视觉 P1（契约14）：只增不改的新令牌 ---
+     装订线：--c-paper-dot 加深一档（不引入新色相），串起步骤序号。 */
+  --c-paper-rule: #bfb094;
+  /* 项目语义（PBL 预留）：青绿强调，绝不与 callout 五档混用。 */
+  --c-project: #0f7b6c;
+  --c-project-soft: #e2f4f0;
+  /* 卡点标记刻意复用琥珀（warning），不引入第六种语义色。 */
+  --c-blocker: var(--c-warning);
+  /* 点阵密度：面板 22px；PBL 画布 30px（工程坐标纸，预留）。 */
+  --paper-dot-gap: 22px;
+  --paper-dot-gap-canvas: 30px;
+  /* PBL 右栏（项目日志），与 AI 右栏同范式（预留）。 */
+  --w-project-rail: clamp(300px, 26vw, 400px);
+
   /* --- accent --- */
   --c-accent: #2f6feb;
   --c-accent-hover: #2459c9;
@@ -123,6 +137,11 @@ html[data-theme="dark"] {
   /* 深色纸感：深底 + 略亮的暗点，保持点状纸纹理而不是纯平色。 */
   --c-paper-bg: #17191d;
   --c-paper-dot: #2b2f36;
+
+  /* V2.1.1 视觉 P1：暗色对应值（装订线比暗点再亮一档）。 */
+  --c-paper-rule: #3d434d;
+  --c-project: #3ec9b0;
+  --c-project-soft: #12312b;
 
   --c-bg: #16181c;
   --c-bg-elev: #1d2025;

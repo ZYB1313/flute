@@ -43,6 +43,29 @@ export interface SolveProblem {
   title: string;
   statement_md: string;
   ref_steps: SolveRefStep[];
+  /** V2.1.1（契约1）：最近新出（跨书）投影附带的归属与时间；书内列表不带。 */
+  space_slug?: string;
+  space_name?: string;
+  created_at?: string | null;
+}
+
+/** V2.1.1（契约1）：最近做过的一条 attempt 摘要（跨书）。 */
+export interface SolveRecentAttempt {
+  attempt_id: string;
+  problem_id: string;
+  space_slug: string;
+  space_name: string;
+  title: string;
+  status: string;
+  created_at: string | null;
+  steps_done: number;
+}
+
+/** GET /solve/recent 响应（契约1）：三个区各自按时间倒序，前端按返回顺序渲染。 */
+export interface SolveRecentResult {
+  problems: SolveProblem[];
+  attempts: SolveRecentAttempt[];
+  error_items: SolveErrorItem[];
 }
 
 /** 错题条目：steps 是学生自己的作答快照，绝非参考答案。 */
@@ -60,6 +83,14 @@ export interface SolveErrorItem {
    * 旧后端不带该字段时按 attempt 处理。
    */
   source?: "attempt" | "auto";
+  /**
+   * V2.1.1（契约5）：已生成的解释层数（=len(explain_history)，0 表示未解释）。
+   * 旧后端不带该字段时按「本地是否已有解释文本」兜底。
+   */
+  explanation_level?: number;
+  /** V2.1.1（契约1）：最近列表跨书投影附带的书籍归属（书内列表不带）。 */
+  space_slug?: string;
+  space_name?: string;
 }
 
 /**
@@ -115,11 +146,24 @@ export interface SolveGenerateResult {
   quota: SolveTrialQuota;
 }
 
-/** 多层次提示：重复调用 level 递增到 max_level，越来越直白。 */
+/**
+ * 多层次提示：重复调用 level 递增到 max_level，越来越直白。
+ *
+ * V2.1.1（契约4）：level==3 即「代写」——后端执行 reveal 并带回
+ * revealed=true 与 routine 步骤窗口；level1/2 不带这两个字段。
+ */
 export interface SolveHintResult {
   level: number;
   max_level: number;
   hint_md: string;
+  revealed?: boolean;
+  steps?: { ordinal: number; kind: string; step_md: string }[];
+}
+
+/** V2.1.1（契约2）：提交思路 → AI 给一次引导（不代写、不泄答案）。 */
+export interface SolveIdeaResult {
+  step_ordinal: number;
+  guidance_md: string;
 }
 
 /** reveal 返回的 routine 步（用户写对 key 步后 AI 补写到下一个 key 步之前）。 */
@@ -192,10 +236,37 @@ export function revealSolveSteps(
   );
 }
 
-/** 列出本书已发布题目（仅 published；来源节点软删后自动隐藏）。 */
+/** 列出本书已发布题目（仅 published；来源节点软删后自动隐藏）。
+ *  V2.1.1（契约6）：AI 新题由后端置顶，前端按返回顺序渲染，不再排序。 */
 export function fetchSolveProblems(slug: string): Promise<{ problems: SolveProblem[] }> {
   return apiGet<{ problems: SolveProblem[] }>(
     `/solve/spaces/${encodeURIComponent(slug)}/problems`,
+  );
+}
+
+/**
+ * V2.1.1（契约1）：未选书时的「最近」聚合（跨书，无 slug）。
+ * problems ≤12、attempts ≤8、error_items ≤8，均按时间倒序；
+ * 可见性=授权书 ∪ 本人私有书，由后端过滤，前端照单渲染。
+ */
+export function fetchSolveRecent(): Promise<SolveRecentResult> {
+  return apiGet<SolveRecentResult>("/solve/recent");
+}
+
+/**
+ * V2.1.1（契约2）：提交某步的思路文本，AI 评估方向并给一次引导
+ * （guidance_md），不代写、不泄答案；同 step 幂等缓存回放。
+ */
+export function submitSolveIdea(
+  attemptId: string,
+  stepOrdinal: number,
+  ideaText: string,
+): Promise<SolveIdeaResult> {
+  // 思路引导走大题模型池短生成（服务端 ≤60s），65s 覆盖它且 < nginx 200s。
+  return apiPost<SolveIdeaResult>(
+    `/solve/attempts/${encodeURIComponent(attemptId)}/idea`,
+    { step_ordinal: stepOrdinal, idea_text: ideaText },
+    { timeout: 65_000 },
   );
 }
 
@@ -386,6 +457,7 @@ function parseFrame(frame: string): SolveExplainEvent | null {
  * Args:
  *   itemId: 错题条目 id。
  *   signal: 取消信号（切页/放弃时中止连接）。
+ *   level: V2.1.1（契约5）可选解释等级；不传时服务端按历史自动递增（{} 兼容）。
  *
  * Yields:
  *   SolveExplainEvent: delta / usage / done。
@@ -393,6 +465,7 @@ function parseFrame(frame: string): SolveExplainEvent | null {
 export async function* streamSolveExplanation(
   itemId: string,
   signal?: AbortSignal,
+  level?: number,
 ): AsyncGenerator<SolveExplainEvent> {
   const response = await fetchSseWithRefresh(
     `${BASE_URL}/solve/error-items/${encodeURIComponent(itemId)}/step2`,
@@ -401,7 +474,7 @@ export async function* streamSolveExplanation(
       credentials: "include",
       signal,
       headers: { "Content-Type": "application/json" },
-      body: "{}",
+      body: level !== undefined ? JSON.stringify({ level }) : "{}",
     },
   );
   if (!response.ok) {

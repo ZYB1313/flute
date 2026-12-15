@@ -164,6 +164,9 @@ export async function uploadPdf(
   return uploadFiles([file], title, onProgress);
 }
 
+/** v2.1.1（契约7）：文件角色——教材/PPT 或 习题/题库。 */
+export type SelfBuildFileRole = "textbook" | "bank";
+
 /**
  * 上传一个或多个文件并开始建库（1.2.1 任务五b：多选按序合并）。
  *
@@ -174,6 +177,8 @@ export async function uploadPdf(
  *   files: 用户选择的文件（有序）。
  *   title: 可选书名（留空则用首个文件名）。
  *   onProgress: 上传字节进度（不是解析进度）。
+ *   fileRoles: v2.1.1（契约7）：与 files 对齐的角色数组；缺省全教材。
+ *     含 bank 时后端练习以题库原题为主、不足才自命。
  *
  * Returns:
  *   Promise<SelfBuildJob>: 新建的任务，随后用它轮询解析进度。
@@ -182,11 +187,18 @@ export async function uploadFiles(
   files: File[],
   title = "",
   onProgress?: (percent: number) => void,
+  fileRoles?: SelfBuildFileRole[],
 ): Promise<SelfBuildJob> {
   const form = new FormData();
   for (const file of files) {
     form.append("files", file);
   }
+  // 角色与文件一一对齐；调用方没给就全教材（与旧后端缺省语义一致）。
+  const roles: SelfBuildFileRole[] =
+    fileRoles && fileRoles.length === files.length
+      ? fileRoles
+      : files.map(() => "textbook");
+  form.append("file_roles", JSON.stringify(roles));
   try {
     const res = await http.post<OkEnvelope<SelfBuildJob>>("/self-build/jobs", form, {
       params: title ? { title } : undefined,

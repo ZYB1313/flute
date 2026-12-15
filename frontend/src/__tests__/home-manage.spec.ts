@@ -31,6 +31,33 @@ vi.mock("@/api/auth", () => ({
   fetchAccess: vi.fn(),
 }));
 
+// V2.1.1：首页首屏大卡挂载即拉 GET /solve/recent（solve store.loadRecent）。
+// 不 mock 会打真实 HTTP；默认空三区，管理态用例不受大卡影响。
+// 补导出纪律：solve store 顶层 import 的全部函数都要在工厂里存在，
+// 漏一个会在模块装配阶段直接抛错。
+vi.mock("@/api/solve", () => ({
+  fetchSolveRecent: vi
+    .fn()
+    .mockResolvedValue({ problems: [], attempts: [], error_items: [] }),
+  fetchSolveProblems: vi.fn(),
+  checkSolveExpressions: vi.fn(),
+  createSolveAttempt: vi.fn(),
+  submitSolveStep: vi.fn(),
+  completeSolveAttempt: vi.fn(),
+  fetchSolveErrorItems: vi.fn(),
+  solveErrorStep1: vi.fn(),
+  solveErrorStep3: vi.fn(),
+  streamSolveExplanation: vi.fn(),
+  fetchSolveTrialQuota: vi.fn(),
+  generateSolveCorrection: vi.fn(),
+  generateSolveProblem: vi.fn(),
+  fetchSolveHint: vi.fn(),
+  fetchSolveErrorHint: vi.fn(),
+  revealSolveSteps: vi.fn(),
+  skipSolveStep: vi.fn(),
+  submitSolveIdea: vi.fn(),
+}));
+
 vi.mock("naive-ui", () => ({
   NSpin: { name: "NSpin", template: '<div class="stub-spin" />' },
 }));

@@ -267,4 +267,9 @@ class SolveErrorItem(UUIDPkMixin, TimestampMixin, Base):
     hint_history: Mapped[list[Any]] = mapped_column(
         JsonDict, nullable=False, default=list, server_default=text("'[]'")
     )
+    #: V2.1.1 分级错因解释历史（[{level, explanation_md}]，append-only）。
+    #: 「进一步解释」按 len+1 递增（封顶 3）；投影只出层数不出历史原文。
+    explain_history: Mapped[list[Any]] = mapped_column(
+        JsonDict, nullable=False, default=list, server_default=text("'[]'")
+    )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

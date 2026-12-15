@@ -65,10 +65,15 @@ body {
   margin: 0;
   background: var(--c-bg);
   color: var(--c-text);
+  /* V2.1.1（契约14）：--prose-font 由 ReaderLayout 按设置弹窗写入；
+     未设置（系统默认）时回退到原字体栈，行为不变。 */
   font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans SC",
-    "Noto Sans CJK SC", sans-serif;
+    var(
+      --prose-font,
+      -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans SC",
+      "Noto Sans CJK SC", sans-serif
+    );
   font-size: var(--fs-base);
   line-height: var(--lh-tight);
   -webkit-font-smoothing: antialiased;

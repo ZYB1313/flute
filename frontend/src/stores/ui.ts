@@ -12,9 +12,12 @@ import { computed, onScopeDispose, ref, watch } from "vue";
 
 type ThemeMode = "light" | "dark" | "system";
 type FontScale = "small" | "medium" | "large";
+/** V2.1.1（契约14）：正文字体族四档（设置弹窗）。 */
+export type FontFamily = "system" | "serif" | "hei" | "kai";
 
 const THEME_KEY = "kbsite.ui.theme";
 const FONT_KEY = "kbsite.ui.font";
+const FONT_FAMILY_KEY = "kbsite.ui.fontfamily";
 const SIDEBAR_KEY = "kbsite.ui.sidebar";
 
 /** Font-size scale in px applied to the prose root. */
@@ -22,6 +25,24 @@ export const FONT_SIZES: Record<FontScale, number> = {
   small: 15,
   medium: 17,
   large: 19,
+};
+
+/**
+ * V2.1.1（契约14）：字体族 → CSS font-family 栈。
+ * system 档返回 null：base.css 用 var(--prose-font, 原栈) 的原栈兜底，
+ * ReaderLayout 对 system 档移除 --prose-font 变量即回到系统默认。
+ */
+export const FONT_FAMILY_STACKS: Record<Exclude<FontFamily, "system">, string> = {
+  serif: '"Songti SC", SimSun, "Source Han Serif SC", "Noto Serif CJK SC", serif',
+  hei: '"PingFang SC", "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC", sans-serif',
+  kai: '"Kaiti SC", KaiTi, STKaiti, "AR PL UKai CN", serif',
+};
+
+export const FONT_FAMILY_LABELS: Record<FontFamily, string> = {
+  system: "系统默认",
+  serif: "衬线宋体",
+  hei: "黑体",
+  kai: "楷体",
 };
 
 function readStored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -65,6 +86,10 @@ export const useUiStore = defineStore("ui", () => {
   );
   const fontScale = ref<FontScale>(
     readStored<FontScale>(FONT_KEY, ["small", "medium", "large"], "medium"),
+  );
+  /** V2.1.1（契约14）：正文字体族（设置弹窗写入，ReaderLayout 应用到 --prose-font）。 */
+  const fontFamily = ref<FontFamily>(
+    readStored<FontFamily>(FONT_FAMILY_KEY, ["system", "serif", "hei", "kai"], "system"),
   );
   /**
    * 侧边栏是否收起。
@@ -180,6 +205,13 @@ export const useUiStore = defineStore("ui", () => {
       // Same as above.
     }
   });
+  watch(fontFamily, (v) => {
+    try {
+      localStorage.setItem(FONT_FAMILY_KEY, v);
+    } catch {
+      // Same as above.
+    }
+  });
   watch(sidebarCollapsed, (v) => {
     try {
       localStorage.setItem(SIDEBAR_KEY, v ? "1" : "0");
@@ -258,6 +290,16 @@ export const useUiStore = defineStore("ui", () => {
     fontScale.value = next ?? "medium";
   }
 
+  /** V2.1.1（契约14）：设置字号档位（设置弹窗用；顶栏循环按钮仍走 cycleFont）。 */
+  function setFontScale(scale: FontScale): void {
+    fontScale.value = scale;
+  }
+
+  /** V2.1.1（契约14）：设置正文字体族。 */
+  function setFontFamily(family: FontFamily): void {
+    fontFamily.value = family;
+  }
+
   function toggleSidebar(): void {
     sidebarCollapsed.value = !sidebarCollapsed.value;
   }
@@ -272,6 +314,9 @@ export const useUiStore = defineStore("ui", () => {
   return {
     themeMode,
     fontScale,
+    fontFamily,
+    setFontScale,
+    setFontFamily,
     sidebarCollapsed,
     searchOpen,
     aiRailOpen,

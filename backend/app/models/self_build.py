@@ -230,8 +230,10 @@ class ParseJob(UUIDPkMixin, TimestampMixin, Base):
         JsonDict, nullable=False, default=list, server_default=text("'[]'")
     )
     #: 1.2.1 任务五b：多文件有序批次 ``[{index, filename, storage_key, pages,
-    #: done, charged}]``。空列表=旧单文件任务（读 storage_key）。顺序即用户
-    #: 上传顺序，建库时按序合并成一个库。
+    #: done, charged, role}]``。空列表=旧单文件任务（读 storage_key）。顺序即
+    #: 用户上传顺序，建库时按序合并成一个库。v2.1.1（契约7）：``role`` 为
+    #: ``textbook``（教材/PPT）| ``bank``（习题/题库），缺省 textbook；含 bank
+    #: 时练习以题库原题为主、不足才自命。
     files_json: Mapped[list] = mapped_column(
         JsonDict, nullable=False, default=list, server_default=text("'[]'")
     )

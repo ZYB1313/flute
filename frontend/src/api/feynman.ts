@@ -212,9 +212,10 @@ export interface FeynmanTurnParams {
   /** v1.8（§4.3）：分叉追问概念。非空即追问轮——不占主题额度，后端走专用指令分支。 */
   followupConcept?: string;
   /**
-   * v1.10.0 判定守卫：收尾轮随请求上传的逐轮判定记录（treeNodes 派生，含回填
-   * 的回答）。后端用它对账收尾清单——模型漏判/解析失败时确定性补齐，绝不把
-   * 有实质解释的回答冤枉成未作答。仅 closing=true 时发送；旧后端忽略该字段。
+   * v1.10.0 判定守卫：随请求上传的逐轮判定记录（treeNodes 派生，含回填
+   * 的回答）。收尾轮后端用它对账清单——模型漏判/解析失败时确定性补齐，绝不把
+   * 有实质解释的回答冤枉成未作答。v2.1.1 B3：普通轮也发送，供后端覆盖引擎
+   * 得知已考概念（history 已剥离节点标记）；旧后端忽略该字段。
    */
   roundNodes?: FeynmanRoundNodeRecord[];
   signal?: AbortSignal;
@@ -365,8 +366,10 @@ export async function* streamFeynmanTurn(
         mode: params.mode ?? "single",
         chapters: params.chapters ?? [],
         followup_concept: params.followupConcept ?? "",
-        // v1.10.0 判定守卫：仅收尾轮上传逐轮判定记录供后端对账；普通轮不带。
-        ...(params.closing && params.roundNodes && params.roundNodes.length > 0
+        // v1.10.0 判定守卫：收尾轮上传逐轮判定记录供后端对账。
+        // v2.1.1 B3：普通轮也上传——history 已剥离 @@NODE@@ 标记，后端
+        // 覆盖引擎靠这份记录得知已考概念，否则每轮判重/补漏都从空清单起步。
+        ...(params.roundNodes && params.roundNodes.length > 0
           ? { round_nodes: params.roundNodes }
           : {}),
       }),

@@ -145,6 +145,14 @@ _POOL_STATE: dict[str, dict[str, Any]] = {}
 #: would strand a single-model pool.
 _POOL_COOLDOWN_SECONDS: Final[float] = 30.0
 
+#: v2.1.1（契约10）：连续限流的冷却上限。30s 起逐次翻倍（30→60→120→240→300），
+#: 封顶 300s，避免一个持续被限流的条目被无限拉长冷却、也避免反复撞上游。
+_POOL_COOLDOWN_MAX_SECONDS: Final[float] = 300.0
+
+#: v2.1.1（契约10）：智谱官方 OpenAI 兼容地址。池条目是 glm- 模型却没写地址、
+#: 而主通道是 DashScope 时，自动改走这里（DashScope 的 Key 打不了智谱接口）。
+_ZHIPU_BASE_URL: Final[str] = "https://open.bigmodel.cn/api/paas/v4"
+
 #: v2.0.6（需求⑧）：一次调用内最多尝试的不同池条目数。瞬态失败立即换下一个
 #: 健康条目；试满仍失败则回退主通道一次，避免全坏池无限烧配额。
 _MAX_POOL_ATTEMPTS: Final[int] = 3
@@ -1229,6 +1237,64 @@ def chunk_markdown(markdown: str, *, max_chars: int = _CHUNK_CHARS) -> list[str]
     return chunks
 
 
+def _is_dashscope_base(base_url: str) -> bool:
+    """Whether an OpenAI-compatible root belongs to DashScope (v2.1.1 契约10).
+
+    Matched on the vendor host substring, not the full URL: operators may use
+    a regional or proxy variant of ``dashscope.aliyuncs.com``.
+    """
+    return "dashscope" in base_url.lower()
+
+
+def _retry_after_seconds(raw: str | None) -> float | None:
+    """Parse an HTTP ``Retry-After`` header into seconds (v2.1.1 契约10).
+
+    Only the delta-seconds form is honoured; an HTTP-date or garbage value
+    returns None so the caller falls back to its local exponential cooldown.
+    The value is clamped to the cooldown ceiling — a hostile or mistaken
+    multi-hour header must not ban a pool entry for the rest of the day.
+
+    Args:
+        raw: the header value, possibly absent.
+
+    Returns:
+        float | None: bounded wait in seconds, or None when unparsable.
+    """
+    if raw is None:
+        return None
+    try:
+        seconds = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if seconds < 0:
+        return None
+    return min(seconds, _POOL_COOLDOWN_MAX_SECONDS)
+
+
+def _cool_pool_entry(state: dict[str, Any], *, retry_after: float | None = None) -> None:
+    """Put one entry into cooldown, escalating on consecutive throttles.
+
+    v2.1.1（契约10）：连续 rate_limited 从 30s 起逐次翻倍，封顶 300s；
+    上游给了 Retry-After 时冷却不短于它（同样封顶）。成功一次即清零
+    （见 :func:`_pool_success`）。其他瞬态失败（network/timeout 等）沿用
+    基础 30s，不升级——升级只针对「持续限流」这一种信号。
+    """
+    strikes = int(state.get("rate_strikes") or 0) + 1
+    state["rate_strikes"] = strikes
+    delay = min(
+        _POOL_COOLDOWN_SECONDS * (2 ** (strikes - 1)), _POOL_COOLDOWN_MAX_SECONDS
+    )
+    if retry_after is not None:
+        delay = max(delay, min(retry_after, _POOL_COOLDOWN_MAX_SECONDS))
+    state["cooldown_until"] = time.monotonic() + delay
+
+
+def _pool_success(state: dict[str, Any]) -> None:
+    """A healthy reply clears the entry's cooldown AND its escalation counter."""
+    state["cooldown_until"] = 0.0
+    state["rate_strikes"] = 0
+
+
 async def call_build_model(
     client: httpx.AsyncClient,
     *,
@@ -1238,6 +1304,7 @@ async def call_build_model(
     messages: list[dict[str, Any]],
     max_tokens: int = _MAX_OUTPUT_TOKENS,
     usage_sink: dict[str, int] | None = None,
+    retry_after_sink: dict[str, float] | None = None,
 ) -> tuple[str, int, mineru_client.ParseErrorInfo | None]:
     """One non-streaming build call, thinking mode disabled.
 
@@ -1248,25 +1315,34 @@ async def call_build_model(
 
     Args:
         client: shared HTTP client.
-        base_url: OpenAI-compatible root (DashScope compatible-mode).
+        base_url: OpenAI-compatible root (DashScope compatible-mode, or the
+            Zhipu bigmodel endpoint — the vendor decides the thinking knob).
         api_key: plaintext key, server-side only.
         model: model id (qwen3.8-flash).
         messages: system + user messages.
         max_tokens: output ceiling.
         usage_sink: optional dict filled with prompt_tokens/completion_tokens/
             total_tokens so the caller can accumulate per-job usage (v2.0.2).
+        retry_after_sink: optional dict; on a 429 the upstream ``Retry-After``
+            (seconds) is written here so the pool cooldown can respect it
+            (v2.1.1 契约10).
 
     Returns:
         tuple: ``(text, tokens_used, error)``.
     """
-    body = {
+    body: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "max_tokens": max_tokens,
         "stream": False,
-        # Probed: without this the model bills reasoning tokens on every call.
-        "enable_thinking": False,
     }
+    # v2.1.1（契约10）：关思考的开关按供应商分家。智谱 bigmodel 不认
+    # enable_thinking（会被忽略甚至报参数错），要用 thinking={"type":"disabled"}；
+    # DashScope 兼容模式保持 enable_thinking=False（实测不带会按推理 token 计费）。
+    if "bigmodel.cn" in base_url.lower():
+        body["thinking"] = {"type": "disabled"}
+    else:
+        body["enable_thinking"] = False
     try:
         # asyncio.wait_for bounds the WHOLE call. httpx's timeout is per socket
         # operation, so an upstream dribbling bytes slowly never trips it — that
@@ -1291,6 +1367,12 @@ async def call_build_model(
     if resp.status_code in (401, 403):
         return "", 0, mineru_client.PARSE_ERRORS["model_key"]
     if resp.status_code == 429:
+        # v2.1.1（契约10）：上游明说了要等多久（Retry-After 秒）就照办，
+        # 冷却不短于这个数；缺失/非法时回退本地指数冷却。
+        if retry_after_sink is not None:
+            delay = _retry_after_seconds(resp.headers.get("Retry-After"))
+            if delay is not None:
+                retry_after_sink["retry_after"] = delay
         return "", 0, mineru_client.PARSE_ERRORS["rate_limited"]
     if resp.status_code >= 300 or "error" in payload:
         message = str((payload.get("error") or {}).get("message") or "")
@@ -1327,7 +1409,9 @@ async def call_build_model(
 
 def _pool_state(model: str) -> dict[str, Any]:
     """Return (creating if needed) the busy-state record for one pool model."""
-    return _POOL_STATE.setdefault(model, {"inflight": 0, "cooldown_until": 0.0})
+    return _POOL_STATE.setdefault(
+        model, {"inflight": 0, "cooldown_until": 0.0, "rate_strikes": 0}
+    )
 
 
 def pick_pool_model(
@@ -1381,17 +1465,20 @@ def reset_pool_state() -> None:
     """
     for state in _POOL_STATE.values():
         state["cooldown_until"] = 0.0
+        state["rate_strikes"] = 0
 
 
 def clear_pool_cooldown(label: str) -> None:
     """Lift one entry's cooldown after a probe proves it healthy again (v2.0.6).
 
     In-flight counters are untouched: a probe success says nothing about calls
-    that are still running.
+    that are still running. v2.1.1（契约10）：探通也清掉连续限流计数，
+    下次偶发限流重新从 30s 起算，而不是接着上次的翻倍档位。
     """
     state = _POOL_STATE.get(label)
     if state is not None:
         state["cooldown_until"] = 0.0
+        state["rate_strikes"] = 0
 
 
 async def reset_slot_gate() -> None:
@@ -1497,6 +1584,10 @@ async def call_pooled_model(
     v1.2.5: each entry may carry its own API key (decrypted by build_config);
     entries without one share the main channel key. Busy state is keyed by the
     entry label so same-model entries with different keys isolate cooldowns.
+    v2.1.1（契约10）：glm- 条目没写地址而主通道是 DashScope 时自动改走智谱
+    官方地址；此时条目必须自带 Key（DashScope 的 Key 打不了智谱），否则报
+    明确的 model_key 文案。连续限流冷却 30s 起翻倍封顶 300s，成功即清零；
+    429 带 Retry-After 时冷却不短于它。
 
     Args:
         client: shared HTTP client.
@@ -1525,11 +1616,41 @@ async def call_pooled_model(
         model = str(entry["model"])
         label = str(entry.get("label") or model)
         tried.add(label)
-        base_url = str(entry.get("base_url") or config["base_url"])
-        api_key = str(entry.get("api_key") or config["api_key"])
+        main_base = str(config["base_url"])
+        base_url = str(entry.get("base_url") or "")
+        entry_key = str(entry.get("api_key") or "")
+        if not base_url and model.lower().startswith("glm-") and _is_dashscope_base(main_base):
+            # v2.1.1（契约10）：DashScope 上托管的智谱模型 ID 大小写敏感
+            # （ZHIPU/GLM-5.3-Flash 这类写法才认），裸 glm- 小写名默认按智谱
+            # 官方直连处理，免得拿 DashScope 的 Key 和地址反复 401。
+            base_url = _ZHIPU_BASE_URL
+        if not base_url:
+            base_url = main_base
+        if not entry_key:
+            # 条目没配 Key：回退主 Key。但主 Key 属 DashScope（主地址非智谱）
+            # 而条目最终打智谱接口时必然 401——在这里把话说清，不烧一次必败调用。
+            if "bigmodel.cn" in base_url.lower() and "bigmodel.cn" not in main_base.lower():
+                state = _pool_state(label)
+                state["cooldown_until"] = time.monotonic() + _POOL_COOLDOWN_SECONDS
+                logger.warning(
+                    "selfbuild: pool entry %s targets %s without its own key", label, base_url
+                )
+                return "", 0, mineru_client.ParseErrorInfo(
+                    "model_key",
+                    f"模型池条目「{label}」走智谱（bigmodel.cn）接口，但没有配置自己的"
+                    " API Key；主通道的 DashScope Key 不能用于智谱。请在自建库模型池"
+                    "为该条目填写智谱 API Key。另注意：若想在 DashScope 上调用智谱"
+                    "模型，模型 ID 大小写敏感（如 ZHIPU/GLM-5.3-Flash），请核对写法。",
+                    False,
+                    False,
+                )
+            api_key = str(config["api_key"])
+        else:
+            api_key = entry_key
         state = _pool_state(label)
         held = await _acquire_slot(limit, should_cancel=should_cancel)
         state["inflight"] = int(state.get("inflight") or 0) + 1
+        retry_sink: dict[str, float] = {}
         try:
             text, tokens, err = await call_build_model(
                 client,
@@ -1539,17 +1660,22 @@ async def call_pooled_model(
                 messages=messages,
                 max_tokens=max_tokens,
                 usage_sink=usage_sink,
+                retry_after_sink=retry_sink,
             )
         finally:
             state["inflight"] = max(0, int(state.get("inflight") or 0) - 1)
             if held:
                 await _release_slot()
         if err is None:
+            _pool_success(state)
             return text, tokens, err
         if err.code not in _POOL_FAILOVER_CODES:
             # 契约/截断类错误不是通道故障：换条目重试只会为同一个确定性失败烧配额。
             return text, tokens, err
-        state["cooldown_until"] = time.monotonic() + _POOL_COOLDOWN_SECONDS
+        if err.code == "rate_limited":
+            _cool_pool_entry(state, retry_after=retry_sink.get("retry_after"))
+        else:
+            state["cooldown_until"] = time.monotonic() + _POOL_COOLDOWN_SECONDS
         logger.warning("selfbuild: pool entry %s failed (%s), failing over", label, err.code)
     # 空池、全部冷却或尝试用尽：回退主通道一次（单模型部署行为与从前完全一致）。
     held = await _acquire_slot(limit, should_cancel=should_cancel)

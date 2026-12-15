@@ -201,6 +201,10 @@ class _Parser:
         base = self._atom()
         if self._eat("^"):
             exponent = self._group()
+            # v2.1.1（需求9）：巨幂（如 2^{999999}）会让 sympy 构造/化简
+            # 失控——数值指数绝对值超 512 按白名单外降级 uncertain。
+            if exponent.is_number and abs(complex(exponent)) > 512:
+                raise WhitelistError("exponent too large")
             return base**exponent
         return base
 
@@ -284,6 +288,10 @@ class _Parser:
                 degree = self._sum()
                 self._expect("]")
                 self.depth -= 1
+                if degree == 0:
+                    # v2.1.1（需求9）：0 次根号无意义，且 1/0 会在父进程
+                    # 抛 ZeroDivisionError 冒成 500——按白名单外降级。
+                    raise WhitelistError("zero root degree")
                 radicand = self._group()
                 return radicand ** (sp.Rational(1) / degree)
             return sp.sqrt(self._group())

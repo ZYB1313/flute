@@ -3,10 +3,11 @@
  *
  * 最值得测的
  * ----------
- * 1. **加载渲染分组**：挂载并行拉 /admin/config 与通道列表，三个分组卡片
- *    （陪写 AI / 模型池 / APK 镜像）都要在，通道下拉 label 带名称+模型+档位。
+ * 1. **加载渲染分组**：挂载并行拉 /admin/config 与通道列表，两个分组卡片
+ *    （陪写 AI / 模型池）都要在，通道下拉 label 带名称+模型+档位。
+ *    v2.1.1（契约9）：APK 镜像整块挪到站点配置页，本页不得再渲染或提交 apk_*。
  * 2. **保存 payload 键正确**：PUT /admin/config 批量写，键必须是后端白名单的
- *    solve_* / apk_* 子集；只读键 apk_current_version 绝不回提交。
+ *    solve_* 子集；任何 apk_* 键绝不回提交。
  * 3. **v2.0.4 模型池行表单**：不用 JSON——添加/移除行、深度思考开关、并发钳 1–8、
  *    掩码 Key 原样回传＝保留旧 Key；繁忙度只读展示（不渲染地址与 Key）。
  *
@@ -25,7 +26,6 @@ vi.mock("@/api/adminApi", () => ({
 
 vi.mock("@/api/adminConsole", () => ({
   listChannels: vi.fn(),
-  checkSolveApkUpdate: vi.fn(),
   getSolvePoolStatus: vi.fn(),
   probeSolvePool: vi.fn(),
   listSolvePoolProbes: vi.fn(),
@@ -121,7 +121,6 @@ beforeEach(() => {
   vi.mocked(adminApi.getAllConfig).mockResolvedValue({ items: CONFIG_ITEMS } as never);
   vi.mocked(consoleApi.listChannels).mockResolvedValue({ items: [channelRow()] } as never);
   vi.mocked(adminApi.putConfig).mockResolvedValue({ written: [], public: {} } as never);
-  vi.mocked(consoleApi.checkSolveApkUpdate).mockResolvedValue({});
   vi.mocked(consoleApi.getSolvePoolStatus).mockResolvedValue({
     configured: false,
     entries: [],
@@ -231,14 +230,17 @@ describe("V2.0.6：池健康检测与权重（需求⑧⑪）", () => {
 });
 
 describe("加载与分组渲染", () => {
-  it("挂载拉配置与通道列表，渲染三个分组卡片", async () => {
+  it("挂载拉配置与通道列表，渲染两个分组卡片；APK 区块已挪走", async () => {
     const wrapper = mount(AdminSolveView);
     await flushPromises();
     expect(adminApi.getAllConfig).toHaveBeenCalledTimes(1);
     expect(consoleApi.listChannels).toHaveBeenCalledTimes(1);
     expect(wrapper.find("[data-test='solve-group-ai']").exists()).toBe(true);
     expect(wrapper.find("[data-test='solve-group-pool']").exists()).toBe(true);
-    expect(wrapper.find("[data-test='solve-group-apk']").exists()).toBe(true);
+    // v2.1.1（契约9）：APK 镜像整块挪到站点配置页，本页不得再渲染。
+    expect(wrapper.find("[data-test='solve-group-apk']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='apk-enabled']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='apk-check']").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -257,14 +259,9 @@ describe("加载与分组渲染", () => {
     expect((hint.element as HTMLInputElement).value).toBe("45");
     const prompt = wrapper.find("[data-test='solve-system-prompt']");
     expect((prompt.element as HTMLTextAreaElement).value).toBe("你是陪写老师");
-    // APK 版本只读展示，不是输入框。
-    const version = wrapper.find("[data-test='apk-version']");
-    expect(version.text()).toContain("1.2.3");
-    expect(version.find("input").exists()).toBe(false);
-    // v2.0.5：仓库写死只读展示固定值，不再是输入框。
-    const repo = wrapper.find("[data-test='apk-repo']");
-    expect(repo.text()).toContain("liuhan49/bubeiwenke_update");
-    expect(repo.find("input").exists()).toBe(false);
+    // v2.1.1（契约9）：APK 版本/仓库展示已随区块挪走，本页不再渲染。
+    expect(wrapper.find("[data-test='apk-version']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='apk-repo']").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -293,7 +290,7 @@ describe("加载与分组渲染", () => {
 });
 
 describe("保存：PUT /admin/config 批量、键正确", () => {
-  it("payload 恰为白名单子集；apk_current_version 只读不回提交", async () => {
+  it("payload 恰为 solve_* 白名单子集；任何 apk_* 键绝不回提交", async () => {
     const wrapper = mount(AdminSolveView);
     await flushPromises();
     await wrapper.find("[data-test='solve-save']").trigger("click");
@@ -302,7 +299,6 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
     const payload = vi.mocked(adminApi.putConfig).mock.calls[0][0];
     expect(Object.keys(payload).sort()).toEqual(
       [
-        "apk_mirror_enabled",
         "solve_ai_channel_id",
         "solve_feedback_enabled",
         "solve_gen_timeout_seconds",
@@ -320,8 +316,8 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
     expect(payload.solve_hint_timeout_seconds).toBe(45);
     expect(payload.solve_feedback_enabled).toBe(true);
     expect(payload.solve_system_prompt).toBe("你是陪写老师");
-    expect(payload.apk_mirror_enabled).toBe(true);
-    // v2.0.5：仓库已写死在服务端，本页只读展示、绝不回提交。
+    // v2.1.1（契约9）：APK 全部键（含开关）都不再由本页提交。
+    expect(payload).not.toHaveProperty("apk_mirror_enabled");
     expect(payload).not.toHaveProperty("apk_github_repo");
     expect(payload).not.toHaveProperty("apk_current_version");
     // 保存成功后回读，让表单与服务器生效值一致。
@@ -472,33 +468,20 @@ describe("V2.0.4：模型池行表单", () => {
   });
 });
 
-describe("APK 立即检查更新", () => {
-  it("成功时展示后端结论并回填版本", async () => {
-    vi.mocked(consoleApi.checkSolveApkUpdate).mockResolvedValue({
-      current_version: "1.3.0",
-      latest_version: "1.3.0",
-      update_available: false,
-      message: "已是最新",
-    });
+describe("v2.1.1（契约9）：APK 镜像已挪到站点配置页", () => {
+  it("即使配置里带 apk_* 键，本页也不渲染、不提交它们", async () => {
+    // CONFIG_ITEMS 故意保留 apk_mirror_enabled / apk_current_version：
+    // 后端仍会返回这些键，本页必须无视而不是回填/回提交。
     const wrapper = mount(AdminSolveView);
     await flushPromises();
-    await wrapper.find("[data-test='apk-check']").trigger("click");
+    expect(wrapper.text()).not.toContain("APK 镜像");
+    expect(wrapper.find("[data-test='apk-enabled']").exists()).toBe(false);
+    await wrapper.find("[data-test='solve-save']").trigger("click");
     await flushPromises();
-    expect(consoleApi.checkSolveApkUpdate).toHaveBeenCalledTimes(1);
-    expect(msg.success).toHaveBeenCalledWith("已是最新");
-    expect(wrapper.find("[data-test='apk-version']").text()).toContain("1.3.0");
-    wrapper.unmount();
-  });
-
-  it("端点未上线（404）时如实报错，不假装成功", async () => {
-    vi.mocked(consoleApi.checkSolveApkUpdate).mockRejectedValue(new Error("接口未上线"));
-    const wrapper = mount(AdminSolveView);
-    await flushPromises();
-    await wrapper.find("[data-test='apk-check']").trigger("click");
-    await flushPromises();
-    expect(msg.error).toHaveBeenCalledTimes(1);
-    expect(String(msg.error.mock.calls[0][0])).toContain("接口未上线");
-    expect(msg.success).not.toHaveBeenCalled();
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0][0];
+    for (const key of Object.keys(payload)) {
+      expect(key.startsWith("apk_")).toBe(false);
+    }
     wrapper.unmount();
   });
 });

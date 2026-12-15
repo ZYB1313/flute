@@ -28,6 +28,7 @@ import {
   fetchSolveErrorItems,
   fetchSolveHint,
   fetchSolveProblems,
+  fetchSolveRecent,
   fetchSolveTrialQuota,
   generateSolveCorrection,
   generateSolveProblem,
@@ -36,12 +37,14 @@ import {
   solveErrorStep1,
   solveErrorStep3,
   streamSolveExplanation,
+  submitSolveIdea,
   submitSolveStep,
   type SolveCompleteSummary,
   type SolveErrorItem,
   type SolveErrorStage,
   type SolveGenerateResult,
   type SolveProblem,
+  type SolveRecentAttempt,
   type SolveRevealedStep,
   type SolveTrialQuota,
   type SolveVerdict,
@@ -56,6 +59,8 @@ export interface SolveStepState {
   busy: boolean;
   /** 后端随判定下发的指出/提示文案（可选；缺省时用 hint 通路兜底）。 */
   feedbackMd: string | null;
+  /** V2.1.1（契约4）：本步文本由最高级提示代写填入（只读展示，不算写对）。 */
+  revealed?: boolean;
 }
 
 /** 某个关键步的多层次提示状态（level 递增到 max_level）。 */
@@ -65,6 +70,20 @@ export interface SolveHintState {
   hint_md: string;
   busy: boolean;
   error: string | null;
+  /** V2.1.1（契约4）：最高级提示即代写，revealed=true 时 steps 已铺进框。 */
+  revealed?: boolean;
+}
+
+/** V2.1.1（契约2）：某步的思路提交状态（引导气泡，一步一份）。 */
+export interface SolveIdeaState {
+  /** 学生写下的思路草稿（本地输入）。 */
+  text: string;
+  /** AI 引导文案（guidance_md）。 */
+  guidance_md: string;
+  busy: boolean;
+  error: string | null;
+  /** 思路输入框是否展开（视图控制）。 */
+  open: boolean;
 }
 
 /** 写对关键步后的随机鼓励语（胶囊文案）。 */
@@ -152,9 +171,22 @@ export const useSolveStore = defineStore("solve", () => {
   const revealedSteps = ref<SolveRevealedStep[]>([]);
   /** 各关键步的提示状态（key=ordinal）。 */
   const hints = ref<Record<number, SolveHintState>>({});
+  /** V2.1.1（契约2）：各步的思路提交状态（key=ordinal）。 */
+  const ideas = ref<Record<number, SolveIdeaState>>({});
   /** 最近一次鼓励文案与流水号（同文案连发也能重新触发胶囊）。 */
   const cheerText = ref("");
   const cheerSeq = ref(0);
+
+  // ---- V2.1.1（契约1）：未选书时的最近聚合 -------------------------------
+  const recentProblems = ref<SolveProblem[]>([]);
+  const recentAttempts = ref<SolveRecentAttempt[]>([]);
+  const recentErrorItems = ref<SolveErrorItem[]>([]);
+  const recentLoading = ref(false);
+  const recentError = ref<string | null>(null);
+
+  /** V2.1.1（契约14）：超时自愈的米色纸面 toast（顶滑入 ~2s 自动消）。 */
+  const paperToast = ref("");
+  const paperToastSeq = ref(0);
 
   /** 当前题目对象（列表里找，找不到为 null）。 */
   const currentProblem = computed(
@@ -257,6 +289,37 @@ export const useSolveStore = defineStore("solve", () => {
     }
   }
 
+  /**
+   * V2.1.1（契约1）：拉未选书时的最近聚合。失败静默降级为空态提示，
+   * 不影响「选书后看该书题目列表」的原通路（loadProblems 才是那条路）。
+   */
+  async function loadRecent(): Promise<void> {
+    recentLoading.value = true;
+    recentError.value = null;
+    try {
+      const out = await fetchSolveRecent();
+      // 新题置顶由后端排序保证：前端按返回顺序渲染，不再二次排序。
+      recentProblems.value = Array.isArray(out?.problems) ? out.problems : [];
+      recentAttempts.value = Array.isArray(out?.attempts) ? out.attempts : [];
+      recentErrorItems.value = Array.isArray(out?.error_items) ? out.error_items : [];
+    } catch (err) {
+      const api = toApiError(err);
+      recentProblems.value = [];
+      recentAttempts.value = [];
+      recentErrorItems.value = [];
+      recentError.value =
+        api.httpStatus === 404 || api.httpStatus === 403 ? DISABLED_MESSAGE : api.message;
+    } finally {
+      recentLoading.value = false;
+    }
+  }
+
+  /** V2.1.1（契约14）：弹一条米色纸面 toast（自愈提示，不用红错误条）。 */
+  function notifyPaperToast(text: string): void {
+    paperToast.value = text;
+    paperToastSeq.value += 1;
+  }
+
   // ---- 作答 ---------------------------------------------------------------
 
   function resetAttempt(): void {
@@ -274,6 +337,7 @@ export const useSolveStore = defineStore("solve", () => {
     solvingSteps.value = [];
     revealedSteps.value = [];
     hints.value = {};
+    ideas.value = {};
     solvingGenerateError.value = null;
   }
 
@@ -387,6 +451,8 @@ export const useSolveStore = defineStore("solve", () => {
             }
           }
           solvingGenerateError.value = "生成用时较长，已为你刷新题目列表；若新题已出现可直接开练。";
+          // V2.1.1（契约14）：自愈提示用米色纸面 toast，不用红错误条。
+          notifyPaperToast(solvingGenerateError.value);
         } else {
           solvingGenerateError.value = api.message;
         }
@@ -452,17 +518,51 @@ export const useSolveStore = defineStore("solve", () => {
     }
   }
 
-  /** 写对 key 步后请 AI 补写 routine；失败不挡推进，人话提示可重试。 */
+  /**
+   * V2.1.1：把 reveal/hint 下发的 routine 步落到界面。
+   * 陪写模式 → 只读 routine 块（原逻辑）；列表题模式 → 填入对应步骤框
+   * 并标记已揭示（revealed），学生不必再手写这些中间步。
+   */
+  function applyRevealedSteps(
+    fresh: { ordinal: number; kind: string; step_md: string }[],
+  ): void {
+    if (solvingProblem.value) {
+      const seen = new Set(revealedSteps.value.map((s) => s.ordinal));
+      for (const s of fresh) {
+        if (!seen.has(s.ordinal)) {
+          revealedSteps.value.push({ ordinal: s.ordinal, kind: "routine", step_md: s.step_md });
+        }
+      }
+      revealedSteps.value.sort((a, b) => a.ordinal - b.ordinal);
+      return;
+    }
+    for (const s of fresh) {
+      const box = steps.value.find((b) => b.ordinal === s.ordinal);
+      if (box && box.verdict !== "correct") {
+        box.latex = s.step_md;
+        box.revealed = true;
+      } else if (!box) {
+        // 学生还没追加到这一步：补一行已揭示框。
+        while (steps.value.length < s.ordinal) {
+          const next = steps.value.length + 1;
+          steps.value.push({ ordinal: next, latex: "", verdict: null, busy: false, feedbackMd: null });
+        }
+        const added = steps.value.find((b) => b.ordinal === s.ordinal);
+        if (added) {
+          added.latex = s.step_md;
+          added.revealed = true;
+        }
+      }
+    }
+  }
+
+  /** 写对 key 步后请 AI 补写 routine；失败不挡推进，人话提示可重试。
+   *  V2.1.1（契约3）：anchor 放宽为任意 ordinal，列表题也可「AI写到下一关键步前」。 */
   async function revealAfter(ordinal: number): Promise<void> {
     if (!attemptId.value) return;
     try {
       const out = await revealSolveSteps(attemptId.value, ordinal);
-      const fresh = Array.isArray(out.steps) ? out.steps : [];
-      const seen = new Set(revealedSteps.value.map((s) => s.ordinal));
-      for (const s of fresh) {
-        if (!seen.has(s.ordinal)) revealedSteps.value.push(s);
-      }
-      revealedSteps.value.sort((a, b) => a.ordinal - b.ordinal);
+      applyRevealedSteps(Array.isArray(out.steps) ? out.steps : []);
     } catch (err) {
       attemptError.value = `常规过程补写失败：${toApiError(err).message}（不影响继续作答）`;
     }
@@ -500,7 +600,9 @@ export const useSolveStore = defineStore("solve", () => {
     return hints.value[ordinal]!;
   }
 
-  /** 点「提示」：level 递增到 max_level；到顶后视图禁用按钮。 */
+  /** 点「提示」：level 递增到 max_level；到顶后视图禁用按钮。
+   *  V2.1.1（契约4）：最高级提示即代写——revealed=true 时把 steps 铺进
+   *  对应框并标记已揭示；ref 放宽为任意 kind（列表题每步都可点）。 */
   async function requestHint(ordinal: number): Promise<void> {
     if (!attemptId.value) return;
     const entry = hintFor(ordinal);
@@ -513,6 +615,36 @@ export const useSolveStore = defineStore("solve", () => {
       entry.level = out.level;
       entry.max_level = out.max_level;
       entry.hint_md = out.hint_md;
+      if (out.revealed === true) {
+        entry.revealed = true;
+        applyRevealedSteps(Array.isArray(out.steps) ? out.steps : []);
+      }
+    } catch (err) {
+      entry.error = toApiError(err).message;
+    } finally {
+      entry.busy = false;
+    }
+  }
+
+  /** V2.1.1（契约2）：某步的思路提交状态（不存在时给空态，返回 reactive 代理）。 */
+  function ideaFor(ordinal: number): SolveIdeaState {
+    if (!ideas.value[ordinal]) {
+      ideas.value[ordinal] = { text: "", guidance_md: "", busy: false, error: null, open: false };
+    }
+    return ideas.value[ordinal]!;
+  }
+
+  /** 提交思路：POST idea，guidance_md 展示为引导气泡；同 step 幂等回放。 */
+  async function submitIdea(ordinal: number): Promise<void> {
+    if (!attemptId.value) return;
+    const entry = ideaFor(ordinal);
+    const text = entry.text.trim();
+    if (entry.busy || !text || text.length > 2000) return;
+    entry.busy = true;
+    entry.error = null;
+    try {
+      const out = await submitSolveIdea(attemptId.value, ordinal, text);
+      entry.guidance_md = typeof out.guidance_md === "string" ? out.guidance_md : "";
     } catch (err) {
       entry.error = toApiError(err).message;
     } finally {
@@ -695,14 +827,20 @@ export const useSolveStore = defineStore("solve", () => {
     }
   }
 
-  /** 台阶二：SSE 错因解释。失败降级「已记录暂不判定」，绝不扣分。 */
-  async function runStep2(itemId: string): Promise<void> {
+  /**
+   * 台阶二：SSE 错因解释。失败降级「已记录暂不判定」，绝不扣分。
+   *
+   * V2.1.1（契约5）：level 可选——不传时服务端按 explain_history 自动
+   * 递增（min(len+1,3)）；成功后本地乐观推进 explanation_level（角标 L1/3），
+   * 下次 loadErrorItems 以后端投影为准。
+   */
+  async function runStep2(itemId: string, level?: number): Promise<void> {
     const entry = progressFor(itemId);
     if (entry.explaining) return;
     entry.explaining = true;
     entry.explanation = "";
     try {
-      for await (const event of streamSolveExplanation(itemId)) {
+      for await (const event of streamSolveExplanation(itemId, undefined, level)) {
         if (event.type === "delta") entry.explanation += event.text;
         if (event.type === "done") break;
       }
@@ -710,8 +848,12 @@ export const useSolveStore = defineStore("solve", () => {
         entry.explanation = "已记录，暂不判定。你可以先继续订正，稍后再看解释。";
       }
       const item = errorItems.value.find((i) => i.id === itemId);
-      if (item && (item.stage === "none" || item.stage === "located")) {
-        item.stage = "explained";
+      if (item) {
+        if (item.stage === "none" || item.stage === "located") {
+          item.stage = "explained";
+        }
+        const prev = item.explanation_level ?? 0;
+        item.explanation_level = level !== undefined ? Math.min(Math.max(level, 1), 3) : Math.min(prev + 1, 3);
       }
     } catch {
       // 降级文案与后端 _EXPLAIN_FALLBACK 同口径：诚实告知，不装成判定。
@@ -770,6 +912,11 @@ export const useSolveStore = defineStore("solve", () => {
     quotaBlocked.value = false;
     generating.value = false;
     generateError.value = null;
+    recentProblems.value = [];
+    recentAttempts.value = [];
+    recentErrorItems.value = [];
+    recentError.value = null;
+    paperToast.value = "";
   }
 
   return {
@@ -803,6 +950,15 @@ export const useSolveStore = defineStore("solve", () => {
     dismissQuotaModal,
     onQuotaUnlocked,
     loadProblems,
+    loadRecent,
+    recentProblems,
+    recentAttempts,
+    recentErrorItems,
+    recentLoading,
+    recentError,
+    paperToast,
+    paperToastSeq,
+    notifyPaperToast,
     startProblem,
     setStepLatex,
     addStep,
@@ -822,6 +978,9 @@ export const useSolveStore = defineStore("solve", () => {
     activeKeyStep,
     generateSolving,
     requestHint,
+    ideas,
+    ideaFor,
+    submitIdea,
     revealAfter,
     skipStep,
     loadErrorItems,

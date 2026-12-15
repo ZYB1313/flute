@@ -55,7 +55,8 @@ export function cnToNumber(s: string): string {
 export function stripMathFillers(raw: string): string {
   let t = raw.trim();
   t = t.replace(/^(?:设函数|设|令|已知|若|当|求(?!和|导)|计算|证明|解[:：]?|由题意(?:可得)?)+/g, "");
-  t = t.replace(/^(?:函数|其中|并且|且|则|于是|所以|因此|可得|得到|有)+/g, "");
+  // V2.1.1：「所以」改走符号映射（\therefore），不再当填充词剥掉。
+  t = t.replace(/^(?:函数|其中|并且|且|则|于是|因此|可得|得到|有)+/g, "");
   t = t.replace(/(?:时的值|时的取值|时的结果|时的解|的值|处的值|处|时)$/g, "");
   return t.trim();
 }
@@ -90,6 +91,13 @@ export function extendMathNotation(raw: string): string {
     /([A-Za-z][A-Za-z0-9]*)\s*(?:对|关于)\s*([A-Za-z][A-Za-z0-9]*)\s*的\s*(二阶|三阶|四阶|n阶)?\s*(偏导数|偏导|导数)/g,
     (_m, y: string, x: string, order: string | undefined, kind: string) =>
       `${kind.startsWith("偏") ? "𝕡" : "𝕕"}(${y},${x}${order ? `,${orderCn[order] ?? ""}` : ""})`,
+  );
+  // V2.1.1 「y的导数/y的二阶导数」：未指明自变量时默认对 x 求导
+  // （「y对x的导数」已在上面消费，这里只兜省略语序）。
+  text = text.replace(
+    /([A-Za-z][A-Za-z0-9]*)\s*的\s*(二阶|三阶|四阶|n阶)?\s*导数/g,
+    (_m, y: string, order: string | undefined) =>
+      `𝕕(${y},x${order ? `,${orderCn[order] ?? ""}` : ""})`,
   );
   // 「对x求导/求偏导」→ 算子形式 𝕕(,x)。
   text = text.replace(/对\s*([A-Za-z][A-Za-z0-9]*)\s*(?:求)?(偏导|偏导数|求导|导数)/g,

@@ -63,18 +63,144 @@ const SYMBOLS: { label: string; insert: string }[] = [
   { label: "→", insert: "\\to " },
 ];
 
+/** V2.1.1 集合符号组。 */
+const SET_SYMBOLS: { label: string; insert: string }[] = [
+  { label: "∪", insert: "\\cup " },
+  { label: "∩", insert: "\\cap " },
+  { label: "⊆", insert: "\\subseteq " },
+  { label: "⊂", insert: "\\subset " },
+  { label: "∅", insert: "\\emptyset " },
+  { label: "∈", insert: "\\in " },
+  { label: "∉", insert: "\\notin " },
+  { label: "∀", insert: "\\forall " },
+  { label: "∃", insert: "\\exists " },
+];
+
+/** V2.1.1 逻辑符号组。 */
+const LOGIC_SYMBOLS: { label: string; insert: string }[] = [
+  { label: "∵", insert: "\\because " },
+  { label: "∴", insert: "\\therefore " },
+  { label: "⇒", insert: "\\Rightarrow " },
+  { label: "⇔", insert: "\\Leftrightarrow " },
+];
+
+/** V2.1.1 导数符号组。 */
+const DERIV_SYMBOLS: { label: string; insert: string }[] = [
+  { label: "′", insert: "^{\\prime}" },
+  { label: "d/dx", insert: "\\frac{\\mathrm{d}}{\\mathrm{d}x}" },
+  { label: "∂", insert: "\\partial " },
+];
+
+/** V2.1.1 区间骨架组（半开/闭区间一键插入）。 */
+const INTERVAL_SYMBOLS: { label: string; insert: string }[] = [
+  { label: "[a,b)", insert: "\\left[a, b\\right)" },
+  { label: "[a,b]", insert: "\\left[a, b\\right]" },
+  { label: "(a,b)", insert: "\\left(a, b\\right)" },
+];
+
+/** V2.1.1 希腊字母面板：全 24 小写 + 常用大写。 */
+const GREEK_SYMBOLS: { label: string; insert: string }[] = [
+  { label: "α", insert: "\\alpha " },
+  { label: "β", insert: "\\beta " },
+  { label: "γ", insert: "\\gamma " },
+  { label: "δ", insert: "\\delta " },
+  { label: "ε", insert: "\\varepsilon " },
+  { label: "ζ", insert: "\\zeta " },
+  { label: "η", insert: "\\eta " },
+  { label: "θ", insert: "\\theta " },
+  { label: "ι", insert: "\\iota " },
+  { label: "κ", insert: "\\kappa " },
+  { label: "λ", insert: "\\lambda " },
+  { label: "μ", insert: "\\mu " },
+  { label: "ν", insert: "\\nu " },
+  { label: "ξ", insert: "\\xi " },
+  { label: "ο", insert: "o " },
+  { label: "π", insert: "\\pi " },
+  { label: "ρ", insert: "\\rho " },
+  { label: "σ", insert: "\\sigma " },
+  { label: "τ", insert: "\\tau " },
+  { label: "υ", insert: "\\upsilon " },
+  { label: "φ", insert: "\\varphi " },
+  { label: "χ", insert: "\\chi " },
+  { label: "ψ", insert: "\\psi " },
+  { label: "ω", insert: "\\omega " },
+  { label: "Γ", insert: "\\Gamma " },
+  { label: "Δ", insert: "\\Delta " },
+  { label: "Θ", insert: "\\Theta " },
+  { label: "Λ", insert: "\\Lambda " },
+  { label: "Ξ", insert: "\\Xi " },
+  { label: "Π", insert: "\\Pi " },
+  { label: "Σ", insert: "\\Sigma " },
+  { label: "Υ", insert: "\\Upsilon " },
+  { label: "Φ", insert: "\\Phi " },
+  { label: "Ψ", insert: "\\Psi " },
+  { label: "Ω", insert: "\\Omega " },
+];
+
+/** V2.1.1 化学单质按钮：常见元素符号与双原子气体。 */
+const CHEM_ELEMENTS: { label: string; insert: string }[] = [
+  { label: "S", insert: "S" },
+  { label: "Fe", insert: "Fe" },
+  { label: "Cu", insert: "Cu" },
+  { label: "C", insert: "C" },
+  { label: "P", insert: "P" },
+  { label: "Na", insert: "Na" },
+  { label: "Mg", insert: "Mg" },
+  { label: "Al", insert: "Al" },
+  { label: "Si", insert: "Si" },
+  { label: "O₂", insert: "O_{2}" },
+  { label: "H₂", insert: "H_{2}" },
+  { label: "N₂", insert: "N_{2}" },
+  { label: "Cl₂", insert: "Cl_{2}" },
+];
+
 /** 化学快捷入口：%、气体/沉淀箭头、反应箭头与常见条件。 */
 const CHEM_SYMBOLS: { label: string; insert: string }[] = [
   { label: "%", insert: "\\%" },
   { label: "↑", insert: "\\uparrow " },
   { label: "↓", insert: "\\downarrow " },
   { label: "反应→", insert: "\\longrightarrow " },
+  { label: "可逆⇌", insert: "\\rightleftharpoons " },
   { label: "点燃", insert: "\\xrightarrow{\\text{点燃}}" },
   { label: "加热", insert: "\\xrightarrow{\\triangle}" },
   { label: "催化剂", insert: "\\xrightarrow{\\text{催化剂}}" },
 ];
 
 const panelOpen = ref(false);
+
+// ---- V2.1.1 撤销/恢复：onInput/insertAtCursor/pickCandidate 记快照 ----------
+// 快照栈存「改动前」的整串值；恢复栈存被撤销的值。上限 64 防内存膨胀。
+const undoStack = ref<string[]>([]);
+const redoStack = ref<string[]>([]);
+const canUndo = computed(() => undoStack.value.length > 0);
+const canRedo = computed(() => redoStack.value.length > 0);
+
+/** 改动前记快照（值没变不记，避免空快照占位）。 */
+function pushHistory(prev: string, next: string): void {
+  if (prev === next) return;
+  undoStack.value = [...undoStack.value.slice(-63), prev];
+  redoStack.value = [];
+}
+
+function undo(): void {
+  const prev = undoStack.value.at(-1);
+  if (prev === undefined || props.disabled) return;
+  undoStack.value = undoStack.value.slice(0, -1);
+  redoStack.value = [...redoStack.value, props.modelValue];
+  insertedModules.value = [];
+  fracSkeleton.value = null;
+  emit("update:modelValue", prev);
+}
+
+function redo(): void {
+  const next = redoStack.value.at(-1);
+  if (next === undefined || props.disabled) return;
+  redoStack.value = redoStack.value.slice(0, -1);
+  undoStack.value = [...undoStack.value, props.modelValue];
+  insertedModules.value = [];
+  fracSkeleton.value = null;
+  emit("update:modelValue", next);
+}
 
 /** 实时预览 HTML（空输入给占位提示）。 */
 const previewHtml = computed(() => {
@@ -114,7 +240,9 @@ const previewHtml = computed(() => {
 function onInput(event: Event): void {
   // 手动键入改动文本后，符号模块登记作废（退格回到逐字删除）。
   insertedModules.value = [];
-  emit("update:modelValue", (event.target as HTMLTextAreaElement).value);
+  const next = (event.target as HTMLTextAreaElement).value;
+  pushHistory(props.modelValue, next);
+  emit("update:modelValue", next);
 }
 
 /** 在光标处插入文本；无焦点信息时追加到末尾。 */
@@ -122,12 +250,14 @@ function insertAtCursor(text: string): void {
   const el = textarea.value;
   const value = props.modelValue;
   if (!el) {
+    pushHistory(value, value + text);
     emit("update:modelValue", value + text);
     return;
   }
   const start = el.selectionStart ?? value.length;
   const end = el.selectionEnd ?? value.length;
   const next = value.slice(0, start) + text + value.slice(end);
+  pushHistory(value, next);
   emit("update:modelValue", next);
   // V2.0.6 登记刚插入的符号模块（退格整块删除用）；只保留最近 16 个。
   insertedModules.value = [
@@ -205,6 +335,7 @@ function pickCandidate(tex: string): void {
   const seg = activeSeg.value >= 0 ? segments.value[activeSeg.value] : undefined;
   if (seg && props.modelValue.slice(seg.start, seg.end) === seg.text) {
     const next = props.modelValue.slice(0, seg.start) + tex + props.modelValue.slice(seg.end);
+    pushHistory(props.modelValue, next);
     emit("update:modelValue", next);
     activeSeg.value = -1;
     suggestIndex.value = -1;
@@ -216,6 +347,7 @@ function pickCandidate(tex: string): void {
     });
     return;
   }
+  pushHistory(props.modelValue, tex);
   emit("update:modelValue", tex);
   suggestIndex.value = -1;
   const el = textarea.value;
@@ -257,6 +389,20 @@ const insertedModules = ref<InsertedModule[]>([]);
 
 function onKeydown(event: KeyboardEvent): void {
   if (props.disabled) return;
+  // V2.1.1 撤销/恢复：ctrl+z / ctrl+y（ctrl+shift+z 同恢复），与按钮同效。
+  if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    const key = event.key.toLowerCase();
+    if (key === "z" && !event.shiftKey) {
+      event.preventDefault();
+      undo();
+      return;
+    }
+    if (key === "y" || (key === "z" && event.shiftKey)) {
+      event.preventDefault();
+      redo();
+      return;
+    }
+  }
   if (candidates.value.length > 0) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -337,6 +483,7 @@ function onKeydown(event: KeyboardEvent): void {
   const next = `${head}\\frac{${numerator}}{${tail}}`;
   const cursor = head.length + `\\frac{${numerator}}{`.length;
   fracSkeleton.value = { before: value, next, cursor, tailLen: tail.length };
+  pushHistory(value, next);
   emit("update:modelValue", next);
   requestAnimationFrame(() => {
     el.focus();
@@ -396,6 +543,26 @@ function onKeydown(event: KeyboardEvent): void {
       >
         符号面板
       </button>
+      <button
+        type="button"
+        class="solve-editor__panel-toggle"
+        :disabled="disabled || !canUndo"
+        data-test="solve-undo"
+        title="撤销（Ctrl+Z）"
+        @click="undo"
+      >
+        撤销
+      </button>
+      <button
+        type="button"
+        class="solve-editor__panel-toggle"
+        :disabled="disabled || !canRedo"
+        data-test="solve-redo"
+        title="恢复（Ctrl+Y）"
+        @click="redo"
+      >
+        恢复
+      </button>
       <span class="solve-editor__hint">可直接口述中文公式 ·「/」快捷分数（空分母按回车撤销）</span>
     </div>
     <div v-if="panelOpen" class="solve-editor__panel" data-test="solve-symbol-panel">
@@ -409,6 +576,90 @@ function onKeydown(event: KeyboardEvent): void {
       >
         {{ sym.label }}
       </button>
+      <div class="solve-editor__chem-group" data-test="solve-set-panel">
+        <span class="solve-editor__chem-title">集合</span>
+        <button
+          v-for="sym in SET_SYMBOLS"
+          :key="`set-${sym.label}`"
+          type="button"
+          class="solve-editor__symbol"
+          :disabled="disabled"
+          :data-test="`solve-set-${sym.label}`"
+          @click="insertSymbol(sym.insert)"
+        >
+          {{ sym.label }}
+        </button>
+      </div>
+      <div class="solve-editor__chem-group" data-test="solve-logic-panel">
+        <span class="solve-editor__chem-title">逻辑</span>
+        <button
+          v-for="sym in LOGIC_SYMBOLS"
+          :key="`logic-${sym.label}`"
+          type="button"
+          class="solve-editor__symbol"
+          :disabled="disabled"
+          :data-test="`solve-logic-${sym.label}`"
+          @click="insertSymbol(sym.insert)"
+        >
+          {{ sym.label }}
+        </button>
+      </div>
+      <div class="solve-editor__chem-group" data-test="solve-deriv-panel">
+        <span class="solve-editor__chem-title">导数</span>
+        <button
+          v-for="sym in DERIV_SYMBOLS"
+          :key="`deriv-${sym.label}`"
+          type="button"
+          class="solve-editor__symbol"
+          :disabled="disabled"
+          :data-test="`solve-deriv-${sym.label}`"
+          @click="insertSymbol(sym.insert)"
+        >
+          {{ sym.label }}
+        </button>
+      </div>
+      <div class="solve-editor__chem-group" data-test="solve-interval-panel">
+        <span class="solve-editor__chem-title">区间</span>
+        <button
+          v-for="sym in INTERVAL_SYMBOLS"
+          :key="`interval-${sym.label}`"
+          type="button"
+          class="solve-editor__symbol"
+          :disabled="disabled"
+          :data-test="`solve-interval-${sym.label}`"
+          @click="insertSymbol(sym.insert)"
+        >
+          {{ sym.label }}
+        </button>
+      </div>
+      <div class="solve-editor__chem-group" data-test="solve-greek-panel">
+        <span class="solve-editor__chem-title">希腊</span>
+        <button
+          v-for="sym in GREEK_SYMBOLS"
+          :key="`greek-${sym.label}`"
+          type="button"
+          class="solve-editor__symbol"
+          :disabled="disabled"
+          :data-test="`solve-greek-${sym.label}`"
+          @click="insertSymbol(sym.insert)"
+        >
+          {{ sym.label }}
+        </button>
+      </div>
+      <div class="solve-editor__chem-group" data-test="solve-element-panel">
+        <span class="solve-editor__chem-title">单质</span>
+        <button
+          v-for="sym in CHEM_ELEMENTS"
+          :key="`element-${sym.label}`"
+          type="button"
+          class="solve-editor__symbol"
+          :disabled="disabled"
+          :data-test="`solve-element-${sym.label}`"
+          @click="insertSymbol(sym.insert)"
+        >
+          {{ sym.label }}
+        </button>
+      </div>
       <div class="solve-editor__chem-group" data-test="solve-chem-panel">
         <span class="solve-editor__chem-title">化学</span>
         <button

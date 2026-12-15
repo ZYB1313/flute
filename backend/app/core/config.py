@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     dev_mode: bool = True
     debug: bool = False
     app_name: str = "kb-site"
-    app_version: str = "2.0.6"
+    app_version: str = "2.1.1"
     api_prefix: str = "/api/v1"
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
@@ -398,7 +398,13 @@ class Settings(BaseSettings):
     #: 的预算会把历史、资料、画像全部裁光——收尾轮模型看不到任何作答证据，只能
     #: 概率性输出空清单（「本章无薄弱点」假象的根因）。费曼与命题一样是独立形状，
     #: 预算独立；C5 的 400 仍只约束普通对话。A13：走环境变量。
-    ai_feynman_context_budget_tokens: int = Field(default=2600, ge=800, le=8000)
+    #: v2.1.1 B1/B3：默认预算从 2600 提到 5200。受保护后缀（档位段+收尾契约+
+    #: 节点协议+覆盖守卫）恒追加后 system 已 ≈2300 token，逐轮指令（讲述硬顶
+    #: 600 + 重点回顾 ≈300）再占 ≈900 —— 2600 下 remaining 恒为 0，问答历史
+    #: 被整块裁光：模型看不到上一题问了什么、也看不到任何作答证据，于是把有
+    #: 内容的输入当「不知道」、收尾产出失真清单、出题脱离既定重点。5200 给
+    #: 整轮问答记录留足窗口（10 题一问一答 ≈1500-2000），资料/画像仍按序裁剪。
+    ai_feynman_context_budget_tokens: int = Field(default=5200, ge=800, le=8000)
     #: 1.2.1 任务三（防漂移）：每隔多少轮在 system 里重申一次费曼 Skill 的
     #: 语气与章节边界（「重读校准」）。服务端本就每轮全量注入 system，但长对话
     #: 里模型注意力会漂离早段规则；周期性在**靠近生成端**的位置重申校准块，

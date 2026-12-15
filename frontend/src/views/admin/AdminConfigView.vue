@@ -44,6 +44,7 @@ import {
   sendTestMail,
 } from "@/api/adminApi";
 import { toApiError } from "@/api/client";
+import { checkSolveApkUpdate } from "@/api/adminConsole";
 import type { ConfigEntry, NoticeBoard, PublicSiteConfig } from "@/api/adminTypes";
 
 const message = useMessage();
@@ -252,6 +253,18 @@ const GROUPS: GroupSchema[] = [
       { key: "trial_mail_expired_template", label: "到期当天模板", control: "textarea", hint: "JSON：{\"subject\":\"…\",\"body\":\"…\"}" },
     ],
   },
+  // v2.1.1（契约9）：APK 镜像从「大题陪写」页挪到站点配置。schema 只放开关；
+  // apk_current_version / apk_local_filename 是镜像流程写的只读键，绝不进
+  // FieldSchema（表单全量提交会把它们错写回去），只在分组附加区只读展示。
+  {
+    title: "APK 镜像",
+    description:
+      "开启后从固定 GitHub 仓库镜像安卓安装包，供站内高速下载。版本号由镜像流程写入，" +
+      "此处只读；「立即检查更新」触发一次上游版本核对（接口未上线时会如实报错）。",
+    fields: [
+      { key: "apk_mirror_enabled", label: "启用 APK 镜像", control: "switch", default: true },
+    ],
+  },
 ];
 
 /** key -> schema, for fast lookup while rendering. */
@@ -278,6 +291,15 @@ const board = reactive<NoticeBoard>({
 /** Preview of what the public login page will actually receive. */
 const preview = ref<PublicSiteConfig | null>(null);
 
+/**
+ * v2.1.1（契约9）：APK 镜像当前版本，只读展示。由镜像流程写入，绝不进
+ * FieldSchema/提交载荷——这里单独接住，避免全量保存把只读键错写回去。
+ */
+const apkCurrentVersion = ref("");
+const apkChecking = ref(false);
+const apkCheckMsg = ref("");
+const apkCheckOk = ref(false);
+
 /** Every schema field, so the form is seeded even for keys with no stored row. */
 const allKeys = computed<string[]>(() => [...FIELD_BY_KEY.keys()]);
 
@@ -303,6 +325,11 @@ function applyItems(items: ConfigEntry[]): void {
     }
   }
   for (const row of items) {
+    // v2.1.1（契约9）：APK 版本是镜像流程写的只读键，单独展示、不进表单。
+    if (row.key === "apk_current_version") {
+      if (typeof row.value === "string") apkCurrentVersion.value = row.value;
+      continue;
+    }
     form[row.key] = row.value;
     if (row.is_secret) {
       secretWasSet[row.key] = row.value === MASK;
@@ -446,6 +473,33 @@ async function onPayProbe(): Promise<void> {
     payProbeMsg.value = toApiError(err).message;
   } finally {
     payProbing.value = false;
+  }
+}
+
+/**
+ * v2.1.1（契约9）：立即检查 APK 上游更新（仿邮件自检：先保存再测）。
+ * 复用 checkSolveApkUpdate()；端点未上线时如实报错，不假装成功。
+ */
+async function onApkCheck(): Promise<void> {
+  apkChecking.value = true;
+  apkCheckMsg.value = "";
+  try {
+    await save();
+    const out = await checkSolveApkUpdate();
+    if (typeof out.current_version === "string" && out.current_version) {
+      apkCurrentVersion.value = out.current_version;
+    }
+    apkCheckOk.value = true;
+    apkCheckMsg.value =
+      out.message ??
+      (out.update_available
+        ? `发现新版本 ${out.latest_version ?? ""}，镜像流程将自动跟进`
+        : "已是最新版本");
+  } catch (err) {
+    apkCheckOk.value = false;
+    apkCheckMsg.value = toApiError(err).message;
+  } finally {
+    apkChecking.value = false;
   }
 }
 
@@ -650,6 +704,32 @@ onMounted(() => {
             </p>
             <p v-else class="cfg__selfcheck-hint">
               会先保存配置再检测。不会创建订单、不会扣钱，点一下就知道 AppID 与密钥填对没有。
+            </p>
+          </div>
+
+          <!-- APK 镜像分组（v2.1.1 契约9）：只读当前版本 + 立即检查更新。 -->
+          <div v-if="group.title.startsWith('APK')" class="cfg__selfcheck">
+            <span class="cfg__selfcheck-hint" style="flex-basis: auto">
+              当前镜像版本（只读）：
+              <strong data-test="apk-version">{{ apkCurrentVersion || "尚未镜像" }}</strong>
+            </span>
+            <n-button
+              secondary
+              :loading="apkChecking"
+              data-test="apk-check"
+              @click="onApkCheck"
+            >
+              立即检查更新
+            </n-button>
+            <p
+              v-if="apkCheckMsg"
+              class="cfg__selfcheck-result"
+              :class="{ 'cfg__selfcheck-result--ok': apkCheckOk }"
+            >
+              {{ apkCheckMsg }}
+            </p>
+            <p v-else class="cfg__selfcheck-hint">
+              会先保存配置再检查。版本号由镜像流程写入，运营不能手改；接口未上线时会如实报错。
             </p>
           </div>
         </n-card>

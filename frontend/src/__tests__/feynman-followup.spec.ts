@@ -133,8 +133,9 @@ const WEAKNESSES: WeaknessItem[] = [
 
 /**
  * 走到 closed 态：3 题主线，第 2 题（turnIndex=1 的流）判定 wrong 成分叉，
- * 第 3 题讲完自动收尾。分叉快照=当时 2 段 history；收尾后 history 6 段，
- * 快照严格短于收尾后全量——回溯断言才有区分度。
+ * 第 3 题判定流跑完自动收尾（v2.1.1 B2：N 题全部作答且判定后才收尾）。
+ * 分叉快照=当时 2 段 history；收尾后 history 6 段，快照严格短于收尾后全量
+ * ——回溯断言才有区分度。
  */
 async function reachClosedWithFork(
   store: ReturnType<typeof useFeynmanStore>,
@@ -188,6 +189,9 @@ async function reachClosedWithFork(
   await store.start();
   await store.submitAnswer("第一题的讲述");
   await store.submitAnswer("第二题的讲述");
+  // v2.1.1 B2：第 3 题此时已出（awaiting），提交它的讲述并判定完才自动收尾。
+  expect(store.status).toBe("awaiting");
+  await store.submitAnswer("第三题的讲述");
   expect(store.status).toBe("closed");
 }
 
@@ -234,12 +238,14 @@ describe("feynman store：分叉快照回溯与追问态（§4.3/§4.4）", () =
       closedHistory.slice(0, params.history.length),
     );
     // 追问节点已长到树上，挂在分叉下。
-    // v2.0.0 防撞号：第三题无 node 帧时兜底节点已占 index=3（问句不同），
-    // 追问帧复报 3 会顺延到 4——兜底节点与追问节点各保各的问答，不互相覆写。
-    const followupNode = store.treeNodes.find((n) => n.index === 4)!;
+    // v2.1.1 B2：第 3 题先出题再判定——出题流无 node 帧→兜底节点占 index=3，
+    // 第 3 题判定流（假流同样无 node 帧）再兜底出 index=4。追问帧复报 3 但
+    // 问句已不同（防撞号）→顺延到全树最大号+1=5，各节点问答互不覆写。
+    const followupNode = store.treeNodes.find((n) => n.index === 5)!;
     expect(followupNode.is_followup).toBe(true);
     expect(followupNode.parent_index).toBe(2);
     expect(store.treeNodes.find((n) => n.index === 3)!.is_followup).toBe(false);
+    expect(store.treeNodes.find((n) => n.index === 4)!.is_followup).toBe(false);
   });
 
   it("追问轮不占主题额度：turnIndex 不变、不自动收尾；用户可无限次继续追问", async () => {

@@ -51,6 +51,7 @@ from app.services.parse_quota_service import (
     reserve_token_pages,
 )
 from app.services.setup_service import (
+    BANK_PRACTICE_INSTRUCTION,
     BuildFile,
     BuildPayload,
     ImageDecision,
@@ -1145,6 +1146,14 @@ async def _build_files(
     if not chunks:
         return None, [], 0, mineru_client.PARSE_ERRORS["bad_file"]
 
+    # v2.1.1（契约7）：任务含「题库」文件时，练习以原题 verbatim 为主、不足才
+    # 自命；规则经 assemble_setup_messages 的 extra_instruction 注入每一次组装
+    # （含修复重试），无题库文件保持全自命的既有行为。
+    has_bank = any(
+        str(e.get("role") or "textbook") == "bank" for e in (job.files_json or [])
+    )
+    bank_instruction = BANK_PRACTICE_INSTRUCTION if has_bank else ""
+
     important, decoration, review = coarse_image_filter(image_meta)
     # The visual pass looks only at what the rules could not settle, plus a
     # sample of the important ones — sending every picture would dominate cost.
@@ -1220,6 +1229,7 @@ async def _build_files(
             image_names=names,
             tags_hint=tags_hint,
             page_range=f"chunk {index + 1}/{len(chunks)}",
+            extra_instruction=bank_instruction,
         )
         used_tokens = 0
         payload: BuildPayload | None = None
@@ -1286,7 +1296,8 @@ async def _build_files(
                         image_names=names,
                         tags_hint=tags_hint,
                         extra_instruction=(
-                            f"上次输出不符合契约（{reason}）。请只重新输出一个 JSON 对象。"
+                            (bank_instruction + "\n" if bank_instruction else "")
+                            + f"上次输出不符合契约（{reason}）。请只重新输出一个 JSON 对象。"
                         ),
                     )
                     continue
@@ -1299,7 +1310,10 @@ async def _build_files(
                     material=chunk,
                     image_names=names,
                     tags_hint=tags_hint,
-                    extra_instruction=f"上次产物未通过校验：{summary}。请修正后重新输出完整 JSON。",
+                    extra_instruction=(
+                        (bank_instruction + "\n" if bank_instruction else "")
+                        + f"上次产物未通过校验：{summary}。请修正后重新输出完整 JSON。"
+                    ),
                 )
                 continue
             findings.extend(issues)
@@ -1698,6 +1712,10 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             for fi, item in enumerate(per_file):
                 entry = item["entry"]
                 fname = str(entry.get("filename") or f"文件{fi + 1}")
+                # v2.1.1（契约7）：题库文件在来源标题上打标，模型据此知道
+                # 哪段资料的原题要 verbatim 保留（配合题库规则注入）。
+                if str(entry.get("role") or "textbook") == "bank":
+                    fname = f"{fname}［题库］"
                 if item["kind"] == "text":
                     # v2.0.2：doc/md 已在本地切成伪页，无解析/整理模型调用。
                     # 成功即整文件计费（与讲义同口径，ref_key 幂等）。

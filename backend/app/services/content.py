@@ -139,7 +139,8 @@ async def list_visible_spaces(session: AsyncSession, scope: ContentScope) -> lis
         scope: the resolved scope.
 
     Returns:
-        list[Space]: visible, non-archived spaces, ordered by ``sort_order``.
+        list[Space]: visible, non-archived spaces. v2.1.1（契约8）：本人 private
+        书稳定置最前，其余保持 ``sort_order``, ``name`` 序。
 
     Raises:
         LicenseExpired: when the licence gate failed (A6). Checked here too,
@@ -165,13 +166,24 @@ async def list_visible_spaces(session: AsyncSession, scope: ContentScope) -> lis
             )
     rows = (await session.execute(stmt)).scalars().all()
     if scope.is_admin:
-        return list(rows)
-    # Non-admins see public/licensed books, plus private books they own (v1.3).
-    return [
-        s
-        for s in rows
-        if s.visibility != SpaceVisibility.PRIVATE or s.owner_id == scope.user_id
-    ]
+        visible = list(rows)
+    else:
+        # Non-admins see public/licensed books, plus private books they own (v1.3).
+        visible = [
+            s
+            for s in rows
+            if s.visibility != SpaceVisibility.PRIVATE or s.owner_id == scope.user_id
+        ]
+    # v2.1.1（契约8）：本人 private 书稳定置最前——刚建好的自建库立刻可见，
+    # 不必在站长的书堆里找。其余保持 SQL 的 sort_order,name 序（sort 稳定，
+    # 两组内部相对顺序不变）。
+    if scope.user_id is not None:
+        visible.sort(
+            key=lambda s: not (
+                s.visibility == SpaceVisibility.PRIVATE and s.owner_id == scope.user_id
+            )
+        )
+    return visible
 
 
 async def list_nodes(

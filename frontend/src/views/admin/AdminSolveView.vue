@@ -1,28 +1,27 @@
 <script setup lang="ts">
 /**
- * 大题陪写控制台：陪写 AI 通道 / 模型池 / 超时与反馈 / APK 镜像。
+ * 大题陪写控制台：陪写 AI 通道 / 模型池 / 超时与反馈。
  *
  * 范式与 AdminSelfBuildView 相同：挂载时 getAllConfig + listChannels 并行拉取，
- * 表单只提交本页的 solve_* / apk_* 子集，保存走 PUT /admin/config 批量写。
+ * 表单只提交本页的 solve_* 子集，保存走 PUT /admin/config 批量写。
  *
  * v2.0.4：模型池从「手写 JSON」改成傻瓜式行表单（接口地址 / 通道名称 / 模型名 /
  * 独立 Key / 深度思考开关 / 并发上限 / 权重），并展示网关实时繁忙度。池条目可配
  * 独立 Key，已配置的 Key 只回显掩码 ***set***，原样提交＝保持不变（后端按索引还原）。
  *
+ * v2.1.1（契约9）：APK 镜像整块挪到站点配置页（AdminConfigView），本页不再
+ * 展示或提交任何 apk_* 键。
+ *
  * 关键语义（与后端约定一致，文案里向运营讲清楚）：
  * - 通道留空＝跟随默认路由（成本感知分配），不是「禁用陪写」。
  * - 模型池留空＝单通道；池非空时网关按繁忙度（在途/权重）分配，限流自动冷却换模。
  * - 判分与出大题共用这个池（同一专用模型池）。
- * - apk_current_version 只读：版本号由镜像流程写，运营不能手改；
- *   「立即检查更新」调 POST /admin/solve/apk-check（端点由另一条工作线落地，
- *   未上线时如实报错，不假装成功）。
  */
 import { NButton, NInput, NInputNumber, NSelect, NSpin, NSwitch, NTag, useMessage } from "naive-ui";
 import { computed, onMounted, ref } from "vue";
 
 import { getAllConfig, putConfig } from "@/api/adminApi";
 import {
-  checkSolveApkUpdate,
   getSolvePoolStatus,
   listChannels,
   listSolvePoolProbes,
@@ -56,7 +55,6 @@ interface SolveConfig {
   solve_hint_timeout_seconds: number | null;
   solve_feedback_enabled: boolean;
   solve_system_prompt: string;
-  apk_mirror_enabled: boolean;
 }
 
 function emptyConfig(): SolveConfig {
@@ -67,13 +65,10 @@ function emptyConfig(): SolveConfig {
     solve_hint_timeout_seconds: 30,
     solve_feedback_enabled: true,
     solve_system_prompt: "",
-    apk_mirror_enabled: false,
   };
 }
 
 const cfg = ref<SolveConfig>(emptyConfig());
-/** 只读展示：镜像当前固定的 APK 版本（由镜像流程写入，不在本页提交）。 */
-const apkCurrentVersion = ref("");
 const channels = ref<ChannelRow[]>([]);
 /** v2.0.4：池实时繁忙度（只读展示；拉取失败不影响配置编辑）。 */
 const poolStatus = ref<SolvePoolStatusEntry[]>([]);
@@ -82,7 +77,6 @@ const poolProbes = ref<SolvePoolProbeRow[]>([]);
 const poolProbeLoading = ref(false);
 const loading = ref(false);
 const saving = ref(false);
-const checking = ref(false);
 const errorMsg = ref<string | null>(null);
 
 /** 通道下拉：label 带名称＋模型＋档位（＋停用标记），value＝通道 id。 */
@@ -137,12 +131,6 @@ function applyConfig(items: { key: string; value: unknown }[]): void {
         break;
       case "solve_feedback_enabled":
         next.solve_feedback_enabled = Boolean(item.value);
-        break;
-      case "apk_mirror_enabled":
-        next.apk_mirror_enabled = Boolean(item.value);
-        break;
-      case "apk_current_version":
-        if (typeof item.value === "string") apkCurrentVersion.value = item.value;
         break;
     }
   }
@@ -235,7 +223,6 @@ async function save(): Promise<void> {
       solve_hint_timeout_seconds: Math.max(10, Math.min(60, c.solve_hint_timeout_seconds ?? 30)),
       solve_feedback_enabled: c.solve_feedback_enabled,
       solve_system_prompt: c.solve_system_prompt,
-      apk_mirror_enabled: c.apk_mirror_enabled,
     });
     message.success("已保存大题陪写配置");
     await refresh();
@@ -243,27 +230,6 @@ async function save(): Promise<void> {
     message.error(toApiError(err).message);
   } finally {
     saving.value = false;
-  }
-}
-
-/** 立即检查 APK 上游更新。端点未上线时如实报错。 */
-async function checkApkUpdate(): Promise<void> {
-  checking.value = true;
-  try {
-    const res = await checkSolveApkUpdate();
-    if (typeof res.current_version === "string" && res.current_version) {
-      apkCurrentVersion.value = res.current_version;
-    }
-    message.success(
-      res.message ??
-        (res.update_available
-          ? `发现新版本 ${res.latest_version ?? ""}，镜像流程将自动跟进`
-          : "已是最新版本"),
-    );
-  } catch (err) {
-    message.error(toApiError(err).message);
-  } finally {
-    checking.value = false;
   }
 }
 
@@ -295,7 +261,7 @@ onMounted(() => {
       <div>
         <h1 class="asv__title">大题陪写</h1>
         <p class="asv__subtitle">
-          陪写 AI 通道与模型池、生成/提示超时、讲后反馈开关、系统提示词、APK 镜像
+          陪写 AI 通道与模型池、生成/提示超时、讲后反馈开关、系统提示词
         </p>
       </div>
       <NButton size="small" secondary data-test="solve-refresh" @click="refresh">刷新</NButton>
@@ -458,43 +424,6 @@ onMounted(() => {
         </p>
       </section>
 
-      <!-- APK 镜像 -->
-      <section class="asv__block" data-test="solve-group-apk">
-        <h2 class="asv__block-title">APK 镜像</h2>
-        <p class="asv__hint">
-          开启后从固定 GitHub 仓库镜像安卓安装包，供站内高速下载（V2.0.5 起仓库已写死，
-          用户一律走本站下载）；版本号由镜像流程写入，此处只读。「立即检查更新」触发一次
-          上游版本核对（接口未上线时会如实报错）。
-        </p>
-        <div class="asv__form">
-          <label class="asv__field">
-            <span>启用 APK 镜像</span>
-            <NSwitch v-model:value="cfg.apk_mirror_enabled" data-test="apk-enabled" />
-          </label>
-          <div class="asv__field asv__field--wide">
-            <span>GitHub 仓库（已写死，只读）</span>
-            <span class="asv__readonly" data-test="apk-repo">
-              liuhan49/bubeiwenke_update
-            </span>
-          </div>
-          <div class="asv__field">
-            <span>当前镜像版本（只读）</span>
-            <span class="asv__readonly" data-test="apk-version">
-              {{ apkCurrentVersion || "尚未镜像" }}
-            </span>
-          </div>
-          <NButton
-            size="small"
-            secondary
-            :loading="checking"
-            data-test="apk-check"
-            @click="checkApkUpdate"
-          >
-            立即检查更新
-          </NButton>
-        </div>
-      </section>
-
       <div class="asv__save">
         <NButton
           type="primary"
@@ -644,14 +573,6 @@ onMounted(() => {
   align-items: center;
   gap: var(--sp-2);
   flex-wrap: wrap;
-  font-size: var(--fs-sm);
-}
-
-.asv__readonly {
-  padding: var(--sp-2) var(--sp-3);
-  border: 1px dashed var(--c-border);
-  border-radius: var(--r-sm);
-  color: var(--c-text);
   font-size: var(--fs-sm);
 }
 

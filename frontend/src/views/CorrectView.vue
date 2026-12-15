@@ -13,8 +13,9 @@
 import katex from "katex";
 import { NButton, NSelect, NSpin } from "naive-ui";
 import { computed, onMounted, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 
-import type { SolveVerdict } from "@/api/solve";
+import type { SolveErrorItem, SolveRecentAttempt, SolveVerdict } from "@/api/solve";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
@@ -26,6 +27,8 @@ import { useSolveStore } from "@/stores/solve";
 
 const store = useSolveStore();
 const reader = useReaderStore();
+const route = useRoute();
+const router = useRouter();
 
 const slug = ref<string | null>(null);
 
@@ -86,9 +89,31 @@ async function onGuess(idx: number): Promise<void> {
   await store.submitStep1(store.currentItemId, idx);
 }
 
+/**
+ * V2.1.1（契约5）：分级错因解释。首次无 explanation 时按钮是「生成错因解释」，
+ * 之后变「进一步解释」——level 按已解释层数 +1 递增，封顶 3（L3 最直白）。
+ */
+const explainLevel = computed(() => {
+  const item = store.currentItem;
+  if (!item) return 1;
+  const prev = item.explanation_level ?? (entry.value?.explanation ? 1 : 0);
+  return Math.min(prev + 1, 3);
+});
+
+/** 解释角标文案：L1/3 形式（文本分级，不用颜色深浅——防泄露纪律延伸）。 */
+const explainBadge = computed(() => {
+  const item = store.currentItem;
+  if (!item) return "";
+  const level = item.explanation_level ?? (entry.value?.explanation ? 1 : 0);
+  return level > 0 ? `L${level}/3` : "";
+});
+
+/** 已解释到最直白（L3）后不再重复请求。 */
+const explainMaxed = computed(() => (store.currentItem?.explanation_level ?? 0) >= 3);
+
 async function onExplain(): Promise<void> {
   if (!store.currentItemId) return;
-  await store.runStep2(store.currentItemId);
+  await store.runStep2(store.currentItemId, explainLevel.value);
 }
 
 async function onCorrect(): Promise<void> {
@@ -144,10 +169,54 @@ async function onHint(): Promise<void> {
   await store.requestErrorHint(store.currentItemId);
 }
 
+// ---- V2.1.1（契约1）：未选书时的「最近新出 / 最近做过」两区 ----------------
+
+/** 点最近新出的一道改错题：按投影 space_slug 加载该书队列后打开条目。 */
+async function onOpenRecent(item: SolveErrorItem): Promise<void> {
+  const target = item.space_slug;
+  if (!target) return;
+  if (slug.value !== target) {
+    slug.value = target;
+    store.closeErrorItem();
+    await store.loadErrorItems(target);
+  }
+  if (store.errorItems.some((i) => i.id === item.id)) {
+    store.openErrorItem(item.id);
+  }
+}
+
+/** 点最近做过的一条：带 space/problem 参数跳陪写页续答（attempt 服务端续用）。
+ *  订正页不渲染作答面板，续答走 SolveView 的深链约定（与首页大卡同口径）。 */
+function onResumeRecent(attempt: SolveRecentAttempt): void {
+  if (!attempt.space_slug || !attempt.problem_id) return;
+  void router.push({
+    name: "solve",
+    query: { space: attempt.space_slug, problem: attempt.problem_id },
+  });
+}
+
+/** 「最近做过」状态短语（与 SolveView 同口径）。 */
+const ATTEMPT_STATUS_LABEL: Record<string, string> = {
+  in_progress: "进行中",
+  completed: "已完成",
+};
+
 onMounted(async () => {
   void store.loadQuota();
   if (reader.spaces.length === 0) {
     await reader.loadSpaces();
+  }
+  // V2.1.1（契约1）：未选书时默认展示「最近新出 / 最近做过」两区。
+  void store.loadRecent();
+  // 首页「去订正」带 space/item 参数直达订正面板。
+  const qSpace = route.query.space;
+  const qItem = route.query.item;
+  if (typeof qSpace === "string" && qSpace && typeof qItem === "string" && qItem) {
+    slug.value = qSpace;
+    await store.loadErrorItems(qSpace);
+    if (store.errorItems.some((i) => i.id === qItem)) {
+      store.openErrorItem(qItem);
+    }
   }
   // V2.0.4：默认不选书、不自动加载队列；命制走选书弹窗，浏览队列手动选书。
 });
@@ -210,12 +279,71 @@ onMounted(async () => {
         <p v-if="store.generateError" class="correct__generate-error" role="alert">
           {{ store.generateError }}
         </p>
-        <EmptyState
-          v-if="!slug"
-          variant="empty"
-          title="先选一本书，或直接命制"
-          description="在上方选择一本书可浏览待订正错题；点「自动命制一道改错题」，在弹窗里选书后即刻开始。"
-        />
+        <!-- V2.1.1（契约1）：未选书默认展示「最近新出 / 最近做过」，点题进入。 -->
+        <template v-if="!slug">
+          <p class="correct__recent-guide">
+            先选一本书，或直接命制；也可以从下面的最近动态接着练。
+          </p>
+          <NSpin v-if="store.recentLoading" class="correct__spin" />
+          <template v-else>
+            <section
+              v-if="store.recentErrorItems.length"
+              class="correct__recent"
+              aria-label="最近新出"
+              data-test="correct-recent-errors"
+            >
+              <h2 class="correct__recent-title">最近新出</h2>
+              <ul class="correct__recent-list">
+                <li v-for="item in store.recentErrorItems" :key="item.id">
+                  <button
+                    type="button"
+                    class="correct__recent-item"
+                    :data-test="`correct-recent-error-${item.id}`"
+                    :disabled="store.errorLoading"
+                    @click="onOpenRecent(item)"
+                  >
+                    <span class="correct__recent-name">{{ item.problem_title }}</span>
+                    <span class="correct__recent-meta">
+                      {{ item.space_name ?? "" }} ·
+                      {{ STAGE_LABEL[item.stage] ?? item.stage }}
+                    </span>
+                  </button>
+                </li>
+              </ul>
+            </section>
+            <section
+              v-if="store.recentAttempts.length"
+              class="correct__recent"
+              aria-label="最近做过"
+              data-test="correct-recent-attempts"
+            >
+              <h2 class="correct__recent-title">最近做过</h2>
+              <ul class="correct__recent-list">
+                <li v-for="attempt in store.recentAttempts" :key="attempt.attempt_id">
+                  <button
+                    type="button"
+                    class="correct__recent-item"
+                    :data-test="`correct-recent-attempt-${attempt.attempt_id}`"
+                    @click="onResumeRecent(attempt)"
+                  >
+                    <span class="correct__recent-name">{{ attempt.title }}</span>
+                    <span class="correct__recent-meta">
+                      {{ attempt.space_name }} ·
+                      {{ ATTEMPT_STATUS_LABEL[attempt.status] ?? attempt.status }} ·
+                      已写 {{ attempt.steps_done }} 步
+                    </span>
+                  </button>
+                </li>
+              </ul>
+            </section>
+            <EmptyState
+              v-if="!store.recentErrorItems.length && !store.recentAttempts.length"
+              variant="empty"
+              title="先选一本书，或直接命制"
+              description="在上方选择一本书可浏览待订正错题；点「自动命制一道改错题」，在弹窗里选书后即刻开始。"
+            />
+          </template>
+        </template>
         <EmptyState
           v-else-if="store.errorItems.length === 0"
           variant="empty"
@@ -388,14 +516,24 @@ onMounted(async () => {
               已完成
             </span>
           </h3>
+          <!-- V2.1.1（契约5）：分级解释——首次「生成错因解释」，之后「进一步解释」，
+               L3 到顶后禁用（已是最直白解释）。 -->
           <NButton
             size="small"
             type="primary"
-            :disabled="entry.explaining"
+            :disabled="entry.explaining || explainMaxed"
             data-test="correct-explain"
             @click="onExplain"
           >
-            {{ entry.explaining ? "解释生成中…" : entry.explanation ? "重新生成解释" : "生成错因解释" }}
+            {{
+              entry.explaining
+                ? "解释生成中…"
+                : explainMaxed
+                  ? "已是最直白解释"
+                  : entry.explanation
+                    ? "进一步解释"
+                    : "生成错因解释"
+            }}
           </NButton>
           <!-- 错因解释含公式/加粗：走 AiMarkdown（KaTeX + DOMPurify）而非裸文本。 -->
           <div
@@ -403,6 +541,14 @@ onMounted(async () => {
             class="correct__explanation"
             data-test="correct-explanation"
           >
+            <!-- 等级角标 L1/3：文本分级，不用颜色深浅（防泄露纪律的视觉延伸）。 -->
+            <span
+              v-if="explainBadge"
+              class="correct__explain-badge"
+              data-test="correct-explain-level"
+            >
+              {{ explainBadge }}
+            </span>
             <AiMarkdown :text="entry.explanation" />
           </div>
         </section>
@@ -741,6 +887,88 @@ onMounted(async () => {
   white-space: pre-wrap;
 }
 
+/* V2.1.1（契约5）：解释等级角标 L1/3——文本分级，中性提示档，不用颜色深浅。 */
+.correct__explain-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  margin-bottom: var(--sp-1);
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  background: var(--co-hint-bg);
+  color: var(--co-hint-title);
+  border: 1px solid color-mix(in srgb, var(--co-hint-edge) 35%, transparent);
+}
+
+/* ---- V2.1.1（契约1）：未选书时的最近两区（与陪写页 solve__recent-* 同范式） ---- */
+.correct__recent-guide {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.correct__recent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.correct__recent-title {
+  margin: 0;
+  font-size: var(--fs-base);
+  font-weight: 650;
+  color: var(--c-text);
+}
+
+.correct__recent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.correct__recent-item {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease;
+}
+
+.correct__recent-item:hover:not(:disabled) {
+  border-color: var(--c-accent);
+}
+
+.correct__recent-item:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.correct__recent-name {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.correct__recent-meta {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
 .correct__stage-actions {
   display: flex;
   align-items: center;
@@ -760,9 +988,11 @@ onMounted(async () => {
   color: var(--co-answer-title);
 }
 
+/* V2.1.1（契约14）：指出错误是教学行为不是告警——incorrect 用琥珀注意档，
+   红色只留给系统级故障（与陪写气泡同口径）。 */
 .correct__verdict--incorrect {
-  background: var(--co-danger-bg);
-  color: var(--co-danger-title);
+  background: var(--co-notice-bg);
+  color: var(--co-notice-title);
 }
 
 .correct__verdict--uncertain {
@@ -1136,6 +1366,13 @@ onMounted(async () => {
 
   .correct__hint-orb {
     animation: none;
+  }
+}
+
+/* V2.1.1（契约14）：平板/触屏主操作按钮（解释/提交订正）触控 ≥44px。 */
+@media (pointer: coarse) {
+  .correct__stage-block :deep(.n-button) {
+    min-height: 44px;
   }
 }
 

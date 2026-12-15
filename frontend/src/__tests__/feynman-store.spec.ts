@@ -101,7 +101,10 @@ async function reachAwaiting(
 }
 
 /**
- * 走到「最后一题已讲完」的 awaiting 态（1.1 N09 收尾门控的前置条件）。
+ * 走到「最后一题已讲完（判定流已跑完）」的 awaiting 态（收尾门控前置条件）。
+ *
+ * v2.1.1 B2：turnIndex 是已提交作答数，N 题全部答完并判定后为 N（旧值 N-1
+ * 会把「第 N 题待作答」误当「已讲完」——提前收尾的根因）。
  *
  * Args:
  *   store: 费曼状态机。
@@ -110,7 +113,7 @@ async function reachLastAwaiting(
   store: ReturnType<typeof useFeynmanStore>,
 ): Promise<void> {
   await reachAwaiting(store);
-  store.turnIndex = store.questionCount - 1;
+  store.turnIndex = store.questionCount;
 }
 
 beforeEach(() => {
@@ -583,7 +586,7 @@ describe("feynman store：收尾清单与解析失败", () => {
     store.open("book-a", "极限与连续");
     await store.start();
     await store.submitAnswer("无限接近但不到达");
-    store.turnIndex = store.questionCount - 1;
+    store.turnIndex = store.questionCount;
     await store.requestClosing();
 
     const closingCall = mockedStream.mock.calls.find(([p]) => p.closing);
@@ -606,16 +609,34 @@ describe("feynman store：收尾清单与解析失败", () => {
     expect(records![0].question).toBe("第 1 题：什么是极限？");
   });
 
-  it("v1.10.0 判定守卫：普通轮不携带判定记录（旧契约不变）", async () => {
+  it("v2.1.1 B3：普通轮也携带已考概念记录（history 无节点标记，覆盖引擎靠它对账）", async () => {
     const store = useFeynmanStore();
-    await reachAwaiting(store);
-    mockedStream.mockImplementation(() =>
-      fakeStream([{ type: "delta", text: "第 2 题" }, { type: "done", turn_index: 1 }]),
-    );
-    await store.submitAnswer("我的回答");
-    for (const [params] of mockedStream.mock.calls) {
-      expect(params.roundNodes).toBeUndefined();
-    }
+    mockedStream.mockImplementation((params: FeynmanTurnParams) => {
+      if (params.turnIndex === 0) {
+        return fakeStream([
+          { type: "delta", text: "第 1 题：什么是极限？" },
+          nodeFrame(1, { concept: "极限的定义" }),
+          { type: "done", turn_index: 0 },
+        ]);
+      }
+      return fakeStream([
+        { type: "delta", text: "第 2 题：极限唯一吗？" },
+        nodeFrame(2, { concept: "极限的唯一性", verdict: "correct" }),
+        { type: "done", turn_index: 1 },
+      ]);
+    });
+    store.open("book-a", "极限与连续");
+    await store.start();
+    await store.submitAnswer("无限接近但不到达");
+
+    const second = mockedStream.mock.calls[1][0] as FeynmanTurnParams;
+    expect(second.closing).toBe(false);
+    // 普通轮带判定记录：后端覆盖引擎用它得知「极限的定义」已考过。
+    expect(second.roundNodes).toBeDefined();
+    expect(second.roundNodes!.map((n) => n.concept)).toEqual(["极限的定义"]);
+    expect(second.roundNodes![0].user_answer).toBe("无限接近但不到达");
+    // history 里的助手正文保持剥离标记后的纯净文本（展示层不出现协议噪声）。
+    expect(second.history.every((m) => !m.content.includes("@@NODE@@"))).toBe(true);
   });
 
   it("closing_failed 不静默丢弃：进 closing_failed 态并保留原文供重试", async () => {
@@ -930,7 +951,7 @@ describe("feynman store：v2.0.0 树节点问答对齐（站主反馈修复）",
     store.open("book-a", "极限与连续");
     await store.start();
     await store.submitAnswer("无限接近");
-    store.turnIndex = store.questionCount - 1;
+    store.turnIndex = store.questionCount;
     await store.requestClosing();
 
     const node = store.treeNodes.find((n) => n.index === 1)!;

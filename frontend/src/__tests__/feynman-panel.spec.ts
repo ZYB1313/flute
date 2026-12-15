@@ -429,7 +429,7 @@ describe("FeynmanPanel：v2.0.1 需求10/14 关闭保留本轮与 markdown 核�
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
-    store.turnIndex = store.questionCount - 1;
+    store.turnIndex = store.questionCount;
     await store.requestClosing();
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
@@ -455,7 +455,7 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
     // 1.1（N09）：收尾只在最后一题后允许，先把进度推到末题。
-    store.turnIndex = store.questionCount - 1;
+    store.turnIndex = store.questionCount;
     await store.requestClosing();
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
@@ -480,7 +480,7 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
-    store.turnIndex = store.questionCount - 1;
+    store.turnIndex = store.questionCount;
     await store.requestClosing();
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
@@ -501,7 +501,7 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
-    store.turnIndex = store.questionCount - 1;
+    store.turnIndex = store.questionCount;
     await store.requestClosing();
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
@@ -530,7 +530,7 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
-    store.turnIndex = store.questionCount - 1;
+    store.turnIndex = store.questionCount;
     await store.requestClosing();
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
@@ -554,7 +554,7 @@ describe("FeynmanPanel：D7 收尾清单与失败重试", () => {
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
-    store.turnIndex = store.questionCount - 1;
+    store.turnIndex = store.questionCount;
     await store.requestClosing();
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
@@ -607,7 +607,9 @@ describe("FeynmanPanel：收尾门控（v1.8 自动化，取代 1.1 N09 手动�
     const store = useFeynmanStore();
     store.open("book-a", "极限与连续");
     store.status = "awaiting";
-    store.turnIndex = store.questionCount - 2; // 提交后进入最后一题
+    // v2.1.1 B2：已答完 N-1 题，此刻 awaiting 的是第 N 题；提交它的讲述
+    // 触发判定流，判定完（turnIndex=N）才自动收尾。
+    store.turnIndex = store.questionCount - 1;
     const wrapper = mount(FeynmanPanel);
     await flushPromises();
 
@@ -621,6 +623,40 @@ describe("FeynmanPanel：收尾门控（v1.8 自动化，取代 1.1 N09 手动�
     expect(mockedStream.mock.calls[before + 1][0].closing).toBe(true);
     expect(store.status).toBe("closed");
     wrapper.unmount();
+  });
+
+  it("v2.1.1 B2 回归：第 N-1 题提交后必须出第 N 题，不得提前收尾", async () => {
+    // 6 题轮：答完第 5 题（turnIndex 到 5）后，第 6 题的出题/判定流必须先跑，
+    // 用户提交第 6 题讲述并判定完才自动收尾——旧阈值 >=N-1 在第 5 次提交后
+    // 就收尾，第 6 题从未出过（站主反馈的根因）。
+    mockedStream.mockImplementation((params) => {
+      if (params.closing) {
+        return fakeStream([
+          { type: "weaknesses", round_id: params.roundId, weaknesses: [], passed: [] },
+          { type: "done", turn_index: params.turnIndex },
+        ]);
+      }
+      return fakeStream([
+        { type: "delta", text: `第 ${params.turnIndex + 1} 题：接着讲。` },
+        { type: "done", turn_index: params.turnIndex },
+      ]);
+    });
+    const store = useFeynmanStore();
+    store.open("book-a", "极限与连续"); // 默认 6 题
+    await store.start();
+    for (let i = 1; i <= 5; i += 1) {
+      await store.submitAnswer(`第 ${i} 题的讲述`);
+      // 第 5 次提交后：仍在 awaiting（第 6 题已出），没有任何 closing 流。
+      expect(store.status).toBe("awaiting");
+      expect(store.turnIndex).toBe(i);
+      expect(mockedStream.mock.calls.some(([p]) => p.closing)).toBe(false);
+    }
+    expect(store.assistantText).toContain("第 6 题");
+
+    await store.submitAnswer("第 6 题的讲述");
+    const closingCalls = mockedStream.mock.calls.filter(([p]) => p.closing);
+    expect(closingCalls).toHaveLength(1);
+    expect(store.status).toBe("closed");
   });
 });
 

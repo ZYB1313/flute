@@ -34,6 +34,7 @@ import {
   retryJob,
   uploadFiles,
   type CancelInfo,
+  type SelfBuildFileRole,
   type SelfBuildJob,
   type SelfBuildQuota,
 } from "@/api/selfBuild";
@@ -57,6 +58,8 @@ const helpOpen = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 /** 1.2.1 任务五b：多选文件，**列表顺序即合并顺序**（可上移/下移/移除）。 */
 const pickedFiles = ref<File[]>([]);
+/** v2.1.1（契约7）：与 pickedFiles 逐位对齐的角色；默认教材/PPT。 */
+const pickedRoles = ref<SelfBuildFileRole[]>([]);
 const bookTitle = ref("");
 const MAX_FILES = 20;
 
@@ -198,6 +201,8 @@ function onFileChange(event: Event): void {
   }
   // 追加到列表末尾：顺序即合并顺序，用户可用上移/下移调整。
   pickedFiles.value = merged;
+  // v2.1.1（契约7）：新选文件默认「教材/PPT」，用户可逐个改成「习题/题库」。
+  pickedRoles.value = [...pickedRoles.value, ...chosen.map(() => "textbook" as SelfBuildFileRole)];
   if (!bookTitle.value && pickedFiles.value.length) {
     bookTitle.value = pickedFiles.value[0].name.replace(/\.(pdf|pptx|ppt|docx|doc|md|markdown)$/i, "");
   }
@@ -205,6 +210,7 @@ function onFileChange(event: Event): void {
 
 function removeFile(index: number): void {
   pickedFiles.value = pickedFiles.value.filter((_, i) => i !== index);
+  pickedRoles.value = pickedRoles.value.filter((_, i) => i !== index);
 }
 
 function moveFile(index: number, dir: -1 | 1): void {
@@ -214,6 +220,17 @@ function moveFile(index: number, dir: -1 | 1): void {
   const [item] = next.splice(index, 1);
   next.splice(target, 0, item);
   pickedFiles.value = next;
+  const nextRoles = [...pickedRoles.value];
+  const [role] = nextRoles.splice(index, 1);
+  nextRoles.splice(target, 0, role);
+  pickedRoles.value = nextRoles;
+}
+
+/** v2.1.1（契约7）：设置某个文件的角色（radio 二选一）。 */
+function setFileRole(index: number, role: SelfBuildFileRole): void {
+  const next = [...pickedRoles.value];
+  next[index] = role;
+  pickedRoles.value = next;
 }
 
 async function refresh(): Promise<void> {
@@ -243,11 +260,17 @@ async function startUpload(): Promise<void> {
   errorMsg.value = null;
   noticeMsg.value = null;
   try {
-    const job = await uploadFiles(pickedFiles.value, bookTitle.value.trim(), (p) => {
-      uploadPercent.value = p;
-    });
+    const job = await uploadFiles(
+      pickedFiles.value,
+      bookTitle.value.trim(),
+      (p) => {
+        uploadPercent.value = p;
+      },
+      pickedRoles.value,
+    );
     jobs.value = [job, ...jobs.value];
     pickedFiles.value = [];
+    pickedRoles.value = [];
     bookTitle.value = "";
     noticeMsg.value = "已开始解析。大文件解析需要一些时间，页面可以离开，回来还能看到进度。";
     startPolling();
@@ -482,12 +505,38 @@ onBeforeUnmount(stopPolling);
           <p class="sb__order-hint" data-test="sb-order-hint">
             可一次选择多个文件（最多 {{ MAX_FILES }} 个）。<strong>请按学习顺序排列</strong>：
             系统会按下方列表从上到下的顺序，把它们整理成同一个知识库。可用「上移 / 下移」调整顺序。
+            每份文件请选「教材/PPT」或「习题/题库」：标为题库的文件，练习题会优先逐字保留原题。
           </p>
           <ol v-if="pickedFiles.length" class="sb__file-list" data-test="sb-file-list">
             <li v-for="(file, index) in pickedFiles" :key="`${file.name}-${index}`" class="sb__file-item">
               <span class="sb__file-order">{{ index + 1 }}</span>
               <span class="sb__file-name">
                 {{ file.name }}（{{ (file.size / 1024 / 1024).toFixed(1) }}MB）
+              </span>
+              <!-- v2.1.1（契约7）：这份文件是教材还是题库？题库原题会被逐字保留。 -->
+              <span class="sb__file-roles" role="radiogroup" :aria-label="`「${file.name}」的文件类型`">
+                <label class="sb__file-role">
+                  <input
+                    type="radio"
+                    :name="`sb-file-role-${index}`"
+                    value="textbook"
+                    :checked="(pickedRoles[index] ?? 'textbook') === 'textbook'"
+                    :data-test="`sb-file-role-textbook-${index}`"
+                    @change="setFileRole(index, 'textbook')"
+                  />
+                  这是教材/PPT
+                </label>
+                <label class="sb__file-role">
+                  <input
+                    type="radio"
+                    :name="`sb-file-role-${index}`"
+                    value="bank"
+                    :checked="pickedRoles[index] === 'bank'"
+                    :data-test="`sb-file-role-bank-${index}`"
+                    @change="setFileRole(index, 'bank')"
+                  />
+                  这是习题/题库
+                </label>
               </span>
               <span class="sb__file-actions">
                 <button
@@ -950,11 +999,32 @@ onBeforeUnmount(stopPolling);
 .sb__file-item {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--c-border);
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
+}
+/* v2.1.1（契约7）：教材/题库二选一。 */
+.sb__file-roles {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.sb__file-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sb__file-role input {
+  accent-color: var(--c-accent);
+  cursor: pointer;
 }
 .sb__file-order {
   flex: none;

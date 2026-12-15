@@ -468,4 +468,7 @@ def error_item_student_projection(
         "stage": item.stage.value,
         "source": item.source.value,
         "created_at": item.created_at.isoformat() if item.created_at else None,
+        # V2.1.1（契约5）：已生成的解释层数（0=未解释，封顶 3 与前端
+        # explainMaxed 同口径）。只出层数，explain_history 原文不出学生端。
+        "explanation_level": min(len(item.explain_history or []), 3),
     }

@@ -318,7 +318,10 @@ export const useFeynmanStore = defineStore("feynman", () => {
   /** 收尾解析是否失败（组件据此显示重试按钮）。 */
   const closingFailed = computed(() => status.value === "closing_failed");
 
-  /** 进度文案（K3 的「第 N/M 题」；1 起，越界夹住）。 */
+  /** 进度文案（K3 的「第 N/M 题」；1 起，越界夹住）。
+   * v2.1.1 B2：turnIndex 是已提交作答数——开轮展示第 1 题（0+1），提交第 k 题
+   * 后判定流处理第 k 题（夹住值不变），第 N 题判定完 turnIndex=N 时夹到 N，
+   * 不再出现「第 N-1 题提交后进度跳到 N 但第 N 题从未出过」的错位。 */
   const progressLabel = computed(
     () => `第 ${Math.min(turnIndex.value + 1, questionCount.value)}/${questionCount.value} 题`,
   );
@@ -328,8 +331,16 @@ export const useFeynmanStore = defineStore("feynman", () => {
     coverage.value === null ? "" : `重点 ${coverage.value.covered}/${coverage.value.total}`,
   );
 
-  /** 是否已到最后一题（组件据此把「提交」换成「生成收尾清单」）。 */
-  const isLastTurn = computed(() => turnIndex.value >= questionCount.value - 1);
+  /**
+   * 本轮 N 题是否已全部作答完毕（收尾闸门）。
+   *
+   * v2.1.1 B2 修复：turnIndex 是「已提交的作答数」——提交第 k 题的回答时才 +1。
+   * 旧阈值 `>= questionCount - 1` 在第 N-1 次提交后就成立，把「第 N 题的出题流」
+   * 误当「第 N 题已讲完」直接自动收尾：第 N 题没出、最后一答无人判定，正是
+   * 「第 5 题提交后不出第 6 题、直接生成收尾清单」与「提交讲解却收到收尾清单」
+   * 的共同根因。改为 `>= questionCount`：第 N 次提交触发的判定流跑完才收尾。
+   */
+  const isLastTurn = computed(() => turnIndex.value >= questionCount.value);
 
   /**
    * 生成一个轮次 id。
@@ -502,8 +513,9 @@ export const useFeynmanStore = defineStore("feynman", () => {
   /**
    * 请求收尾清单（D7）。仍是独立一轮请求，不占用思考期。
    *
-   * 1.1（N09）：只在最后一题讲述提交后允许收尾。中途收尾时上下文只有部分
-   * 问答，模型会产出失真甚至空的清单；状态机层与按钮禁用各把一道闸。
+   * 1.1（N09）：只在最后一题讲述提交**且判定流已跑完**后允许收尾
+   * （v2.1.1 B2：isLastTurn 阈值改为 turnIndex>=questionCount）。中途收尾时
+   * 上下文只有部分问答，模型会产出失真甚至空的清单；状态机层把一道闸。
    * `closing_failed` 的重试不受此限（那时本轮已走完）。
    */
   async function requestClosing(): Promise<void> {
@@ -575,20 +587,23 @@ export const useFeynmanStore = defineStore("feynman", () => {
     const sentTurn = turnIndex.value;
     // v1.10.0 判定守卫：收尾轮把逐轮判定记录（含回填的回答）上传供后端对账。
     // 快照在发请求前取——流中 treeNodes 还会被收尾 tree 权威覆盖，上传的必须
-    // 是「本轮逐轮 node 帧 + 已回填回答」这份判定权威。普通轮不带。
-    const sentRoundNodes: FeynmanRoundNodeRecord[] | undefined = closing
-      ? treeNodes.value.map((n) => ({
-          index: n.index,
-          concept: n.concept,
-          verdict: n.verdict,
-          is_followup: n.is_followup,
-          parent_index: n.parent_index,
-          related: n.related,
-          drift: n.drift,
-          user_answer: n.answer ?? "",
-          ...(n.question !== undefined ? { question: n.question } : {}),
-        }))
-      : undefined;
+    // 是「本轮逐轮 node 帧 + 已回填回答」这份判定权威。
+    // v2.1.1 B3：普通轮也上传（截到最近 24 条与后端 max_length 对齐）。
+    // history 里的助手正文已剥离 @@NODE@@ 标记，后端只读 history 推不出
+    // 已考概念——覆盖引擎每轮都从空清单起步，判重/补漏失效正是跑偏根因。
+    const sentRoundNodes: FeynmanRoundNodeRecord[] = treeNodes.value
+      .slice(-FEYNMAN_HISTORY_MAX)
+      .map((n) => ({
+        index: n.index,
+        concept: n.concept,
+        verdict: n.verdict,
+        is_followup: n.is_followup,
+        parent_index: n.parent_index,
+        related: n.related,
+        drift: n.drift,
+        user_answer: n.answer ?? "",
+        ...(n.question !== undefined ? { question: n.question } : {}),
+      }));
 
     while (attempt < 2) {
       let streamError: unknown = null;

@@ -83,6 +83,12 @@ async def check_expressions(
         return {"verdict": "uncertain", "reason": "outside_whitelist"}
     except RecursionError:
         return {"verdict": "uncertain", "reason": "too_deep"}
+    except Exception:
+        # v2.1.1（需求9）：白名单构造器在父进程仍可能抛 sympy 内部异常
+        # （如 sqrt[0] 的除零、巨幂构造）——任何失败都降级 uncertain，
+        # 绝不让 500 冒到提交接口（V-D2：判不了不惩罚）。
+        logger.debug("solve whitelist pre-parse failed", exc_info=True)
+        return {"verdict": "uncertain", "reason": "parse_error"}
 
     request = json.dumps(
         {

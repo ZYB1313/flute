@@ -319,6 +319,7 @@ def _transcription_fake(calls: list[int]) -> Any:
         messages: list[dict[str, Any]],
         max_tokens: int = 16000,
         usage_sink: dict[str, int] | None = None,
+        retry_after_sink: dict[str, float] | None = None,
     ) -> tuple[str, int, None]:
         calls.append(1)
         numbers = [
@@ -422,6 +423,7 @@ async def test_deck_polish_is_cached_in_storage(
         messages: list[dict[str, Any]],
         max_tokens: int = 16000,
         usage_sink: dict[str, int] | None = None,
+        retry_after_sink: dict[str, float] | None = None,
     ) -> tuple[str, int, None]:
         calls.append(1)
         # Echo the draft back: every reference survives by construction.
@@ -497,6 +499,7 @@ def _pipeline_fake(calls: list[str]) -> Any:
         messages: list[dict[str, Any]],
         max_tokens: int = 16000,
         usage_sink: dict[str, int] | None = None,
+        retry_after_sink: dict[str, float] | None = None,
     ) -> tuple[str, int, None]:
         system = str(messages[0]["content"])
         if "文档转写引擎" in system:
@@ -727,6 +730,7 @@ async def test_build_chunk_cache_makes_retry_free(
         messages: list[dict[str, Any]],
         max_tokens: int = 16000,
         usage_sink: dict[str, int] | None = None,
+        retry_after_sink: dict[str, float] | None = None,
     ) -> tuple[str, int, None]:
         calls.append(1)
         return _build_payload_json(), 10, None

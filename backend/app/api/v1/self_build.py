@@ -288,6 +288,44 @@ def _count_one(filename: str, data: bytes, max_mb: int) -> tuple[str, int]:
     return ext, pages
 
 
+def _parse_file_roles(raw: str, count: int) -> list[str]:
+    """Parse the ``file_roles`` multipart field (v2.1.1 契约7).
+
+    Args:
+        raw: JSON string array aligned with the uploaded files; empty means
+            "all textbook" (the pre-v2.1.1 behaviour).
+        count: number of uploaded files.
+
+    Returns:
+        list[str]: one role per file, each ``"textbook"`` or ``"bank"``.
+
+    Raises:
+        BadRequest: not a JSON array, wrong length, or an unknown role value.
+    """
+    if not raw.strip():
+        return ["textbook"] * count
+    import json
+
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        raise BadRequest(
+            "文件角色格式不正确：应为 JSON 数组", code=ErrorCode.BAD_REQUEST
+        ) from None
+    if not isinstance(parsed, list) or len(parsed) != count:
+        raise BadRequest(
+            "文件角色数量与上传文件不一致，请重新选择", code=ErrorCode.BAD_REQUEST
+        )
+    roles: list[str] = []
+    for item in parsed:
+        if item not in ("textbook", "bank"):
+            raise BadRequest(
+                "文件角色只能是教材（textbook）或题库（bank）", code=ErrorCode.BAD_REQUEST
+            )
+        roles.append(str(item))
+    return roles
+
+
 @router.post("/jobs", summary="上传资料建库（可多选，按序合并）")
 async def create_job(
     session: DbSession,
@@ -295,6 +333,7 @@ async def create_job(
     file: UploadFile | None = None,
     files: list[UploadFile] | None = None,
     title: str = "",
+    file_roles: str = "",
 ) -> dict[str, Any]:
     """Accept one or more ordered files and start the pipeline.
 
@@ -302,19 +341,24 @@ async def create_job(
     合并成一个库；旧单文件契约 ``file`` 原样保留（两者同传时 files 优先）。
     每个文件独立校验与计页，全部通过才落盘建任务——拒绝不留孤儿对象。
 
+    v2.1.1（契约7）：``file_roles`` 是 JSON 字符串数组，与 files 顺序对齐，
+    值 "textbook"（教材/PPT）| "bank"（习题/题库）；缺省全 textbook。含 bank
+    时建库练习以题库原题为主、不足才自命（规则经 extra_instruction 注入）。
+
     Args:
         session: request-scoped database session.
         current: the authenticated reader.
         file: legacy single-file field.
         files: ordered multi-file field (the frontend sends selection order).
         title: optional book name; defaults to the first file name.
+        file_roles: JSON array of per-file roles, aligned with ``files``.
 
     Returns:
         dict[str, Any]: ``ok`` envelope with the new job.
 
     Raises:
         BadRequest: feature disabled, no file, wrong type, too large, unreadable,
-        or insufficient allowance.
+        bad file_roles, or insufficient allowance.
     """
     enabled = await get_config(session, "selfbuild_enabled", default=True)
     if not enabled:
@@ -330,6 +374,7 @@ async def create_job(
             f"一次最多上传 {_MAX_FILES_PER_JOB} 个文件，请分批建库",
             code=ErrorCode.BAD_REQUEST,
         )
+    roles = _parse_file_roles(file_roles, len(uploads))
 
     max_mb = int(
         await get_config(session, "selfbuild_max_upload_mb", default=_DEFAULT_MAX_MB)
@@ -383,6 +428,8 @@ async def create_job(
                 "storage_key": key,
                 "pages": pages,
                 "done": False,
+                # v2.1.1（契约7）：textbook | bank，建库练习策略据此分流。
+                "role": roles[index],
             }
         )
     job.files_json = files_meta

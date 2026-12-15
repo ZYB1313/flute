@@ -28,6 +28,9 @@ vi.mock("@/api/solve", () => ({
   fetchSolveErrorHint: vi.fn(),
   revealSolveSteps: vi.fn(),
   skipSolveStep: vi.fn(),
+  // V2.1.1（契约1/2）：最近聚合与思路引导（mock 工厂补导出纪律）。
+  fetchSolveRecent: vi.fn(),
+  submitSolveIdea: vi.fn(),
 }));
 
 import {

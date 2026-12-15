@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 __all__ = [
+    "BANK_PRACTICE_INSTRUCTION",
     "IMAGE_DECOR_REPEAT",
     "IMAGE_RULE_MIN_SIDE",
     "NOTE_BODY_LINE_CAP",
@@ -147,6 +148,18 @@ def setup_prompt_hash() -> str:
     import hashlib
 
     return hashlib.sha256(SETUP_SYSTEM_PROMPT.encode("utf-8")).hexdigest()
+
+
+#: v2.1.1（契约7）：任务含「习题/题库」文件时经 extra_instruction 注入。
+#: 练习以题库原题为主（题干与选项逐字保留），数量不足才自命补题；
+#: 无题库文件的任务不注入本段，保持全自命的既有行为。
+BANK_PRACTICE_INSTRUCTION: Final[str] = (
+    "【题库规则】本次资料含用户标注为「习题/题库」的文件（见来源文件标题的［题库］标记）。"
+    "练习文件的题目以题库原题为主：题干、选项、条件逐字保留（verbatim），不得改写、"
+    "不得合并、不得新编替换原题；答案与解析仍按折叠规范隐藏，题库未给答案的写"
+    "「原文未提供」。仅当题库原题不足以覆盖某主题或不足每份 8 题时，才依据教材内容"
+    "自命补题，并在题目小标题注明 [自命]。教材/PPT 文件的练习同样优先复用题库原题。"
+)
 
 
 # ---------------------------------------------------------------------------

@@ -32,6 +32,10 @@ vi.mock("@/api/solve", () => ({
   fetchSolveErrorHint: vi.fn(),
   revealSolveSteps: vi.fn(),
   skipSolveStep: vi.fn(),
+  // V2.1.1（契约1/2）：最近聚合与思路引导。mock 工厂替换整个模块，
+  // 漏导出会在 setup 阶段直接抛错——新增导出必须同步补进来。
+  fetchSolveRecent: vi.fn(),
+  submitSolveIdea: vi.fn(),
 }));
 
 // 购买流程组件桩：额度弹窗用例只验证「弹出来/收回去」，真实支付链路
@@ -87,6 +91,7 @@ import {
   fetchSolveErrorItems,
   fetchSolveHint,
   fetchSolveProblems,
+  fetchSolveRecent,
   fetchSolveTrialQuota,
   generateSolveCorrection,
   generateSolveProblem,
@@ -116,6 +121,7 @@ function makeViewRouter() {
 }
 
 const mockedProblems = vi.mocked(fetchSolveProblems);
+const mockedRecent = vi.mocked(fetchSolveRecent);
 const mockedCreate = vi.mocked(createSolveAttempt);
 const mockedSubmit = vi.mocked(submitSolveStep);
 const mockedErrorItems = vi.mocked(fetchSolveErrorItems);
@@ -173,6 +179,8 @@ beforeEach(() => {
     practice_used: 0,
     correction_used: 0,
   });
+  // V2.1.1：两视图挂载即拉最近聚合；默认空三区，既有用例仍见引导空态。
+  mockedRecent.mockResolvedValue({ problems: [], attempts: [], error_items: [] });
   // V2.0.4：改错页默认不选书；涉及队列/条目的用例先经头部下拉手动选书。
   mockedErrorItems.mockClear();
 });

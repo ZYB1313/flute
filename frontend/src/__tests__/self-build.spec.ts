@@ -63,6 +63,31 @@ vi.mock("@/api/shop", () => ({
   fetchShopOverview: vi.fn(),
 }));
 
+// V2.1.1：首页首屏大卡挂载即拉 GET /solve/recent。默认空三区；
+// 补导出纪律：solve store 顶层 import 的全部函数都要存在。
+vi.mock("@/api/solve", () => ({
+  fetchSolveRecent: vi
+    .fn()
+    .mockResolvedValue({ problems: [], attempts: [], error_items: [] }),
+  fetchSolveProblems: vi.fn(),
+  checkSolveExpressions: vi.fn(),
+  createSolveAttempt: vi.fn(),
+  submitSolveStep: vi.fn(),
+  completeSolveAttempt: vi.fn(),
+  fetchSolveErrorItems: vi.fn(),
+  solveErrorStep1: vi.fn(),
+  solveErrorStep3: vi.fn(),
+  streamSolveExplanation: vi.fn(),
+  fetchSolveTrialQuota: vi.fn(),
+  generateSolveCorrection: vi.fn(),
+  generateSolveProblem: vi.fn(),
+  fetchSolveHint: vi.fn(),
+  fetchSolveErrorHint: vi.fn(),
+  revealSolveSteps: vi.fn(),
+  skipSolveStep: vi.fn(),
+  submitSolveIdea: vi.fn(),
+}));
+
 import HomeView from "@/views/HomeView.vue";
 import SelfBuildView from "@/views/SelfBuildView.vue";
 import * as api from "@/api/selfBuild";
@@ -344,6 +369,73 @@ describe("自建库页：文件类型校验与多选（1.2.1 任务五/五b）",
     expect(api.uploadFiles).toHaveBeenCalledTimes(1);
     const sent = vi.mocked(api.uploadFiles).mock.calls[0][0] as File[];
     expect(sent.map((f) => f.name)).toEqual(["第二讲.ppt", "第一讲.pptx"]);
+    wrapper.unmount();
+  });
+
+  it("v2.1.1（契约7）：每个文件旁有教材/题库二选一，默认教材", async () => {
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    await pick(wrapper, "教材.pdf", "习题册.pdf");
+    const items = wrapper.findAll(".sb__file-item");
+    expect(items.length).toBe(2);
+    for (let i = 0; i < 2; i++) {
+      const textbook = wrapper.find(`[data-test='sb-file-role-textbook-${i}']`);
+      const bank = wrapper.find(`[data-test='sb-file-role-bank-${i}']`);
+      expect(textbook.exists()).toBe(true);
+      expect(bank.exists()).toBe(true);
+      expect((textbook.element as HTMLInputElement).checked).toBe(true);
+      expect((bank.element as HTMLInputElement).checked).toBe(false);
+    }
+    expect(wrapper.text()).toContain("这是教材/PPT");
+    expect(wrapper.text()).toContain("这是习题/题库");
+    wrapper.unmount();
+  });
+
+  it("v2.1.1（契约7）：角色随文件移动/移除保持对齐，并随上传提交", async () => {
+    vi.mocked(api.uploadFiles).mockResolvedValue(job() as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    await pick(wrapper, "教材.pdf", "习题册.pdf");
+    // 第二个文件标为题库。
+    await wrapper.find("[data-test='sb-file-role-bank-1']").setValue(true);
+    // 上移题库到第一位：角色必须跟着文件走。
+    await wrapper.find("[data-test='sb-file-up-1']").trigger("click");
+    expect(
+      (wrapper.find("[data-test='sb-file-role-bank-0']").element as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(
+      (wrapper.find("[data-test='sb-file-role-textbook-1']").element as HTMLInputElement).checked,
+    ).toBe(true);
+    const start = wrapper.findAll(".stub-button").find((b) => b.text().includes("开始解析并建库"));
+    await start!.trigger("click");
+    await flushPromises();
+    expect(api.uploadFiles).toHaveBeenCalledTimes(1);
+    const call = vi.mocked(api.uploadFiles).mock.calls[0];
+    expect((call[0] as File[]).map((f) => f.name)).toEqual(["习题册.pdf", "教材.pdf"]);
+    expect(call[3]).toEqual(["bank", "textbook"]);
+    wrapper.unmount();
+  });
+
+  it("v2.1.1（契约7）：移除文件后角色不错位", async () => {
+    vi.mocked(api.uploadFiles).mockResolvedValue(job() as never);
+    const wrapper = mount(SelfBuildView);
+    await flushPromises();
+    await pick(wrapper, "A.pdf", "B.pdf", "C.pdf");
+    await wrapper.find("[data-test='sb-file-role-bank-1']").setValue(true); // B 是题库
+    await wrapper.find("[data-test='sb-file-remove-0']").trigger("click"); // 移除 A
+    // B 现在是第 0 个，仍是题库；C 仍是教材。
+    expect(
+      (wrapper.find("[data-test='sb-file-role-bank-0']").element as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(
+      (wrapper.find("[data-test='sb-file-role-textbook-1']").element as HTMLInputElement).checked,
+    ).toBe(true);
+    const start = wrapper.findAll(".stub-button").find((b) => b.text().includes("开始解析并建库"));
+    await start!.trigger("click");
+    await flushPromises();
+    const call = vi.mocked(api.uploadFiles).mock.calls[0];
+    expect((call[0] as File[]).map((f) => f.name)).toEqual(["B.pdf", "C.pdf"]);
+    expect(call[3]).toEqual(["bank", "textbook"]);
     wrapper.unmount();
   });
 });

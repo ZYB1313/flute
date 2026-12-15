@@ -16,6 +16,7 @@ import { fetchShopOverview } from "@/api/shop";
 import FeedbackDialog from "@/components/common/FeedbackDialog.vue";
 import InviteDialog from "@/components/invite/InviteDialog.vue";
 import TrialPill from "@/components/trial/TrialPill.vue";
+import UserSettingsDialog from "@/components/UserSettingsDialog.vue";
 import { clearRenderCache } from "@/composables/useMarkdown";
 import { useAuthStore } from "@/stores/auth";
 import { useSiteStore } from "@/stores/site";
@@ -187,6 +188,8 @@ const userMenuOptions = computed<DropdownOption[]>(() => [
   { key: "starred", label: "收藏夹" },
   { key: "graph", label: "知识图谱" },
   { type: "divider", key: "d2" },
+  // V2.1.1（契约14）：设置弹窗（字号三档 + 字体族），账号级偏好入口。
+  { key: "settings", label: "设置" },
   // 订阅（v1.4）：与自建库页并列的第二个入口。放这里是因为「余额/购买」属于
   // 账号级事务，与标签/收藏这类内容入口分开一组。
   { key: "subscription", label: "订阅与 Credits" },
@@ -199,6 +202,8 @@ const userMenuOptions = computed<DropdownOption[]>(() => [
 const feedbackOpen = ref(false);
 /** 邀请他人弹窗开关（v1.5）。 */
 const inviteOpen = ref(false);
+/** V2.1.1 设置弹窗开关（字号/字体族）。 */
+const settingsOpen = ref(false);
 
 /**
  * 自定义头像菜单开关。不用 naive NDropdown：它的弹出是瞬时的、长度变化突兀，
@@ -256,6 +261,10 @@ function onUserMenu(key: string): void {
   }
   if (key === "feedback") {
     feedbackOpen.value = true;
+    return;
+  }
+  if (key === "settings") {
+    settingsOpen.value = true;
     return;
   }
   if (key === "invite") {
@@ -388,18 +397,39 @@ watch(
         :style="{ transform: `translateX(${indicator.x}px)`, width: `${indicator.width}px` }"
         aria-hidden="true"
       />
-      <button
-        v-for="item in allNavItems"
-        :key="item.route"
-        class="app-header__nav-item"
-        :class="{ 'app-header__nav-item--active': navActive(item.route) }"
-        :data-active="navActive(item.route) ? 'true' : 'false'"
-        :aria-current="navActive(item.route) ? 'page' : undefined"
-        type="button"
-        @click="goRoute(item.route)"
-      >
-        <span class="app-header__nav-label">{{ item.label }}</span>
-      </button>
+      <!-- V2.1.1（契约14）：导航按行为分「学」「练」两组小标；路由与顺序不变。
+           组容器是静态 flex（非定位元素），按钮 offsetParent 仍是 nav，
+           滑动高亮块的 offsetLeft 测量不受影响。 -->
+      <span class="app-header__nav-group">
+        <span class="app-header__nav-group-label" aria-hidden="true">学</span>
+        <button
+          v-for="item in navItems"
+          :key="item.route"
+          class="app-header__nav-item"
+          :class="{ 'app-header__nav-item--active': navActive(item.route) }"
+          :data-active="navActive(item.route) ? 'true' : 'false'"
+          :aria-current="navActive(item.route) ? 'page' : undefined"
+          type="button"
+          @click="goRoute(item.route)"
+        >
+          <span class="app-header__nav-label">{{ item.label }}</span>
+        </button>
+      </span>
+      <span v-if="solveNavItems.length" class="app-header__nav-group">
+        <span class="app-header__nav-group-label" aria-hidden="true">练</span>
+        <button
+          v-for="item in solveNavItems"
+          :key="item.route"
+          class="app-header__nav-item"
+          :class="{ 'app-header__nav-item--active': navActive(item.route) }"
+          :data-active="navActive(item.route) ? 'true' : 'false'"
+          :aria-current="navActive(item.route) ? 'page' : undefined"
+          type="button"
+          @click="goRoute(item.route)"
+        >
+          <span class="app-header__nav-label">{{ item.label }}</span>
+        </button>
+      </span>
     </nav>
 
     <button class="app-header__search" type="button" @click="openSearch">
@@ -506,6 +536,7 @@ watch(
 
     <FeedbackDialog v-model="feedbackOpen" />
     <InviteDialog v-model:open="inviteOpen" />
+    <UserSettingsDialog v-model:open="settingsOpen" />
   </header>
 </template>
 
@@ -730,6 +761,26 @@ watch(
   gap: var(--sp-1);
   flex: none;
 }
+
+/* V2.1.1（契约14）：「学 / 练」分组。静态 flex，不建定位上下文，
+   高亮块的 offsetLeft 仍以 nav 为基准。 */
+.app-header__nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.app-header__nav-group-label {
+  flex: none;
+  padding: 0 2px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  color: var(--c-text-faint);
+  user-select: none;
+}
+
+/* 青绿 (--c-project) 只保留给未来「做/PBL」组，学/练两组小标同为中性灰。 */
 
 /* 滑动高亮块：一个实体在按钮之间平移，而不是各自闪变背景。
    缓动带轻微过冲（cubic-bezier 的 1.06），让方向感更明确。 */

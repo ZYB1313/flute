@@ -23,7 +23,7 @@ import WatermarkLayer from "@/components/layout/WatermarkLayer.vue";
 import CommandPalette from "@/components/search/CommandPalette.vue";
 import { useAuthStore } from "@/stores/auth";
 import { useReaderStore } from "@/stores/reader";
-import { useUiStore } from "@/stores/ui";
+import { FONT_FAMILY_STACKS, useUiStore } from "@/stores/ui";
 
 const reader = useReaderStore();
 const ui = useUiStore();
@@ -65,6 +65,22 @@ function applyFontScale(): void {
 
 watch(() => ui.fontSize, applyFontScale, { immediate: true });
 
+/**
+ * V2.1.1（契约14）：正文字体族 → --prose-font（base.css body 引用）。
+ * 系统默认档移除变量，让 body 的 var(..., 原栈) 兜底生效。
+ */
+function applyFontFamily(): void {
+  const stack =
+    ui.fontFamily === "system" ? null : FONT_FAMILY_STACKS[ui.fontFamily] ?? null;
+  if (stack) {
+    document.documentElement.style.setProperty("--prose-font", stack);
+  } else {
+    document.documentElement.style.removeProperty("--prose-font");
+  }
+}
+
+watch(() => ui.fontFamily, applyFontFamily, { immediate: true });
+
 function deterCopy(event: ClipboardEvent): void {
   // Allow copying a short selection: quoting a formula or a sentence is normal
   // reading behaviour, and blocking it makes the site feel hostile. Only bulk
@@ -90,6 +106,7 @@ function deterContextMenu(event: MouseEvent): void {
 
 onMounted(() => {
   applyFontScale();
+  applyFontFamily();
   document.addEventListener("copy", deterCopy);
   document.addEventListener("contextmenu", deterContextMenu);
   void reader.loadSpaces();

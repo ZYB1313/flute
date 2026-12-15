@@ -18,10 +18,76 @@ import GlassIcon from "@/components/common/GlassIcon.vue";
 import { spaceInitials, spacePaletteByIndex } from "@/composables/useSpacePalette";
 import { useAccessStore } from "@/stores/access";
 import { useReaderStore } from "@/stores/reader";
+import { useSolveStore } from "@/stores/solve";
 
 const store = useReaderStore();
 const access = useAccessStore();
+const solve = useSolveStore();
 const router = useRouter();
+
+/* ------------------------------------------------------------------ */
+/* V2.1.1（契约14）：首屏「今天动手做什么」米色点纸大卡                    */
+/* ------------------------------------------------------------------ */
+
+/** 最近一条进行中的 attempt（后端按 created_at desc，取第一条即最新）。 */
+const inProgressAttempt = computed(
+  () => solve.recentAttempts.find((a) => a.status === "in_progress") ?? null,
+);
+
+/** 最近一条待订正错题（stage 未到 corrected 即待订正）。 */
+const pendingCorrection = computed(
+  () => solve.recentErrorItems.find((i) => i.stage !== "corrected") ?? null,
+);
+
+/** 大卡左上小字：学科（书名）· 相对时间，如「数学 · 昨天 20:15」。 */
+const heroMeta = computed(() => {
+  const source = inProgressAttempt.value ?? pendingCorrection.value;
+  if (!source) return "";
+  const name = source.space_name ?? "";
+  const when = formatRecentTime(source.created_at);
+  return when ? `${name} · ${when}` : name;
+});
+
+/** 时间人话化：今天/昨天 HH:mm，更早显示 M月D日；解析失败返回空串。 */
+function formatRecentTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const dayDiff = Math.round((startOfDay(now) - startOfDay(d)) / 86_400_000);
+  if (dayDiff === 0) return `今天 ${hm}`;
+  if (dayDiff === 1) return `昨天 ${hm}`;
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+/** 主按钮：有进行中 attempt → 带 space/problem 参数直达陪写续答。 */
+function onHeroPrimary(): void {
+  const attempt = inProgressAttempt.value;
+  if (attempt) {
+    void router.push({
+      name: "solve",
+      query: { space: attempt.space_slug, problem: attempt.problem_id },
+    });
+    return;
+  }
+  // 都无：去陪写页开一道新题（未选书时该页展示最近两区与出题入口）。
+  void router.push({ name: "solve" });
+}
+
+/** 次按钮：去订正——带 space/item 参数直达订正面板。 */
+function onHeroCorrect(): void {
+  const item = pendingCorrection.value;
+  if (!item || !item.space_slug) {
+    void router.push({ name: "correct" });
+    return;
+  }
+  void router.push({
+    name: "correct",
+    query: { space: item.space_slug, item: item.id },
+  });
+}
 
 /* ------------------------------------------------------------------ */
 /* V2.0.0 T3：管理知识库（多选删除自建库）                                */
@@ -242,6 +308,9 @@ onMounted(() => {
   if (!store.spaces?.length) {
     void store.loadSpaces();
   }
+  // V2.1.1（契约14）：首屏大卡数据来自 GET /solve/recent；失败静默降级
+  // 为「开始一道新题」，不影响书架浏览。
+  void solve.loadRecent();
 });
 
 function open(slug: string): void {
@@ -261,6 +330,44 @@ function openSelfBuild(): void {
 <template>
   <div class="home">
     <div class="home__inner">
+      <!-- V2.1.1（契约14）：首屏米色点纸大卡「今天动手做什么」。
+           有进行中 attempt → 主按钮「继续这道题」；有待订正 → 次按钮「去订正」；
+           都无 → 「开始一道新题」。左上小字 学科·时间。书架网格保留其下。 -->
+      <section class="home__hero" aria-label="今天动手做什么" data-test="home-hero">
+        <span v-if="heroMeta" class="home__hero-meta" data-test="home-hero-meta">
+          {{ heroMeta }}
+        </span>
+        <h2 class="home__hero-title">今天动手做什么</h2>
+        <p class="home__hero-lead">
+          {{
+            inProgressAttempt
+              ? `上次的「${inProgressAttempt.title}」还没写完，接着动手。`
+              : pendingCorrection
+                ? "有一道错题等着订正：找错 → 说清 → 重写，猜错不扣分。"
+                : "选一道大题动手写，AI 陪你分步演算；写错的步骤自动进订正队列。"
+          }}
+        </p>
+        <div class="home__hero-actions">
+          <button
+            v-if="pendingCorrection"
+            class="home__hero-btn home__hero-btn--ghost"
+            type="button"
+            data-test="home-hero-correct"
+            @click="onHeroCorrect"
+          >
+            去订正
+          </button>
+          <button
+            class="home__hero-btn home__hero-btn--primary"
+            type="button"
+            data-test="home-hero-primary"
+            @click="onHeroPrimary"
+          >
+            {{ inProgressAttempt ? "继续这道题" : "开始一道新题" }}
+          </button>
+        </div>
+      </section>
+
       <header class="home__head">
         <div class="home__head-text">
           <h1 class="home__title">知识库</h1>
@@ -500,6 +607,93 @@ function openSelfBuild(): void {
   max-width: 60rem;
   margin: 0 auto;
   padding: var(--sp-7) var(--sp-5) var(--sp-6);
+}
+
+/* ---- V2.1.1（契约14）：首屏米色点纸大卡（表面 B，与陪写/订正面板同配方） ---- */
+.home__hero {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-5);
+  padding: var(--sp-5);
+  border: 1px solid var(--c-paper-rule, var(--c-border));
+  border-radius: 18px;
+  background-color: var(--c-paper-bg, var(--c-bg-elev));
+  background-image: radial-gradient(
+    var(--c-paper-dot, var(--c-border)) 1px,
+    transparent 1.4px
+  );
+  background-size: var(--paper-dot-gap, 22px) var(--paper-dot-gap, 22px);
+  box-shadow: var(--shadow-2);
+}
+
+.home__hero-meta {
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+.home__hero-title {
+  margin: 0;
+  font-size: var(--fs-2xl);
+  font-weight: 680;
+  letter-spacing: -0.015em;
+  color: var(--c-text);
+}
+
+.home__hero-lead {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  line-height: var(--lh-prose);
+}
+
+/* 按钮都在卡片右下角：主按钮实心蓝，次按钮描边。 */
+.home__hero-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.home__hero-btn {
+  min-height: 44px;
+  padding: 0 var(--sp-5);
+  border-radius: 999px;
+  font-size: var(--fs-base);
+  font-weight: 650;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background-color 200ms ease,
+    border-color 200ms ease,
+    color 200ms ease;
+}
+
+.home__hero-btn--primary {
+  border: 1px solid var(--c-accent);
+  background: var(--c-accent);
+  color: var(--c-text-inverse);
+}
+
+.home__hero-btn--primary:hover {
+  background: var(--c-accent-hover);
+  border-color: var(--c-accent-hover);
+}
+
+.home__hero-btn--ghost {
+  border: 1px solid var(--c-accent);
+  background: transparent;
+  color: var(--c-accent);
+}
+
+.home__hero-btn--ghost:hover {
+  background: var(--c-accent-soft);
+}
+
+.home__hero-btn:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
 }
 
 .home__head {

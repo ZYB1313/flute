@@ -90,3 +90,101 @@ describe("LatexStepEditor：可转写段高亮与分段切换", () => {
     disabled.unmount();
   });
 });
+
+describe("V2.1.1 LatexStepEditor：撤销/恢复与新符号面板", () => {
+  async function flushRaf(wrapper: ReturnType<typeof mount>): Promise<void> {
+    vi.advanceTimersByTime(50);
+    await wrapper.vm.$nextTick();
+  }
+
+  it("工具栏有撤销/恢复按钮，初始禁用；输入后撤销可用", async () => {
+    const wrapper = mount(LatexStepEditor, { props: { modelValue: "" } });
+    const undoBtn = wrapper.find('[data-test="solve-undo"]');
+    const redoBtn = wrapper.find('[data-test="solve-redo"]');
+    expect(undoBtn.exists()).toBe(true);
+    expect(redoBtn.exists()).toBe(true);
+    expect(undoBtn.attributes("disabled")).toBeDefined();
+    expect(redoBtn.attributes("disabled")).toBeDefined();
+    await typeAndSettle(wrapper, "x+1");
+    expect(wrapper.find('[data-test="solve-undo"]').attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("手动输入后点撤销回到上一值，点恢复回到新值", async () => {
+    const wrapper = mount(LatexStepEditor, { props: { modelValue: "a" } });
+    await typeAndSettle(wrapper, "a+b");
+    await wrapper.find('[data-test="solve-undo"]').trigger("click");
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["a"]);
+    await wrapper.setProps({ modelValue: "a" });
+    await wrapper.find('[data-test="solve-redo"]').trigger("click");
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["a+b"]);
+    wrapper.unmount();
+  });
+
+  it("ctrl+z / ctrl+y 与按钮同效", async () => {
+    const wrapper = mount(LatexStepEditor, { props: { modelValue: "a" } });
+    await typeAndSettle(wrapper, "a+b");
+    const input = wrapper.find('[data-test="solve-latex-input"]');
+    await input.trigger("keydown", { key: "z", ctrlKey: true });
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["a"]);
+    await wrapper.setProps({ modelValue: "a" });
+    await input.trigger("keydown", { key: "y", ctrlKey: true });
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["a+b"]);
+    wrapper.unmount();
+  });
+
+  it("符号面板插入后可撤销；候选点选后可撤销", async () => {
+    const wrapper = mount(LatexStepEditor, { props: { modelValue: "x" } });
+    await wrapper.find('[data-test="solve-symbol-toggle"]').trigger("click");
+    await wrapper.find('[data-test="solve-set-∈"]').trigger("click");
+    const afterInsert = wrapper.emitted("update:modelValue")!.at(-1)![0] as string;
+    expect(afterInsert).toContain("\\in");
+    await wrapper.setProps({ modelValue: afterInsert });
+    await flushRaf(wrapper);
+    await wrapper.find('[data-test="solve-undo"]').trigger("click");
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["x"]);
+    wrapper.unmount();
+  });
+
+  it("新面板分组齐全：集合/逻辑/导数/区间/希腊/单质", async () => {
+    const wrapper = mount(LatexStepEditor, { props: { modelValue: "" } });
+    await wrapper.find('[data-test="solve-symbol-toggle"]').trigger("click");
+    for (const test of [
+      "solve-set-panel",
+      "solve-logic-panel",
+      "solve-deriv-panel",
+      "solve-interval-panel",
+      "solve-greek-panel",
+      "solve-element-panel",
+    ]) {
+      expect(wrapper.find(`[data-test="${test}"]`).exists(), test).toBe(true);
+    }
+    // 集合组含 ∪∩⊆⊂∅∈∉∀∃。
+    const setLabels = wrapper.find('[data-test="solve-set-panel"]').findAll("button").map((b) => b.text());
+    for (const s of ["∪", "∩", "⊆", "⊂", "∅", "∈", "∉", "∀", "∃"]) {
+      expect(setLabels).toContain(s);
+    }
+    // 希腊组全 24 小写 + 常用大写。
+    const greekLabels = wrapper.find('[data-test="solve-greek-panel"]').findAll("button").map((b) => b.text());
+    expect(greekLabels.length).toBeGreaterThanOrEqual(35);
+    for (const s of ["α", "ω", "Δ", "Ω"]) expect(greekLabels).toContain(s);
+    // 单质按钮插入元素符号。
+    await wrapper.find('[data-test="solve-element-S"]').trigger("click");
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["S"]);
+    wrapper.unmount();
+  });
+
+  it("既有 fracSkeleton 与符号模块退格行为不被撤销功能破坏", async () => {
+    const wrapper = mount(LatexStepEditor, { props: { modelValue: "a" } });
+    const input = wrapper.find('[data-test="solve-latex-input"]');
+    const el = input.element as HTMLTextAreaElement;
+    el.setSelectionRange(1, 1);
+    await input.trigger("keydown", { key: "/" });
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["\\frac{a}{}"]);
+    await wrapper.setProps({ modelValue: "\\frac{a}{}" });
+    await flushRaf(wrapper);
+    await input.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("update:modelValue")!.at(-1)).toEqual(["a"]);
+    wrapper.unmount();
+  });
+});

@@ -155,7 +155,9 @@ class FeynmanTurnRequest(BaseModel):
     #: 1.10.0 判定守卫：收尾轮随请求上传的逐轮判定记录（前端 treeNodes 派生，
     #: 含回填后的 user_answer）。服务端用它对账收尾清单——模型漏判/解析失败
     #: 时确定性补齐，绝不把有实质解释的回答冤枉成未作答。旧客户端不传即空，
-    #: 行为与从前完全一致。普通轮忽略该字段。
+    #: 行为与从前完全一致。
+    #: v2.1.1 B3：普通轮也接受该字段——前端 history 不带 @@NODE@@ 标记，
+    #: 已考概念只能从这里补进覆盖引擎（见端点内并集逻辑）。
     round_nodes: list[dict[str, Any]] = Field(default_factory=list, max_length=_MAX_HISTORY)
 
     @model_validator(mode="after")
@@ -344,19 +346,33 @@ def _turn_instruction(
         if body.mode == "comprehensive"
         else f"章节限定：{body.chapter}。"
     )
+    # v2.1.1 B1：判定对象钉死为「上一条助手消息里的问题 + 本次提交的原文」。
+    # 旧指令只说「这是第 N 题…我的回答是」，模型会把题号当成新出题指令、
+    # 把回答当空——用户写了内容仍收到出题/收尾话术，下一轮反馈还说「不知道」。
+    # 回答放在指令末尾（最靠近生成端），判定条款在前后各钉一次。
+    answer_anchor = (
+        "先针对你上一条消息里的问题判定我下面的回答：点评必须引用我回答中的"
+        "实际表述，不得当作我没回答、不得说我不知道。"
+        if user_text.strip()
+        else ""
+    )
+    answer_block = (f"我的回答是：{user_text}" if user_text.strip() else "我的回答是：") + "\n"
     return (
         f"这是第 {body.turn_index} 题（共 {body.question_count} 题）。"
         f"{scope_note}"
-        f"我的回答是：{user_text}\n"
-        f"请以「{persona_label}」性格按四档判定；非正确档按性格讲解并讲完换角度复测，"
+        + answer_anchor
+        + f"请以「{persona_label}」性格按四档判定；非正确档按性格讲解并讲完换角度复测，"
         "复测通过才提下一问，复测不过记「讲后仍未通过」进下一问；"
         "若我答对就简短肯定直接提下一问，不质疑不复问。"
+        "讲解须对照本题所考重点逐条核对我已讲清/漏掉的要点，漏掉的点名引导。"
         "一题只问一个问题；同一概念最多追问一次，仍不清就讲解后换下一概念。"
         "追问不占题数额度，我主动发起的追问不受次数限制；"
         "你主动复测须标 is_followup=true 与 is_retest=true，同样不占额度。"
         "提问不得越出上述章节范围。提完即停。"
         + dedup_note
         + (f"\n{coverage_note}" if coverage_note else "")
+        + "\n"
+        + answer_block
     )
 
 
@@ -441,11 +457,22 @@ async def feynman_turn(
     # 重提重点（零模型调用，命题速度不受影响）；已考概念从历史节点标记推导
     # （A10 无轮次状态，客户端不上传重点，防伪造）。查不到正文=重点为空，
     # 照常流（冲突③）。
+    # v2.1.1 B3：前端把 @@NODE@@ 标记剥离成独立 node 帧后才存 history，
+    # 重放历史里从来没有标记——只读 history 会恒得空已考清单，模型每轮都
+    # 以为一个重点没考过，判重与补漏全部失效（跑偏根因）。round_nodes 是
+    # 前端逐轮 node 帧的权威记录，现随每轮上传，这里并集补上已考概念。
+    # 重点清单本身仍由服务端重读，客户端只能声称「考过什么」，不能伪造重点。
     chapter_bodies = await fetch_chapter_bodies(
         session, scope, space_id=space.space_id, titles=targets
     )
     key_points = extract_key_points(chapter_bodies)
     asked_concepts = extract_history_concepts(body.history)
+    for record in body.round_nodes:
+        if not isinstance(record, dict):
+            continue
+        concept = record.get("concept")
+        if isinstance(concept, str) and concept.strip() and concept.strip() not in asked_concepts:
+            asked_concepts.append(concept.strip())
     coverage_state = build_coverage_state(key_points, asked_concepts)
     coverage_note = build_coverage_note(
         coverage_state,

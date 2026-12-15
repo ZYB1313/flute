@@ -19,7 +19,7 @@
  */
 import { NButton, NSelect, NSpin } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 
 import { renderMarkdown } from "@/composables/useMarkdown";
 import { useViewport } from "@/composables/useViewport";
@@ -35,6 +35,7 @@ import type { SolveVerdict } from "@/api/solve";
 const store = useSolveStore();
 const reader = useReaderStore();
 const router = useRouter();
+const route = useRoute();
 const { isCompact } = useViewport();
 
 const slug = ref<string | null>(null);
@@ -74,6 +75,32 @@ async function onStart(problemId: string): Promise<void> {
   await store.startProblem(problemId);
 }
 
+// ---- V2.1.1（契约1）：未选书时的「最近新出 / 最近做过」 --------------------
+
+/** 点最近新出的一道题：按投影里的 space_slug 加载该书列表后开答（点题进入）。 */
+async function onStartRecent(problem: { id: string; space_slug?: string }): Promise<void> {
+  const target = problem.space_slug;
+  if (!target) return;
+  if (slug.value !== target) {
+    slug.value = target;
+    await store.loadProblems(target);
+  }
+  await store.startProblem(problem.id);
+}
+
+/** 点最近做过的一条：回到该书题列表，找到该题续答（attempt 服务端续用）。 */
+async function onResumeRecent(attempt: { problem_id: string; space_slug: string }): Promise<void> {
+  slug.value = attempt.space_slug;
+  await store.loadProblems(attempt.space_slug);
+  await store.startProblem(attempt.problem_id);
+}
+
+/** 「最近做过」状态短语。 */
+const ATTEMPT_STATUS_LABEL: Record<string, string> = {
+  in_progress: "进行中",
+  completed: "已完成",
+};
+
 // ---- V2.0.1 陪写流程 --------------------------------------------------------
 
 // ---- V2.0.4 出题选书弹窗：默认不选书，点「生成」先选知识库 ------------------
@@ -99,6 +126,45 @@ async function onPickGenerate(target: string): Promise<void> {
 
 async function onHint(ordinal: number): Promise<void> {
   await store.requestHint(ordinal);
+}
+
+// ---- V2.1.1（契约2/3/4）：思路引导 / AI 写到下一关键步前 --------------------
+
+/** 展开/收起某步的思路输入框。 */
+function onIdeaToggle(ordinal: number): void {
+  const entry = store.ideaFor(ordinal);
+  entry.open = !entry.open;
+}
+
+async function onIdeaSubmit(ordinal: number): Promise<void> {
+  await store.submitIdea(ordinal);
+}
+
+/** 「AI写到下一关键步前」：reveal(upto_ordinal=当前步)，routine 填框/插块。 */
+const revealing = ref<number | null>(null);
+async function onRevealTo(ordinal: number): Promise<void> {
+  if (revealing.value !== null) return;
+  revealing.value = ordinal;
+  try {
+    await store.revealAfter(ordinal);
+  } finally {
+    revealing.value = null;
+  }
+}
+
+/**
+ * 提示球文案随级别变化（契约4）：大题陪写最高级提示（level3）即代写，
+ * 下一级按钮文案改成「AI 帮我写」；已代写后显示「已代写到下一关键步前」。
+ */
+function hintOrbLabel(ordinal: number): string {
+  const h = store.hints[ordinal];
+  if (!h) return "提示";
+  if (h.revealed) return "已代写到下一关键步前";
+  if (h.max_level > 0 && h.level >= h.max_level) return "已是最直白提示";
+  if (h.busy) return "提示生成中…";
+  if (h.max_level === 3 && h.level === 2) return "AI 帮我写到下一关键步前";
+  if (h.level > 0) return `提示 ${h.level}/${h.max_level} · 再直白一点`;
+  return "提示";
 }
 
 /** 做题时间线：key 槽 + 已揭晓 routine 按 ordinal 合并（只读块插在两 key 之间）。 */
@@ -274,12 +340,40 @@ async function onAppeal(ordinal: number): Promise<void> {
   }
 }
 
+// ---- V2.1.1（契约14）：超时自愈的米色纸面 toast（顶滑入 ~2s 自动消） --------
+const paperToastVisible = ref(false);
+let paperToastTimer: ReturnType<typeof setTimeout> | null = null;
+watch(
+  () => store.paperToastSeq,
+  (seq) => {
+    if (seq === 0 || !store.paperToast) return;
+    paperToastVisible.value = true;
+    if (paperToastTimer !== null) clearTimeout(paperToastTimer);
+    paperToastTimer = setTimeout(() => {
+      paperToastVisible.value = false;
+    }, 2000);
+  },
+);
+onBeforeUnmount(() => {
+  if (paperToastTimer !== null) clearTimeout(paperToastTimer);
+});
+
 onMounted(async () => {
   void store.loadQuota();
   if (reader.spaces.length === 0) {
     await reader.loadSpaces();
   }
-  // V2.0.4：默认不选书、不自动加载题目；出题走选书弹窗，浏览列表手动选书。
+  // V2.1.1（契约1）：未选书时默认展示「最近新出 / 最近做过」两区。
+  void store.loadRecent();
+  // 首页「继续这道题」带 problem/space 参数直达续答。
+  const qSpace = route.query.space;
+  const qProblem = route.query.problem;
+  if (typeof qSpace === "string" && qSpace && typeof qProblem === "string" && qProblem) {
+    slug.value = qSpace;
+    await store.loadProblems(qSpace);
+    await store.startProblem(qProblem);
+  }
+  // V2.0.4：默认不选书、不自动加载书目列表；出题走选书弹窗，浏览列表手动选书。
 });
 </script>
 
@@ -322,7 +416,12 @@ onMounted(async () => {
         <span class="solve__generate-hint">
           点击后在弹窗里选一本书，AI 结合该书知识出题；你只写关键步骤，其余 AI 补写。
         </span>
-        <p v-if="store.solvingGenerateError" class="solve__error" role="alert">
+        <!-- V2.1.1（契约14）：超时自愈文案走米色 paper toast，不再用红错误条。 -->
+        <p
+          v-if="store.solvingGenerateError && store.solvingGenerateError !== store.paperToast"
+          class="solve__error"
+          role="alert"
+        >
           {{ store.solvingGenerateError }}
         </p>
       </div>
@@ -345,12 +444,69 @@ onMounted(async () => {
 
       <!-- 题列表（列表题保留全步骤作答通路；AI 题自动 published 出现在这里） -->
       <template v-else-if="!store.attemptId">
-        <EmptyState
-          v-if="!slug"
-          variant="empty"
-          title="先选一本书，或直接出题"
-          description="在上方选择一本书可浏览已有题目；点「生成一道大题」，在弹窗里选书后即刻开答。"
-        />
+        <!-- V2.1.1（契约1）：未选书默认展示「最近新出 / 最近做过」，点题进入。 -->
+        <template v-if="!slug">
+          <p class="solve__recent-guide">
+            先选一本书，或直接出题；也可以从下面的最近动态接着练。
+          </p>
+          <NSpin v-if="store.recentLoading" class="solve__spin" />
+          <template v-else>
+            <section
+              v-if="store.recentProblems.length"
+              class="solve__recent"
+              aria-label="最近新出"
+              data-test="solve-recent-problems"
+            >
+              <h2 class="solve__recent-title">最近新出</h2>
+              <ul class="solve__recent-list">
+                <li v-for="problem in store.recentProblems" :key="problem.id">
+                  <button
+                    type="button"
+                    class="solve__recent-item"
+                    :data-test="`solve-recent-problem-${problem.id}`"
+                    :disabled="store.starting"
+                    @click="onStartRecent(problem)"
+                  >
+                    <span class="solve__recent-name">{{ problem.title }}</span>
+                    <span class="solve__recent-meta">{{ problem.space_name ?? "" }}</span>
+                  </button>
+                </li>
+              </ul>
+            </section>
+            <section
+              v-if="store.recentAttempts.length"
+              class="solve__recent"
+              aria-label="最近做过"
+              data-test="solve-recent-attempts"
+            >
+              <h2 class="solve__recent-title">最近做过</h2>
+              <ul class="solve__recent-list">
+                <li v-for="attempt in store.recentAttempts" :key="attempt.attempt_id">
+                  <button
+                    type="button"
+                    class="solve__recent-item"
+                    :data-test="`solve-recent-attempt-${attempt.attempt_id}`"
+                    :disabled="store.starting"
+                    @click="onResumeRecent(attempt)"
+                  >
+                    <span class="solve__recent-name">{{ attempt.title }}</span>
+                    <span class="solve__recent-meta">
+                      {{ attempt.space_name }} ·
+                      {{ ATTEMPT_STATUS_LABEL[attempt.status] ?? attempt.status }} ·
+                      已写 {{ attempt.steps_done }} 步
+                    </span>
+                  </button>
+                </li>
+              </ul>
+            </section>
+            <EmptyState
+              v-if="!store.recentProblems.length && !store.recentAttempts.length"
+              variant="empty"
+              title="先选一本书，或直接出题"
+              description="在上方选择一本书可浏览已有题目；点「生成一道大题」，在弹窗里选书后即刻开答。"
+            />
+          </template>
+        </template>
         <EmptyState
           v-else-if="store.problems.length === 0"
           variant="empty"
@@ -435,7 +591,7 @@ onMounted(async () => {
         </p>
 
         <!-- 做题时间线：key 槽 + reveal 补写的只读 routine 块 -->
-        <ol class="solve__steps solve__steps--scroll" data-test="solve-steps">
+        <ol class="solve__steps solve__steps--scroll solve__steps--rail" data-test="solve-steps">
           <template v-for="row in timeline" :key="`${row.type}-${row.ordinal}`">
             <li v-if="row.type === 'routine'" class="solve__routine" :data-test="`solve-routine-${row.ordinal}`">
               <span class="solve__routine-badge">AI 补写 · 步骤 {{ row.ordinal }}</span>
@@ -448,6 +604,7 @@ onMounted(async () => {
             >
               <div class="solve__step-head">
                 <span class="solve__step-ordinal">
+                  <span class="solve__rail-dot" aria-hidden="true" />
                   关键步 {{ keyIndex(row.ordinal) }}/{{ store.solvingSteps.length }}
                   <span class="solve__step-sub">（步骤 {{ row.ordinal }}）</span>
                 </span>
@@ -498,15 +655,7 @@ onMounted(async () => {
                     <span class="solve__orb-core" aria-hidden="true">AI</span>
                   </button>
                   <span class="solve__orb-label" aria-hidden="true">
-                    {{
-                      hintMaxed(row.ordinal)
-                        ? "已是最直白提示"
-                        : store.hints[row.ordinal]?.busy
-                          ? "提示生成中…"
-                          : store.hints[row.ordinal]?.level
-                            ? `提示 ${store.hints[row.ordinal]?.level}/${store.hints[row.ordinal]?.max_level} · 再直白一点`
-                            : "提示"
-                    }}
+                    {{ hintOrbLabel(row.ordinal) }}
                   </span>
                   <button
                     type="button"
@@ -647,10 +796,20 @@ onMounted(async () => {
           {{ store.attemptError }}
         </p>
 
-        <ol class="solve__steps" data-test="solve-steps">
+        <ol class="solve__steps solve__steps--rail" data-test="solve-steps">
           <li v-for="step in store.steps" :key="step.ordinal" class="solve__step">
             <div class="solve__step-head">
-              <span class="solve__step-ordinal">步骤 {{ step.ordinal }}</span>
+              <span class="solve__step-ordinal">
+                <span class="solve__rail-dot" aria-hidden="true" />
+                步骤 {{ step.ordinal }}
+              </span>
+              <span
+                v-if="step.revealed"
+                class="solve__revealed-tag"
+                :data-test="`solve-revealed-tag-${step.ordinal}`"
+              >
+                AI 已代写
+              </span>
               <span
                 v-if="step.verdict"
                 class="solve__verdict"
@@ -660,11 +819,82 @@ onMounted(async () => {
                 {{ VERDICT_LABEL[step.verdict] }}
               </span>
             </div>
-            <LatexStepEditor
-              :model-value="step.latex"
-              :disabled="step.busy || !!store.summary"
-              @update:model-value="(v: string) => store.setStepLatex(step.ordinal, v)"
-            />
+            <p v-if="store.hints[step.ordinal]?.error" class="solve__hint-error" role="alert">
+              {{ store.hints[step.ordinal]?.error }}
+            </p>
+            <!-- V2.1.1（契约2/3/4）：输入 + 提示球（每步都可点，最高级即代写）。 -->
+            <div class="solve__editor-row">
+              <div class="solve__editor-main">
+                <LatexStepEditor
+                  :model-value="step.latex"
+                  :disabled="step.busy || step.revealed || !!store.summary"
+                  @update:model-value="(v: string) => store.setStepLatex(step.ordinal, v)"
+                />
+              </div>
+              <div v-if="!step.revealed" class="solve__orb-col">
+                <button
+                  type="button"
+                  class="solve__hint-orb"
+                  :disabled="store.hints[step.ordinal]?.busy || hintMaxed(step.ordinal)"
+                  :aria-label="hintMaxed(step.ordinal) ? '提示已给完' : '获取提示'"
+                  :data-test="`solve-hint-${step.ordinal}`"
+                  @click="onHint(step.ordinal)"
+                >
+                  <span class="solve__orb-core" aria-hidden="true">AI</span>
+                </button>
+                <span class="solve__orb-label" aria-hidden="true">
+                  {{ hintOrbLabel(step.ordinal) }}
+                </span>
+              </div>
+            </div>
+            <!-- 提示气泡：level 递增展示（revealed 代写步已填框，气泡给说明）。 -->
+            <div
+              v-if="store.hints[step.ordinal]?.hint_md"
+              class="solve__bubble solve__bubble--hint"
+              :data-test="`solve-hint-md-${step.ordinal}`"
+            >
+              <span class="solve__bubble-tag">
+                提示 {{ store.hints[step.ordinal]?.level }}/{{ store.hints[step.ordinal]?.max_level }}
+              </span>
+              <AiMarkdown :text="store.hints[step.ordinal]?.hint_md ?? ''" />
+            </div>
+            <!-- 思路引导气泡（契约2）：guidance_md 展示为引导，不代写不泄答案。 -->
+            <div
+              v-if="store.ideas[step.ordinal]?.guidance_md"
+              class="solve__bubble solve__bubble--hint"
+              :data-test="`solve-idea-md-${step.ordinal}`"
+            >
+              <span class="solve__bubble-tag">思路引导</span>
+              <AiMarkdown :text="store.ideas[step.ordinal]?.guidance_md ?? ''" />
+            </div>
+            <p v-if="store.ideas[step.ordinal]?.error" class="solve__hint-error" role="alert">
+              {{ store.ideas[step.ordinal]?.error }}
+            </p>
+            <!-- 思路输入（展开后）：写下打算怎么想这一步，AI 给一次方向引导。 -->
+            <div
+              v-if="store.ideas[step.ordinal]?.open"
+              class="solve__idea-box"
+              :data-test="`solve-idea-box-${step.ordinal}`"
+            >
+              <textarea
+                class="solve__idea-input"
+                :value="store.ideas[step.ordinal]?.text ?? ''"
+                maxlength="2000"
+                rows="2"
+                placeholder="用一两句话说说这一步你打算怎么做（思路即可，不用写完整式子）…"
+                :data-test="`solve-idea-input-${step.ordinal}`"
+                @input="store.ideaFor(step.ordinal).text = ($event.target as HTMLTextAreaElement).value"
+              />
+              <NButton
+                size="small"
+                secondary
+                :disabled="store.ideas[step.ordinal]?.busy || !store.ideas[step.ordinal]?.text.trim()"
+                :data-test="`solve-idea-send-${step.ordinal}`"
+                @click="onIdeaSubmit(step.ordinal)"
+              >
+                {{ store.ideas[step.ordinal]?.busy ? "引导生成中…" : "发送思路" }}
+              </NButton>
+            </div>
             <!-- 反馈气泡：判定后就地占位渲染（不遮挡输入块） -->
             <div
               v-if="step.verdict"
@@ -698,13 +928,32 @@ onMounted(async () => {
             </div>
             <div class="solve__step-actions">
               <NButton
+                v-if="!step.revealed"
+                size="small"
+                secondary
+                :data-test="`solve-idea-${step.ordinal}`"
+                @click="onIdeaToggle(step.ordinal)"
+              >
+                提交思路
+              </NButton>
+              <NButton
+                v-if="!step.revealed"
+                size="small"
+                secondary
+                :disabled="revealing === step.ordinal || step.busy || !!store.summary"
+                :data-test="`solve-reveal-${step.ordinal}`"
+                @click="onRevealTo(step.ordinal)"
+              >
+                {{ revealing === step.ordinal ? "AI 补写中…" : "AI写到下一关键步前" }}
+              </NButton>
+              <NButton
                 size="small"
                 type="primary"
-                :disabled="step.busy || !step.latex.trim() || !!store.summary"
+                :disabled="step.busy || step.revealed || !step.latex.trim() || !!store.summary"
                 :data-test="`solve-submit-${step.ordinal}`"
                 @click="onSubmitStep(step.ordinal)"
               >
-                {{ step.busy ? "判定中…" : "提交本步" }}
+                {{ step.revealed ? "AI 已代写" : step.busy ? "判定中…" : "提交本步" }}
               </NButton>
             </div>
           </li>
@@ -825,6 +1074,20 @@ onMounted(async () => {
             </NButton>
           </div>
         </div>
+      </div>
+    </Transition>
+
+    <!-- V2.1.1（契约14）：超时自愈的米色纸面 toast——顶部滑入，约 2s 自动消失。
+         替代红错误条：自愈不是故障，不用 danger 红。 -->
+    <Transition name="solve-paper-toast">
+      <div
+        v-if="paperToastVisible"
+        class="solve__paper-toast"
+        role="status"
+        aria-live="polite"
+        data-test="solve-paper-toast"
+      >
+        {{ store.paperToast }}
       </div>
     </Transition>
 
@@ -1077,6 +1340,180 @@ onMounted(async () => {
 .solve__step-actions {
   display: flex;
   justify-content: flex-end;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+/* ---- V2.1.1（契约14）：步骤装订线（--c-paper-rule 比纸点深一档） ---- */
+.solve__steps--rail {
+  position: relative;
+  padding-left: var(--sp-4);
+}
+
+.solve__steps--rail::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--c-paper-rule, var(--c-border-strong));
+}
+
+.solve__rail-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--c-paper-rule, var(--c-border-strong));
+  vertical-align: middle;
+}
+
+/* AI 已代写标记（契约4）：中性蓝提示档，不是判定徽标。 */
+.solve__revealed-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  background: var(--co-hint-bg);
+  color: var(--co-hint-title);
+}
+
+/* ---- V2.1.1（契约1）：未选书时的最近两区 ---- */
+.solve__recent-guide {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.solve__recent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.solve__recent-title {
+  margin: 0;
+  font-size: var(--fs-base);
+  font-weight: 650;
+  color: var(--c-text);
+}
+
+.solve__recent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.solve__recent-item {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease;
+}
+
+.solve__recent-item:hover:not(:disabled) {
+  border-color: var(--c-accent);
+}
+
+.solve__recent-item:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.solve__recent-name {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.solve__recent-meta {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+
+/* ---- V2.1.1（契约2）：思路输入框 ---- */
+.solve__idea-box {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-2);
+}
+
+.solve__idea-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--sp-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-prose);
+  resize: vertical;
+}
+
+.solve__idea-input:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 1px;
+}
+
+/* ---- V2.1.1（契约14）：米色纸面 toast（自愈提示，顶滑入自动消） ---- */
+.solve__paper-toast {
+  position: fixed;
+  top: calc(var(--sp-4) + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: calc(var(--z-overlay) + 45);
+  max-width: min(88vw, 520px);
+  padding: var(--sp-2) var(--sp-4);
+  border: 1px solid var(--c-paper-rule, var(--c-border-strong));
+  border-radius: 12px;
+  background-color: var(--c-paper-bg, var(--c-bg-elev));
+  background-image: radial-gradient(
+    var(--c-paper-dot, var(--c-border)) 1px,
+    transparent 1.4px
+  );
+  background-size: var(--paper-dot-gap, 22px) var(--paper-dot-gap, 22px);
+  box-shadow: var(--shadow-2);
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-prose);
+  pointer-events: none;
+}
+
+.solve-paper-toast-enter-active {
+  transition: opacity 220ms ease-out, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.solve-paper-toast-leave-active {
+  transition: opacity 240ms ease, transform 240ms ease;
+}
+
+.solve-paper-toast-enter-from,
+.solve-paper-toast-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-14px);
 }
 
 .solve__footer {
@@ -1379,13 +1816,15 @@ onMounted(async () => {
   color: var(--co-answer-title);
 }
 
+/* V2.1.1（契约14）：指出错误是教学行为不是告警——incorrect 气泡用琥珀
+   注意档（co-notice-*），红色只留给系统级故障。 */
 .solve__bubble--incorrect {
-  background: color-mix(in srgb, var(--co-danger-bg) 86%, transparent);
-  border-color: color-mix(in srgb, var(--co-danger-edge) 35%, transparent);
+  background: color-mix(in srgb, var(--co-notice-bg) 86%, transparent);
+  border-color: color-mix(in srgb, var(--co-notice-edge) 35%, transparent);
 }
 
 .solve__bubble--incorrect .solve__bubble-tag {
-  color: var(--co-danger-title);
+  color: var(--co-notice-title);
 }
 
 .solve__bubble--uncertain {
@@ -1534,6 +1973,12 @@ onMounted(async () => {
   }
 
   .solve__hint-btn {
+    min-height: 44px;
+  }
+
+  /* V2.1.1：平板主操作按钮（提交/思路/代写/发送）触控 ≥44px。 */
+  .solve__step-actions :deep(.n-button),
+  .solve__idea-box :deep(.n-button) {
     min-height: 44px;
   }
 }
@@ -1837,6 +2282,11 @@ onMounted(async () => {
   .solve__routine,
   .solve__verdict {
     animation: none;
+  }
+
+  .solve-paper-toast-enter-active,
+  .solve-paper-toast-leave-active {
+    transition: none;
   }
 }
 
