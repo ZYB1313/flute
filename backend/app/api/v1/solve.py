@@ -258,6 +258,18 @@ class RevealRequest(BaseModel):
     include_anchor: bool = False
 
 
+class ContinueRequest(BaseModel):
+    """v2.1.3（需求一）：独立只读面板的流式补写请求.
+
+    from_ordinal 为锚步（学生刚写对的关键步或任意已存在步骤）；面板先展示
+    该步参考正确内容，再流式补写到下一关键步之前。不改学生输入。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    from_ordinal: int = Field(ge=1, le=_MAX_STEPS_PER_ATTEMPT)
+
+
 class SkipRequest(BaseModel):
     """V2.0.5: skip one key step after the student's second confirmation."""
 
@@ -1090,6 +1102,273 @@ async def attempt_reveal(
     )
     await session.commit()
     return ok({"steps": steps, "generated": generated})
+
+
+@router.post("/attempts/{attempt_id}/continue")
+async def attempt_continue(
+    attempt_id: str,
+    current: CurrentUser,
+    body: ContinueRequest,
+    gateway: Gateway,
+    session: DbSession,
+) -> StreamingResponse:
+    """v2.1.3（需求一）：独立只读面板的流式补写（SSE）.
+
+    与 /reveal 的区别：内容写入一个**新插入的只读面板**，绝不改动学生已输入
+    的步骤。第一帧立即给出锚步的参考正确内容（确定性、零模型），随后走网关
+    SOLVE 路由流式补写到下一关键步之前；无通道或流内失败时降级回放参考
+    routine（诚实兜底，绝不 500）。同窗口幂等：命中 steps_revealed 事件缓存
+    直接回放（零模型零写）。落库只填**空 routine 槽位**（verdict=correct），
+    学生已写的行一律不动；事件 payload 与 /reveal 同形状，供幂等回放。
+    """
+    await require_solve_enabled(session)
+    aid = parse_uuid_param(attempt_id, what="attempt_id")
+    attempt = await load_owned_attempt(session, user_id=current.user.id, attempt_id=aid)
+    refs = await _ref_steps(session, attempt.problem_id)
+    anchor = next((step for step in refs if step.ordinal == body.from_ordinal), None)
+    if anchor is None:
+        raise BadRequest("该步骤不存在", code=ErrorCode.BAD_REQUEST)
+    window = ai_problem.routine_window(refs, upto_ordinal=body.from_ordinal)
+
+    # 幂等回放：同窗口（含锚）已补写过 → 直接回放事件缓存，零模型零写。
+    prior_events = (
+        (
+            await session.execute(
+                select(SolveEvent).where(
+                    SolveEvent.attempt_id == attempt.id,
+                    SolveEvent.kind == "steps_revealed",
+                )
+                .order_by(SolveEvent.created_at, SolveEvent.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    cached: list[dict[str, Any]] | None = None
+    for event in reversed(prior_events):
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if payload.get("upto_ordinal") != body.from_ordinal:
+            continue
+        if not bool(payload.get("include_anchor", False)):
+            continue
+        cached_steps = payload.get("steps")
+        if isinstance(cached_steps, list) and cached_steps:
+            cached = cached_steps
+        break
+
+    headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
+
+    if cached is not None:
+        anchor_md = anchor.step_md
+        replay_rows = cached
+
+        async def _replay_body() -> AsyncIterator[str]:
+            yield _sse({"type": "delta", "text": anchor_md + "\n\n"})
+            rest = [row for row in replay_rows if row.get("ordinal") != body.from_ordinal]
+            for index, row in enumerate(rest):
+                # 与直播输出逐字一致：仅行间加分隔，末行不追加。
+                sep = "\n\n" if index < len(rest) - 1 else ""
+                yield _sse({"type": "delta", "text": str(row.get("step_md", "")) + sep})
+            yield _sse({"type": "done"})
+
+        return StreamingResponse(
+            _replay_body(), media_type="text/event-stream; charset=utf-8", headers=headers
+        )
+
+    problem = await session.get(SolveProblem, attempt.problem_id)
+    next_key = next(
+        (step for step in refs if step.ordinal > body.from_ordinal and step.kind == "key"),
+        None,
+    )
+    routine_refs_md = "\n".join(f"第{ref.ordinal}步：{ref.step_md}" for ref in window)
+    statement_md = (problem.statement_md if problem is not None else "")[:1200]
+    next_key_md = (next_key.step_md if next_key is not None else "")[:600]
+    user_text = (
+        f"【题面】{statement_md}\n"
+        f"【学生刚写对的关键步】{anchor.step_md[:800]}\n"
+        f"【下一个关键步（不要提前写出它的结论）】{next_key_md}\n"
+        f"【参考中间步骤（可据此扩写得更详尽）】{routine_refs_md[:1500]}\n"
+        "请把中间演算过程补写成连贯的 Markdown。"
+    )
+
+    from app.services.ai_content_service import record_user_input
+
+    message_id = await record_user_input(
+        session,
+        user_id=current.user.id,
+        space_id=attempt.space_id,
+        mode="chat",
+        content=user_text,
+    )
+    await session.commit()
+
+    channel_id, models = await ai_problem.solve_routing_prefs(session)
+    try:
+        await gateway.ensure_available(RoutingMode.SOLVE)
+    except NoChannelAvailable:
+        # 降级：参考 routine 逐条回放，同落台账与事件（与 /reveal 回退同口径）。
+        await _persist_continue(
+            session,
+            attempt_id=attempt.id,
+            upto_ordinal=body.from_ordinal,
+            anchor=anchor,
+            window=window,
+            segments=None,
+            message_id=message_id,
+        )
+        await session.commit()
+
+        async def _fallback_body() -> AsyncIterator[str]:
+            yield _sse({"type": "delta", "text": anchor.step_md + "\n\n"})
+            for ref in window:
+                yield _sse({"type": "delta", "text": ref.step_md + "\n\n"})
+            yield _sse({"type": "done"})
+
+        return StreamingResponse(
+            _fallback_body(), media_type="text/event-stream; charset=utf-8", headers=headers
+        )
+
+    from app.services.access_service import bump_ai_usage
+
+    await bump_ai_usage(session, current.user)
+
+    extra: dict[str, Any] = {}
+    if channel_id is not None:
+        extra["preferred_channel_id"] = channel_id
+    if models is not None:
+        extra["preferred_models"] = models
+    messages = [
+        {"role": "system", "content": ai_problem.CONTINUE_SYSTEM},
+        {"role": "user", "content": user_text},
+    ]
+    request_id = uuid.uuid4().hex
+    attempt_id_str = str(attempt.id)
+    user_id = current.user.id
+    anchor_md = anchor.step_md
+    fallback_rows = [(ref.ordinal, ref.step_md) for ref in window]
+
+    async def _body() -> AsyncIterator[str]:
+        # 第一帧：锚步参考正确内容（确定性，先填上一步应填的正确内容）。
+        yield _sse({"type": "delta", "text": anchor_md + "\n\n"})
+        reply_parts: list[str] = []
+        failed = False
+        try:
+            async for event in gateway.stream(
+                mode=RoutingMode.SOLVE, messages=messages, request_id=request_id, **extra
+            ):
+                if event.kind is GatewayEventKind.DELTA:
+                    reply_parts.append(event.text)
+                    yield _sse({"type": "delta", "text": event.text})
+                elif event.kind is GatewayEventKind.ERROR:
+                    failed = True
+                elif event.kind is GatewayEventKind.USAGE:
+                    yield _sse({"type": "usage", "tokens": event.tokens})
+        except Exception:
+            logger.exception("solve continue stream failed user=%s", user_id)
+            failed = True
+        if failed:
+            # 诚实兜底：剩余演算按参考回放，绝不半途 500。
+            for _ordinal, step_md in fallback_rows:
+                yield _sse({"type": "delta", "text": step_md + "\n\n"})
+        # 独立会话持久化：只填空 routine 槽位，学生已写行不动。
+        try:
+            from app.db.session import get_session_factory
+
+            factory = get_session_factory()
+            async with factory() as independent:
+                await _persist_continue(
+                    independent,
+                    attempt_id=uuid.UUID(attempt_id_str),
+                    upto_ordinal=body.from_ordinal,
+                    anchor=anchor,
+                    window=window,
+                    segments=None if failed else "".join(reply_parts),
+                    message_id=message_id,
+                )
+                await independent.commit()
+        except Exception:
+            logger.warning("solve continue persist failed user=%s", user_id, exc_info=True)
+        yield _sse({"type": "done"})
+
+    return StreamingResponse(
+        _body(), media_type="text/event-stream; charset=utf-8", headers=headers
+    )
+
+
+async def _persist_continue(
+    session: DbSession,
+    *,
+    attempt_id: uuid.UUID,
+    upto_ordinal: int,
+    anchor: SolveRefStep,
+    window: list[SolveRefStep],
+    segments: str | None,
+    message_id: uuid.UUID | None,
+) -> None:
+    """Persist a continue-panel fill: empty routine slots only + event cache.
+
+    segments 为模型整段输出（None=降级回放参考）。只填**尚无学生行**的
+    routine 槽位（verdict=correct）；学生已写的行（含锚步）一律不动。
+    事件 payload 与 /reveal 同形状（include_anchor=True），供幂等回放。
+    """
+    from app.services.ai_content_service import record_ai_reply
+
+    out: list[dict[str, Any]] = [
+        {"ordinal": anchor.ordinal, "kind": anchor.kind, "step_md": anchor.step_md}
+    ]
+    split = (
+        _split_numbered_steps(segments, len(window))
+        if segments is not None and segments.strip() and window
+        else None
+    )
+    ai_generated = split is not None
+    if split is not None:
+        fills: list[str | None] = list(split)
+    elif segments is not None and segments.strip() and window:
+        # 无编号的连贯成文：面板只流式输出这一段，事件缓存与所见严格一致
+        # （只含锚 + 第一个空槽位的整段内容），幂等回放不走样。
+        fills = [segments.strip()]
+    else:
+        fills = [None] * len(window)
+    for index, ref in enumerate(window):
+        if index >= len(fills):
+            break
+        fill_md = fills[index]
+        step_md = fill_md if fill_md is not None else ref.step_md
+        if fill_md is not None:
+            existing = (
+                await session.execute(
+                    select(SolveStep).where(
+                        SolveStep.attempt_id == attempt_id, SolveStep.ordinal == ref.ordinal
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                session.add(
+                    SolveStep(
+                        attempt_id=attempt_id,
+                        ordinal=ref.ordinal,
+                        latex=step_latex_from_md(step_md),
+                        verdict=SolveVerdict.CORRECT,
+                    )
+                )
+        out.append({"ordinal": ref.ordinal, "kind": ref.kind, "step_md": step_md})
+    await _append_event(
+        session,
+        attempt_id=attempt_id,
+        kind="steps_revealed",
+        payload={
+            "upto_ordinal": upto_ordinal,
+            "include_anchor": True,
+            "ai_written": True,
+            "ai_generated": ai_generated,
+            "ordinals": [row["ordinal"] for row in out],
+            "steps": out,
+        },
+    )
+    if message_id is not None:
+        reply = "\n\n".join(str(row["step_md"]) for row in out)
+        await record_ai_reply(session, message_id=message_id, reply=reply)
 
 
 @router.post("/attempts/{attempt_id}/skip")

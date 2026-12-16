@@ -240,6 +240,8 @@ const previewHtml = computed(() => {
 function onInput(event: Event): void {
   // 手动键入改动文本后，符号模块登记作废（退格回到逐字删除）。
   insertedModules.value = [];
+  // V2.1.3 学生继续输入 → 重新拉出候选（收起只针对落定的那一版文本）。
+  dismissed.value = null;
   const next = (event.target as HTMLTextAreaElement).value;
   pushHistory(props.modelValue, next);
   emit("update:modelValue", next);
@@ -321,9 +323,19 @@ const candidates = computed(() =>
   activeSeg.value >= 0 ? (segments.value[activeSeg.value]?.candidates ?? []) : wholeCandidates.value,
 );
 
+// ---- V2.1.3 转写完成后收起候选（需求四） ----------------------------------
+// dismissed 记录「已处理完毕的文本」：点选候选后整串/该段落定，浮层立即
+// 收起；只有学生再次手动改动文本才重新拉出。Escape 同样收起当前文本。
+const dismissed = ref<string | null>(null);
+const visibleCandidates = computed(() =>
+  dismissed.value === props.modelValue ? [] : candidates.value,
+);
+
 function pickSegment(i: number): void {
   activeSeg.value = activeSeg.value === i ? -1 : i;
   suggestIndex.value = -1;
+  // 重新选段是显式要看候选的动作，解除收起。
+  dismissed.value = null;
 }
 
 /**
@@ -339,6 +351,8 @@ function pickCandidate(tex: string): void {
     emit("update:modelValue", next);
     activeSeg.value = -1;
     suggestIndex.value = -1;
+    // V2.1.3 该段已转写落定：收起浮层，直到学生再次手动改动。
+    dismissed.value = next;
     const el = textarea.value;
     requestAnimationFrame(() => {
       el?.focus();
@@ -350,6 +364,8 @@ function pickCandidate(tex: string): void {
   pushHistory(props.modelValue, tex);
   emit("update:modelValue", tex);
   suggestIndex.value = -1;
+  // V2.1.3 整串已转写落定：收起浮层（成熟 LaTeX 的单候选也不残留）。
+  dismissed.value = tex;
   const el = textarea.value;
   requestAnimationFrame(() => {
     el?.focus();
@@ -403,26 +419,28 @@ function onKeydown(event: KeyboardEvent): void {
       return;
     }
   }
-  if (candidates.value.length > 0) {
+  if (visibleCandidates.value.length > 0) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      suggestIndex.value = (suggestIndex.value + 1) % candidates.value.length;
+      suggestIndex.value = (suggestIndex.value + 1) % visibleCandidates.value.length;
       return;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
       suggestIndex.value =
-        suggestIndex.value <= 0 ? candidates.value.length - 1 : suggestIndex.value - 1;
+        suggestIndex.value <= 0 ? visibleCandidates.value.length - 1 : suggestIndex.value - 1;
       return;
     }
     if (event.key === "Enter" && suggestIndex.value >= 0 && !event.isComposing) {
       event.preventDefault();
-      const tex = candidates.value[suggestIndex.value];
+      const tex = visibleCandidates.value[suggestIndex.value];
       if (tex) pickCandidate(tex);
       return;
     }
     if (event.key === "Escape") {
+      // V2.1.3 Escape 收起整个浮层（不只是清键盘高亮）。
       suggestIndex.value = -1;
+      dismissed.value = props.modelValue;
       return;
     }
   }
@@ -495,13 +513,15 @@ function onKeydown(event: KeyboardEvent): void {
 
 <template>
   <div class="solve-editor" :class="{ 'solve-editor--compact': compact }">
-    <!-- 口述公式候选：输入区上方拉出，无候选时不渲染、不占位。 -->
-    <FormulaSuggest
-      v-if="!disabled"
-      :candidates="candidates"
-      :active-index="suggestIndex"
-      @pick="pickCandidate"
-    />
+    <!-- V2.1.3 口述公式候选：绝对定位浮层，向上展开覆盖而不占文档流——
+         输入框与下方内容位置恒定，页面不上下跳动（需求七）。 -->
+    <div v-if="!disabled" class="solve-editor__suggest-slot">
+      <FormulaSuggest
+        :candidates="visibleCandidates"
+        :active-index="suggestIndex"
+        @pick="pickCandidate"
+      />
+    </div>
     <!-- V2.0.5 可转写段高亮块：点击切换该段的公式候选，再点一次取消。 -->
     <div v-if="showSegRow && !disabled" class="solve-editor__segs" data-test="solve-formula-segments">
       <span class="solve-editor__segs-label">可转写段：</span>
@@ -690,9 +710,27 @@ function onKeydown(event: KeyboardEvent): void {
 
 <style scoped>
 .solve-editor {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
+}
+
+/* V2.1.3 候选浮层槽：零高度锚点，候选框向上展开（bottom:100%），
+   不占文档流 → 输入框不被往下顶、页面不上下乱动。 */
+.solve-editor__suggest-slot {
+  position: relative;
+  height: 0;
+}
+
+.solve-editor__suggest-slot > .formula-suggest {
+  position: absolute;
+  bottom: calc(100% + var(--sp-1));
+  left: 0;
+  right: 0;
+  z-index: 30;
+  max-height: min(50vh, 360px);
+  overflow-y: auto;
 }
 
 .solve-editor__input {

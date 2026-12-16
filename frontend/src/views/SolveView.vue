@@ -25,18 +25,33 @@ import { renderMarkdown } from "@/composables/useMarkdown";
 import { useViewport } from "@/composables/useViewport";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
+import AiContinuePanel from "@/components/solve/AiContinuePanel.vue";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
 import SolveQuotaModal from "@/components/solve/SolveQuotaModal.vue";
 import { useReaderStore } from "@/stores/reader";
 import { useSolveStore } from "@/stores/solve";
+import { useUiStore } from "@/stores/ui";
 import type { SolveVerdict } from "@/api/solve";
 
 const store = useSolveStore();
 const reader = useReaderStore();
+const ui = useUiStore();
 const router = useRouter();
 const route = useRoute();
 const { isCompact } = useViewport();
+
+// ---- V2.1.3（需求二）：答题面板局部深浅色 ----------------------------------
+// 默认跟随全局主题；右上角点一下锁定为相反色（只作用于本面板，不改全局）。
+// CSS 变量在面板根按 data-solve-theme 重定义，面板内所有卡片/输入/气泡随动。
+const panelLocalTheme = ref<"light" | "dark" | null>(null);
+const panelTheme = computed<"light" | "dark">(
+  () => panelLocalTheme.value ?? ui.resolvedTheme,
+);
+
+function togglePanelTheme(): void {
+  panelLocalTheme.value = panelTheme.value === "dark" ? "light" : "dark";
+}
 
 const slug = ref<string | null>(null);
 
@@ -131,17 +146,17 @@ async function onHint(ordinal: number): Promise<void> {
 // ---- V2.1.1（契约3/4）/ V2.1.2：AI 写到下一关键步前 -------------------------
 // 思路不再单独提交：公式框兼收中文思路，「提交本步」时后端判分通路直接理解。
 
-/** 「AI写到下一关键步前」：含锚步完整解答（include_anchor=true），
- *  routine 填框/插块，key 行渲染「AI 完整解答」只读面板。 */
-const revealing = ref<number | null>(null);
-async function onRevealTo(ordinal: number): Promise<void> {
-  if (revealing.value !== null) return;
-  revealing.value = ordinal;
-  try {
-    await store.revealAfter(ordinal, true);
-  } finally {
-    revealing.value = null;
-  }
+/** V2.1.3（需求一）：「AI 补写到下一步」开独立只读流式面板——先填锚步
+ *  参考正确内容，再流式补写到下一关键步前；绝不改动学生已输入的步骤。 */
+function onRevealTo(ordinal: number): void {
+  if (store.continuePanel?.streaming) return;
+  void store.startContinue(ordinal);
+}
+
+/** 本锚步的补写面板（一次一个，插在锚步行之后）。 */
+function continueFor(ordinal: number) {
+  const panel = store.continuePanel;
+  return panel && panel.fromOrdinal === ordinal ? panel : null;
 }
 
 /** V2.1.2 门控：本步「最起码不算错误」（correct/uncertain）才允许补写。 */
@@ -160,7 +175,7 @@ function revealDisabled(ordinal: number): boolean {
   return (
     !revealEligible(ordinal) ||
     !!step?.busy ||
-    revealing.value !== null ||
+    !!store.continuePanel?.streaming ||
     !!store.summary
   );
 }
@@ -191,7 +206,11 @@ function hintOrbLabel(ordinal: number): string {
  *  V2.1.2：kind="key" 的锚步完整解答排在同 ordinal 学生输入行之后。 */
 type TimelineRow =
   | { type: "key"; ordinal: number }
-  | { type: "routine"; ordinal: number; step_md: string; kind: "routine" | "key" };
+  | { type: "routine"; ordinal: number; step_md: string; kind: "routine" | "key" }
+  | { type: "continue"; ordinal: number };
+
+/** 同 ordinal 内的行序：学生输入行 → 旧只读块 → 流式补写面板。 */
+const ROW_RANK: Record<TimelineRow["type"], number> = { key: 0, routine: 1, continue: 2 };
 
 const timeline = computed<TimelineRow[]>(() => {
   const rows: TimelineRow[] = [
@@ -205,12 +224,13 @@ const timeline = computed<TimelineRow[]>(() => {
       }),
     ),
   ];
+  // V2.1.3（需求一）：流式补写面板插在锚步（学生行）之后。
+  if (store.continuePanel) {
+    rows.push({ type: "continue", ordinal: store.continuePanel.fromOrdinal });
+  }
   return rows.sort((a, b) => {
     if (a.ordinal !== b.ordinal) return a.ordinal - b.ordinal;
-    // 同 ordinal：学生 key 输入行在前，锚解答面板紧随其后。
-    if (a.type === "key" && b.type !== "key") return -1;
-    if (b.type === "key" && a.type !== "key") return 1;
-    return 0;
+    return ROW_RANK[a.type] - ROW_RANK[b.type];
   });
 });
 
@@ -575,6 +595,7 @@ onMounted(async () => {
       <div
         v-if="store.attemptId"
         class="solve-panel"
+        :data-solve-theme="panelTheme"
         role="dialog"
         aria-modal="true"
         aria-label="作答面板"
@@ -595,6 +616,23 @@ onMounted(async () => {
                 </svg>
               </button>
               <span class="solve-panel__top-label">作答中 · 进度自动保留已提交部分</span>
+              <!-- V2.1.3（需求二）：右上角深浅色切换（只改本面板，不动全局）。 -->
+              <button
+                type="button"
+                class="solve-panel__theme"
+                :aria-label="panelTheme === 'dark' ? '切换为浅色' : '切换为深色'"
+                :title="panelLocalTheme === null ? '当前跟随全局主题，点击锁定相反色' : '点击切换深浅色'"
+                data-test="solve-panel-theme"
+                @click="togglePanelTheme"
+              >
+                <svg v-if="panelTheme === 'dark'" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4.2" stroke="currentColor" stroke-width="1.8" />
+                  <path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5 5l1.7 1.7M17.3 17.3L19 19M19 5l-1.7 1.7M6.7 17.3L5 19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                </svg>
+                <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+                  <path d="M20 13.2A8.1 8.1 0 0 1 10.8 4a8.1 8.1 0 1 0 9.2 9.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+                </svg>
+              </button>
             </div>
 
       <!-- 陪写做题区（generate 进入） -->
@@ -626,8 +664,18 @@ onMounted(async () => {
         <!-- 做题时间线：key 槽 + reveal 补写的只读 routine 块 -->
         <ol class="solve__steps solve__steps--scroll solve__steps--rail" data-test="solve-steps">
           <template v-for="row in timeline" :key="`${row.type}-${row.ordinal}`">
+            <!-- V2.1.3（需求一）：独立只读流式补写面板（随输出延伸，不动学生输入） -->
+            <li v-if="row.type === 'continue' && continueFor(row.ordinal)" class="solve__continue-row">
+              <AiContinuePanel
+                :text="continueFor(row.ordinal)!.text"
+                :streaming="continueFor(row.ordinal)!.streaming"
+                :error="continueFor(row.ordinal)!.error"
+                @close="store.dismissContinue()"
+                @retry="onRevealTo(row.ordinal)"
+              />
+            </li>
             <li
-              v-if="row.type === 'routine'"
+              v-else-if="row.type === 'routine'"
               class="solve__routine"
               :class="{ 'solve__routine--anchor': row.kind === 'key' }"
               :data-test="`solve-routine-${row.ordinal}`"
@@ -791,7 +839,13 @@ onMounted(async () => {
                   :data-test="`solve-reveal-${row.ordinal}`"
                   @click="onRevealTo(row.ordinal)"
                 >
-                  {{ revealing === row.ordinal ? "AI 补写中…" : "AI 写到下一步" }}
+                  {{
+                    continueFor(row.ordinal)?.streaming
+                      ? "AI 补写中…"
+                      : continueFor(row.ordinal)
+                        ? "重新补写"
+                        : "AI 补写到下一步"
+                  }}
                 </NButton>
               </div>
             </li>
@@ -958,7 +1012,13 @@ onMounted(async () => {
                 :data-test="`solve-reveal-${step.ordinal}`"
                 @click="onRevealTo(step.ordinal)"
               >
-                {{ revealing === step.ordinal ? "AI 补写中…" : "AI 写到下一步" }}
+                {{
+                  continueFor(step.ordinal)?.streaming
+                    ? "AI 补写中…"
+                    : continueFor(step.ordinal)
+                      ? "重新补写"
+                      : "AI 补写到下一步"
+                }}
               </NButton>
               <NButton
                 size="small"
@@ -984,6 +1044,15 @@ onMounted(async () => {
               </span>
               <div class="solve__routine-body" v-html="routineHtml(anchorFor(step.ordinal)!.step_md)" />
             </div>
+            <!-- V2.1.3（需求一）：独立只读流式补写面板（不动学生输入框） -->
+            <AiContinuePanel
+              v-if="continueFor(step.ordinal)"
+              :text="continueFor(step.ordinal)!.text"
+              :streaming="continueFor(step.ordinal)!.streaming"
+              :error="continueFor(step.ordinal)!.error"
+              @close="store.dismissContinue()"
+              @retry="onRevealTo(step.ordinal)"
+            />
           </li>
         </ol>
 
@@ -1878,6 +1947,11 @@ onMounted(async () => {
   background: color-mix(in srgb, var(--c-accent-soft) 45%, var(--c-bg-elev));
 }
 
+/* V2.1.3（需求一）：流式补写面板行——面板自带外观，行只做占位。 */
+.solve__continue-row {
+  list-style: none;
+}
+
 .solve__routine-badge {
   display: inline-flex;
   align-items: center;
@@ -2090,6 +2164,126 @@ onMounted(async () => {
 .solve-panel__top-label {
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
+  flex: 1;
+  min-width: 0;
+}
+
+/* V2.1.3（需求二）：右上角深浅色切换按钮（触控 ≥44px）。 */
+.solve-panel__theme {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elev);
+  color: var(--c-text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-1);
+  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+
+.solve-panel__theme:hover {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+  background: var(--c-bg-hover);
+}
+
+/* ---- V2.1.3（需求二）：答题面板局部主题覆盖 ----
+   默认继承全局令牌（html[data-theme]）；点右上角按钮后在面板根重定义
+   整套颜色令牌，面板内所有卡片/输入/气泡/公式随动，不影响面板外页面。
+   值与 styles/tokens.css 的 :root / html[data-theme="dark"] 逐字一致。 */
+.solve-panel[data-solve-theme="dark"] {
+  --c-paper-bg: #17191d;
+  --c-paper-dot: #2b2f36;
+  --c-paper-rule: #3d434d;
+  --c-project: #3ec9b0;
+  --c-project-soft: #12312b;
+  --c-bg: #16181c;
+  --c-bg-elev: #1d2025;
+  --c-bg-sunken: #121417;
+  --c-bg-hover: #24272d;
+  --c-border: #2c3037;
+  --c-border-strong: #3d424b;
+  --c-text: #e6e8eb;
+  --c-text-muted: #a2a9b4;
+  --c-text-faint: #7b838e;
+  --c-text-inverse: #16181c;
+  --c-accent: #6ea1ff;
+  --c-accent-hover: #8ab4ff;
+  --c-accent-soft: #1e2a41;
+  --c-mark: #6b5a12;
+  --c-success: #4cc38a;
+  --c-warning: #e0b356;
+  --c-danger: #f07178;
+  --co-answer-edge: #4cc38a;
+  --co-answer-bg: #16281f;
+  --co-answer-title: #7fdcae;
+  --co-hint-edge: #6ea1ff;
+  --co-hint-bg: #172236;
+  --co-hint-title: #9dc0ff;
+  --co-summary-edge: #a78bfa;
+  --co-summary-bg: #211c33;
+  --co-summary-title: #c4b0ff;
+  --co-notice-edge: #e0b356;
+  --co-notice-bg: #2c2416;
+  --co-notice-title: #f0cd85;
+  --co-danger-edge: #f07178;
+  --co-danger-bg: #2e1a1c;
+  --co-danger-title: #ffa3a8;
+  --co-neutral-edge: #7b838e;
+  --co-neutral-bg: #22252b;
+  --co-neutral-title: #b3bac4;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-2: 0 3px 10px rgb(0 0 0 / 45%);
+  --shadow-3: 0 12px 32px rgb(0 0 0 / 55%);
+}
+
+.solve-panel[data-solve-theme="light"] {
+  --c-paper-bg: #f6f1e7;
+  --c-paper-dot: #d8cdb8;
+  --c-paper-rule: #bfb094;
+  --c-project: #0f7b6c;
+  --c-project-soft: #e2f4f0;
+  --c-bg: #f7f8fa;
+  --c-bg-elev: #ffffff;
+  --c-bg-sunken: #eef0f3;
+  --c-bg-hover: #f0f2f5;
+  --c-border: #e2e5ea;
+  --c-border-strong: #cdd2da;
+  --c-text: #1f2328;
+  --c-text-muted: #616a76;
+  --c-text-faint: #8b939e;
+  --c-text-inverse: #ffffff;
+  --c-accent: #2f6feb;
+  --c-accent-hover: #2459c9;
+  --c-accent-soft: #e8f0fe;
+  --c-mark: #ffe9a8;
+  --c-success: #1f9d55;
+  --c-warning: #b7791f;
+  --c-danger: #c62f2f;
+  --co-answer-edge: #1f9d55;
+  --co-answer-bg: #eaf7f0;
+  --co-answer-title: #14713d;
+  --co-hint-edge: #2f6feb;
+  --co-hint-bg: #eaf1fe;
+  --co-hint-title: #1f4fa8;
+  --co-summary-edge: #7c5cd6;
+  --co-summary-bg: #f1edfc;
+  --co-summary-title: #55399e;
+  --co-notice-edge: #b7791f;
+  --co-notice-bg: #fdf4e3;
+  --co-notice-title: #8a5a12;
+  --co-danger-edge: #c62f2f;
+  --co-danger-bg: #fdedec;
+  --co-danger-title: #9c2020;
+  --co-neutral-edge: #8b939e;
+  --co-neutral-bg: #f0f2f5;
+  --co-neutral-title: #4a525c;
+  --shadow-1: 0 1px 2px rgb(16 22 26 / 7%);
+  --shadow-2: 0 3px 10px rgb(16 22 26 / 10%);
+  --shadow-3: 0 12px 32px rgb(16 22 26 / 14%);
 }
 
 /* 面板内卡片：圆角 14-16px、细边框；步骤输入块浅色纸底/深色玻璃底随主题。 */

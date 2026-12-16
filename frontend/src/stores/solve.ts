@@ -37,6 +37,7 @@ import {
   skipSolveStep,
   solveErrorStep1,
   solveErrorStep3,
+  streamSolveContinue,
   streamSolveExplanation,
   submitSolveIdea,
   submitSolveStep,
@@ -85,6 +86,19 @@ export interface SolveIdeaState {
   error: string | null;
   /** 思路输入框是否展开（视图控制）。 */
   open: boolean;
+}
+
+/** V2.1.3（需求一）：独立只读补写面板（SSE 流式，随输出延伸）。
+ *  内容只进面板，绝不改动学生已输入的步骤。 */
+export interface SolveContinuePanel {
+  /** 锚步 ordinal（学生刚写对/跳过的步骤）。 */
+  fromOrdinal: number;
+  /** 累积的 Markdown 全文（首段=锚步参考正确内容）。 */
+  text: string;
+  /** 流式进行中。 */
+  streaming: boolean;
+  /** 失败的人话原因（null=无错误）。 */
+  error: string | null;
 }
 
 /** 写对关键步后的随机鼓励语（胶囊文案）。 */
@@ -177,6 +191,9 @@ export const useSolveStore = defineStore("solve", () => {
   /** 最近一次鼓励文案与流水号（同文案连发也能重新触发胶囊）。 */
   const cheerText = ref("");
   const cheerSeq = ref(0);
+  /** V2.1.3（需求一）：独立只读补写面板（一次一个，重开即中止旧流）。 */
+  const continuePanel = ref<SolveContinuePanel | null>(null);
+  let continueAbort: AbortController | null = null;
 
   // ---- V2.1.1（契约1）：未选书时的最近聚合 -------------------------------
   const recentProblems = ref<SolveProblem[]>([]);
@@ -340,6 +357,7 @@ export const useSolveStore = defineStore("solve", () => {
     hints.value = {};
     ideas.value = {};
     solvingGenerateError.value = null;
+    dismissContinue();
   }
 
   /** 选题开答：创建/续用 attempt，并按参考步骤数铺好输入行。 */
@@ -504,13 +522,14 @@ export const useSolveStore = defineStore("solve", () => {
       // 契约主体只有 verdict/reason；后端增强后可能带指出文案，防御性读取。
       const feedback = (raw as { feedback_md?: unknown }).feedback_md;
       step.feedbackMd = typeof feedback === "string" && feedback.trim() ? feedback : null;
-      if (!solving) return;
       if (raw.verdict === "correct") {
-        cheer();
-        // V2.1.2：写对后 AI 先给该关键步完整正确解答，再补写到下一关键步前。
-        await revealAfter(ordinal, true);
-      } else if (raw.verdict === "incorrect" && !step.feedbackMd) {
-        // 后端没给指出文案时，取第一层提示兜底（不阻塞提交流程）。
+        // V2.1.3（需求一）：写对后开独立只读面板——先填锚步参考正确内容，
+        // 再流式补写到下一关键步前；绝不改动学生已输入的步骤。
+        // 陪写与列表题两种模式都走独立面板（列表题不再覆盖式填框）。
+        if (solving) cheer();
+        void startContinue(ordinal);
+      } else if (solving && raw.verdict === "incorrect" && !step.feedbackMd) {
+        // 后端没给指出文案时，取第一层提示兜底（不阻塞提交流程；仅陪写）。
         void requestHint(ordinal);
       }
     } catch (err) {
@@ -572,9 +591,51 @@ export const useSolveStore = defineStore("solve", () => {
     }
   }
 
+  /**
+   * V2.1.3（需求一）：开独立只读补写面板（SSE 流式）。
+   *
+   * 第一帧是锚步参考正确内容（服务端确定性给出），随后流式补写到下一关键步
+   * 之前；面板随输出延伸。重开同一/新窗口先中止旧流。失败不挡作答：面板内
+   * 显示人话原因，学生可关闭或重试。
+   */
+  async function startContinue(fromOrdinal: number): Promise<void> {
+    if (!attemptId.value) return;
+    continueAbort?.abort();
+    const controller = new AbortController();
+    continueAbort = controller;
+    continuePanel.value = { fromOrdinal, text: "", streaming: true, error: null };
+    const attempt = attemptId.value;
+    try {
+      for await (const event of streamSolveContinue(attempt, fromOrdinal, controller.signal)) {
+        if (controller.signal.aborted) return;
+        const panel = continuePanel.value;
+        if (!panel || panel.fromOrdinal !== fromOrdinal) return;
+        if (event.type === "delta") panel.text += event.text;
+        else if (event.type === "done") panel.streaming = false;
+      }
+      const panel = continuePanel.value;
+      if (panel && panel.fromOrdinal === fromOrdinal) panel.streaming = false;
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const panel = continuePanel.value;
+      if (panel && panel.fromOrdinal === fromOrdinal) {
+        panel.streaming = false;
+        panel.error = `补写中断：${toApiError(err).message}（不影响继续作答，可重试）`;
+      }
+    }
+  }
+
+  /** 关闭补写面板（中止进行中的流）。 */
+  function dismissContinue(): void {
+    continueAbort?.abort();
+    continueAbort = null;
+    continuePanel.value = null;
+  }
+
   /** 写对 key 步后请 AI 补写 routine；失败不挡推进，人话提示可重试。
    *  V2.1.1（契约3）：anchor 放宽为任意 ordinal，列表题也可「AI写到下一关键步前」。
-   *  V2.1.2：includeAnchor=true 时含锚步完整解答（kind="key" 只读面板）。 */
+   *  V2.1.2：includeAnchor=true 时含锚步完整解答（kind="key" 只读面板）。
+   *  V2.1.3：主通路改走 startContinue 独立流式面板；本函数保留给旧调用方。 */
   async function revealAfter(ordinal: number, includeAnchor = false): Promise<void> {
     if (!attemptId.value) return;
     try {
@@ -599,7 +660,8 @@ export const useSolveStore = defineStore("solve", () => {
       await skipSolveStep(attemptId.value, ordinal);
       step.verdict = "skipped";
       step.feedbackMd = null;
-      await revealAfter(ordinal);
+      // V2.1.3（需求一）：跳过后的中间演算同样进独立只读面板。
+      void startContinue(ordinal);
     } catch (err) {
       attemptError.value = toApiError(err).message;
     } finally {
@@ -1028,6 +1090,9 @@ export const useSolveStore = defineStore("solve", () => {
     ideaFor,
     submitIdea,
     revealAfter,
+    continuePanel,
+    startContinue,
+    dismissContinue,
     skipStep,
     loadErrorItems,
     openErrorItem,

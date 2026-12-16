@@ -37,6 +37,7 @@ vi.mock("@/api/solve", () => ({
   solveErrorStep3: vi.fn(),
   restartSolveErrorItem: vi.fn(),
   streamSolveExplanation: vi.fn(),
+  streamSolveContinue: vi.fn(),
   fetchSolveTrialQuota: vi.fn(),
   generateSolveCorrection: vi.fn(),
   generateSolveProblem: vi.fn(),
@@ -119,6 +120,7 @@ import {
   fetchSolveTrialQuota,
   generateSolveProblem,
   revealSolveSteps,
+  streamSolveContinue,
   submitSolveStep,
   type SolveGenerateResult,
 } from "@/api/solve";
@@ -132,7 +134,17 @@ const mockedSubmit = vi.mocked(submitSolveStep);
 const mockedQuota = vi.mocked(fetchSolveTrialQuota);
 const mockedGenSolve = vi.mocked(generateSolveProblem);
 const mockedReveal = vi.mocked(revealSolveSteps);
+const mockedContinue = vi.mocked(streamSolveContinue);
 const mockedHint = vi.mocked(fetchSolveHint);
+
+/** V2.1.3：补写改走独立流式面板——mock 一个吐帧即结束的生成器。 */
+function continueFrames(anchorMd: string, fillMd: string) {
+  return async function* () {
+    yield { type: "delta" as const, text: anchorMd + "\n\n" };
+    yield { type: "delta" as const, text: fillMd };
+    yield { type: "done" as const };
+  };
+}
 
 /** 视图挂载用的最小路由（与 solve-v211 同范式）。 */
 function makeViewRouter() {
@@ -190,6 +202,9 @@ beforeEach(() => {
   mockedReveal.mockResolvedValue({
     steps: [{ ordinal: 2, kind: "routine", step_md: "$f(b)-f(a)=2$" }],
   });
+  mockedContinue.mockImplementation(
+    continueFrames("$f'(\\xi)=1$ 的完整推导", "接着化简 $f(b)-f(a)=2$。") as never,
+  );
   mockedHint.mockResolvedValue({ level: 1, max_level: 2, hint_md: "想想**中值定理**" });
 });
 
@@ -254,40 +269,42 @@ describe("SolveView：V2.1.2 写到下一步（门控＋高亮＋锚解答）", 
     wrapper.unmount();
   });
 
-  it("uncertain 不自动补写，但按钮高亮可手点；点击带 include_anchor=true", async () => {
+  it("uncertain 不自动补写，但按钮高亮可手点；点击开独立流式面板（V2.1.3）", async () => {
     mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "uncertain" } as never);
     const wrapper = await mountAndGenerate();
     await wrapper.findAll('[data-test="solve-latex-input"]')[0]!.setValue("先把分子分母同除以x");
     await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
     await flushPromises();
-    expect(mockedReveal).not.toHaveBeenCalled();
+    expect(mockedContinue).not.toHaveBeenCalled();
     const reveal = wrapper.find('[data-test="solve-reveal-1"]');
     expect(reveal.attributes("disabled")).toBeUndefined();
     expect(reveal.classes()).toContain("solve__reveal-btn--glow");
     await reveal.trigger("click");
     await flushPromises();
-    expect(mockedReveal).toHaveBeenCalledWith("a1", 1, true);
+    expect(mockedContinue).toHaveBeenCalledWith("a1", 1, expect.anything());
+    expect(wrapper.find('[data-test="solve-continue-panel"]').exists()).toBe(true);
     wrapper.unmount();
   });
 
-  it("判对自动补写带 include_anchor=true；key 行渲染「AI 完整解答」锚面板", async () => {
-    mockedReveal.mockResolvedValue({
-      steps: [
-        { ordinal: 1, kind: "key", step_md: "$f'(\\xi)=1$ 的完整推导" },
-        { ordinal: 2, kind: "routine", step_md: "$f(b)-f(a)=2$" },
-      ],
-    } as never);
+  it("判对自动开独立流式补写面板：先锚步正确内容再续写，不动学生输入（V2.1.3）", async () => {
     const wrapper = await mountAndGenerate();
-    await wrapper.findAll('[data-test="solve-latex-input"]')[0]!.setValue("f'(\\xi)=1");
+    const input = wrapper.findAll('[data-test="solve-latex-input"]')[0]!;
+    await input.setValue("f'(\\xi)=1");
     await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
     await flushPromises();
-    expect(mockedReveal).toHaveBeenCalledWith("a1", 1, true);
-    const anchor = wrapper.find('[data-test="solve-anchor-1"]');
-    expect(anchor.exists()).toBe(true);
-    expect(anchor.text()).toContain("AI 完整解答");
-    // routine 行照旧渲染，锚面板不是输入槽。
-    expect(wrapper.find('[data-test="solve-routine-2"]').exists()).toBe(true);
-    expect(anchor.find("textarea").exists()).toBe(false);
+    expect(mockedContinue).toHaveBeenCalledWith("a1", 1, expect.anything());
+    const panel = wrapper.find('[data-test="solve-continue-panel"]');
+    expect(panel.exists()).toBe(true);
+    // AiMarkdown 有 ~100ms 渲染节流，等一个窗口让流式正文落地（同 solve-views 范式）。
+    await new Promise((r) => setTimeout(r, 160));
+    await flushPromises();
+    // 先填锚步参考正确内容，再流式补写；$...$ 经 KaTeX 渲染为数学符号。
+    expect(panel.element.textContent).toContain("的完整推导");
+    expect(panel.element.textContent).toContain("接着化简");
+    expect(panel.element.querySelector(".katex")).not.toBeNull();
+    // 面板只读：没有输入槽；学生输入原样保留。
+    expect(panel.find("textarea").exists()).toBe(false);
+    expect((input.element as HTMLTextAreaElement).value).toBe("f'(\\xi)=1");
     wrapper.unmount();
   });
 });

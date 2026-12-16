@@ -32,6 +32,8 @@ vi.mock("@/api/solve", () => ({
   // V2.1.1（契约1/2）：最近聚合与思路引导（mock 工厂补导出纪律）。
   fetchSolveRecent: vi.fn(),
   submitSolveIdea: vi.fn(),
+  // V2.1.3（需求一）：独立流式补写面板。
+  streamSolveContinue: vi.fn(),
 }));
 
 import {
@@ -49,6 +51,7 @@ import {
   skipSolveStep,
   solveErrorStep1,
   solveErrorStep3,
+  streamSolveContinue,
   streamSolveExplanation,
   submitSolveStep,
   type SolveErrorItem,
@@ -357,6 +360,16 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
   const mockedHint = vi.mocked(fetchSolveHint);
   const mockedReveal = vi.mocked(revealSolveSteps);
   const mockedSkip = vi.mocked(skipSolveStep);
+  const mockedContinue = vi.mocked(streamSolveContinue);
+
+  /** V2.1.3：补写改走独立流式面板——mock 一个吐帧即结束的生成器。 */
+  function continueFrames(anchorMd: string, fillMd: string) {
+    return async function* () {
+      yield { type: "delta" as const, text: anchorMd + "\n\n" };
+      yield { type: "delta" as const, text: fillMd };
+      yield { type: "done" as const };
+    };
+  }
 
   const GEN: SolveGenerateResult = {
     problem_id: "gp1",
@@ -376,6 +389,10 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     mockedHint.mockResolvedValue({ level: 1, max_level: 3, hint_md: "想想中值定理" });
     mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "correct" });
     mockedSkip.mockResolvedValue({ step_ordinal: 1, verdict: "skipped", already_skipped: false });
+    // V2.1.3：补写默认吐「锚步正确内容 + 续写」两帧后结束。
+    mockedContinue.mockImplementation(
+      continueFrames("$f'(\\xi)=1$ 的完整推导", "接着化简 $f(b)-f(a)=2$。") as never,
+    );
   });
 
   it("generate 只铺 key 步槽；routine 不预铺；额度随响应更新", async () => {
@@ -393,20 +410,25 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     expect(store.solvingGenerating).toBe(false);
   });
 
-  it("写对关键步：鼓励胶囊 + reveal 补 routine + 推进下一 key 槽", async () => {
+  it("写对关键步：鼓励胶囊 + 独立流式补写面板 + 推进下一 key 槽（V2.1.3）", async () => {
     const store = useSolveStore();
     await store.loadProblems("book-a");
     await store.generateSolving();
     store.setStepLatex(1, "\\frac{f(b)-f(a)}{g(b)-g(a)}");
     await store.submitStep(1);
+    await flushQuota();
     expect(store.solvingSteps[0]!.verdict).toBe("correct");
     expect(store.cheerText.length).toBeGreaterThan(0);
     expect(store.cheerSeq).toBe(1);
-    // V2.1.2：写对后自动补写含锚步完整解答（include_anchor=true）。
-    expect(mockedReveal).toHaveBeenCalledWith("a1", 1, true);
-    expect(store.revealedSteps.map((s) => s.ordinal)).toEqual([2]);
+    // V2.1.3：写对后开独立流式面板补写（锚步正确内容 + 续写到下一关键步前），
+    // 不再覆盖式 reveal；学生已输入内容原样保留。
+    expect(mockedContinue).toHaveBeenCalledWith("a1", 1, expect.anything());
+    expect(store.continuePanel).not.toBeNull();
+    expect(store.continuePanel!.fromOrdinal).toBe(1);
+    expect(store.solvingSteps[0]!.latex).toBe("\\frac{f(b)-f(a)}{g(b)-g(a)}");
     expect(store.activeKeyStep?.ordinal).toBe(3);
-    // 重复 reveal 不产生重复 routine 块。
+    // 旧 reveal 通路保留且幂等：重复 reveal 不产生重复 routine 块。
+    await store.revealAfter(1);
     await store.revealAfter(1);
     expect(store.revealedSteps).toHaveLength(1);
   });
@@ -497,19 +519,26 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     expect(store.solvingGenerateError).toBe("服务繁忙");
   });
 
-  it("reveal 失败不挡推进：给人话提示，下一 key 槽照常激活", async () => {
-    mockedReveal.mockRejectedValue(new ApiError("网络失败", -1, null, null));
+  it("补写流中断不挡推进：面板内给人话提示，下一 key 槽照常激活（V2.1.3）", async () => {
+    mockedContinue.mockImplementation(
+      (async function* () {
+        throw new ApiError("网络失败", -1, null, null);
+      }) as never,
+    );
     const store = useSolveStore();
     await store.loadProblems("book-a");
     await store.generateSolving();
     store.setStepLatex(1, "x");
     await store.submitStep(1);
+    await flushQuota();
     expect(store.solvingSteps[0]!.verdict).toBe("correct");
     expect(store.activeKeyStep?.ordinal).toBe(3);
-    expect(store.attemptError).toContain("补写失败");
+    // 失败只落在面板内（可重试），不污染整题错误态。
+    expect(store.continuePanel?.error).toContain("补写中断");
+    expect(store.attemptError).toBeNull();
   });
 
-  it("V2.0.5 跳过本步：verdict=skipped，不弹鼓励，补写 routine 并推进下一槽", async () => {
+  it("跳过本步：verdict=skipped，不弹鼓励，开独立补写面板并推进下一槽（V2.1.3）", async () => {
     const store = useSolveStore();
     await store.loadProblems("book-a");
     await store.generateSolving();
@@ -517,9 +546,9 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     expect(mockedSkip).toHaveBeenCalledWith("a1", 1);
     expect(store.solvingSteps[0]!.verdict).toBe("skipped");
     expect(store.cheerSeq).toBe(0);
-    // 跳过路径不含锚步解答（include_anchor 默认 false）。
-    expect(mockedReveal).toHaveBeenCalledWith("a1", 1, false);
-    expect(store.revealedSteps.map((s) => s.ordinal)).toEqual([2]);
+    // V2.1.3：跳过同口径开独立流式补写面板（含锚步正确内容），不动学生输入。
+    expect(mockedContinue).toHaveBeenCalledWith("a1", 1, expect.anything());
+    expect(store.continuePanel).not.toBeNull();
     expect(store.activeKeyStep?.ordinal).toBe(3);
     // 跳过不是写错：不请求提示兜底。
     expect(mockedHint).not.toHaveBeenCalled();

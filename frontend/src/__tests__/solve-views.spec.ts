@@ -37,6 +37,8 @@ vi.mock("@/api/solve", () => ({
   // 漏导出会在 setup 阶段直接抛错——新增导出必须同步补进来。
   fetchSolveRecent: vi.fn(),
   submitSolveIdea: vi.fn(),
+  // V2.1.3（需求一）：独立流式补写面板。
+  streamSolveContinue: vi.fn(),
 }));
 
 // 购买流程组件桩：额度弹窗用例只验证「弹出来/收回去」，真实支付链路
@@ -99,6 +101,7 @@ import {
   revealSolveSteps,
   skipSolveStep,
   solveErrorStep1,
+  streamSolveContinue,
   streamSolveExplanation,
   submitSolveStep,
   type SolveGenerateResult,
@@ -584,6 +587,7 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
   const mockedHint = vi.mocked(fetchSolveHint);
   const mockedReveal = vi.mocked(revealSolveSteps);
   const mockedSkip = vi.mocked(skipSolveStep);
+  const mockedContinue = vi.mocked(streamSolveContinue);
 
   const GEN: SolveGenerateResult = {
     problem_id: "gp1",
@@ -605,6 +609,14 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     mockedHint.mockResolvedValue({ level: 1, max_level: 2, hint_md: "想想**中值定理**" });
     mockedSubmit.mockResolvedValue({ ordinal: 1, verdict: "correct" });
     mockedSkip.mockResolvedValue({ step_ordinal: 1, verdict: "skipped", already_skipped: false });
+    // V2.1.3：补写改走独立流式面板，默认吐「锚步正确内容 + 续写」两帧后结束。
+    mockedContinue.mockImplementation(
+      (async function* () {
+        yield { type: "delta" as const, text: "$f'(\\xi)=1$ 的完整推导\n\n" };
+        yield { type: "delta" as const, text: "接着化简 $f(b)-f(a)=2$。" };
+        yield { type: "done" as const };
+      }) as never,
+    );
   });
 
   async function mountAndGenerate() {
@@ -634,21 +646,27 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     wrapper.unmount();
   });
 
-  it("写对关键步：鼓励胶囊弹出 + routine 只读块插入 + 推进下一槽", async () => {
+  it("写对关键步：鼓励胶囊弹出 + 独立流式补写面板插入 + 推进下一槽（V2.1.3）", async () => {
     const wrapper = await mountAndGenerate();
     await wrapper.findAll('[data-test="solve-latex-input"]')[0]!.setValue("f'(\\xi)=1");
     await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
+    // AiMarkdown 有 ~100ms 渲染节流：等一个节流窗口让面板文本完成渲染。
+    await flushPromises();
+    await new Promise((r) => setTimeout(r, 160));
     await flushPromises();
     expect(wrapper.find('[data-test="solve-cheer"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="solve-cheer"]').text().length).toBeGreaterThan(0);
-    const routine = wrapper.find('[data-test="solve-routine-2"]');
-    expect(routine.exists()).toBe(true);
-    // routine 是只读渲染块（KaTeX 产物），不是输入槽。
-    expect(routine.find("textarea").exists()).toBe(false);
-    expect(routine.element.querySelector(".katex")).not.toBeNull();
+    const panel = wrapper.find('[data-test="solve-continue-panel"]');
+    expect(panel.exists()).toBe(true);
+    // 面板是只读渲染块（KaTeX 产物），不是输入槽；学生输入原样保留。
+    expect(panel.find("textarea").exists()).toBe(false);
+    expect(panel.element.querySelector(".katex")).not.toBeNull();
+    expect(panel.element.textContent).toContain("的完整推导");
+    expect(panel.element.textContent).toContain("接着化简");
+    const inputs = wrapper.findAll('[data-test="solve-latex-input"]');
+    expect((inputs[0]!.element as HTMLTextAreaElement).value).toBe("f'(\\xi)=1");
     expect(wrapper.find('[data-test="solve-verdict-1"]').text()).toBe("正确");
     // 第一槽编辑器锁定，第二槽可写。
-    const inputs = wrapper.findAll('[data-test="solve-latex-input"]');
     expect(inputs[0]!.attributes("disabled")).toBeDefined();
     expect(inputs[1]!.attributes("disabled")).toBeUndefined();
     wrapper.unmount();
@@ -727,7 +745,7 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     wrapper.unmount();
   });
 
-  it("V2.0.5 跳过本步：先弹二次确认，取消不调接口；确认后 skipped 徽标 + routine 补写 + 推进", async () => {
+  it("跳过本步：先弹二次确认，取消不调接口；确认后 skipped 徽标 + 独立补写面板 + 推进（V2.1.3）", async () => {
     const wrapper = await mountAndGenerate();
     const skipBtn = wrapper.find('[data-test="solve-skip-1"]');
     expect(skipBtn.exists()).toBe(true);
@@ -748,7 +766,8 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     await flushPromises();
     expect(mockedSkip).toHaveBeenCalledWith("a1", 1);
     expect(wrapper.find('[data-test="solve-verdict-1"]').text()).toBe("已跳过");
-    expect(wrapper.find('[data-test="solve-routine-2"]').exists()).toBe(true);
+    // V2.1.3：跳过同口径开独立流式补写面板，不再插覆盖式 routine 块。
+    expect(wrapper.find('[data-test="solve-continue-panel"]').exists()).toBe(true);
     const feedback = wrapper.find('[data-test="solve-feedback-1"]');
     expect(feedback.element.textContent).toContain("不扣分");
     // 第一槽编辑器与提交锁定、提示球列隐藏；第二槽可写。
@@ -821,6 +840,37 @@ describe("SolveView：全屏答题面板（滚动 / 退出确认 / 反馈气泡�
     expect(scroll.exists()).toBe(true);
     expect(scroll.classes()).toContain("solve-panel__scroll");
     expect(scroll.find('[data-test="solve-steps"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("答题面板右上角可切深浅色：只改本面板，不动全局主题（V2.1.3 需求二）", async () => {
+    const { useUiStore } = await import("@/stores/ui");
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    await wrapper.find("select.solve__space").setValue("book-a");
+    await flushPromises();
+    await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
+    await flushPromises();
+    const panel = wrapper.find('[data-test="solve-panel"]');
+    const ui = useUiStore();
+    const globalBefore = ui.resolvedTheme;
+    // 默认跟随全局主题。
+    expect(panel.attributes("data-solve-theme")).toBe(globalBefore);
+    const btn = wrapper.find('[data-test="solve-panel-theme"]');
+    expect(btn.exists()).toBe(true);
+    // 点一下：面板锁定为相反色，全局不变。
+    await btn.trigger("click");
+    await flushPromises();
+    const flipped = globalBefore === "dark" ? "light" : "dark";
+    expect(wrapper.find('[data-test="solve-panel"]').attributes("data-solve-theme")).toBe(flipped);
+    expect(ui.resolvedTheme).toBe(globalBefore);
+    // 再点一下：切回另一色（仍是局部锁定）。
+    await wrapper.find('[data-test="solve-panel-theme"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-panel"]').attributes("data-solve-theme")).toBe(
+      globalBefore,
+    );
+    expect(ui.resolvedTheme).toBe(globalBefore);
     wrapper.unmount();
   });
 

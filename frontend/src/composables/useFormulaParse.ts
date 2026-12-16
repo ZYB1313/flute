@@ -1157,6 +1157,28 @@ function implicitDenVariants(root: Node): Node[] {
     }
     if (!frac) continue;
     const f = frac;
+    // V2.1.3 和式提升读法优先：链是和式右支且首因子即 frac 时，
+    // 口述「t方减6除以5t」更常意在 (t²−6)/(5t) / (t²−6)/5·t，
+    // 先给这两类，再给字面吸收读法，防重要读法被 8 上限挤掉。
+    if (
+      host &&
+      host.t === "bin" &&
+      (host.op === "+" || host.op === "-") &&
+      host.r === node &&
+      first === f
+    ) {
+      const liftedSum: Node = {
+        t: "frac",
+        num: { t: "bin", op: host.op, l: host.l, r: f.num },
+        den: f.den,
+      };
+      const tail = factors.slice(1);
+      const v2: Node =
+        tail.length > 0 ? { t: "bin", op: "*", l: liftedSum, r: chainProduct(tail) } : liftedSum;
+      const full2 = replaceNode(root, host, v2);
+      out.push(full2);
+      for (const lifted of divisionVariants(full2)) out.push(lifted);
+    }
     for (let k = 1; k < factors.length; k += 1) {
       const absorbed = factors.slice(1, k + 1);
       const rest = factors.slice(k + 1);
@@ -1166,26 +1188,9 @@ function implicitDenVariants(root: Node): Node[] {
       out.push(full);
       // 吸收后的树再走和式除法提升：10-Y/(4Y) → (10-Y)/(4Y)。
       for (const lifted of divisionVariants(full)) out.push(lifted);
-      // 和式提升读法：链是和式右支且首因子即 frac 时，(10-Y)/4·Y。
-      if (
-        host &&
-        host.t === "bin" &&
-        (host.op === "+" || host.op === "-") &&
-        host.r === node &&
-        first === f
-      ) {
-        const liftedSum: Node = {
-          t: "frac",
-          num: { t: "bin", op: host.op, l: host.l, r: f.num },
-          den: f.den,
-        };
-        const tail = factors.slice(1);
-        const v2: Node =
-          tail.length > 0 ? { t: "bin", op: "*", l: liftedSum, r: chainProduct(tail) } : liftedSum;
-        const full2 = replaceNode(root, host, v2);
-        out.push(full2);
-        for (const lifted of divisionVariants(full2)) out.push(lifted);
-      }
+      // V2.1.3 吸收后还要走分数辖域：ht=t²−6/5·t → (t²−6)/5·t，
+      // 否则「(T²−6)/5T」这类分子吸收左侧和项的读法会被漏掉。
+      for (const lifted of fracBoundaryVariants(full)) out.push(lifted);
       if (out.length >= FORMULA_MAX_CANDIDATES * 2) return out;
     }
   }
@@ -1258,6 +1263,9 @@ const CHEM_WORDS: [string, string][] = [
   ["氯化铁", "FeCl3"],
   ["葡萄糖", "C6H12O6"],
   ["氧化钙", "CaO"],
+  // V2.1.3 补齐常见分解反应产物/反应物（氢氧化铜受热、氯酸钾制氧）。
+  ["氧化铜", "CuO"],
+  ["氯酸钾", "KClO3"],
   ["苯甲酸", "C6H5COOH"],
   ["苯酚", "C6H5OH"],
   ["苯胺", "C6H5NH2"],
@@ -1300,10 +1308,21 @@ const CHEM_CONDITIONS: [string, string][] = [
   ["点燃", "点燃"],
   ["加热", "\\triangle "],
   ["△", "\\triangle "],
+  // V2.1.3 组合条件长词在前，防被「高温」「高压」拆成两条。
+  ["高温高压催化剂", "高温、高压、催化剂"],
+  ["高温高压", "高温、高压"],
   ["高温", "高温"],
   ["高压", "高压"],
   ["通电", "通电"],
   ["光照", "光照"],
+  // V2.1.3 更多条件口述（长词在前；浓硫酸催化已在上文）。
+  ["铂催化", "Pt"],
+  ["镍催化", "Ni"],
+  ["铁催化", "Fe"],
+  ["浓硫酸", "浓H_{2}SO_{4}"],
+  ["稀硫酸", "稀H_{2}SO_{4}"],
+  ["水浴加热", "水浴\\triangle "],
+  ["放电", "放电"],
 ];
 
 /** 多原子离子根：结尾数字属于下标而不是电荷数（NH4+ 的 4 不是电荷）。 */
@@ -1450,7 +1469,10 @@ function chemSpecies(raw: string): string | null {
   // 会把它拆成「H2O溶液」，物态后缀认不出。
   text = text.replace(/水溶液$/, "(aq)");
   let hitWord = false;
-  for (const [zh, formula] of CHEM_WORDS) {
+  // V2.1.3 长词优先：数组序里短词可能先命中长词的子串（「氧化铜」抢切
+  // 「氢氧化铜」→ 氢CuO），按词长降序替换，长物种名永远先被整体认走。
+  const wordsByLen = [...CHEM_WORDS].sort((a, b) => b[0].length - a[0].length);
+  for (const [zh, formula] of wordsByLen) {
     if (text.includes(zh)) {
       text = text.split(zh).join(formula);
       hitWord = true;
@@ -1528,12 +1550,48 @@ function chemistryReaction(raw: string): string | null {
     if (!/[㐀-鿿]/.test(probe)) return text.replace(/\s+/g, " ").trim();
     return null;
   }
-  // 条件词先摘出来（可能紧贴箭头前后）。
+  // V2.1.3 条件框架剥离：「在加热条件下/在二氧化锰催化下/高温高压下」
+  // 的框架字（在/条件下/下）不是物种，先摘掉框架再收条件词，否则残留
+  // 中文会让整句认不出（氢氧化铜在加热条件下生成氧化铜和水）。
   const conds: string[] = [];
+  const addCond = (tex: string): void => {
+    if (!conds.includes(tex)) conds.push(tex);
+  };
+  // 短语只允许条件词与连接字（和/与/作/的…），物种名不可能命中，
+  // 避免把「氢氧化铜在加热」整段当条件吞掉。
+  const condAlt = CHEM_CONDITIONS.map(([zh]) => zh.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const phraseCore = `(?:${condAlt}|和|与|及|跟|、|并|作|的)+?`;
+  // 按短语内出现顺序收条件（加热和二氧化锰催化 → \triangle 在前）。
+  const collectPhrase = (phrase: string): void => {
+    let rest = phrase;
+    while (rest) {
+      let best: { idx: number; zh: string; tex: string } | null = null;
+      for (const [zh, tex] of CHEM_CONDITIONS) {
+        const idx = rest.indexOf(zh);
+        if (idx >= 0 && (!best || idx < best.idx || (idx === best.idx && zh.length > best.zh.length))) {
+          best = { idx, zh, tex };
+        }
+      }
+      if (!best) break;
+      addCond(best.tex);
+      rest = rest.slice(0, best.idx) + rest.slice(best.idx + best.zh.length);
+    }
+  };
+  const frameRe = new RegExp(
+    // 第一分支带「在」锚点，裸「下」安全（高温下/加热下）；第二分支
+    // 无锚点必须带明确后缀（条件下/催化下…），避免误吞物种。
+    `在(${phraseCore})(?:的条件下|条件下|的情况?下|作用下|存在下|环境中|催化下|加热下|光照下|点燃下|下)|(${phraseCore})(?:条件下|作用下|存在下|催化下)`,
+    "g",
+  );
+  text = text.replace(frameRe, (_m, p1: string | undefined, p2: string | undefined) => {
+    collectPhrase(p1 ?? p2 ?? "");
+    return " ";
+  });
+  // 条件词先摘出来（可能紧贴箭头前后）。
   for (const [zh, tex] of CHEM_CONDITIONS) {
     if (text.includes(zh)) {
       text = text.split(zh).join(" ");
-      if (!conds.includes(tex)) conds.push(tex);
+      addCond(tex);
     }
   }
   // V2.1.1b 可逆反应：⇌ 或口述「可逆生成/可逆反应生成」→ \rightleftharpoons。
@@ -1549,7 +1607,13 @@ function chemistryReaction(raw: string): string | null {
   const sides = text.split(/反应生成|生成|→|＝|=/);
   if (sides.length !== 2) return null;
   const renderSide = (side: string): string | null => {
-    const terms = side.split(/[+＋]|加/).map((s) => s.trim()).filter(Boolean);
+    // V2.1.3 两侧都允许「和/与/及/跟」连接（氮气和氢气 / 氧化铜和水）。
+    // CHEM_WORDS 无含连接字的整词物种，切分不会拆散物种名；认不出的
+    // 组合仍整体返回 null 交回数学解析兜底。
+    const terms = side
+      .split(/[+＋]|加|和|与|及|跟/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     if (terms.length === 0) return null;
     const parts: string[] = [];
     for (const term of terms) {
@@ -1726,6 +1790,154 @@ function fnSumVariants(root: Node): Node[] {
         for (let i = chain.length - 1; i >= 0; i -= 1) {
           arg = { t: "bin", op: chain[i]!.op, l: arg, r: chain[i]!.r };
         }
+        out.push(replaceNode(root, n, { t: "fn", name: cur.name, arg }));
+      }
+    }
+    switch (n.t) {
+      case "bin":
+        visit(n.l);
+        visit(n.r);
+        break;
+      case "group":
+        if (n.inner) visit(n.inner);
+        break;
+      case "frac":
+        visit(n.num);
+        visit(n.den);
+        break;
+      case "sqrt":
+        visit(n.body);
+        break;
+      case "pow":
+        visit(n.base);
+        break;
+      case "fn":
+        if (n.arg) visit(n.arg);
+        break;
+      default:
+        break;
+    }
+  };
+  visit(root);
+  return out;
+}
+
+/** 深查树中是否含分数（fn 辖域组合变体的门控：纯加减口述不造歧义）。 */
+function containsFrac(node: Node): boolean {
+  switch (node.t) {
+    case "frac":
+      return true;
+    case "bin":
+      return containsFrac(node.l) || containsFrac(node.r);
+    case "group":
+      return node.inner ? containsFrac(node.inner) : false;
+    case "sqrt":
+      return containsFrac(node.body);
+    case "pow":
+      return containsFrac(node.base);
+    case "fn":
+      return node.arg ? containsFrac(node.arg) : false;
+    default:
+      return false;
+  }
+}
+
+/**
+ * V2.1.3 函数辖域 × 除法提升的组合歧义（用户核心诉求：「ln t方减6÷5」
+ * 必须猜出 ln((t²−6)/5) 与 ln(t²−6)/5，而不是只有字面读法）。
+ *
+ * 和链最左项是 fn 且链内含分数时给三类读法：
+ * 1. 整条和链收进 fn 参数（除法保持字面）：ln(t² − 6/5)；
+ * 2. 收进参数后再做参数内的除法提升/隐式分母吸收：ln((t²−6)/5)；
+ * 3. 除法提升到 fn 外面（fn 参数吸收分数的分子）：ln(t²−6)/5。
+ * 不含分数的纯加减链（sin x 加 cos x、cosx加1）不产候选，保护单候选契约。
+ */
+function fnScopeDivisionVariants(root: Node): Node[] {
+  const out: Node[] = [];
+  const isSum = (n: Node): n is Extract<Node, { t: "bin" }> =>
+    n.t === "bin" && (n.op === "+" || n.op === "-");
+  const visit = (n: Node): void => {
+    if (isSum(n) && containsFrac(n)) {
+      const chain: Extract<Node, { t: "bin" }>[] = [];
+      let cur: Node = n;
+      while (isSum(cur)) {
+        chain.push(cur);
+        cur = cur.l;
+      }
+      if (cur.t === "fn" && cur.arg) {
+        const baseArg = cur.arg.t === "group" && cur.arg.inner ? cur.arg.inner : cur.arg;
+        // terms[0] 是 fn 本身；ops[k-1] 连接 terms[k-1] 与 terms[k]。
+        const terms: Node[] = [cur];
+        const ops: string[] = [];
+        for (let i = chain.length - 1; i >= 0; i -= 1) {
+          ops.push(chain[i]!.op);
+          terms.push(chain[i]!.r);
+        }
+        // 整条和链收进 fn 参数（字面除法读法，排在整体除法读法之后）。
+        let arg: Node = baseArg;
+        for (let k = 1; k < terms.length; k += 1) {
+          arg = { t: "bin", op: ops[k - 1]!, l: arg, r: terms[k]! };
+        }
+        // 读法 2：参数内做除法提升与隐式分母吸收——ln((t²−6)/5) 优先。
+        for (const v of divisionVariants(arg)) {
+          out.push(replaceNode(root, n, { t: "fn", name: cur.name, arg: v }));
+        }
+        for (const v of implicitDenVariants(arg)) {
+          out.push(replaceNode(root, n, { t: "fn", name: cur.name, arg: v }));
+        }
+        // 读法 3：最右分数的除法提升到 fn 外——ln(t²−6)/5 优先。
+        // 尾项可能是隐式乘积链（1/2·x）：沿首因子右脊找 frac，尾因子
+        // 先留在分数外乘，再给分母吸收读法 ln(t²−6)/(5t)。
+        for (let j = terms.length - 1; j >= 1; j -= 1) {
+          const term = terms[j]!;
+          let f: Extract<Node, { t: "frac" }> | null = null;
+          let tailFactors: Node[] = [];
+          if (term.t === "frac") {
+            f = term;
+          } else {
+            const factors = productFactors(term);
+            if (factors && factors.length >= 2) {
+              let cur2: Node = factors[0]!;
+              for (;;) {
+                if (cur2.t === "frac") {
+                  f = cur2;
+                  break;
+                }
+                if (cur2.t === "bin" && cur2.op === "*" && !cur2.explicit) {
+                  cur2 = cur2.r;
+                  continue;
+                }
+                break;
+              }
+              tailFactors = factors.slice(1);
+            }
+          }
+          if (!f) continue;
+          const frac = f;
+          let a: Node = baseArg;
+          for (let k = 1; k < j; k += 1) {
+            a = { t: "bin", op: ops[k - 1]!, l: a, r: terms[k]! };
+          }
+          a = { t: "bin", op: ops[j - 1]!, l: a, r: frac.num };
+          const fnNode: Node = { t: "fn", name: cur.name, arg: a };
+          const attachTail = (base: Node, tail: Node[]): Node => {
+            let v = base;
+            for (const tf of tail) v = { t: "bin", op: "*", l: v, r: tf };
+            for (let k = j + 1; k < terms.length; k += 1) {
+              v = { t: "bin", op: ops[k - 1]!, l: v, r: terms[k]! };
+            }
+            return v;
+          };
+          out.push(replaceNode(root, n, attachTail({ t: "frac", num: fnNode, den: frac.den }, tailFactors)));
+          // 分母吸收尾因子：ln(t²−6)/(5t)、ln(x+1)/(2x)。
+          for (let k = 1; k <= tailFactors.length; k += 1) {
+            const absorbed = chainProduct([frac.den, ...tailFactors.slice(0, k)]);
+            const rest = tailFactors.slice(k);
+            out.push(replaceNode(root, n, attachTail({ t: "frac", num: fnNode, den: absorbed }, rest)));
+          }
+          break;
+        }
+        // 读法 1：字面除法读法 ln(t² − 6/5) 兜底。
         out.push(replaceNode(root, n, { t: "fn", name: cur.name, arg }));
       }
     }
@@ -2026,6 +2238,14 @@ export function parseFormula(raw: string): string[] {
     // ③ 「a分之b+c」：分子辖域盖住右侧整段和式的读法（字面读法已在①）。
     const sumVar = fracSumVariants(root);
     if (sumVar) push(nodeTex(sumVar));
+    // ③b V2.1.3 函数辖域×除法组合：「ln t方减6÷5」给 ln((t²−6)/5)、
+    // ln(t²−6)/5 等读法。只对含分数的和链产候选，纯加减（cosx加1、
+    // sin x 加 cos x）保持既有单候选契约；排在分数辖域变体之前。
+    // 槽位放到 MAX-1：整体除法读法（含隐式分母吸收）优先于字面兜底。
+    for (const variant of fnScopeDivisionVariants(root)) {
+      if (candidates.length >= FORMULA_MAX_CANDIDATES - 1) break;
+      push(nodeTex(variant));
+    }
     // ③c V2.1.1 分数辖域：分子吸收左侧和项、分母吸收右侧和项（1−t 比上 1+t）。
     // 函数 argument 吞和链（fnSumVariants）只在混写通路给候选，避免破坏
     // 「cosx加1」「sin x 加 cos x」等既有单候选契约。

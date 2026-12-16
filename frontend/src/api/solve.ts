@@ -463,6 +463,65 @@ function parseFrame(frame: string): SolveExplainEvent | null {
 }
 
 /**
+ * V2.1.3（需求一）：独立只读面板的流式补写（SSE）。
+ *
+ * 第一帧是锚步（fromOrdinal）的参考正确内容（确定性、零模型），随后流式
+ * 补写到下一关键步之前。内容只进新面板，绝不改动学生已输入的步骤。
+ * 帧形状与 step2 相同（delta/usage/done），复用同一解析器。
+ */
+export async function* streamSolveContinue(
+  attemptId: string,
+  fromOrdinal: number,
+  signal?: AbortSignal,
+): AsyncGenerator<SolveExplainEvent> {
+  const response = await fetchSseWithRefresh(
+    `${BASE_URL}/solve/attempts/${encodeURIComponent(attemptId)}/continue`,
+    {
+      method: "POST",
+      credentials: "include",
+      signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ from_ordinal: fromOrdinal }),
+    },
+  );
+  if (!response.ok) {
+    throw await errorFromResponse(response);
+  }
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("text/event-stream")) {
+    throw await errorFromResponse(response);
+  }
+  if (!response.body) {
+    throw new ApiError("连接中断，请重试", -1, null, response.status);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index: number;
+      while ((index = buffer.indexOf(FRAME_DELIMITER)) !== -1) {
+        const frame = buffer.slice(0, index);
+        buffer = buffer.slice(index + FRAME_DELIMITER.length);
+        const event = parseFrame(frame);
+        if (event !== null) yield event;
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim().length > 0) {
+      const event = parseFrame(buffer);
+      if (event !== null) yield event;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/**
  * 台阶二：错因解释（solve 唯一的 AI 入口，A1 强制 SSE）。
  *
  * 生成器在 done 后自然结束。调用方（store）负责降级文案与重试，
