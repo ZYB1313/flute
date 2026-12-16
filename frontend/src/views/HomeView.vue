@@ -14,19 +14,71 @@ import { useRouter } from "vue-router";
 import { deleteManagedSpaces } from "@/api/content";
 import { toApiError } from "@/api/client";
 import EmptyState from "@/components/common/EmptyState.vue";
-import GlassIcon from "@/components/common/GlassIcon.vue";
-import { spaceInitials, spacePaletteByIndex } from "@/composables/useSpacePalette";
+import NicknameDialog from "@/components/NicknameDialog.vue";
+import { spacePaletteByIndex } from "@/composables/useSpacePalette";
 import { useAccessStore } from "@/stores/access";
+import { useAuthStore } from "@/stores/auth";
+import { useProjectStore } from "@/stores/project";
 import { useReaderStore } from "@/stores/reader";
 import { useSolveStore } from "@/stores/solve";
 
 const store = useReaderStore();
 const access = useAccessStore();
 const solve = useSolveStore();
+const auth = useAuthStore();
+const projects = useProjectStore();
 const router = useRouter();
 
 /* ------------------------------------------------------------------ */
-/* V2.1.1（契约14）：首屏「今天动手做什么」米色点纸大卡                    */
+/* V2.1.2（需求6）：第三屏进行中项目条（青绿强调，数据在本机）            */
+/* ------------------------------------------------------------------ */
+
+/** 第一个有未解决卡点的项目；没有则退回第一个项目。 */
+const homeProject = computed(
+  () =>
+    projects.projects.find((p) => p.blockers.some((b) => b.status !== "resolved")) ??
+    projects.projects[0] ??
+    null,
+);
+
+/** 该项目当前卡点：第一个未解决的。 */
+const homeBlocker = computed(
+  () => homeProject.value?.blockers.find((b) => b.status !== "resolved") ?? null,
+);
+
+/** 点项目条：带 project 参数直达工作台。 */
+function openHomeProject(): void {
+  const p = homeProject.value;
+  void router.push(p ? { name: "project", query: { project: p.id } } : { name: "project" });
+}
+
+/* ------------------------------------------------------------------ */
+/* V2.1.2（需求1/2/4）：大字称呼昵称＋虚线快捷修改＋首进自动弹            */
+/* ------------------------------------------------------------------ */
+
+/** 大字里的称呼：昵称优先，未设置退回注册邮箱（邮箱太长，提示改短）。 */
+const heroName = computed(() => auth.user?.nickname || auth.user?.email || "");
+
+/** 昵称浮窗开关（手动点击与首进自动弹共用）。 */
+const nicknameOpen = ref(false);
+
+/** 「已跳过」按账号记键：跳过一次后不再自动弹，但虚线入口永远可手动改。 */
+function nicknameSkippedKey(uid: string): string {
+  return `kbsite.nickname.skipped.${uid}`;
+}
+
+function onNicknameSkip(): void {
+  const uid = auth.user?.id;
+  if (!uid) return;
+  try {
+    localStorage.setItem(nicknameSkippedKey(uid), "1");
+  } catch {
+    // 隐私模式写不进也不阻断：本次会话内浮窗已关，最多下次再弹一次。
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* V2.1.1（契约14）＋V2.1.2：首屏「今天做些什么，{昵称}？」米色点纸大卡      */
 /* ------------------------------------------------------------------ */
 
 /** 最近一条进行中的 attempt（后端按 created_at desc，取第一条即最新）。 */
@@ -311,6 +363,17 @@ onMounted(() => {
   // V2.1.1（契约14）：首屏大卡数据来自 GET /solve/recent；失败静默降级
   // 为「开始一道新题」，不影响书架浏览。
   void solve.loadRecent();
+  // V2.1.2（需求2）：登录用户未设昵称且未跳过 → 首进自动弹设置浮窗。
+  const u = auth.user;
+  if (u && !u.nickname) {
+    let skipped = false;
+    try {
+      skipped = localStorage.getItem(nicknameSkippedKey(u.id)) !== null;
+    } catch {
+      skipped = false;
+    }
+    if (!skipped) nicknameOpen.value = true;
+  }
 });
 
 function open(slug: string): void {
@@ -330,14 +393,23 @@ function openSelfBuild(): void {
 <template>
   <div class="home">
     <div class="home__inner">
-      <!-- V2.1.1（契约14）：首屏米色点纸大卡「今天动手做什么」。
-           有进行中 attempt → 主按钮「继续这道题」；有待订正 → 次按钮「去订正」；
-           都无 → 「开始一道新题」。左上小字 学科·时间。书架网格保留其下。 -->
-      <section class="home__hero" aria-label="今天动手做什么" data-test="home-hero">
+      <!-- V2.1.1（契约14）＋V2.1.2（需求1/4）：首屏米色点纸大卡
+           「今天做些什么，{昵称}？」。称呼带虚线下划线，点击弹昵称浮窗；
+           未设昵称退回邮箱。有进行中 attempt → 「继续这道题」；有待订正 →
+           次按钮「去订正」；都无 → 「开始一道新题」。书架网格保留其下。 -->
+      <section class="home__hero" aria-label="今天做些什么" data-test="home-hero">
         <span v-if="heroMeta" class="home__hero-meta" data-test="home-hero-meta">
           {{ heroMeta }}
         </span>
-        <h2 class="home__hero-title">今天动手做什么</h2>
+        <h2 class="home__hero-title">
+          今天做些什么<template v-if="heroName">，<button
+            type="button"
+            class="home__hero-name"
+            title="点击修改昵称"
+            data-test="home-hero-nickname"
+            @click="nicknameOpen = true"
+          >{{ heroName }}</button></template>？
+        </h2>
         <p class="home__hero-lead">
           {{
             inProgressAttempt
@@ -366,6 +438,53 @@ function openSelfBuild(): void {
             {{ inProgressAttempt ? "继续这道题" : "开始一道新题" }}
           </button>
         </div>
+      </section>
+
+      <!-- V2.1.2（需求6）：第三屏进行中项目条。青绿强调（--c-project），
+           显示当前卡点与下一步；无项目时是轻量入口。数据在本机。 -->
+      <section
+        v-if="homeProject"
+        class="home__project-strip"
+        aria-label="进行中的项目"
+        data-test="home-project-strip"
+      >
+        <span class="home__project-tag">做 · 项目</span>
+        <div class="home__project-body">
+          <span class="home__project-title">{{ homeProject.title }}</span>
+          <span v-if="homeBlocker" class="home__project-blocker">
+            当前卡点：{{ homeBlocker.title }}
+          </span>
+          <span v-if="homeBlocker?.nextStep" class="home__project-next">
+            下一步：{{ homeBlocker.nextStep }}
+          </span>
+        </div>
+        <button
+          class="home__project-open"
+          type="button"
+          data-test="home-project-open"
+          @click="openHomeProject"
+        >
+          继续推进
+        </button>
+      </section>
+      <section
+        v-else
+        class="home__project-strip home__project-strip--empty"
+        aria-label="项目式学习"
+        data-test="home-project-strip"
+      >
+        <span class="home__project-tag">做 · 项目</span>
+        <span class="home__project-empty-text">
+          还没有进行中的项目。围绕一个真实问题开工，把卡点逐个推进。
+        </span>
+        <button
+          class="home__project-open"
+          type="button"
+          data-test="home-project-entry"
+          @click="openHomeProject"
+        >
+          建一个项目
+        </button>
       </section>
 
       <header class="home__head">
@@ -456,7 +575,7 @@ function openSelfBuild(): void {
            列表下方的提示，不再整页替换掉入口。 -->
       <ul v-else ref="gridRef" class="home__grid">
         <!-- 自建库入口：始终排在列表最前，与其他书卡片同形状同尺寸。
-             刻意不用 GlassIcon（站主要求不加液态玻璃效果），改用朴素加号图标。 -->
+             刻意不用液态玻璃图标（站主要求不加该效果），改用朴素加号图标。 -->
         <li class="home__cell" :style="{ '--enter-delay': '0ms' }">
           <button
             class="space-card space-card--create"
@@ -544,18 +663,13 @@ function openSelfBuild(): void {
                 />
               </svg>
             </span>
+            <!-- v2.1.2 需求6：液态玻璃图标删除，专属色改由常驻彩边与代表色箭头表达。
+                 wiggle 壳保留：管理态抖动契约（home-manage.spec）仍挂在它上面。 -->
             <span
               class="home__icon-wiggle"
               :class="{ 'home__icon-wiggle--on': manageMode && !isRemoving(space.id) }"
               data-test="home-icon-wiggle"
-            >
-              <GlassIcon
-                :hue="spacePaletteByIndex(index).hue"
-                :hue2="spacePaletteByIndex(index).hue2"
-                :label="spaceInitials(space.name)"
-                :size="56"
-              />
-            </span>
+            ></span>
             <span class="space-card__body">
               <span class="space-card__name">{{ space.name }}</span>
               <span class="space-card__desc">
@@ -589,6 +703,9 @@ function openSelfBuild(): void {
         description="你的激活码还没有关联任何知识库。你可以用上面的「自建库」上传自己的 PDF、Word、Markdown 或 PPT，或联系站长确认授权范围。"
       />
     </div>
+
+    <!-- V2.1.2（需求2/4）：昵称浮窗——首进自动弹＋大字虚线手动弹共用。 -->
+    <NicknameDialog v-model:open="nicknameOpen" @skip="onNicknameSkip" />
   </div>
 </template>
 
@@ -647,6 +764,29 @@ function openSelfBuild(): void {
   line-height: var(--lh-prose);
 }
 
+/* V2.1.2（需求4）：大字里的称呼——邮箱与昵称同等待遇，虚线下划线示意可点，
+   点击弹昵称浮窗。内联在 h2 里，字号继承标题。 */
+.home__hero-name {
+  padding: 0;
+  border: none;
+  border-bottom: 2px dashed var(--c-text-muted);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 200ms ease, color 200ms ease;
+}
+
+.home__hero-name:hover {
+  border-bottom-color: var(--c-accent);
+  color: var(--c-accent);
+}
+
+.home__hero-name:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
 /* 按钮都在卡片右下角：主按钮实心蓝，次按钮描边。 */
 .home__hero-actions {
   display: flex;
@@ -694,6 +834,82 @@ function openSelfBuild(): void {
 .home__hero-btn:focus-visible {
   outline: 2px solid var(--c-accent);
   outline-offset: 2px;
+}
+
+/* ---- V2.1.2（需求6）：第三屏进行中项目条（青绿＝项目语义，不与五档混用） ---- */
+.home__project-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-5);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--c-project);
+  border-left-width: 4px;
+  border-radius: var(--r-md);
+  background: var(--c-project-soft);
+}
+
+.home__project-tag {
+  flex: none;
+  padding: 2px var(--sp-2);
+  border-radius: var(--r-sm);
+  background: var(--c-project);
+  color: var(--c-text-inverse);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+}
+
+.home__project-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.home__project-title {
+  font-weight: 650;
+  color: var(--c-text);
+}
+
+.home__project-blocker,
+.home__project-next,
+.home__project-empty-text {
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.home__project-open {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--c-project);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-project);
+  font-size: var(--fs-base);
+  font-weight: 650;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+.home__project-open:hover {
+  background: var(--c-project);
+  color: var(--c-text-inverse);
+}
+
+.home__project-open:focus-visible {
+  outline: 2px solid var(--c-project);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home__project-open {
+    transition: none;
+  }
 }
 
 .home__head {
@@ -766,9 +982,10 @@ function openSelfBuild(): void {
   margin: 0;
   padding: 0;
   display: grid;
-  /* min(300px,100%)：窄容器里列宽不超出容器，所有卡片（含自建库）严格等宽。 */
+  /* min(300px,100%)：窄容器里列宽不超出容器，所有卡片（含自建库）严格等宽。
+     v2.1.2 需求6：间距降一档，书架不再松散。 */
   grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
-  gap: var(--sp-4);
+  gap: var(--sp-3);
 }
 
 /* 入场：每张卡片按索引错峰浮现，让「有几本书」这件事在第一眼就有节奏感。
@@ -847,10 +1064,11 @@ function openSelfBuild(): void {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
   width: 100%;
-  padding: var(--sp-5);
-  border: 1px solid var(--c-border);
+  /* v2.1.2 需求6：内边距降档收紧；专属色边框常驻（不再等 hover）。 */
+  padding: var(--sp-4);
+  border: 1px solid color-mix(in srgb, var(--space-hue) 38%, var(--c-border));
   border-radius: 18px;
   background: var(--c-bg-elev);
   cursor: pointer;
@@ -896,10 +1114,10 @@ function openSelfBuild(): void {
   outline-offset: 2px;
 }
 
-/* 图标由 GlassIcon.vue 自带样式（倾斜色卡 + 磨砂玻璃 + 边缘高光）。 */
+/* v2.1.2 需求6：书卡液态玻璃图标已删除，专属色由常驻彩边＋代表色箭头表达。 */
 
 /* 自建库卡片：与普通书卡片**同形状同尺寸**（复用 .space-card 的全部几何），
-   只有配色与图标不同。站主要求不加液态玻璃效果，所以这里既不用 GlassIcon，
+   只有配色与图标不同。站主要求不加液态玻璃效果，所以这里用朴素加号图标，
    也不加 backdrop-filter；色晕改用中性灰，避免抢走书卡的专属色。 */
 .space-card--create {
   --space-hue: var(--c-text-muted);
@@ -981,7 +1199,9 @@ function openSelfBuild(): void {
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  color: var(--c-text-faint);
+  /* v2.1.2 需求6：代表色按钮常驻着色，不再等 hover 才显色。 */
+  color: var(--space-hue);
+  background: var(--space-soft);
   transition:
     transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
     color 220ms ease,
@@ -1205,8 +1425,7 @@ function openSelfBuild(): void {
   }
 }
 
-/* 尊重系统的「减少动态效果」设置：位移与旋转全部关掉，只留颜色变化。
-   玻璃图标自身的动效由 GlassIcon.vue 内部的同名媒体查询处理。 */
+/* 尊重系统的「减少动态效果」设置：位移与旋转全部关掉，只留颜色变化。 */
 @media (prefers-reduced-motion: reduce) {
   .home__cell {
     animation: none;

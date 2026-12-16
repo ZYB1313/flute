@@ -275,10 +275,32 @@ def _round_records_note(records: Sequence[dict[str, Any]]) -> str:
     )
 
 
+def _address_note(persona: str, nickname: str) -> str:
+    """V2.1.2 需求：按口气称呼用户昵称的 per-turn 指令段.
+
+    老师模式直接称昵称；学生模式称「昵称+老师」。未设昵称返回空串。
+    昵称压平空白（防换行伪造独立指令段）并截断到账号上限 20 字。
+    「适度」纪律写死：不是每句都喊名字，开场/点评/鼓励处自然带出即可。
+    """
+    name = " ".join(nickname.split())[:20].strip()
+    if not name:
+        return ""
+    if persona == "student":
+        return (
+            f"我的昵称是「{name}」，你作为好奇的学生请称呼我「{name}老师」，"
+            "适度自然地提及，不必每句都称呼。"
+        )
+    return (
+        f"我的昵称是「{name}」，你作为老师可以直接称呼我的昵称「{name}」，"
+        "适度自然地提及，不必每句都称呼。"
+    )
+
+
 def _turn_instruction(
     body: FeynmanTurnRequest,
     mix: tuple[int, int, int, int],
     coverage_note: str = "",
+    nickname: str = "",
 ) -> str:
     """Build the per-turn instruction carrying the injected parameters.
 
@@ -290,11 +312,14 @@ def _turn_instruction(
         mix: per-type question counts for this round.
         coverage_note: v2.0.0 覆盖引擎的【重点回顾】段（服务端每轮重算，
             空串=无重点，冲突③照常）。收尾轮核对未考清单，普通轮带剩余额度。
+        nickname: V2.1.2 当前账号昵称（空串=未设置，不注入称呼段）。
+            收尾轮只输出 JSON，恒不注入。
 
     Returns:
         str: the instruction text for this turn.
     """
     persona_label = PERSONA_LABELS[body.persona]
+    address_note = _address_note(body.persona, nickname)
     # v2.0.2 需求2：讲述文本加 token 硬顶（台账在端点里记原文，这里只裁发往
     # 模型的副本）。超限截断加省略标记，模型知道讲述不完整，不会拿半截内容
     # 当完整证据判定。
@@ -319,7 +344,8 @@ def _turn_instruction(
             f"我的补充是：{user_text}\n"
             f"请以「{persona_label}」性格只围绕这一个概念讲解或追问，"
             "不要切换到其它主题目；这次追问不占题数额度，不受追问次数限制。"
-            "讲解或提问后提完即停等我回应。" + (f"\n{coverage_note}" if coverage_note else "")
+            "讲解或提问后提完即停等我回应。" + address_note
+            + (f"\n{coverage_note}" if coverage_note else "")
         )
     dedup_note = _history_dedup_note(body.history)
     if body.turn_index == 1 and not body.user_text.strip():
@@ -337,7 +363,8 @@ def _turn_instruction(
             f"{mix[0]}/{mix[1]}/{mix[2]}/{mix[3]}。"
             f"AI 性格：{persona_label}。"
             "这些参数已由系统确定，不要再问我。请以该性格提出第 1 题，"
-            "提完即停等我回答。" + dedup_note + (f"\n{coverage_note}" if coverage_note else "")
+            "提完即停等我回答。" + dedup_note + address_note
+            + (f"\n{coverage_note}" if coverage_note else "")
         )
     # 1.2.1 任务三：后续轮也重申章节（首轮指令在历史裁剪里可能被整轮丢掉，
     # 章节名只出现在首轮是越界提问的根因之一）。
@@ -370,6 +397,7 @@ def _turn_instruction(
         "你主动复测须标 is_followup=true 与 is_retest=true，同样不占额度。"
         "提问不得越出上述章节范围。提完即停。"
         + dedup_note
+        + address_note
         + (f"\n{coverage_note}" if coverage_note else "")
         + "\n"
         + answer_block
@@ -561,7 +589,10 @@ async def feynman_turn(
     if body.turn_index % settings.ai_feynman_recalibrate_every_turns == 0:
         system_prompt += "\n" + RECALIBRATION_BLOCK
     messages = assemble_feynman_messages(
-        query=_turn_instruction(body, mix, coverage_note),
+        # V2.1.2：昵称绑定账号（users.username），老师直称/学生称「昵称老师」。
+        query=_turn_instruction(
+            body, mix, coverage_note, nickname=current.user.username or ""
+        ),
         passages=passages,
         history=body.history,
         profile=profile,

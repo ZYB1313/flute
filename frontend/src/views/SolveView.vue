@@ -128,28 +128,48 @@ async function onHint(ordinal: number): Promise<void> {
   await store.requestHint(ordinal);
 }
 
-// ---- V2.1.1（契约2/3/4）：思路引导 / AI 写到下一关键步前 --------------------
+// ---- V2.1.1（契约3/4）/ V2.1.2：AI 写到下一关键步前 -------------------------
+// 思路不再单独提交：公式框兼收中文思路，「提交本步」时后端判分通路直接理解。
 
-/** 展开/收起某步的思路输入框。 */
-function onIdeaToggle(ordinal: number): void {
-  const entry = store.ideaFor(ordinal);
-  entry.open = !entry.open;
-}
-
-async function onIdeaSubmit(ordinal: number): Promise<void> {
-  await store.submitIdea(ordinal);
-}
-
-/** 「AI写到下一关键步前」：reveal(upto_ordinal=当前步)，routine 填框/插块。 */
+/** 「AI写到下一关键步前」：含锚步完整解答（include_anchor=true），
+ *  routine 填框/插块，key 行渲染「AI 完整解答」只读面板。 */
 const revealing = ref<number | null>(null);
 async function onRevealTo(ordinal: number): Promise<void> {
   if (revealing.value !== null) return;
   revealing.value = ordinal;
   try {
-    await store.revealAfter(ordinal);
+    await store.revealAfter(ordinal, true);
   } finally {
     revealing.value = null;
   }
+}
+
+/** V2.1.2 门控：本步「最起码不算错误」（correct/uncertain）才允许补写。 */
+function revealEligible(ordinal: number): boolean {
+  const step =
+    store.solvingSteps.find((s) => s.ordinal === ordinal) ??
+    store.steps.find((s) => s.ordinal === ordinal);
+  return step?.verdict === "correct" || step?.verdict === "uncertain";
+}
+
+/** 按钮禁用：未达门槛 / 本步判定中 / 全局补写中 / 已收尾。 */
+function revealDisabled(ordinal: number): boolean {
+  const step =
+    store.solvingSteps.find((s) => s.ordinal === ordinal) ??
+    store.steps.find((s) => s.ordinal === ordinal);
+  return (
+    !revealEligible(ordinal) ||
+    !!step?.busy ||
+    revealing.value !== null ||
+    !!store.summary
+  );
+}
+
+/** 列表题锚步完整解答面板（kind="key" 的补写行，只读不填框）。 */
+function anchorFor(ordinal: number): { ordinal: number; step_md: string } | null {
+  return (
+    store.revealedSteps.find((s) => s.ordinal === ordinal && s.kind === "key") ?? null
+  );
 }
 
 /**
@@ -167,19 +187,31 @@ function hintOrbLabel(ordinal: number): string {
   return "提示";
 }
 
-/** 做题时间线：key 槽 + 已揭晓 routine 按 ordinal 合并（只读块插在两 key 之间）。 */
+/** 做题时间线：key 槽 + 已揭晓补写行按 ordinal 合并（只读块插在两 key 之间）。
+ *  V2.1.2：kind="key" 的锚步完整解答排在同 ordinal 学生输入行之后。 */
 type TimelineRow =
   | { type: "key"; ordinal: number }
-  | { type: "routine"; ordinal: number; step_md: string };
+  | { type: "routine"; ordinal: number; step_md: string; kind: "routine" | "key" };
 
 const timeline = computed<TimelineRow[]>(() => {
   const rows: TimelineRow[] = [
     ...store.solvingSteps.map((s): TimelineRow => ({ type: "key", ordinal: s.ordinal })),
     ...store.revealedSteps.map(
-      (s): TimelineRow => ({ type: "routine", ordinal: s.ordinal, step_md: s.step_md }),
+      (s): TimelineRow => ({
+        type: "routine",
+        ordinal: s.ordinal,
+        step_md: s.step_md,
+        kind: s.kind === "key" ? "key" : "routine",
+      }),
     ),
   ];
-  return rows.sort((a, b) => a.ordinal - b.ordinal);
+  return rows.sort((a, b) => {
+    if (a.ordinal !== b.ordinal) return a.ordinal - b.ordinal;
+    // 同 ordinal：学生 key 输入行在前，锚解答面板紧随其后。
+    if (a.type === "key" && b.type !== "key") return -1;
+    if (b.type === "key" && a.type !== "key") return 1;
+    return 0;
+  });
 });
 
 /** key 槽在关键步序列里的展示序（第几个关键步，从 1 起）。 */
@@ -576,6 +608,7 @@ onMounted(async () => {
             <li>你只写 <strong>{{ store.solvingSteps.length }} 个关键步骤</strong>（定理/方程的应用与重要变形）。</li>
             <li>关键步写对后，AI 自动补写中间的常规计算与变形。</li>
             <li>写错会指出问题，改到写对或等价为止；卡住点「提示」，提示会越来越直白。</li>
+            <li>不会写公式？直接在输入框里用中文写下思路，提交本步时 AI 会理解并判定。</li>
           </ul>
         </div>
 
@@ -593,8 +626,20 @@ onMounted(async () => {
         <!-- 做题时间线：key 槽 + reveal 补写的只读 routine 块 -->
         <ol class="solve__steps solve__steps--scroll solve__steps--rail" data-test="solve-steps">
           <template v-for="row in timeline" :key="`${row.type}-${row.ordinal}`">
-            <li v-if="row.type === 'routine'" class="solve__routine" :data-test="`solve-routine-${row.ordinal}`">
-              <span class="solve__routine-badge">AI 补写 · 步骤 {{ row.ordinal }}</span>
+            <li
+              v-if="row.type === 'routine'"
+              class="solve__routine"
+              :class="{ 'solve__routine--anchor': row.kind === 'key' }"
+              :data-test="`solve-routine-${row.ordinal}`"
+            >
+              <span
+                v-if="row.kind === 'key'"
+                class="solve__routine-badge solve__routine-badge--anchor"
+                :data-test="`solve-anchor-${row.ordinal}`"
+              >
+                AI 完整解答 · 关键步 {{ keyIndex(row.ordinal) }}
+              </span>
+              <span v-else class="solve__routine-badge">AI 补写 · 步骤 {{ row.ordinal }}</span>
               <div class="solve__routine-body" v-html="routineHtml(row.step_md)" />
             </li>
             <li
@@ -633,7 +678,7 @@ onMounted(async () => {
                   solvingStep(row.ordinal)?.verdict === 'skipped' ||
                   !!store.summary
                 "
-                placeholder="写出这一步关键式（可口述中文公式，如：括号a方加5减b立方除以3）…"
+                placeholder="写出这一步关键式（可口述中文公式，如：括号a方加5减b立方除以3）；不会写公式也可以直接用中文写下思路，提交本步时 AI 会理解并判定…"
                 @update:model-value="(v: string) => store.setStepLatex(row.ordinal, v)"
               />
                 </div>
@@ -737,6 +782,17 @@ onMounted(async () => {
                           : "提交关键步"
                   }}
                 </NButton>
+                <NButton
+                  size="small"
+                  secondary
+                  class="solve__reveal-btn"
+                  :class="{ 'solve__reveal-btn--glow': revealEligible(row.ordinal) && !revealDisabled(row.ordinal) }"
+                  :disabled="revealDisabled(row.ordinal)"
+                  :data-test="`solve-reveal-${row.ordinal}`"
+                  @click="onRevealTo(row.ordinal)"
+                >
+                  {{ revealing === row.ordinal ? "AI 补写中…" : "AI 写到下一步" }}
+                </NButton>
               </div>
             </li>
           </template>
@@ -828,6 +884,7 @@ onMounted(async () => {
                 <LatexStepEditor
                   :model-value="step.latex"
                   :disabled="step.busy || step.revealed || !!store.summary"
+                  placeholder="写出这一步的式子；不会写公式也可以直接用中文写下思路，提交本步时 AI 会理解并判定…"
                   @update:model-value="(v: string) => store.setStepLatex(step.ordinal, v)"
                 />
               </div>
@@ -858,43 +915,7 @@ onMounted(async () => {
               </span>
               <AiMarkdown :text="store.hints[step.ordinal]?.hint_md ?? ''" />
             </div>
-            <!-- 思路引导气泡（契约2）：guidance_md 展示为引导，不代写不泄答案。 -->
-            <div
-              v-if="store.ideas[step.ordinal]?.guidance_md"
-              class="solve__bubble solve__bubble--hint"
-              :data-test="`solve-idea-md-${step.ordinal}`"
-            >
-              <span class="solve__bubble-tag">思路引导</span>
-              <AiMarkdown :text="store.ideas[step.ordinal]?.guidance_md ?? ''" />
-            </div>
-            <p v-if="store.ideas[step.ordinal]?.error" class="solve__hint-error" role="alert">
-              {{ store.ideas[step.ordinal]?.error }}
-            </p>
-            <!-- 思路输入（展开后）：写下打算怎么想这一步，AI 给一次方向引导。 -->
-            <div
-              v-if="store.ideas[step.ordinal]?.open"
-              class="solve__idea-box"
-              :data-test="`solve-idea-box-${step.ordinal}`"
-            >
-              <textarea
-                class="solve__idea-input"
-                :value="store.ideas[step.ordinal]?.text ?? ''"
-                maxlength="2000"
-                rows="2"
-                placeholder="用一两句话说说这一步你打算怎么做（思路即可，不用写完整式子）…"
-                :data-test="`solve-idea-input-${step.ordinal}`"
-                @input="store.ideaFor(step.ordinal).text = ($event.target as HTMLTextAreaElement).value"
-              />
-              <NButton
-                size="small"
-                secondary
-                :disabled="store.ideas[step.ordinal]?.busy || !store.ideas[step.ordinal]?.text.trim()"
-                :data-test="`solve-idea-send-${step.ordinal}`"
-                @click="onIdeaSubmit(step.ordinal)"
-              >
-                {{ store.ideas[step.ordinal]?.busy ? "引导生成中…" : "发送思路" }}
-              </NButton>
-            </div>
+            <!-- V2.1.2：思路不再单独提交——公式框兼收中文思路，提交本步即判定。 -->
             <!-- 反馈气泡：判定后就地占位渲染（不遮挡输入块） -->
             <div
               v-if="step.verdict"
@@ -931,20 +952,13 @@ onMounted(async () => {
                 v-if="!step.revealed"
                 size="small"
                 secondary
-                :data-test="`solve-idea-${step.ordinal}`"
-                @click="onIdeaToggle(step.ordinal)"
-              >
-                提交思路
-              </NButton>
-              <NButton
-                v-if="!step.revealed"
-                size="small"
-                secondary
-                :disabled="revealing === step.ordinal || step.busy || !!store.summary"
+                class="solve__reveal-btn"
+                :class="{ 'solve__reveal-btn--glow': revealEligible(step.ordinal) && !revealDisabled(step.ordinal) }"
+                :disabled="revealDisabled(step.ordinal)"
                 :data-test="`solve-reveal-${step.ordinal}`"
                 @click="onRevealTo(step.ordinal)"
               >
-                {{ revealing === step.ordinal ? "AI 补写中…" : "AI写到下一关键步前" }}
+                {{ revealing === step.ordinal ? "AI 补写中…" : "AI 写到下一步" }}
               </NButton>
               <NButton
                 size="small"
@@ -955,6 +969,20 @@ onMounted(async () => {
               >
                 {{ step.revealed ? "AI 已代写" : step.busy ? "判定中…" : "提交本步" }}
               </NButton>
+            </div>
+            <!-- V2.1.2 锚步完整解答面板：只读，随 AI 内容长度向下延伸。 -->
+            <div
+              v-if="anchorFor(step.ordinal)"
+              class="solve__routine solve__routine--anchor"
+              :data-test="`solve-routine-${step.ordinal}`"
+            >
+              <span
+                class="solve__routine-badge solve__routine-badge--anchor"
+                :data-test="`solve-anchor-${step.ordinal}`"
+              >
+                AI 完整解答 · 步骤 {{ step.ordinal }}
+              </span>
+              <div class="solve__routine-body" v-html="routineHtml(anchorFor(step.ordinal)!.step_md)" />
             </div>
           </li>
         </ol>
@@ -1451,33 +1479,6 @@ onMounted(async () => {
   color: var(--c-text-muted);
 }
 
-/* ---- V2.1.1（契约2）：思路输入框 ---- */
-.solve__idea-box {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--sp-2);
-}
-
-.solve__idea-input {
-  flex: 1;
-  min-width: 0;
-  min-height: 44px;
-  padding: var(--sp-2);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-  background: var(--c-bg-sunken);
-  color: var(--c-text);
-  font: inherit;
-  font-size: var(--fs-sm);
-  line-height: var(--lh-prose);
-  resize: vertical;
-}
-
-.solve__idea-input:focus-visible {
-  outline: 2px solid var(--c-accent);
-  outline-offset: 1px;
-}
-
 /* ---- V2.1.1（契约14）：米色纸面 toast（自愈提示，顶滑入自动消） ---- */
 .solve__paper-toast {
   position: fixed;
@@ -1896,6 +1897,35 @@ onMounted(async () => {
   overflow-wrap: break-word;
 }
 
+/* V2.1.2：锚步完整解答面板——实线强调边＋左侧粗线，与 routine 虚线块区分。
+   面板高度随 AI 内容自然增长，把下一关键步往下推。 */
+.solve__routine--anchor {
+  border-style: solid;
+  border-left-width: 4px;
+  border-color: color-mix(in srgb, var(--c-accent) 65%, transparent);
+}
+
+.solve__routine-badge--anchor {
+  background: var(--c-accent);
+  color: var(--c-on-accent, #fff);
+}
+
+/* V2.1.2：「写到下一步」达标后的动态高亮（脉冲光圈，供用户点击）。 */
+.solve__reveal-btn--glow {
+  animation: solve-reveal-pulse 1.6s ease-in-out infinite;
+  border-radius: var(--r-md);
+}
+
+@keyframes solve-reveal-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-accent) 55%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--c-accent) 10%, transparent);
+  }
+}
+
 /* 鼓励胶囊：液态玻璃配方沿用 AiCapsule（blur(28px) saturate(1.6)）。 */
 .solve__cheer {
   position: fixed;
@@ -1976,9 +2006,8 @@ onMounted(async () => {
     min-height: 44px;
   }
 
-  /* V2.1.1：平板主操作按钮（提交/思路/代写/发送）触控 ≥44px。 */
-  .solve__step-actions :deep(.n-button),
-  .solve__idea-box :deep(.n-button) {
+  /* V2.1.1：平板主操作按钮（提交/补写）触控 ≥44px。 */
+  .solve__step-actions :deep(.n-button) {
     min-height: 44px;
   }
 }
@@ -2282,6 +2311,12 @@ onMounted(async () => {
   .solve__routine,
   .solve__verdict {
     animation: none;
+  }
+
+  /* V2.1.2：脉冲高亮降级为静态描边（仍可点击，状态不丢）。 */
+  .solve__reveal-btn--glow {
+    animation: none;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-accent) 45%, transparent);
   }
 
   .solve-paper-toast-enter-active,

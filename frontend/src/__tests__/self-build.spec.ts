@@ -77,6 +77,7 @@ vi.mock("@/api/solve", () => ({
   fetchSolveErrorItems: vi.fn(),
   solveErrorStep1: vi.fn(),
   solveErrorStep3: vi.fn(),
+  restartSolveErrorItem: vi.fn(),
   streamSolveExplanation: vi.fn(),
   fetchSolveTrialQuota: vi.fn(),
   generateSolveCorrection: vi.fn(),

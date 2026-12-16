@@ -51,6 +51,27 @@ export interface StoredUser {
   role: string;
   license_status: string;
   license_expire_at: string | null;
+  /** 账号昵称（V2.1.2）；旧缓存可能缺省，视同未设置。 */
+  nickname?: string | null;
+}
+
+/**
+ * Persist the user projection alone, without touching the in-memory token.
+ *
+ * Used when the server returns an updated projection mid-session (nickname
+ * change): the session itself is unchanged, so `setSession` would be the wrong
+ * tool -- it expects an access token this caller does not have.
+ *
+ * Args:
+ *   user: the projection to cache for the next reload.
+ */
+export function setStoredUser(user: StoredUser): void {
+  try {
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+  } catch {
+    // Same tolerance as setSession: a quota/privacy-mode failure must not
+    // break the live session; only the post-reload convenience is lost.
+  }
 }
 
 /**

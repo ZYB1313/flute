@@ -28,6 +28,7 @@ __all__ = [
     "CodePurpose",
     "LoginIn",
     "LogoutIn",
+    "NicknameIn",
     "RedeemIn",
     "RefreshIn",
     "RegisterIn",
@@ -305,6 +306,8 @@ class UserOut(_Base):
         role: ``user`` or ``admin``.
         license_status: effective entitlement state, driving the A6 gate.
         license_expire_at: expiry timestamp, or None for unlimited.
+        nickname: display name bound to the account (v2.1.2), or None when
+            unset -- the client then falls back to the email address.
     """
 
     id: str
@@ -312,6 +315,23 @@ class UserOut(_Base):
     role: str
     license_status: str
     license_expire_at: str | None = None
+    nickname: str | None = None
+
+
+class NicknameIn(_Base):
+    """Set or clear the account-bound display nickname (v2.1.2).
+
+    The nickname lives on ``users.username`` (unique, nullable). An empty
+    string clears it so the client falls back to the email address. The cap
+    is deliberately short: the nickname is rendered inside the home hero
+    headline, where a long string would break the layout. Trimming and the
+    uniqueness pre-check live in the service layer.
+
+    Attributes:
+        nickname: raw nickname; trimmed server-side. Empty/whitespace clears.
+    """
+
+    nickname: str = Field(max_length=20)
 
 
 class SessionOut(_Base):

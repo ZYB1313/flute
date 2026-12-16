@@ -11,8 +11,9 @@
  * 视觉纪律：全部走 tokens（明暗双主题）；面板动效 340ms 进入/200ms 离开，
  * prefers-reduced-motion 全关；触控目标 ≥44px。
  */
-import { onBeforeUnmount, watch } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
 
+import NicknameDialog from "@/components/NicknameDialog.vue";
 import {
   FONT_FAMILY_LABELS,
   FONT_FAMILY_STACKS,
@@ -20,9 +21,14 @@ import {
   useUiStore,
   type FontFamily,
 } from "@/stores/ui";
+import { useAuthStore } from "@/stores/auth";
 
 const open = defineModel<boolean>("open", { default: false });
 const ui = useUiStore();
+const auth = useAuthStore();
+
+/** V2.1.2（需求3）：昵称修改浮窗（盖在本弹窗之上）。 */
+const nicknameOpen = ref(false);
 
 const SCALE_OPTIONS = [
   { value: "small", label: "小" },
@@ -84,6 +90,24 @@ onBeforeUnmount(() => {
             </button>
           </header>
 
+          <!-- V2.1.2（需求3/4）：昵称绑定账号，与本机偏好分开说明。 -->
+          <section class="uset-group" aria-label="昵称" data-test="settings-nickname">
+            <h4 class="uset-group-title">昵称</h4>
+            <div class="uset-nickname-row">
+              <span class="uset-nickname-value">
+                {{ auth.user?.nickname || "未设置（首页暂用邮箱称呼你）" }}
+              </span>
+              <button
+                type="button"
+                class="uset-nickname-edit"
+                data-test="settings-nickname-edit"
+                @click="nicknameOpen = true"
+              >
+                {{ auth.user?.nickname ? "修改" : "设置昵称" }}
+              </button>
+            </div>
+          </section>
+
           <section class="uset-group" aria-label="字号">
             <h4 class="uset-group-title">字号</h4>
             <div class="uset-options">
@@ -120,17 +144,24 @@ onBeforeUnmount(() => {
                   {{ FONT_FAMILY_LABELS[family] }}
                 </span>
                 <span class="uset-option-meta" :style="familyPreviewStyle(family)">
-                  知识被看见 Aa1
+                  新的学习
                 </span>
               </button>
             </div>
           </section>
 
-          <p class="uset-note">偏好即时生效并保存在本机，下次打开自动恢复。</p>
+          <p class="uset-note">
+            昵称保存在账号上，换设备登录也在；字号与字体偏好保存在本机，下次打开自动恢复。
+          </p>
         </div>
       </div>
     </Transition>
   </Teleport>
+
+  <!-- V2.1.2（需求3）：昵称修改浮窗，自带 Teleport，z-index 高于本弹窗。
+       放在外层 Teleport 之外：设置弹窗关闭时其传送内容被卸载，嵌套在内
+       会在卸载期触发目标缺失告警。 -->
+  <NicknameDialog v-model:open="nicknameOpen" />
 </template>
 
 <style scoped>
@@ -203,6 +234,43 @@ onBeforeUnmount(() => {
   font-size: var(--fs-sm);
   font-weight: 650;
   color: var(--c-text-muted);
+}
+
+.uset-nickname-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-sunken);
+}
+
+.uset-nickname-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-base);
+  color: var(--c-text);
+}
+
+.uset-nickname-edit {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--c-accent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-accent);
+  font-size: var(--fs-sm);
+  font-weight: 650;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+
+.uset-nickname-edit:hover {
+  background: var(--c-accent-soft);
 }
 
 .uset-options {

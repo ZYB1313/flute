@@ -42,6 +42,7 @@ from app.schemas.auth import (
     AdminTotpVerifyIn,
     LoginIn,
     LogoutIn,
+    NicknameIn,
     RedeemIn,
     RefreshIn,
     RegisterIn,
@@ -65,6 +66,7 @@ from app.services.auth import (
     register_trial_user,
     register_user,
     send_verification_code,
+    set_nickname,
     user_to_out,
 )
 
@@ -954,6 +956,33 @@ async def me(current: CurrentUser) -> dict[str, Any]:
         dict[str, Any]: ``ok`` envelope with a :class:`UserOut`.
     """
     return ok(user_to_out(current.user).model_dump())
+
+
+@router.post("/me/nickname", summary="设置昵称")
+async def update_nickname(
+    payload: NicknameIn,
+    current: CurrentUser,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Set or clear the account-bound display nickname (v2.1.2).
+
+    首页大字「今天做些什么，{昵称}？」的数据源。昵称绑定在账号行
+    （users.username，唯一可空），跨设备跟随；空串清除后前端回退邮箱。
+    重名由服务层前置判定为 409，长度上限在 schema（20 字符，引导取短名）。
+
+    Args:
+        payload: the raw nickname (trimmed server-side; empty clears).
+        current: the authenticated principal.
+        session: request-scoped database session.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the refreshed user projection.
+
+    Raises:
+        Conflict: another account already uses this nickname.
+    """
+    out = await set_nickname(session, current.user, payload.nickname)
+    return ok(out.model_dump())
 
 
 @router.post(

@@ -120,6 +120,23 @@ export function redeemCode(activation_code: string): Promise<UserOut> {
   return apiPost<UserOut>("/auth/redeem", { activation_code });
 }
 
+/**
+ * Set (or clear) the account nickname (V2.1.2 需求4).
+ *
+ * The nickname is bound to the account server-side (users.username, unique);
+ * a collision comes back as 409 with a human-readable message. An empty or
+ * whitespace-only value clears it, falling back to the email in the UI.
+ *
+ * Args:
+ *   nickname: the desired nickname; server trims and caps at 20 chars.
+ *
+ * Returns:
+ *   Promise<UserOut>: the refreshed projection including the new nickname.
+ */
+export function updateNickname(nickname: string): Promise<UserOut> {
+  return apiPost<UserOut>("/auth/me/nickname", { nickname });
+}
+
 /** Derived access state from GET /me/access (v1.9, frontend's only source). */
 export interface AccessInfo {
   state: "activated" | "trial" | "expired";

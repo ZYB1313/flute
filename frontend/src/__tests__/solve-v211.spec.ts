@@ -37,6 +37,7 @@ vi.mock("@/api/solve", () => ({
   fetchSolveErrorItems: vi.fn(),
   solveErrorStep1: vi.fn(),
   solveErrorStep3: vi.fn(),
+  restartSolveErrorItem: vi.fn(),
   streamSolveExplanation: vi.fn(),
   fetchSolveTrialQuota: vi.fn(),
   generateSolveCorrection: vi.fn(),
@@ -150,6 +151,7 @@ function makeViewRouter() {
       { path: "/", name: "home", component: { template: "<div/>" } },
       { path: "/app/solve", name: "solve", component: { template: "<div/>" } },
       { path: "/app/correct", name: "correct", component: { template: "<div/>" } },
+      { path: "/app/project", name: "project", component: { template: "<div/>" } },
       { path: "/space/:slug", name: "space", component: { template: "<div/>" } },
     ],
   });
@@ -515,7 +517,7 @@ describe("HomeView：V2.1.1 首屏「今天动手做什么」大卡（契约14�
     await flushPromises();
     const hero = wrapper.find('[data-test="home-hero"]');
     expect(hero.exists()).toBe(true);
-    expect(hero.text()).toContain("今天动手做什么");
+    expect(hero.text()).toContain("今天做些什么");
     const primary = wrapper.find('[data-test="home-hero-primary"]');
     expect(primary.text()).toBe("继续这道题");
     expect(wrapper.find('[data-test="home-hero-correct"]').exists()).toBe(false);
@@ -667,8 +669,7 @@ describe("SolveView：V2.1.1 深链恢复与 paper toast（契约14）", () => {
     wrapper.unmount();
   }, 10_000);
 
-  it("列表题每步有提示球＋提交思路＋AI写到下一关键步前；思路引导气泡渲染", async () => {
-    mockedIdea.mockResolvedValue({ step_ordinal: 1, guidance_md: "方向不错，注意定义域。" });
+  it("列表题每步有提示球＋AI写到下一步；V2.1.2 思路箱退场、补写按判定门控", async () => {
     const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
     await flushPromises();
     await wrapper.find("select.solve__space").setValue("book-a");
@@ -676,17 +677,14 @@ describe("SolveView：V2.1.1 深链恢复与 paper toast（契约14）", () => {
     await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="solve-hint-1"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="solve-idea-1"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="solve-reveal-1"]').exists()).toBe(true);
-    // 展开思路输入 → 发送 → 引导气泡。
-    await wrapper.find('[data-test="solve-idea-1"]').trigger("click");
-    await flushPromises();
-    await wrapper.find('[data-test="solve-idea-input-1"]').setValue("打算等价替换");
-    await wrapper.find('[data-test="solve-idea-send-1"]').trigger("click");
-    await flushPromises();
-    const bubble = wrapper.find('[data-test="solve-idea-md-1"]');
-    expect(bubble.exists()).toBe(true);
-    expect(bubble.text()).toContain("思路引导");
+    // V2.1.2：专属思路入口删除，公式框兼收思路（placeholder 提示）。
+    expect(wrapper.find('[data-test="solve-idea-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="solve-idea-box-1"]').exists()).toBe(false);
+    const editor = wrapper.find('[data-test="solve-latex-input"]');
+    expect(editor.attributes("placeholder")).toContain("思路");
+    // 未提交时补写禁用（「最起码不算错误」才解禁）。
+    expect(wrapper.find('[data-test="solve-reveal-1"]').attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });
 
@@ -703,7 +701,7 @@ describe("SolveView：V2.1.1 深链恢复与 paper toast（契约14）", () => {
 });
 
 describe("AppHeader / UserSettingsDialog：V2.1.1 设置入口与分组（契约14）", () => {
-  it("导航分「学」「练」两组小标；了解更多/深浅色/字号按钮保留", async () => {
+  it("导航分「学」「练」「做」三组小标；了解更多/深浅色/字号按钮保留", async () => {
     const { useSiteStore } = await import("@/stores/site");
     const router = makeViewRouter();
     await router.push("/");
@@ -715,7 +713,9 @@ describe("AppHeader / UserSettingsDialog：V2.1.1 设置入口与分组（契约
     const wrapper = mount(AppHeader, { global: { plugins: [pinia, router] } });
     await flushPromises();
     const groups = wrapper.findAll(".app-header__nav-group-label").map((n) => n.text());
-    expect(groups).toEqual(["学", "练"]);
+    expect(groups).toEqual(["学", "练", "做"]);
+    const doGroup = wrapper.findAll(".app-header__nav-group")[2]!;
+    expect(doGroup.find(".app-header__nav-item").text()).toContain("项目");
     expect(wrapper.find('[data-test="header-more"]').exists()).toBe(true);
     const iconBtns = wrapper.findAll(".app-header__icon-btn").map((n) => n.text());
     expect(iconBtns.some((t) => t === "浅色" || t === "深色")).toBe(true);
@@ -784,5 +784,88 @@ describe("AppHeader / UserSettingsDialog：V2.1.1 设置入口与分组（契约
     expect(layout).toContain('setProperty("--prose-font"');
     expect(layout).toContain('removeProperty("--prose-font")');
     ui.setFontFamily("system");
+  });
+
+  it("v2.1.2：学练做三组最外围细线框；做组青绿小标；口号已删", async () => {
+    const { useSiteStore } = await import("@/stores/site");
+    const router = makeViewRouter();
+    await router.push("/");
+    await router.isReady();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useSiteStore().config = { solve_enabled: true } as never;
+    const { default: AppHeader } = await import("@/components/layout/AppHeader.vue");
+    const wrapper = mount(AppHeader, { global: { plugins: [pinia, router] } });
+    await flushPromises();
+    const header = src("../components/layout/AppHeader.vue");
+    // 口号整体删除（模板/常量/样式都不留）。
+    expect(header).not.toContain("让知识真正被看见");
+    expect(header).not.toContain("app-header__slogan");
+    expect(wrapper.find(".app-header__slogan").exists()).toBe(false);
+    // 三组最外围细线框：1px 实线描边 + 圆角，组仍是静态 flex（滑动块测量不受影响）。
+    const groupRule = header.slice(header.indexOf(".app-header__nav-group {"));
+    const groupBody = groupRule.slice(0, groupRule.indexOf("}"));
+    expect(groupBody).toMatch(/border:\s*1px solid/);
+    expect(groupBody).toMatch(/border-radius:/);
+    expect(groupBody).not.toMatch(/position:/);
+    // 做组小标用青绿令牌。
+    const doLabel = header.slice(header.indexOf(".app-header__nav-group-label--do"));
+    expect(doLabel.slice(0, 200)).toContain("--c-project");
+    expect(wrapper.find(".app-header__nav-group-label--do").text()).toBe("做");
+    wrapper.unmount();
+  });
+
+  it("v2.1.2：每个导航按钮有点按反馈（active 缩放），reduced-motion 降级", () => {
+    const header = src("../components/layout/AppHeader.vue");
+    expect(header).toMatch(/\.app-header__nav-item:active\s*\{[^}]*transform:\s*scale/);
+    const reduced = header.slice(header.indexOf("@media (prefers-reduced-motion: reduce)"));
+    expect(reduced).toContain(".app-header__nav-item:active");
+  });
+});
+
+describe("HomeView：V2.1.2 第三屏进行中项目条（需求6）", () => {
+  function mountHomeWithProjects() {
+    const reader = useReaderStore();
+    reader.spaces = [] as never;
+    reader.spacesLoading = false;
+    const router = makeViewRouter();
+    return { wrapper: mount(HomeView, { global: { plugins: [router] } }), router };
+  }
+
+  it("无项目：轻量入口「建一个项目」，点击去项目工作台", async () => {
+    const { wrapper, router } = mountHomeWithProjects();
+    await flushPromises();
+    const strip = wrapper.find('[data-test="home-project-strip"]');
+    expect(strip.exists()).toBe(true);
+    expect(strip.text()).toContain("还没有进行中的项目");
+    const entry = wrapper.find('[data-test="home-project-entry"]');
+    expect(entry.text()).toContain("建一个项目");
+    await entry.trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe("project");
+    wrapper.unmount();
+  });
+
+  it("有项目：青绿强调条显示当前卡点与下一步；点击带参直达工作台", async () => {
+    const { useProjectStore } = await import("@/stores/project");
+    const store = useProjectStore();
+    const pid = store.createProject("电赛电源设计");
+    store.addBlocker(pid, "输出纹波压不下来", "电赛·电源纹波");
+    store.updateBlockerNextStep(pid, store.projects[0].blockers[0].id, "加大输出滤波电容再测");
+    const { wrapper, router } = mountHomeWithProjects();
+    await flushPromises();
+    const strip = wrapper.find('[data-test="home-project-strip"]');
+    expect(strip.text()).toContain("电赛电源设计");
+    expect(strip.text()).toContain("输出纹波压不下来");
+    expect(strip.text()).toContain("加大输出滤波电容再测");
+    await wrapper.find('[data-test="home-project-open"]').trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe("project");
+    expect(router.currentRoute.value.query.project).toBe(pid);
+    // 青绿强调走令牌，不造新色。
+    const home = src("../views/HomeView.vue");
+    const stripRule = home.slice(home.indexOf(".home__project-strip {"));
+    expect(stripRule.slice(0, 400)).toContain("--c-project");
+    wrapper.unmount();
   });
 });

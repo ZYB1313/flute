@@ -423,7 +423,13 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
 
     <!-- 胶囊本体：长条胶囊形，液态玻璃。边栏/抽屉开着时渐隐收起（需求10）。 -->
     <Transition name="capsule-fade">
-      <div v-if="!barHidden" class="ai-capsule__bar" data-test="capsule-bar" @click="onCapsuleClick">
+      <div
+        v-if="!barHidden"
+        class="ai-capsule__bar"
+        :class="{ 'ai-capsule__bar--pick': mode === null }"
+        data-test="capsule-bar"
+        @click="onCapsuleClick"
+      >
         <button
           v-if="mode"
           type="button"
@@ -549,6 +555,11 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   box-shadow: var(--shadow-3);
 }
 
+/* v2.1.2 需求5：未选模式整条是「选模式」入口，手型提示可点。 */
+.ai-capsule__bar--pick {
+  cursor: pointer;
+}
+
 /* skill 式小胶囊：标注当前模式，点击重开抽屉。 */
 .ai-capsule__chip {
   display: inline-flex;
@@ -596,7 +607,9 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
 }
 
 .ai-capsule__input:disabled {
-  cursor: not-allowed;
+  /* v2.1.2 需求5：真实浏览器里 disabled 控件不冒泡 click，点输入框区域会落空。
+     让点击穿透到 bar 的 onCapsuleClick——未选模式整条可点拉出模式抽屉。 */
+  pointer-events: none;
 }
 
 .ai-capsule__send {
@@ -619,7 +632,8 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
 
 .ai-capsule__send:disabled {
   opacity: 0.4;
-  cursor: not-allowed;
+  /* 与输入框同理：禁用态点击穿透到 bar，未选模式点发送区也能拉抽屉。 */
+  pointer-events: none;
 }
 
 /* 需求7：答题窗口按钮——命题会话存在时显示，点击重开浮窗。 */

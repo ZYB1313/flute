@@ -569,3 +569,49 @@ describe("阅读外壳接线", () => {
     expect(doc).toContain("calc(var(--sp-6) + 76px)");
   });
 });
+
+describe("v2.1.2 未选模式整条可点（需求5）", () => {
+  /** 从 SFC 源码抠出某条 CSS 规则的声明体（只匹配精确选择器）。 */
+  function cssRule(selector: string): string {
+    const capsule = src("../components/ai/AiCapsule.vue");
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = capsule.match(new RegExp(`${escaped}\\s*\\{([\\s\\S]*?)\\}`));
+    expect(match, `缺少 ${selector} 规则`).not.toBeNull();
+    return match![1];
+  }
+
+  it("禁用输入框与发送按钮让点击穿透到胶囊条（pointer-events:none）", () => {
+    // 真实浏览器里 disabled 控件不冒泡 click：点输入框区域会落空。
+    // pointer-events:none 让点击直接命中 bar 的 onCapsuleClick → 拉抽屉。
+    expect(cssRule(".ai-capsule__input:disabled")).toMatch(/pointer-events:\s*none/);
+    expect(cssRule(".ai-capsule__send:disabled")).toMatch(/pointer-events:\s*none/);
+  });
+
+  it("未选模式整条呈可点手型（pick 修饰类），选定后移除", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    const bar = wrapper.find("[data-test='capsule-bar']");
+    expect(bar.classes()).toContain("ai-capsule__bar--pick");
+    expect(cssRule(".ai-capsule__bar--pick")).toMatch(/cursor:\s*pointer/);
+    await bar.trigger("click");
+    await wrapper.find("[data-test='capsule-mode-chat']").trigger("click");
+    expect(wrapper.find("[data-test='capsule-bar']").classes()).not.toContain(
+      "ai-capsule__bar--pick",
+    );
+    expect(
+      (wrapper.find("[data-test='capsule-input']").element as HTMLInputElement).disabled,
+    ).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("未选模式点胶囊条任意处（穿透后命中 bar）拉出三模式抽屉", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    expect(wrapper.find("[data-test='capsule-drawer']").exists()).toBe(false);
+    await wrapper.find("[data-test='capsule-bar']").trigger("click");
+    const drawer = wrapper.find("[data-test='capsule-drawer']");
+    expect(drawer.exists()).toBe(true);
+    expect(wrapper.find("[data-test='capsule-mode-chat']").exists()).toBe(true);
+    expect(wrapper.find("[data-test='capsule-mode-feynman']").exists()).toBe(true);
+    expect(wrapper.find("[data-test='capsule-mode-quiz']").exists()).toBe(true);
+    wrapper.unmount();
+  });
+});

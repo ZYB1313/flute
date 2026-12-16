@@ -1421,6 +1421,26 @@ function chemSpecies(raw: string): string | null {
   for (const [zh, tex] of ION_CN_WORDS) {
     if (text === zh) return tex;
   }
+  // V2.1.2 化合价口述「二价铁离子/3价铁/二价硫离子」：价数→电荷上标。
+  // 金属默认正价，非金属（硫/氧/氯/溴/碘/氟）默认负价；「离子」二字可省。
+  const valence = /^([一二三四五六七八九]|[0-9]+)价(.+?)(?:离子)?$/.exec(text);
+  if (valence) {
+    const CN_NUM: Record<string, number> = {
+      一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+    };
+    const mag = CN_NUM[valence[1]!] ?? Number(valence[1]);
+    let root = valence[2]!;
+    for (const [zh, formula] of CHEM_WORDS) {
+      if (root.includes(zh)) root = root.split(zh).join(formula);
+    }
+    // 卤族单质不在 CHEM_WORDS（只有氯气等双原子分子）：价数口述按原子符号。
+    const ATOM_CN: Record<string, string> = { 氯: "Cl", 溴: "Br", 碘: "I", 氟: "F" };
+    if (ATOM_CN[root]) root = ATOM_CN[root]!;
+    if (mag >= 1 && /^[A-Z][a-z]?$/.test(root) && ELEMENTS.has(root)) {
+      const sign = "硫氧氯溴碘氟".includes(valence[2]!) ? "-" : "+";
+      return `\\mathrm{${root}}^{${mag === 1 ? "" : mag}${sign}}`;
+    }
+  }
   // V2.1.1 态前缀双序：「固态的硫/固态硫」→「硫固态」（后缀通路统一渲染）。
   const preState = /^(固态|液态|气态)的?/.exec(text);
   if (preState && text.length > preState[0].length) {

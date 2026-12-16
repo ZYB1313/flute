@@ -169,6 +169,12 @@ async function onHint(): Promise<void> {
   await store.requestErrorHint(store.currentItemId);
 }
 
+// ---- V2.1.2：改完的题可以「再做一遍」，三步订正从头重走 ----------------------
+async function onRestart(): Promise<void> {
+  if (!store.currentItemId) return;
+  await store.restartErrorItem(store.currentItemId);
+}
+
 // ---- V2.1.1（契约1）：未选书时的「最近新出 / 最近做过」两区 ----------------
 
 /** 点最近新出的一道改错题：按投影 space_slug 加载该书队列后打开条目。 */
@@ -410,6 +416,16 @@ onMounted(async () => {
                 </svg>
               </button>
               <span class="correct-panel__top-label">订正中 · 猜错不扣分</span>
+              <NButton
+                v-if="store.currentItem.stage === 'corrected'"
+                type="primary"
+                size="small"
+                class="correct__restart"
+                data-test="correct-restart"
+                @click="onRestart"
+              >
+                再做一遍
+              </NButton>
             </div>
 
             <div class="correct__mode-card" data-test="correct-mode-card">
@@ -1066,6 +1082,20 @@ onMounted(async () => {
   color: var(--c-text-muted);
 }
 
+/* V2.1.2：再做一遍——订正完成后的醒目实底主按钮。 */
+.correct__restart {
+  margin-left: auto;
+  background: var(--c-accent);
+  color: var(--c-on-accent);
+  border-radius: 10px;
+  font-weight: 600;
+  box-shadow: var(--shadow-1);
+}
+
+.correct__restart:hover {
+  filter: brightness(1.08);
+}
+
 /* 面板内卡片：圆角 16px、细边框，与陪写面板一致。 */
 .correct-panel .correct__statement,
 .correct-panel .correct__stage-block {
@@ -1372,6 +1402,10 @@ onMounted(async () => {
 /* V2.1.1（契约14）：平板/触屏主操作按钮（解释/提交订正）触控 ≥44px。 */
 @media (pointer: coarse) {
   .correct__stage-block :deep(.n-button) {
+    min-height: 44px;
+  }
+
+  .correct__restart {
     min-height: 44px;
   }
 }

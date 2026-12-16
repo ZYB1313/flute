@@ -62,6 +62,11 @@ export interface UserOut {
   /** Effective entitlement state; drives the A6 expiry gate. */
   license_status: "none" | "active" | "expired" | "revoked" | string;
   license_expire_at: string | null;
+  /**
+   * 账号昵称（V2.1.2，绑定在服务端 users.username）。未设置为 null；
+   * 可选是因为旧版本缓存的投影可能缺省——缺省视同未设置。
+   */
+  nickname?: string | null;
 }
 
 /**

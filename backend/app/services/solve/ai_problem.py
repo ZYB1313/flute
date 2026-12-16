@@ -1384,6 +1384,7 @@ async def request_fill_text(
     timeout: float = _SHORT_GEN_TIMEOUT,
     preferred_channel_id: str | None = None,
     preferred_models: tuple[str, ...] | None = None,
+    include_anchor: bool = False,
 ) -> str | None:
     """V2.0.4 detailed fill of the routine window between two key steps.
 
@@ -1404,17 +1405,22 @@ async def request_fill_text(
         timeout: wall-clock ceiling (seconds).
         preferred_channel_id: 后台专属通道 id（回退路径透传）。
         preferred_models: 后台模型池旧语义（回退路径透传）。
+        include_anchor: True 时第 1 步先给出锚关键步的完整正确解答（V2.1.2）。
 
     Returns:
         str | None: the numbered fill markdown, or None on any failure.
     """
     if count <= 0:
         return None
+    anchor_line = (
+        "第1步先给出该关键步的完整正确解答，再逐步补写后续演算。\n" if include_anchor else ""
+    )
     user_text = (
         f"【题面】{statement_md[:1200]}\n"
         f"【刚写对的关键步】{key_step_md[:800]}\n"
         f"【下一个关键步（不要提前写出它的结论）】{next_key_md[:600]}\n"
         f"【参考中间步骤（可据此扩写得更详尽）】{routine_refs_md[:1500]}\n"
+        f"{anchor_line}"
         f"请恰好输出 {count} 个编号步骤。"
     )
     messages = [

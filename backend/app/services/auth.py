@@ -111,6 +111,7 @@ __all__ = [
     "register_user",
     "resolve_session_by_access",
     "send_verification_code",
+    "set_nickname",
     "user_to_out",
     "verify_code_row",
 ]
@@ -375,7 +376,48 @@ def user_to_out(user: User) -> UserOut:
         role=user.role.value,
         license_status=status,
         license_expire_at=expire,
+        nickname=user.username,
     )
+
+
+async def set_nickname(session: AsyncSession, user: User, nickname: str) -> UserOut:
+    """Set or clear the account-bound display nickname (v2.1.2).
+
+    The nickname is stored on ``users.username`` (unique, nullable) -- the
+    column B1 created for display names. Binding it to the account row is
+    what makes it survive re-login and follow the user across devices.
+
+    Rules:
+    * Trim surrounding whitespace; empty/whitespace-only clears the nickname
+      (NULL), so the client falls back to the email address.
+    * A nickname already held by ANOTHER account raises Conflict before the
+      unique index would -- a clean 409 instead of an IntegrityError 500.
+    * Setting the same value the caller already holds is a no-op success.
+
+    Args:
+        session: database session (route commits).
+        user: the authenticated account, loaded on this session.
+        nickname: raw nickname from the request body (schema caps length).
+
+    Returns:
+        UserOut: the refreshed public projection, ready for the client to
+        adopt without a second /me round-trip.
+
+    Raises:
+        Conflict: another account already uses this nickname.
+    """
+    value = nickname.strip()
+    if value:
+        existing = await session.scalar(
+            select(User.id).where(User.username == value, User.id != user.id)
+        )
+        if existing is not None:
+            raise Conflict("这个昵称已被其他账号使用，换一个吧")
+        user.username = value
+    else:
+        user.username = None
+    await session.flush()
+    return user_to_out(user)
 
 
 # ---------------------------------------------------------------------

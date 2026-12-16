@@ -22,6 +22,7 @@ import {
   clearTokens,
   getStoredUser,
   setSession,
+  setStoredUser,
   type StoredUser,
 } from "@/api/token";
 import type { CodePurpose, SessionOut, UserOut } from "@/api/types";
@@ -116,7 +117,11 @@ export const useAuthStore = defineStore("auth", () => {
       role: u.role,
       license_status: u.license_status,
       license_expire_at: u.license_expire_at,
+      nickname: u.nickname ?? null,
     };
+    // 投影同步进 localStorage：boot 在确认前会乐观采用缓存，漏写会让
+    // 刚改的昵称在刷新瞬间闪回旧值。令牌不动——它归 api/token.ts 内存管。
+    setStoredUser(user.value);
   }
 
   function fail(err: unknown): void {
@@ -260,6 +265,34 @@ export const useAuthStore = defineStore("auth", () => {
   }
 
   /**
+   * Set (or clear) the account nickname (V2.1.2 需求4).
+   *
+   * The nickname lives on the account server-side; this action posts it,
+   * adopts the authoritative projection, and lets the caller close its
+   * dialog. A collision (409) surfaces via `fail()` -- the inline error in
+   * the dialog reads `error`, and the current user stays untouched.
+   *
+   * Args:
+   *   nickname: the desired nickname; empty/whitespace clears it.
+   *
+   * Returns:
+   *   Promise<UserOut>: the refreshed projection.
+   */
+  async function setNickname(nickname: string): Promise<UserOut> {
+    error.value = null;
+    try {
+      const u = await authApi.updateNickname(nickname);
+      adopt(u);
+      return u;
+    } catch (err) {
+      // fail() 归一化、记录 error 并抛出 ApiError；这里再显式 throw 让
+      // 控制流对类型系统可见（fail 的返回类型是 void）。
+      fail(err);
+      throw err;
+    }
+  }
+
+  /**
    * Dev-only: complete an email-code login with no user interaction.
    *
    * Called from the router guard when the URL carries ``?autologin=<email>``.
@@ -398,6 +431,7 @@ export const useAuthStore = defineStore("auth", () => {
     registerWithCode,
     registerTrial,
     redeemCode,
+    setNickname,
     devAutoLogin,
     signOut,
     tickResend,

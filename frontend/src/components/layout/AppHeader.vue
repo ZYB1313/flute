@@ -72,9 +72,6 @@ function navActive(routeName: string): boolean {
 /** 导航渲染清单：既有项 + solve 两项（开关关闭时为空）。 */
 const allNavItems = computed(() => [...navItems, ...solveNavItems.value]);
 
-/** 常驻口号，取代原来重复显示的知识库名。 */
-const SLOGAN = "让知识真正被看见";
-
 /**
  * 导航条上滑动的高亮块位置。
  *
@@ -364,10 +361,7 @@ watch(
       <span class="app-header__title">{{ APP_TITLE }}</span>
     </button>
 
-    <!-- 口号常驻在 logo 右侧。原来这里是知识库名 + 下面一排同名的知识库按钮，
-         同一个名字出现两次却都不承载新信息；换成口号后品牌表达稳定，
-         知识库切换交给首页卡片与侧边栏，不再挤占顶栏。 -->
-    <span class="app-header__slogan">{{ SLOGAN }}</span>
+    <!-- v2.1.2 需求6a：常驻口号已整体删除，顶栏只留品牌与导航。 -->
 
     <!-- v1.6 需求5：首页左侧的返回上一级按钮（三端常驻）。 -->
     <button
@@ -428,6 +422,22 @@ watch(
           @click="goRoute(item.route)"
         >
           <span class="app-header__nav-label">{{ item.label }}</span>
+        </button>
+      </span>
+      <!-- v2.1.2 需求6b：「做」（PBL 项目式学习）组入口。路由在任务6接入；
+           组容器同为静态 flex，滑动高亮块测量不受影响。 -->
+      <span class="app-header__nav-group">
+        <span class="app-header__nav-group-label app-header__nav-group-label--do" aria-hidden="true">做</span>
+        <button
+          class="app-header__nav-item"
+          :class="{ 'app-header__nav-item--active': navActive('project') }"
+          :data-active="navActive('project') ? 'true' : 'false'"
+          :aria-current="navActive('project') ? 'page' : undefined"
+          type="button"
+          data-test="header-nav-project"
+          @click="goRoute('project')"
+        >
+          <span class="app-header__nav-label">项目</span>
         </button>
       </span>
     </nav>
@@ -692,42 +702,6 @@ watch(
   white-space: nowrap;
 }
 
-/* 口号：常驻、不参与交互，所以用 aria 之外的纯装饰排版。
-   左侧一道渐变竖线把它与 logo 分隔，视觉上属于品牌区而不是导航区。 */
-.app-header__slogan {
-  flex: none;
-  position: relative;
-  padding-left: var(--sp-3);
-  font-size: var(--fs-sm);
-  letter-spacing: 0.06em;
-  color: var(--c-text-muted);
-  white-space: nowrap;
-  background: linear-gradient(
-    92deg,
-    var(--c-text-muted),
-    color-mix(in srgb, var(--c-accent) 65%, var(--c-text-muted))
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
-.app-header__slogan::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 1px;
-  height: 16px;
-  background: linear-gradient(
-    to bottom,
-    transparent,
-    var(--c-border-strong),
-    transparent
-  );
-}
-
 /* v1.6 需求5：左箭头圆角矩形返回按钮，三端常驻。 */
 .app-header__back {
   flex: none;
@@ -763,11 +737,15 @@ watch(
 }
 
 /* V2.1.1（契约14）：「学 / 练」分组。静态 flex，不建定位上下文，
-   高亮块的 offsetLeft 仍以 nav 为基准。 */
+   高亮块的 offsetLeft 仍以 nav 为基准。
+   v2.1.2 需求6：三组最外围各加一道细线框，板块边界一眼可辨。 */
 .app-header__nav-group {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
+  padding: 3px var(--sp-1);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
 }
 
 .app-header__nav-group-label {
@@ -780,7 +758,10 @@ watch(
   user-select: none;
 }
 
-/* 青绿 (--c-project) 只保留给未来「做/PBL」组，学/练两组小标同为中性灰。 */
+/* 「做/PBL」组小标用青绿专属色，与学/练的中性灰区分。 */
+.app-header__nav-group-label--do {
+  color: var(--c-project);
+}
 
 /* 滑动高亮块：一个实体在按钮之间平移，而不是各自闪变背景。
    缓动带轻微过冲（cubic-bezier 的 1.06），让方向感更明确。 */
@@ -821,11 +802,18 @@ watch(
   font-family: inherit;
   font-size: var(--fs-sm);
   white-space: nowrap;
-  transition: color 240ms ease;
+  transition:
+    color 240ms ease,
+    transform 160ms ease;
 }
 
 .app-header__nav-item:hover {
   color: var(--c-text);
+}
+
+/* v2.1.2 需求6：每个按钮都要有选中点击效果——按下轻微缩放回弹。 */
+.app-header__nav-item:active {
+  transform: scale(0.94);
 }
 
 .app-header__nav-item--active {
@@ -971,13 +959,7 @@ watch(
 
 /* Narrow screens: drop the secondary labels before dropping the controls.
    导航文字**不再隐藏** —— 去掉 emoji 后文字就是唯一的可辨识信息，
-   隐藏它会让窄屏只剩一排空按钮。改为收窄内边距并优先牺牲口号。 */
-@media (max-width: 1180px) {
-  .app-header__slogan {
-    display: none;
-  }
-}
-
+   隐藏它会让窄屏只剩一排空按钮。改为收窄内边距（v2.1.2 起口号已整体删除）。 */
 @media (max-width: 900px) {
   .app-header__search-text,
   .app-header__expire,
@@ -1025,6 +1007,9 @@ watch(
 @media (prefers-reduced-motion: reduce) {
   .app-header__nav-glide {
     transition-duration: 1ms;
+  }
+  .app-header__nav-item:active {
+    transform: none;
   }
 }
 </style>

@@ -20,6 +20,7 @@ vi.mock("@/api/solve", () => ({
   fetchSolveErrorItems: vi.fn(),
   solveErrorStep1: vi.fn(),
   solveErrorStep3: vi.fn(),
+  restartSolveErrorItem: vi.fn(),
   streamSolveExplanation: vi.fn(),
   fetchSolveTrialQuota: vi.fn(),
   generateSolveCorrection: vi.fn(),
@@ -401,7 +402,8 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     expect(store.solvingSteps[0]!.verdict).toBe("correct");
     expect(store.cheerText.length).toBeGreaterThan(0);
     expect(store.cheerSeq).toBe(1);
-    expect(mockedReveal).toHaveBeenCalledWith("a1", 1);
+    // V2.1.2：写对后自动补写含锚步完整解答（include_anchor=true）。
+    expect(mockedReveal).toHaveBeenCalledWith("a1", 1, true);
     expect(store.revealedSteps.map((s) => s.ordinal)).toEqual([2]);
     expect(store.activeKeyStep?.ordinal).toBe(3);
     // 重复 reveal 不产生重复 routine 块。
@@ -515,7 +517,8 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     expect(mockedSkip).toHaveBeenCalledWith("a1", 1);
     expect(store.solvingSteps[0]!.verdict).toBe("skipped");
     expect(store.cheerSeq).toBe(0);
-    expect(mockedReveal).toHaveBeenCalledWith("a1", 1);
+    // 跳过路径不含锚步解答（include_anchor 默认 false）。
+    expect(mockedReveal).toHaveBeenCalledWith("a1", 1, false);
     expect(store.revealedSteps.map((s) => s.ordinal)).toEqual([2]);
     expect(store.activeKeyStep?.ordinal).toBe(3);
     // 跳过不是写错：不请求提示兜底。

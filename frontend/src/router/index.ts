@@ -152,6 +152,14 @@ const routes = [
         component: () => import("@/views/CorrectView.vue"),
         meta: { title: "改错题" },
       },
+      {
+        // V2.1.2（需求6「做」/PBL）：项目工作台。数据本期全在本机
+        // （stores/project），后端项目模型后续接入；登录＋许可证守卫自动覆盖。
+        path: "/app/project",
+        name: "project",
+        component: () => import("@/views/ProjectView.vue"),
+        meta: { title: "项目工作台" },
+      },
     ],
   },
   {

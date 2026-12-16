@@ -47,6 +47,7 @@ vi.mock("@/api/solve", () => ({
   fetchSolveErrorItems: vi.fn(),
   solveErrorStep1: vi.fn(),
   solveErrorStep3: vi.fn(),
+  restartSolveErrorItem: vi.fn(),
   streamSolveExplanation: vi.fn(),
   fetchSolveTrialQuota: vi.fn(),
   generateSolveCorrection: vi.fn(),
@@ -302,5 +303,34 @@ describe("V2.0.1 需求1：管理态动效（happy-dom 只断类名/状态机，
     expect(home).toContain("--wiggle-delay");
     // reduced-motion 降级。
     expect(home).toContain("prefers-reduced-motion");
+  });
+});
+
+describe("v2.1.2 首页知识库视觉收紧（需求6）", () => {
+  it("书卡不再渲染液态玻璃图标，wiggle 壳保留", () => {
+    const wrapper = mountHome();
+    expect(wrapper.find(".gi__glass").exists()).toBe(false);
+    // 管理态抖动壳仍在（既有 wiggle 契约不破）。
+    expect(wrapper.findAll(".home__icon-wiggle").length).toBe(3);
+    const home = src("../views/HomeView.vue");
+    expect(home).not.toContain("GlassIcon");
+    wrapper.unmount();
+  });
+
+  it("源码契约：专属色边框与代表色箭头常驻，布局收紧", () => {
+    const home = src("../views/HomeView.vue");
+    const cardRule = home.slice(home.indexOf(".space-card {"));
+    const cardBody = cardRule.slice(0, cardRule.indexOf("}"));
+    // 常驻彩边：基础边框就用专属色，不再等 hover。
+    expect(cardBody).toMatch(/border:\s*1px solid color-mix\(in srgb, var\(--space-hue\)/);
+    // 收紧：卡片内边距与网格间距降档。
+    expect(cardBody).toContain("padding: var(--sp-4)");
+    const gridRule = home.slice(home.indexOf(".home__grid {"));
+    expect(gridRule.slice(0, gridRule.indexOf("}"))).toContain("gap: var(--sp-3)");
+    // 代表色箭头圆钮常驻着色。
+    const arrowRule = home.slice(home.indexOf(".space-card__arrow {"));
+    const arrowBody = arrowRule.slice(0, arrowRule.indexOf("}"));
+    expect(arrowBody).toContain("color: var(--space-hue)");
+    expect(arrowBody).toContain("background: var(--space-soft)");
   });
 });

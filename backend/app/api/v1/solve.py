@@ -245,11 +245,17 @@ class ErrorHintRequest(BaseModel):
 
 
 class RevealRequest(BaseModel):
-    """Reveal the routine window after a correctly-written key step."""
+    """Reveal the routine window after a correctly-written key step.
+
+    v2.1.2（任务7）：include_anchor=true 时窗口含锚步本身——AI 先给出该
+    关键步的完整正确解答（kind="key"），再补写到下一关键步之前。缺省
+    false 保持旧开区间口径，兼容旧客户端。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     upto_ordinal: int = Field(ge=1, le=_MAX_STEPS_PER_ATTEMPT)
+    include_anchor: bool = False
 
 
 class SkipRequest(BaseModel):
@@ -935,6 +941,7 @@ async def _reveal_window(
     refs: list[SolveRefStep],
     upto_ordinal: int,
     gateway: Gateway,
+    include_anchor: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Fill the routine window after one anchor step (shared by reveal/hint L3).
 
@@ -961,11 +968,18 @@ async def _reveal_window(
         payload = event.payload if isinstance(event.payload, dict) else {}
         if payload.get("upto_ordinal") != upto_ordinal:
             continue
+        # v2.1.2：含锚/不含锚是两种窗口，缓存不得互相回放。
+        if bool(payload.get("include_anchor", False)) != include_anchor:
+            continue
         cached_steps = payload.get("steps")
         if isinstance(cached_steps, list) and cached_steps:
             return cached_steps, bool(payload.get("ai_generated", False))
         break
+    anchor = next((step for step in refs if step.ordinal == upto_ordinal), None)
     window = ai_problem.routine_window(refs, upto_ordinal=upto_ordinal)
+    if include_anchor and anchor is not None:
+        # v2.1.2（任务7）：先给该关键步的完整正确解答，再补写到下一关键步前。
+        window = [anchor, *window]
     if not window:
         await _append_event(
             session,
@@ -973,6 +987,7 @@ async def _reveal_window(
             kind="steps_revealed",
             payload={
                 "upto_ordinal": upto_ordinal,
+                "include_anchor": include_anchor,
                 "ai_written": True,
                 "ai_generated": False,
                 "ordinals": [],
@@ -982,7 +997,6 @@ async def _reveal_window(
     _gen_timeout, hint_timeout = await _solve_timeouts(session)
     channel_id, models = await ai_problem.solve_routing_prefs(session)
     problem = await session.get(SolveProblem, attempt.problem_id)
-    anchor = next((step for step in refs if step.ordinal == upto_ordinal), None)
     next_key = next(
         (step for step in refs if step.ordinal > upto_ordinal and step.kind == "key"),
         None,
@@ -1000,6 +1014,7 @@ async def _reveal_window(
         timeout=hint_timeout,
         preferred_channel_id=channel_id,
         preferred_models=models,
+        include_anchor=include_anchor,
     )
     segments = _split_numbered_steps(fill_text, len(window)) if fill_text else None
     ai_generated = segments is not None
@@ -1026,13 +1041,14 @@ async def _reveal_window(
                     verdict=SolveVerdict.CORRECT,
                 )
             )
-        out.append({"ordinal": ref.ordinal, "kind": "routine", "step_md": step_md})
+        out.append({"ordinal": ref.ordinal, "kind": ref.kind, "step_md": step_md})
     await _append_event(
         session,
         attempt_id=attempt.id,
         kind="steps_revealed",
         payload={
             "upto_ordinal": upto_ordinal,
+            "include_anchor": include_anchor,
             "ai_written": True,
             "ai_generated": ai_generated,
             "ordinals": [row["ordinal"] for row in out],
@@ -1065,7 +1081,12 @@ async def attempt_reveal(
     attempt = await load_owned_attempt(session, user_id=current.user.id, attempt_id=aid)
     refs = await _ref_steps(session, attempt.problem_id)
     steps, generated = await _reveal_window(
-        session, attempt=attempt, refs=refs, upto_ordinal=body.upto_ordinal, gateway=gateway
+        session,
+        attempt=attempt,
+        refs=refs,
+        upto_ordinal=body.upto_ordinal,
+        gateway=gateway,
+        include_anchor=body.include_anchor,
     )
     await session.commit()
     return ok({"steps": steps, "generated": generated})
@@ -1777,3 +1798,38 @@ async def error_step3(
     await session.flush()
     await session.commit()
     return ok({"verdict": verdict, "reason": reason})
+
+
+@router.post("/error-items/{item_id}/restart")
+async def error_restart(
+    item_id: str,
+    current: CurrentUser,
+    session: DbSession,
+) -> dict[str, Any]:
+    """V2.1.2「再做一遍」：把一道错题的三台阶进度整体归零重刷.
+
+    清空 explanation / corrected_latex / hint_history / explain_history，
+    stage 回 ``none``——提示与解释层级按 len+1 自然从一级重新开始。
+    ``wrong_steps`` / ``first_error_idx`` / ``standard_reason`` 原样保留：
+    重刷的是同一处错误，判定依据不变（V-F3：依据仍不出学生端）。
+    确定性用户态重置：零 AI、不写 SolveEvent。
+    """
+    await require_solve_enabled(session)
+    iid = parse_uuid_param(item_id, what="item_id")
+    item = await load_owned_error_item(session, user_id=current.user.id, item_id=iid)
+    item.stage = SolveErrorStage.NONE
+    item.explanation = ""
+    item.corrected_latex = ""
+    # jsonb 列表原地清空不触发脏标记：整体重赋新列表。
+    item.hint_history = []
+    item.explain_history = []
+    await session.flush()
+    await session.commit()
+    problem = await session.get(SolveProblem, item.problem_id)
+    return ok(
+        error_item_student_projection(
+            item,
+            title=problem.title if problem is not None else "",
+            statement_md=problem.statement_md if problem is not None else "",
+        )
+    )

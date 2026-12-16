@@ -32,6 +32,7 @@ import {
   fetchSolveTrialQuota,
   generateSolveCorrection,
   generateSolveProblem,
+  restartSolveErrorItem,
   revealSolveSteps,
   skipSolveStep,
   solveErrorStep1,
@@ -506,7 +507,8 @@ export const useSolveStore = defineStore("solve", () => {
       if (!solving) return;
       if (raw.verdict === "correct") {
         cheer();
-        await revealAfter(ordinal);
+        // V2.1.2：写对后 AI 先给该关键步完整正确解答，再补写到下一关键步前。
+        await revealAfter(ordinal, true);
       } else if (raw.verdict === "incorrect" && !step.feedbackMd) {
         // 后端没给指出文案时，取第一层提示兜底（不阻塞提交流程）。
         void requestHint(ordinal);
@@ -522,6 +524,8 @@ export const useSolveStore = defineStore("solve", () => {
    * V2.1.1：把 reveal/hint 下发的 routine 步落到界面。
    * 陪写模式 → 只读 routine 块（原逻辑）；列表题模式 → 填入对应步骤框
    * 并标记已揭示（revealed），学生不必再手写这些中间步。
+   * V2.1.2：kind="key" 的锚步完整解答不填学生框，两模式都进 revealedSteps
+   * 由视图渲染「AI 完整解答」只读面板。
    */
   function applyRevealedSteps(
     fresh: { ordinal: number; kind: string; step_md: string }[],
@@ -530,13 +534,25 @@ export const useSolveStore = defineStore("solve", () => {
       const seen = new Set(revealedSteps.value.map((s) => s.ordinal));
       for (const s of fresh) {
         if (!seen.has(s.ordinal)) {
-          revealedSteps.value.push({ ordinal: s.ordinal, kind: "routine", step_md: s.step_md });
+          revealedSteps.value.push({
+            ordinal: s.ordinal,
+            kind: s.kind === "key" ? "key" : "routine",
+            step_md: s.step_md,
+          });
         }
       }
       revealedSteps.value.sort((a, b) => a.ordinal - b.ordinal);
       return;
     }
     for (const s of fresh) {
+      if (s.kind === "key") {
+        // 锚步完整解答：只读面板，不覆盖学生输入。
+        if (!revealedSteps.value.some((r) => r.ordinal === s.ordinal && r.kind === "key")) {
+          revealedSteps.value.push({ ordinal: s.ordinal, kind: "key", step_md: s.step_md });
+          revealedSteps.value.sort((a, b) => a.ordinal - b.ordinal);
+        }
+        continue;
+      }
       const box = steps.value.find((b) => b.ordinal === s.ordinal);
       if (box && box.verdict !== "correct") {
         box.latex = s.step_md;
@@ -557,11 +573,12 @@ export const useSolveStore = defineStore("solve", () => {
   }
 
   /** 写对 key 步后请 AI 补写 routine；失败不挡推进，人话提示可重试。
-   *  V2.1.1（契约3）：anchor 放宽为任意 ordinal，列表题也可「AI写到下一关键步前」。 */
-  async function revealAfter(ordinal: number): Promise<void> {
+   *  V2.1.1（契约3）：anchor 放宽为任意 ordinal，列表题也可「AI写到下一关键步前」。
+   *  V2.1.2：includeAnchor=true 时含锚步完整解答（kind="key" 只读面板）。 */
+  async function revealAfter(ordinal: number, includeAnchor = false): Promise<void> {
     if (!attemptId.value) return;
     try {
-      const out = await revealSolveSteps(attemptId.value, ordinal);
+      const out = await revealSolveSteps(attemptId.value, ordinal, includeAnchor);
       applyRevealedSteps(Array.isArray(out.steps) ? out.steps : []);
     } catch (err) {
       attemptError.value = `常规过程补写失败：${toApiError(err).message}（不影响继续作答）`;
@@ -883,6 +900,35 @@ export const useSolveStore = defineStore("solve", () => {
     }
   }
 
+  /**
+   * V2.1.2「再做一遍」：错题三台阶整体归零重刷。
+   *
+   * 服务端清解释/订正式/提示与解释历史；本地同步归零进度、阶段、
+   * 解释层与分级提示缓存。失败不动本地态（诚实降级，错误走 step1Feedback）。
+   * 错步快照与判定依据保留：重刷的是同一处错误。
+   */
+  async function restartErrorItem(itemId: string): Promise<void> {
+    try {
+      const out = await restartSolveErrorItem(itemId);
+      const item = errorItems.value.find((i) => i.id === itemId);
+      if (item) {
+        item.stage = out.stage ?? "none";
+        item.explanation_level = out.explanation_level ?? 0;
+      }
+      progress.value[itemId] = emptyProgress();
+      errorHints.value[itemId] = {
+        level: 0,
+        max_level: 0,
+        hint_md: "",
+        busy: false,
+        error: null,
+      };
+      if (currentItemId.value === itemId) step1Feedback.value = null;
+    } catch (err) {
+      step1Feedback.value = toApiError(err).message;
+    }
+  }
+
   /** 申诉/复核：对任意两步表达式做符号检查（uncertain 不扣分的出口）。 */
   async function appealCheck(latexA: string, latexB: string): Promise<SolveVerdict> {
     try {
@@ -993,6 +1039,7 @@ export const useSolveStore = defineStore("solve", () => {
     submitStep1,
     runStep2,
     submitStep3,
+    restartErrorItem,
     appealCheck,
     reset,
   };

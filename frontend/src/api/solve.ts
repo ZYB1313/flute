@@ -166,10 +166,10 @@ export interface SolveIdeaResult {
   guidance_md: string;
 }
 
-/** reveal 返回的 routine 步（用户写对 key 步后 AI 补写到下一个 key 步之前）。 */
+/** reveal 返回的补写步。V2.1.2：include_anchor=true 时首行可为 key（锚步完整解答）。 */
 export interface SolveRevealedStep {
   ordinal: number;
-  kind: "routine";
+  kind: "routine" | "key";
   step_md: string;
 }
 
@@ -223,15 +223,18 @@ export function skipSolveStep(
  *
  * V2.0.4：补写内容由 AI 详尽生成（generated=true），生成失败回退参考步骤
  * （generated=false）；同 upto_ordinal 重复调用幂等回放，不重复生成。
+ * V2.1.2：includeAnchor=true 时窗口含锚步本身——AI 先写该关键步的完整正确
+ * 解答（kind="key"），再补写到下一关键步之前；缓存按 flag 区分不串。
  */
 export function revealSolveSteps(
   attemptId: string,
   uptoOrdinal: number,
+  includeAnchor = false,
 ): Promise<{ steps: SolveRevealedStep[]; generated?: boolean }> {
   // 补写走大题模型池短生成（服务端 ≤25s），70s 覆盖排队与回退重试。
   return apiPost<{ steps: SolveRevealedStep[]; generated?: boolean }>(
     `/solve/attempts/${encodeURIComponent(attemptId)}/reveal`,
-    { upto_ordinal: uptoOrdinal },
+    { upto_ordinal: uptoOrdinal, include_anchor: includeAnchor },
     { timeout: 70_000 },
   );
 }
@@ -393,6 +396,17 @@ export function solveErrorStep3(
   return apiPost<SolveCheckResult>(
     `/solve/error-items/${encodeURIComponent(itemId)}/step3`,
     { corrected_latex: correctedLatex },
+  );
+}
+
+/**
+ * V2.1.2「再做一遍」：把一道错题的三台阶进度整体归零重刷。
+ * 服务端清空解释/订正式/提示与解释历史，stage 回 none；错步快照与
+ * 判定依据保留（重刷同一处错误）。响应是学生投影（V-F3：无下标无错因）。
+ */
+export function restartSolveErrorItem(itemId: string): Promise<SolveErrorItem> {
+  return apiPost<SolveErrorItem>(
+    `/solve/error-items/${encodeURIComponent(itemId)}/restart`,
   );
 }
 
