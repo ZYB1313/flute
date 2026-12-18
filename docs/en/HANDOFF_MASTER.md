@@ -50,8 +50,9 @@ A development round is **not finished** until all four are done:
 - Invariant: `balance == sum(transactions)` — enforced and regression-tested.
 - Idempotency key `(user_id, ref_key)`; duplicate requests return the original result.
 - `spend` records the **actual** deducted amount, not the estimate.
-- PBL pricing (planned): free L0–L3 coaching on the GLM-4-Flash chat lane; paid points
-  only for L4 demonstration (5 Credits) and final review (15).
+- PBL pricing (plan v1.1): free L0–L3 coaching on the GLM-4-Flash chat lane; retries
+  free (count-capped); paid points only for L4 demonstration (3 / micro) and path
+  capstone review (12).
 
 ## 5. Known-issue baseline
 

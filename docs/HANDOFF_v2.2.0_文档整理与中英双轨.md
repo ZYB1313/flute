@@ -37,7 +37,7 @@
 ## 5. 下轮开工前必读
 
 - `docs/项目概述.md` §9 工程红线十条 + `docs/项目交接总纲.md` §8 交接达成路径。
-- PBL S0 第一步：backend 建 pbl_projects / pbl_blockers / pbl_progress / pbl_blocker_refs 四表（迁移 0050 起），口径见《数学建模PBL试点规划_v1.md》§一·五（三层素材源 + lang 字段）与 §四（管理后台同步）。
+- PBL S0 第一步：backend 建 **Micro PBL 域**（规划 v1.1 口径：表形态由接手 AI 定稿，原 pbl_projects 等四表草案仅作起点参考；迁移 0050 起），前端切真接口；口径含三层素材源预留与 lang 字段、§四管理后台同步。后续同日追加 v1.1 收敛，见 HANDOFF_v2.2.1。
 - 英文读者向的接手材料在 `docs/en/`，与中文组冲突时以中文组为准（zh 是主轨）。
 
 ## 6. 资源影响一行结论

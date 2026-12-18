@@ -27,8 +27,9 @@ Capability stack (all shipped and in production):
 - **Self-build library** — users upload their own PDFs and the AI builds a
   queryable knowledge space (own Celery queue).
 - **PBL (project-based learning)** — frontend skeleton live since v2.1.2; backend
-  domain (4 tables) is the next build step. Math-modeling contests are the first
-  scenario mine; engineering sources come later.
+  Micro-PBL domain is the next build step (schema owned by the dev AI, plan v1.1 §9).
+  Product unit = **Micro PBL**: a 20–30 min micro-project from a real contest scenario,
+  teaching 1–2 knowledge points, tag-searchable by students.
 - **Admin backend, trials, activation codes, invitations, site-config whitelist,
   AI gateway** (two-layer bulkheads + dynamic global valve + circuit breaker).
 

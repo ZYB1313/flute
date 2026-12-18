@@ -35,9 +35,9 @@ A new session "has taken over" when it can, without being told:
    (8 known failures), frontend 1,115 vitest cases.
 2. State the invariants: 45 tables / head 0049 / 212 endpoints; credits
    balance == sum(transactions); frozen prompt modules; single-worker rule.
-3. Name the next concrete step: **S0 — create `pbl_projects` / `pbl_blockers` /
-   `pbl_progress` / `pbl_blocker_refs` with migrations from 0050**, wire ProjectView
-   to real APIs, end the round with the four-piece ritual.
+3. Name the next concrete step: **S0 — backend Micro-PBL domain** (exact schema is the
+   dev AI's call per plan v1.1 §9; migrations from 0050; tags reuse the existing tag
+   system), wire ProjectView to real APIs, end the round with the four-piece ritual.
 4. Recite both red lines: not-a-prep-platform; no secrets in git; and it refuses
    any task that violates them.
 
