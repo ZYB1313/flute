@@ -58,11 +58,13 @@ export const SITE_CONFIG = {
     link_text: "前往爱发电",
   },
   afdian_enabled: true,
-  // P1-2 起入口由第二个开关单独控制（默认关闭，因为虎皮椒已上线）。
+  // P1-2 起入口由第二个开关单独控制（默认关闭）。
   // 这组用例测的就是「入口可见时」的行为，所以必须显式打开 ——
   // 只设 afdian_enabled 会让入口不渲染，用例失败但与产品无关。
   afdian_entry_visible: true,
   afdian_home_url: "https://afdian.com/a/example",
+  // 收款码渠道关闭：这组用例固定走爱发电入口。
+  manual_pay_enabled: false,
 };
 
 /** One library, so the home page renders a card rather than an empty state. */

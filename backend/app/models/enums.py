@@ -545,6 +545,8 @@ class PaymentChannel(StrEnum):
     rows or the queries that filter on it.
     """
 
+    # v2.2.1 历史兼容：虎皮椒渠道已下线，不再新建此渠道订单；保留枚举值
+    # 供历史订单行读取。
     HUPIJIAO = "hupijiao"
     AFDIAN = "afdian"
     # v1.4: own QR code, usable after ICP filing. A personal收款码 has NO payment

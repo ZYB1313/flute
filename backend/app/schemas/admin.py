@@ -87,9 +87,11 @@ class PublicSiteConfigOut(_Base):
         afdian_entry_visible: whether the afdian *frontend entry points* are
             shown. Distinct from ``afdian_enabled``: the channel can be on (its
             webhook still serving historical orders) while its buyer-facing
-            buttons are hidden because hupijiao is now the live channel.
-        hupijiao_enabled: whether the hupijiao purchase flow is switched on, so
+            buttons are hidden because the own-QR channel is now live.
+        manual_pay_enabled: whether the own-QR purchase flow is switched on, so
             the login page can show its buy button.
+        manual_pay_entry_visible: whether the own-QR frontend entry points are
+            shown, independent of the channel switch.
     """
 
     site_name: str = "Flute"
@@ -99,7 +101,8 @@ class PublicSiteConfigOut(_Base):
     afdian_enabled: bool = False
     afdian_home_url: str = ""
     afdian_entry_visible: bool = False
-    hupijiao_enabled: bool = False
+    manual_pay_enabled: bool = False
+    manual_pay_entry_visible: bool = False
 
 
 # ---------------------------------------------------------------------------

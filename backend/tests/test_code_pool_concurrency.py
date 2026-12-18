@@ -2,11 +2,11 @@
 
 WHY THIS FILE EXISTS
 --------------------
-``test_hupijiao_sign.py`` proves the gateway speaks correctly. It cannot prove
-the part that actually loses money: that two simultaneous buyers never receive
-the same code, and that a gateway which retries its callback -- hupijiao retries
-six times on any non-``success`` response -- never issues two licences for one
-payment.
+The pool's contract is the part that actually loses money: that two simultaneous
+buyers never receive the same code, and that a settlement delivered more than
+once (an admin confirming twice, a retried afdian webhook) never issues two
+licences for one payment. (v2.2.1 retired the hupijiao gateway; the retry
+guarantee now applies to every settlement path.)
 
 Both properties depend on PostgreSQL row locks, so both are untestable on SQLite
 and untestable through the ``session`` fixture. That fixture joins one outer
@@ -124,7 +124,7 @@ async def _make_order(session: AsyncSession, *, email: str, out_trade_no: str) -
         PaymentOrder: the flushed order.
     """
     order = PaymentOrder(
-        channel=PaymentChannel.HUPIJIAO,
+        channel=PaymentChannel.MANUAL,
         out_trade_no=out_trade_no,
         status=PaymentOrderStatus.PENDING,
         buyer_email=email,
@@ -372,7 +372,7 @@ async def test_acquire_ignores_codes_outside_the_gateway_pool(
 
     Migration 0005 backfilled historical rows to ``available``, and afdian keeps
     minting its own. Without the batch filter, allocation would happily hand a
-    backfilled or afdian-owned code to a hupijiao buyer -- selling something
+    backfilled or afdian-owned code to a payment buyer -- selling something
     another channel already controls.
 
     Args:
@@ -606,10 +606,10 @@ async def test_bind_is_idempotent_across_repeated_callbacks(
 ) -> None:
     """A retried callback must not issue a second licence.
 
-    Hupijiao retries six times unless it receives the literal text ``success``,
-    and the poll fallback can confirm the same payment independently. Both reach
-    :func:`bind_code`. Issuing twice would either violate the unique constraint
-    and fail a paid order, or -- worse -- grant two entitlements for one payment.
+    An admin may confirm the same receipt twice, and the afdian poll fallback can
+    confirm the same payment independently. Both reach :func:`bind_code`. Issuing
+    twice would either violate the unique constraint and fail a paid order, or --
+    worse -- grant two entitlements for one payment.
 
     Args:
         session: database session.

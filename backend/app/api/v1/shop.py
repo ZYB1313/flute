@@ -20,9 +20,10 @@ Top-up ordering
 ``POST /shop/orders`` creates a Credits top-up for the *signed-in* account. Unlike
 the activation-code purchase (which happens before an account exists and therefore
 verifies a mailbox code), a top-up is authenticated by the session and grants to
-``user_id`` directly. Hupijiao returns a QR to poll; afdian returns the author page
-plus the email/amount the buyer must use so the webhook can match the payment back
-to this order. The own-QR (manual) channel is reserved and not yet wired.
+``user_id`` directly. The own-QR (manual) channel returns the site's collection QR
+for the buyer to scan; afdian returns the author page plus the email/amount the
+buyer must use so the webhook can match the payment back to this order. A manual
+order settles only on admin confirmation — polling never settles on its own.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ from app.core.errors import BadRequest, ErrorCode, NotFound
 from app.core.ratelimit import check_rate
 from app.models.enums import PaymentChannel, PaymentOrderStatus
 from app.schemas.common import ok
-from app.services import config_service, shop_service
+from app.services import shop_service
 from app.services.config_service import get_config
 from app.services.credit_service import credit_view, list_transactions, rate_table
 
@@ -81,7 +82,6 @@ async def overview(session: DbSession, current: CurrentUser) -> dict[str, Any]:
         product["price_per_100_pages"] = round(price / pages * 100, 2)
 
     channels = {
-        "hupijiao": bool(await get_config(session, "hupijiao_enabled", default=False)),
         "afdian": bool(await get_config(session, "afdian_enabled", default=False)),
         "manual": bool(await get_config(session, "manual_pay_enabled", default=False)),
     }
@@ -126,7 +126,7 @@ class TopupOrderIn(BaseModel):
 
     Attributes:
         product_id: the catalogue id chosen on the subscription page.
-        channel: ``hupijiao`` or ``afdian``. ``manual`` is reserved.
+        channel: ``manual`` (own collection QR) or ``afdian``.
     """
 
     product_id: str = Field(min_length=1, max_length=64)
@@ -151,16 +151,15 @@ async def create_topup(
         request: the incoming request, for the client IP and rate limit.
 
     Returns:
-        dict[str, Any]: ``ok`` envelope. For hupijiao: order number, amount,
-        QR / H5 URLs and expiry. For afdian: order number, amount, the author
-        page URL and the exact email/amount the buyer must use when sponsoring.
+        dict[str, Any]: ``ok`` envelope. For manual: order number, amount, the
+        site collection QR, payee name, notice and expiry. For afdian: order
+        number, amount, the author page URL and the exact email/amount the buyer
+        must use when sponsoring.
     """
     try:
         channel = PaymentChannel(payload.channel)
     except ValueError:
         raise BadRequest("不支持的支付渠道", code=ErrorCode.BAD_REQUEST) from None
-    if channel is PaymentChannel.MANUAL:
-        raise BadRequest("自有收款码渠道暂未开放", code=ErrorCode.BAD_REQUEST)
 
     email = current.user.email or ""
     order = await shop_service.create_topup_order(
@@ -172,9 +171,10 @@ async def create_topup(
         ip=request_ip(request),
     )
 
-    if channel is PaymentChannel.HUPIJIAO:
-        cfg = await config_service.hupijiao_settings(session)
-        qrcode_url, mobile_url = await shop_service.topup_pay_urls(session, order, cfg)
+    if channel is PaymentChannel.MANUAL:
+        # Own collection QR: the buyer scans the site's static QR and pays. The
+        # order settles only when the operator confirms receipt — never on the
+        # buyer's word and never on a poll.
         return ok(
             {
                 "out_trade_no": order.out_trade_no,
@@ -182,8 +182,15 @@ async def create_topup(
                 "amount": str(order.amount),
                 "credits": order.credits_amount,
                 "channel": channel.value,
-                "qrcode_url": qrcode_url,
-                "mobile_url": mobile_url,
+                "qr_url": str(
+                    await get_config(session, "manual_pay_qr_url", default="") or ""
+                ),
+                "payee_name": str(
+                    await get_config(session, "manual_pay_payee_name", default="") or ""
+                ),
+                "notice": str(
+                    await get_config(session, "manual_pay_notice", default="") or ""
+                ),
                 "expires_at": order.expire_at.isoformat() if order.expire_at else None,
             }
         )
@@ -262,8 +269,9 @@ async def topup_status(
     this requires the session and refuses an order owned by someone else — the
     order number alone is not a capability here.
 
-    For a still-pending hupijiao order inside its window, asks the gateway as a
-    callback fallback and settles through the shared top-up path.
+    A manual order is read-only: it settles only on admin confirmation, so polling
+    can never grant Credits on the buyer's word. An afdian order, while pending,
+    asks the platform as a callback fallback and settles through the shared path.
 
     Args:
         out_trade_no: the merchant order number returned at creation.
@@ -283,15 +291,7 @@ async def topup_status(
     if order is None or order.user_id != current.user_id:
         raise NotFound("订单不存在", code=ErrorCode.NOT_FOUND)
 
-    # Hupijiao callback fallback: a still-pending order inside its window is
-    # re-queried at the gateway, exactly as the licence poll does.
     if (
-        order.channel is PaymentChannel.HUPIJIAO
-        and order.status is PaymentOrderStatus.PENDING
-        and order.expire_at > _utcnow()
-    ):
-        await _fallback_query_topup(session, order, ip=request_ip(request))
-    elif (
         order.channel is PaymentChannel.AFDIAN
         and order.status is PaymentOrderStatus.PENDING
     ):
@@ -315,66 +315,4 @@ async def topup_status(
             "credits": order.credits_amount,
             "channel": order.channel.value,
         }
-    )
-
-
-def _utcnow() -> Any:
-    from datetime import UTC, datetime
-
-    return datetime.now(UTC)
-
-
-async def _fallback_query_topup(session: Any, order: Any, *, ip: str | None) -> None:
-    """Re-query hupijiao for a pending top-up and settle if paid.
-
-    Mirrors the licence poll's safety net for a lost callback. A gateway outage
-    is not fatal: the callback may still arrive and the next poll retries.
-    """
-    import json
-
-    from sqlalchemy import select
-
-    from app.models.enums import CallbackDirection
-    from app.models.payment import PaymentOrder
-    from app.services.hupijiao_service import STATUS_PAID, HupijiaoClient, HupijiaoError
-
-    cfg = await config_service.hupijiao_settings(session)
-    if not cfg.appid or not cfg.appsecret:
-        return
-    client = HupijiaoClient(
-        appid=cfg.appid,
-        appsecret=cfg.appsecret,
-        gateway=cfg.gateway,
-        query_gateway=cfg.query_gateway,
-    )
-    try:
-        query = await client.query_order(out_trade_no=order.out_trade_no)
-    except HupijiaoError:
-        return
-    if not (query.found and query.status == STATUS_PAID):
-        return
-    locked = (
-        await session.execute(
-            select(PaymentOrder)
-            .where(PaymentOrder.out_trade_no == order.out_trade_no)
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if locked is None:
-        return
-    raw = json.dumps(
-        {"status": query.status, "open_order_id": query.open_order_id, "found": query.found},
-        ensure_ascii=False,
-    )
-    await shop_service.settle_topup(
-        session,
-        order=locked,
-        transaction_id=None,
-        open_order_id=query.open_order_id or None,
-        platform_status=query.status,
-        direction=CallbackDirection.QUERY,
-        raw_payload=raw,
-        signature_valid=True,
-        amount_matched=True,
-        ip=ip,
     )

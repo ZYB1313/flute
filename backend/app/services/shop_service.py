@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -52,14 +54,13 @@ from app.models.enums import (
 from app.models.payment import PaymentOrder
 from app.services import config_service, credit_service
 from app.services.audit import write_audit
-from app.services.config_service import HupijiaoSettings
-from app.services.hupijiao_service import HupijiaoClient, sanitize_title
 
 __all__ = [
     "catalogue",
     "create_topup_order",
     "find_product",
     "match_afdian_topup",
+    "sanitize_title",
     "sales_paused",
     "settle_topup",
 ]
@@ -77,7 +78,7 @@ _DEFAULT_PRODUCTS: list[dict[str, Any]] = [
         "credits": 5000,
         "price": "9.90",
         "highlight": False,
-        "channels": ["hupijiao", "afdian", "manual"],
+        "channels": ["afdian", "manual"],
     },
     {
         "id": "credits_12000",
@@ -85,7 +86,7 @@ _DEFAULT_PRODUCTS: list[dict[str, Any]] = [
         "credits": 12000,
         "price": "19.90",
         "highlight": True,
-        "channels": ["hupijiao", "afdian", "manual"],
+        "channels": ["afdian", "manual"],
     },
     {
         "id": "credits_20000",
@@ -93,13 +94,48 @@ _DEFAULT_PRODUCTS: list[dict[str, Any]] = [
         "credits": 20000,
         "price": "29.90",
         "highlight": False,
-        "channels": ["hupijiao", "afdian", "manual"],
+        "channels": ["afdian", "manual"],
     },
 ]
 
 #: Order-number prefix for Credits top-ups. Distinct from the licence flow's
-#: ``HP`` so an operator can tell the two apart in the order list at a glance.
+#: ``MP`` so an operator can tell the two apart in the order list at a glance.
 _TOPUP_PREFIX = "CR"
+
+#: Characters rejected in an order title. ``%`` breaks URL decoding in payment
+#: pages; emoji and other symbols are outside what those fields accept.
+_TITLE_FORBIDDEN = re.compile(r"[%\U0001F000-\U0001FAFF☀-➿️]")
+
+_MAX_TITLE_CHARS = 42
+
+
+def sanitize_title(text: str) -> str:
+    """Coerce a product title into something payment pages will accept.
+
+    Strips control characters and combining marks, removes ``%`` and emoji,
+    collapses whitespace, and truncates to :data:`_MAX_TITLE_CHARS`. Moved here
+    from the retired hupijiao service (v2.2.1): every channel still needs a safe
+    title on the order row, and the shop owns the catalogue the titles come from.
+
+    Args:
+        text: the raw title from configuration or the catalogue.
+
+    Returns:
+        str: a safe title. Empty input yields ``"Flute 会员"`` so a title is
+        always present (the field is required).
+    """
+    if not text:
+        return "Flute 会员"
+    # NFKC folds full-width and compatibility forms to their canonical shape,
+    # then strip combining marks so nothing renders as a stray diacritic.
+    normalised = unicodedata.normalize("NFKC", text)
+    normalised = "".join(ch for ch in normalised if not unicodedata.combining(ch))
+    normalised = "".join(ch for ch in normalised if ch.isprintable())
+    cleaned = _TITLE_FORBIDDEN.sub("", normalised)
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return "Flute 会员"
+    return cleaned[:_MAX_TITLE_CHARS]
 
 
 async def catalogue(session: AsyncSession) -> list[dict[str, Any]]:
@@ -281,22 +317,17 @@ async def create_topup_order(
         raise ServiceUnavailable("商品价格未配置", code=ErrorCode.SERVICE_UNAVAILABLE)
 
     enabled_key = {
-        PaymentChannel.HUPIJIAO: "hupijiao_enabled",
         PaymentChannel.AFDIAN: "afdian_enabled",
         PaymentChannel.MANUAL: "manual_pay_enabled",
-    }[channel]
-    if not bool(await config_service.get_config(session, enabled_key, default=False)):
+    }
+    if channel not in enabled_key:
+        raise NotFound("该商品不支持此支付渠道", code=ErrorCode.NOT_FOUND)
+    if not bool(await config_service.get_config(session, enabled_key[channel], default=False)):
         raise Forbidden("支付渠道未开启", code=ErrorCode.FORBIDDEN)
 
-    if channel is PaymentChannel.AFDIAN:
-        # 爱发电是「跳转赞助 + 邮箱/金额匹配」，买家可能几小时后才付；
-        # 10 分钟虎皮椒 TTL 会让订单早早过期、匹配不上。给 24h，与清理窗口对齐。
-        ttl = 24 * 60
-    else:
-        ttl = int(
-            await config_service.get_config(session, "hupijiao_order_ttl_minutes", default=10)
-            or 10
-        )
+    # 两个在售渠道都没有网关 TTL：爱发电靠邮箱+金额匹配、收款码等站长确认，
+    # 买家都可能几小时后才付。统一 24h 展示窗口；收款码订单另被过期清扫豁免。
+    ttl = 24 * 60
     order = PaymentOrder(
         channel=channel,
         out_trade_no=_make_topup_trade_no(),
@@ -336,51 +367,6 @@ async def create_topup_order(
     return order
 
 
-async def topup_pay_urls(
-    session: AsyncSession, order: PaymentOrder, cfg: HupijiaoSettings
-) -> tuple[str, str]:
-    """Ask hupijiao for the QR / H5 URLs of a top-up order.
-
-    Args:
-        session: database session.
-        order: the pending top-up order (amount already frozen on the row).
-        cfg: gateway settings.
-
-    Returns:
-        tuple[str, str]: ``(qrcode_url, mobile_url)``.
-
-    Raises:
-        ServiceUnavailable: the gateway is not fully configured.
-        HupijiaoError: the gateway rejected the order or was unreachable.
-    """
-    if not cfg.appid or not cfg.appsecret or not cfg.notify_url:
-        raise ServiceUnavailable("支付渠道未配置", code=ErrorCode.SERVICE_UNAVAILABLE)
-    client = HupijiaoClient(
-        appid=cfg.appid,
-        appsecret=cfg.appsecret,
-        gateway=cfg.gateway,
-        query_gateway=cfg.query_gateway,
-    )
-    result = await client.create_order(
-        out_trade_no=order.out_trade_no,
-        total_fee=str(order.amount),
-        title=order.title,
-        notify_url=cfg.notify_url,
-        return_url=cfg.return_url,
-    )
-    order.open_order_id = result.order_id or None
-    order.raw_response = json.dumps(
-        {
-            "openid": result.order_id,
-            "url_qrcode": result.qrcode_url,
-            "url": result.mobile_url,
-        },
-        ensure_ascii=False,
-    )
-    await session.flush()
-    return result.qrcode_url, result.mobile_url
-
-
 async def settle_topup(
     session: AsyncSession,
     *,
@@ -397,8 +383,9 @@ async def settle_topup(
     """Confirm a paid Credits top-up: grant the balance, idempotently.
 
     The caller has already locked the order row and verified the payment is
-    genuine (signature + amount for hupijiao; platform re-query for afdian). This
-    re-checks only idempotency, because a concurrent path may have settled it.
+    genuine (platform re-query for afdian; operator confirmation for the own-QR
+    channel). This re-checks only idempotency, because a concurrent path may have
+    settled it.
 
     Args:
         session: database session.
@@ -421,6 +408,7 @@ async def settle_topup(
     if order.status == PaymentOrderStatus.PAID:
         await _log_callback(
             session,
+            channel=order.channel,
             order_id=order.id,
             out_trade_no=order.out_trade_no,
             direction=direction,
@@ -439,6 +427,7 @@ async def settle_topup(
         logger.error("paid topup %s has no grant target; cannot fulfil", order.out_trade_no)
         await _log_callback(
             session,
+            channel=order.channel,
             order_id=order.id,
             out_trade_no=order.out_trade_no,
             direction=direction,
@@ -488,6 +477,7 @@ async def settle_topup(
     )
     await _log_callback(
         session,
+        channel=order.channel,
         order_id=order.id,
         out_trade_no=order.out_trade_no,
         direction=direction,

@@ -68,7 +68,7 @@ TokenType = Literal["access", "refresh"]
 # correctly when transcribed by hand or over the phone.
 ALPHABET_CODE: Final[str] = "ABCDEFGHJKMNPQRTUVWXY2346789"
 
-# Hupijiao pool alphabet, specified by the operator: the 24 letters minus I and
+# Payment pool alphabet, specified by the operator: the 24 letters minus I and
 # O, plus the 8 digits minus 0 and 1 -- 32 characters, none of which can be
 # mistaken for another when read aloud or copied. It differs from
 # ALPHABET_CODE (which also drops 5/S/Z for even lower confusion risk) because
@@ -77,7 +77,9 @@ ALPHABET_CODE: Final[str] = "ABCDEFGHJKMNPQRTUVWXY2346789"
 #
 # Kept as a SEPARATE constant rather than replacing ALPHABET_CODE: existing
 # afdian codes were generated from the old alphabet, and changing it would not
-# retro-affect them but would make new and old codes look inconsistent.
+# retro-affect them but would make new and old codes look inconsistent. The
+# constant name keeps the historical "hupijiao" spelling (v2.2.1 retired that
+# gateway) so imports across the codebase stay stable.
 ALPHABET_CODE_HUPIJIAO: Final[str] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 _BCRYPT_MAX_BYTES: Final[int] = 72
@@ -379,7 +381,7 @@ def generate_activation_code(length: int = 16, prefix: str = "KB") -> str:
 
 
 def generate_pool_code(length: int = 16, prefix: str = "") -> str:
-    """Generate a hupijiao activation code from the operator-specified alphabet.
+    """Generate a payment-pool activation code from the operator-specified alphabet.
 
     Uses :data:`ALPHABET_CODE_HUPIJIAO` (32 chars) rather than
     :data:`ALPHABET_CODE` (28 chars). Entropy comes from :func:`secrets.choice`,

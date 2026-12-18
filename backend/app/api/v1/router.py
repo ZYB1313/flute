@@ -62,15 +62,14 @@ api_router.include_router(public.router)
 # Afdian webhook. Public and UNSIGNED by the platform, so its own module
 # documents why it acknowledges every delivery with a 200.
 #
-# v1.2.4 起爱发电渠道可由后台启用，与虎皮椒并行。路由始终挂载：无论开关状态，
+# v1.2.4 起爱发电渠道可由后台启用，与收款码渠道并行。路由始终挂载：无论开关状态，
 # 历史订单的回调仍须能被处理，否则关闭入口会导致已在途订单掉单。
 # 前端入口由 afdian_entry_visible 控制。
 api_router.include_router(afdian.router)
 
-# Hupijiao payment channel: buyer ordering, status polling, and the gateway
-# callback. Ordering and polling are rate-limited; the callback is public and
-# protected by signature verification inside the service. See the module
-# docstring for why it always answers "success" and reads the raw form.
+# Own-QR payment channel (v2.2.1): buyer ordering and status polling, both
+# rate-limited. There is no gateway callback -- settlement is confirmed by an
+# admin in the console. See the module docstring.
 api_router.include_router(payments.router)
 
 # Attachment access (F1 / G6): signed URL issuance plus the download itself.

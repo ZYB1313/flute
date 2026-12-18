@@ -28,7 +28,7 @@ import type {
   PaymentOrderDetail,
   PaymentOrderPage,
   PublicSiteConfig,
-  RecheckOut,
+  ConfirmOut,
   UploadBatchOut,
 } from "./adminTypes";
 import type { AdminTotpEnrolOut, AdminTotpStatusOut, UserOut } from "./types";
@@ -106,23 +106,6 @@ export interface CaptchaCheckOut {
  */
 export function checkCaptcha(): Promise<CaptchaCheckOut> {
   return adminPost<CaptchaCheckOut>("/admin/config/captcha-check");
-}
-
-/** 虎皮椒凭据自检结果。 */
-export interface PaymentProbeOut {
-  reachable: boolean;
-  config_ok: boolean;
-  code: string;
-  message: string;
-}
-
-/**
- * 用查单接口探测虎皮椒凭据是否正确，不创建订单、不扣钱。
- *
- * 「订单不存在」恰恰是凭据正确的证明：网关先验签名再找订单。
- */
-export function probePayment(): Promise<PaymentProbeOut> {
-  return adminPost<PaymentProbeOut>("/admin/payments/probe");
 }
 
 // ---------------------------------------------------------------------------
@@ -384,7 +367,7 @@ export function adminMe(): Promise<UserOut> {
 export type { AfdianOrder };
 
 // ---------------------------------------------------------------------------
-// hupijiao payment channel
+// manual QR payment channel
 // ---------------------------------------------------------------------------
 
 /**
@@ -406,11 +389,11 @@ export function listPaymentOrders(params?: {
 }
 
 /**
- * Read one order in full: gateway response plus every callback attempt.
+ * Read one order in full: recorded evidence plus every callback attempt.
  *
- * The screen for "the buyer says they paid". The callback log shows whether the
- * notification never arrived, failed verification, or was rejected on amount —
- * which is what turns a dispute into a diagnosis.
+ * The screen for "the buyer says they paid". The log shows whether a
+ * confirmation was recorded, was a duplicate, or failed — which is what turns
+ * a dispute into a diagnosis.
  *
  * Args:
  *   orderId: the local order id.
@@ -424,20 +407,20 @@ export function getPaymentOrder(orderId: string): Promise<PaymentOrderDetail> {
 }
 
 /**
- * Re-ask the gateway about a pending order and settle it if genuinely paid.
+ * Confirm a pending manual order once the payment is verified received.
  *
- * The recovery path for a dropped callback. Deliberately not a "force issue":
- * it settles only on a gateway-confirmed payment, so an operator cannot mint
- * access from a mistaken belief that someone paid.
+ * The operator's act for the own-QR channel: the buyer scanned the site QR and
+ * paid, the operator checked the money arrived, and now confirms. Restricted to
+ * the manual channel and a still-pending order; idempotent and audited.
  *
  * Args:
  *   orderId: the local order id.
  *
  * Returns:
- *   Promise<RecheckOut>: the order's status and the settlement verdict.
+ *   Promise<ConfirmOut>: the order's status and the settlement verdict.
  */
-export function recheckPaymentOrder(orderId: string): Promise<RecheckOut> {
-  return adminPost<RecheckOut>(`/admin/payments/orders/${orderId}/recheck`, {});
+export function confirmPaymentOrder(orderId: string): Promise<ConfirmOut> {
+  return adminPost<ConfirmOut>(`/admin/payments/orders/${orderId}/confirm`, {});
 }
 
 /**

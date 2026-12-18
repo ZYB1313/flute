@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * Hupijiao purchase flow (buyer-facing).
+ * Manual QR purchase flow (buyer-facing).
  *
  * A separate route rather than a panel inside LoginView, for the same reason
  * ExpiredView is separate: this is a self-contained flow with its own state
@@ -11,8 +11,8 @@
  * THREE STEPS, ONE SCREEN:
  *   1. email  — the buyer enters the address the licence will be bound to, and
  *               requests a verification code (purpose="purchase").
- *   2. pay    — the code unlocks order creation; the gateway's QR / H5 URLs come
- *               back and we poll for payment.
+ *   2. pay    — the code unlocks order creation; the site's static payment QR
+ *               comes back and we poll (read-only) until the operator confirms.
  *   3. done   — payment confirmed; the licence is already bound, so the buyer
  *               just signs in. No activation code is shown, because in the pool
  *               model a code's plaintext is unrecoverable and the buyer never
@@ -28,11 +28,10 @@
  *
  * QR RENDERING
  * ------------
- * No QR library is bundled, and calling a third-party QR image service would
- * send the payment URL off-site — unacceptable for a payment link. Instead we
- * embed the gateway's own `url_qrcode` page (which renders the scannable code)
- * in an iframe, with an "open in a new window" fallback in case the gateway
- * disallows framing. The `url` field is offered as the mobile / H5 path.
+ * The QR is the site's own static payment code image, configured by the
+ * operator — no third-party QR service and no gateway page is involved. The
+ * buyer scans it with their phone; settlement happens only when the operator
+ * confirms receipt in the admin console, never on the buyer's word.
  */
 import { NButton, NInput, NSpin, useMessage } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
@@ -68,13 +67,13 @@ const emailValid = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.
 const codeValid = computed(() => code.value.trim().length >= 4);
 
 /**
- * Afdian mode (compliance): Hupijiao is disabled, so the purchase page shows the
+ * Afdian mode: the own-QR channel is off, so the purchase page shows the
  * creator's Afdian homepage instead of the email-verification-code + QR flow.
  * The buyer pays on Afdian (entering their registration email in the custom
  * info field); the code then appears in the persistent floating widget.
  */
 const afdianMode = computed(
-  () => !!site.config?.afdian_enabled && !site.config?.hupijiao_enabled,
+  () => !!site.config?.afdian_enabled && !site.config?.manual_pay_enabled,
 );
 const afdianUrl = computed(() => site.config?.afdian_home_url || "");
 /** 赞助须知弹窗（复用 PurchaseFlow 的须知页，爱发电模式下下一步跳主页）。 */
@@ -87,26 +86,17 @@ const noticeOpen = ref(false);
 let resendTimer: ReturnType<typeof setInterval> | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-/** Poll every 6s — inside the gateway's recommended 5-10s band. */
+/** Poll every 6s — read-only status checks, never a settlement trigger. */
 const POLL_INTERVAL_MS = 6000;
-/** Stop polling after 10 minutes, per the gateway's guidance. */
-const POLL_MAX_MS = 10 * 60 * 1000;
-/** The QR is valid for about five minutes; nudge the buyer to refresh after. */
-const QR_VALID_SECONDS = 300;
+/** Stop polling after 30 minutes; the order itself is never auto-cancelled. */
+const POLL_MAX_MS = 30 * 60 * 1000;
 
 let pollStartedAt = 0;
-/** Seconds left on the current QR, for the "please refresh" hint. */
-const qrSecondsLeft = ref(QR_VALID_SECONDS);
-let qrTimer: ReturnType<typeof setInterval> | null = null;
 
 function stopPolling(): void {
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
-  }
-  if (qrTimer) {
-    clearInterval(qrTimer);
-    qrTimer = null;
   }
 }
 
@@ -165,12 +155,12 @@ async function createPayment(): Promise<void> {
 }
 
 /**
- * Refresh the QR by creating a fresh order.
+ * Start over with a fresh order.
  *
- * The gateway's QR expires after ~5 minutes. Rather than show a dead code, the
- * buyer can start over: the previous order stays pending and its code is released
- * by the daily sweep if it is never paid. We stop the old poll first so two
- * timers never race on two order numbers.
+ * The site QR never expires, but a buyer may want to re-enter their email or
+ * restart after a mistake. The previous order stays pending until the operator
+ * confirms or cancels it. We stop the old poll first so two timers never race
+ * on two order numbers.
  */
 async function refreshOrder(): Promise<void> {
   stopPolling();
@@ -186,14 +176,10 @@ async function refreshOrder(): Promise<void> {
 function startPolling(outTradeNo: string): void {
   stopPolling();
   pollStartedAt = Date.now();
-  qrSecondsLeft.value = QR_VALID_SECONDS;
-
-  qrTimer = setInterval(() => {
-    if (qrSecondsLeft.value > 0) qrSecondsLeft.value -= 1;
-  }, 1000);
 
   pollTimer = setInterval(async () => {
-    // Hard stop at the max window even if the gateway still says "waiting".
+    // Stop polling at the max window; the order stays pending and the operator
+    // can still confirm it later — the buyer just reopens the page to check.
     if (Date.now() - pollStartedAt > POLL_MAX_MS) {
       stopPolling();
       return;
@@ -208,14 +194,12 @@ function startPolling(outTradeNo: string): void {
         error.value = "订单已取消，请重新下单";
       }
     } catch {
-      // A failed poll is not fatal: the next tick retries, and the backend's
-      // query fallback can still settle the order. Stay silent to avoid a wall
-      // of toasts on a flaky connection.
+      // A failed poll is not fatal: the next tick retries, and the operator's
+      // confirmation still lands server-side. Stay silent to avoid a wall of
+      // toasts on a flaky connection.
     }
   }, POLL_INTERVAL_MS);
 }
-
-const qrExpired = computed(() => qrSecondsLeft.value <= 0);
 
 function goLogin(): void {
   void router.push({ name: "login" });
@@ -329,52 +313,33 @@ function goLogin(): void {
         </p>
 
         <div class="purchase__qr">
-          <!-- The gateway's own QR page, framed. A payment link is never sent to a
-               third-party QR service; this is the gateway's rendering of it. -->
-          <iframe
+          <!-- The site's own static payment QR image, configured by the operator. -->
+          <img
             v-if="order.qrcode_url"
-            class="purchase__qr-frame"
+            class="purchase__qr-img"
             :src="order.qrcode_url"
-            title="支付二维码"
-            referrerpolicy="no-referrer"
+            alt="收款二维码"
           />
           <n-spin v-else size="large" />
         </div>
 
-        <p v-if="qrExpired" class="purchase__warn">
-          二维码可能已过期。请刷新后重新生成。
+        <p v-if="order.payee_name" class="purchase__hint purchase__hint--center">
+          收款方：{{ order.payee_name }}
         </p>
-        <p v-else class="purchase__hint purchase__hint--center">
-          请使用微信 / 支付宝扫描二维码完成支付，本页会自动确认。
+        <p v-if="order.notice" class="purchase__hint purchase__hint--center">
+          {{ order.notice }}
         </p>
-
-        <div class="purchase__links">
-          <a
-            v-if="order.qrcode_url"
-            class="purchase__link"
-            :href="order.qrcode_url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            在新窗口打开二维码
-          </a>
-          <a
-            v-if="order.mobile_url"
-            class="purchase__link"
-            :href="order.mobile_url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            手机打开支付页
-          </a>
-        </div>
+        <p class="purchase__hint purchase__hint--center">
+          请用手机扫码完成支付。站长核实到账后，本页会自动显示购买结果。
+        </p>
+        <p class="purchase__hint purchase__hint--center">订单号：{{ order.out_trade_no }}</p>
 
         <div class="purchase__polling">
           <n-spin size="small" />
-          <span>正在等待支付确认…</span>
+          <span>正在等待付款确认…</span>
         </div>
 
-        <n-button secondary block @click="refreshOrder">刷新 / 重新下单</n-button>
+        <n-button secondary block @click="refreshOrder">重新下单</n-button>
         <n-button text class="purchase__back" @click="goLogin">← 返回登录</n-button>
       </section>
 
@@ -524,13 +489,6 @@ function goLogin(): void {
   color: var(--c-error, #d03050);
 }
 
-.purchase__warn {
-  margin: 0;
-  font-size: var(--fs-sm, 13px);
-  color: var(--c-warning, #f0a020);
-  text-align: center;
-}
-
 .purchase__amount {
   margin: 0;
   text-align: center;
@@ -552,27 +510,10 @@ function goLogin(): void {
   background: #fff;
 }
 
-.purchase__qr-frame {
+.purchase__qr-img {
   width: 240px;
   height: 240px;
-  border: 0;
-}
-
-.purchase__links {
-  display: flex;
-  justify-content: center;
-  gap: var(--sp-4);
-  flex-wrap: wrap;
-}
-
-.purchase__link {
-  font-size: var(--fs-sm, 13px);
-  color: var(--c-primary, #18a058);
-  text-decoration: none;
-}
-
-.purchase__link:hover {
-  text-decoration: underline;
+  object-fit: contain;
 }
 
 .purchase__polling {

@@ -7,7 +7,7 @@ WHY NOT EXTEND ``afdian_orders``
 That table is shaped by the afdian platform's payload: ``remark``,
 ``month_count``, ``plan_id``, ``platform_user_private_id`` and a status enum
 whose members (``PENDING_EMAIL``, ``REDEEMED``) describe afdian's
-"buyer may not have left an email" problem. A hupijiao order has none of
+"buyer may not have left an email" problem. A manual order has none of
 those and has fields afdian lacks (our own ``out_trade_no`` is authoritative
 rather than the platform's, and the amount is set by *us* before the buyer
 pays, which is what makes the callback's amount check meaningful).
@@ -138,12 +138,12 @@ class PaymentOrder(UUIDPkMixin, TimestampMixin, Base):
         Index("ix_payment_orders_buyer_email", "buyer_email"),
         # Admin default view: recent orders by status.
         Index("ix_payment_orders_status_created", "status", "created_at"),
-        {"comment": "Orders placed through payment gateways"},
+        {"comment": "Orders placed through payment channels"},
     )
 
     channel: Mapped[PaymentChannel] = mapped_column(
         str_enum(PaymentChannel, length=20),
-        default=PaymentChannel.HUPIJIAO,
+        default=PaymentChannel.MANUAL,
         nullable=False,
     )
     out_trade_no: Mapped[str] = mapped_column(
@@ -160,7 +160,7 @@ class PaymentOrder(UUIDPkMixin, TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(128), nullable=False, default="")
 
     # ---- v1.4: what this order actually sells -------------------------------
-    # Before this, every order sold the same thing at ``hupijiao_price``. A Credits
+    # Before this, every order sold the same thing at one configured price. A Credits
     # package needs its own price and its own delivery, so the product is recorded
     # on the row rather than inferred from the amount (two products could share a
     # price, and inferring would then deliver the wrong one).
@@ -296,7 +296,7 @@ class PaymentCallback(Base):
     out_trade_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
     channel: Mapped[PaymentChannel] = mapped_column(
         str_enum(PaymentChannel, length=20),
-        default=PaymentChannel.HUPIJIAO,
+        default=PaymentChannel.MANUAL,
         nullable=False,
     )
     direction: Mapped[CallbackDirection] = mapped_column(

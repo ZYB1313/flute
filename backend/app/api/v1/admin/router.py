@@ -51,12 +51,12 @@ admin_router = APIRouter(prefix="/admin")
 admin_router.include_router(config.router)
 
 # Sales channel (afdian) — v1.2.4 起可由后台一键启用（afdian_enabled +
-# afdian_entry_visible），与虎皮椒并行。路由始终挂载：无论开关状态，
+# afdian_entry_visible），与收款码渠道并行。路由始终挂载：无论开关状态，
 # 历史订单的回调与查询都必须可用，否则关闭入口会让已在途订单掉单。
 admin_router.include_router(afdian.router)
 
-# Payment channel (hupijiao): order list and detail with its callback log, pool
-# stock, batch code generation, and a gateway recheck for dropped callbacks.
+# Payment channel (own QR): order list and detail with its callback log, pool
+# stock, batch code generation, and manual receipt confirmation.
 admin_router.include_router(payments.router)
 
 # Reader accounts: status changes, licence extensions and forced sign-out

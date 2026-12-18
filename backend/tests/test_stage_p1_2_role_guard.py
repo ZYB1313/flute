@@ -359,7 +359,7 @@ async def test_payment_binding_also_creates_only_role_user(session: AsyncSession
     )
     session.add(code)
     order = PaymentOrder(
-        channel=PaymentChannel.HUPIJIAO,
+        channel=PaymentChannel.MANUAL,
         out_trade_no="I7-BIND-1",
         status=PaymentOrderStatus.PENDING,
         buyer_email="i7-buyer@example.com",

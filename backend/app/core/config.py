@@ -261,33 +261,6 @@ class Settings(BaseSettings):
     activation_code_prefix: str = "KB"
     activation_code_length: int = Field(default=16, ge=8, le=32)
 
-    # ---------- hupijiao (虎皮椒) payment gateway ----------
-    # Environment-variable FALLBACK only. The authoritative source is the
-    # ``site_config`` table (admin-editable without a redeploy); these exist so
-    # a fresh container can boot with a working gateway before anyone has opened
-    # the admin form, and so secrets can be injected by the deployer's secret
-    # manager rather than typed into a browser. ``hupijiao_settings`` in
-    # config_service reads database-first and falls back to these.
-    #
-    # The gateway URLs are public endpoints, not credentials, so they carry
-    # real defaults. ``appsecret`` does NOT: it is empty here and must come from
-    # the environment or the database. It is listed in ``safe_repr`` so it can
-    # never reach a log.
-    hupijiao_enabled: bool = False
-    hupijiao_test_mode: bool = True
-    hupijiao_appid: str = ""
-    hupijiao_appsecret: str = ""
-    hupijiao_gateway: str = "https://api.xunhupay.com/payment/do.html"
-    hupijiao_query_gateway: str = "https://api.xunhupay.com/payment/query.html"
-    hupijiao_notify_url: str = ""
-    hupijiao_return_url: str = ""
-    hupijiao_price: str = ""
-    hupijiao_title: str = "Flute 知识库会员"
-    hupijiao_code_length: int = Field(default=16, ge=8, le=32)
-    hupijiao_code_kind: Literal["full", "trial", "internal"] = "full"
-    hupijiao_code_expire_days: int = Field(default=0, ge=0, le=3650)
-    hupijiao_order_ttl_minutes: int = Field(default=30, ge=5, le=1440)
-
     # ---------- storage ----------
     storage_backend: Literal["local", "minio"] = "local"
     storage_local_root: str = "/data/storage"
@@ -908,7 +881,6 @@ class Settings(BaseSettings):
             "resend_api_key",
             "meili_api_key",
             "seed_admin_password",
-            "hupijiao_appsecret",
         }
         data = self.model_dump()
         for key in secret_fields:

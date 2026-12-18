@@ -133,7 +133,7 @@ const board = computed(() => {
  * The afdian "buy a code" affordance. Gated on TWO flags:
  * `afdian_enabled` (the channel is on) AND `afdian_entry_visible` (the operator
  * wants the buttons shown). The second defaults to false, so the afdian entry
- * points are hidden now that hupijiao is the live channel — but flipping
+ * points are hidden now that the own-QR channel is the live one — but flipping
  * `afdian_entry_visible` in the admin re-opens them without a redeploy.
  */
 const afdianUrl = computed(() => {
@@ -144,8 +144,8 @@ const afdianUrl = computed(() => {
 });
 /** Whether the afdian code-lookup panel should render (same visibility gate). */
 const afdianEntryVisible = computed(() => Boolean(site.config?.afdian_entry_visible));
-/** Whether the hupijiao purchase flow is switched on, for its buy button. */
-const hupijiaoEnabled = computed(() => Boolean(site.config?.hupijiao_enabled));
+/** Whether the own-QR purchase flow is switched on, for its buy button. */
+const manualPayEnabled = computed(() => Boolean(site.config?.manual_pay_enabled));
 
 // ---------------------------------------------------------------------------
 // buyer self-service code lookup
@@ -444,11 +444,11 @@ async function submit(): Promise<void> {
         </a>
       </section>
 
-      <!-- Purchase entry point. Hupijiao is the live channel: shown when the
-           operator switched it on. Sits above the sign-in form because a
+      <!-- Purchase entry point. The own-QR channel is the live one: shown when
+           the operator switched it on. Sits above the sign-in form because a
            first-time visitor's next step is to buy, not to log in. -->
       <button
-        v-if="hupijiaoEnabled"
+        v-if="manualPayEnabled"
         type="button"
         class="login__buy login__buy--primary"
         @click="router.push({ name: 'purchase' })"
@@ -458,7 +458,7 @@ async function submit(): Promise<void> {
 
       <!-- Sales entry point: shown only when the operator switched the afdian
            channel on AND set a home URL AND re-enabled its entry points
-           (afdian_entry_visible, off by default now that hupijiao is live). -->
+           (afdian_entry_visible, off by default now that the own-QR channel is live). -->
       <a
         v-if="afdianUrl"
         class="login__buy"
@@ -476,7 +476,7 @@ async function submit(): Promise<void> {
            the sign-in form down for every other visitor.
            Gated on afdianEntryVisible: these are afdian-channel codes looked up
            by the email used on an afdian order, so the panel is hidden together
-           with the rest of the afdian entry points. Hupijiao buyers need no
+           with the rest of the afdian entry points. Own-QR buyers need no
            lookup — paying binds the licence to their email and they sign in. -->
       <div v-if="afdianEntryVisible" class="login__lookup">
         <button type="button" class="login__lookup-toggle" @click="toggleLookup">
@@ -1329,7 +1329,7 @@ async function submit(): Promise<void> {
   background: color-mix(in srgb, var(--c-warning) 22%, transparent);
 }
 
-/* The hupijiao entry is the primary action, so it reads in the accent colour
+/* The own-QR purchase entry is the primary action, so it reads in the accent colour
    rather than the warning tone used by the (now-hidden) afdian link. It is a
    <button> that navigates via the router, hence cursor/width/font that an <a>
    would inherit for free. */

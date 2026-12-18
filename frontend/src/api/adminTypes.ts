@@ -50,11 +50,13 @@ export interface PublicSiteConfig {
    * Whether the afdian *frontend entry points* are shown. Distinct from
    * `afdian_enabled`: the channel can stay on (its webhook still serving
    * historical orders) while its buyer-facing buttons are hidden because
-   * hupijiao is now the live channel. Defaults to false (hidden).
+   * the own-QR channel is now the live one. Defaults to false (hidden).
    */
   afdian_entry_visible: boolean;
-  /** Whether the hupijiao purchase flow is on, so the page shows its button. */
-  hupijiao_enabled: boolean;
+  /** Whether the own-QR purchase flow is on, so the page shows its button. */
+  manual_pay_enabled: boolean;
+  /** Whether the own-QR buyer-facing entry points are shown. */
+  manual_pay_entry_visible: boolean;
   /**
    * Aliyun Captcha 2.0. All optional because an older backend simply omits
    * them, and an absent value must mean "off" rather than break the page.
@@ -82,21 +84,27 @@ export interface PublicSiteConfig {
 }
 
 // ---------------------------------------------------------------------------
-// hupijiao payment
+// manual QR payment (own payment code, operator-confirmed)
 // ---------------------------------------------------------------------------
 
-/** A freshly created order and its payment URLs. */
+/** A freshly created order and its payment instructions. */
 export interface CreateOrderOut {
   /** Our merchant order number; used to poll status. */
   out_trade_no: string;
   status: string;
   /** The price charged, as a string to avoid float drift. */
   amount: string;
-  /** PC scan-to-pay URL. Valid for about five minutes. */
+  /** The site's static payment QR image URL — not a five-minute gateway code. */
   qrcode_url: string;
-  /** H5 URL for a phone browser. */
+  /** The payment channel; currently always "manual". */
+  channel: string;
+  /** Payee name shown next to the QR so the buyer can verify the recipient. */
+  payee_name: string;
+  /** Operator notice shown with the QR (e.g. payment remark rules). */
+  notice: string;
+  /** H5 URL, kept for shape stability; empty on the manual channel. */
   mobile_url: string;
-  /** When the locked code is released if still unpaid (ISO string). */
+  /** Order expiry (ISO string); manual orders await operator confirmation. */
   expires_at: string | null;
 }
 
@@ -122,8 +130,8 @@ export interface CallbackLogOut {
   amount_matched: boolean | null;
   result: string;
   error_detail: string | null;
-  /** Exactly what the gateway sent (or what our query returned). Admin-only:
-   * this is the evidence trail for a disputed payment. */
+  /** Exactly what was recorded (callback payload or confirmation detail).
+   * Admin-only: this is the evidence trail for a disputed payment. */
   raw_payload: string | null;
   request_ip: string | null;
   created_at: string | null;
@@ -163,11 +171,11 @@ export interface PaymentOrderPage {
   meta: PageMeta;
 }
 
-/** `GET /admin/payments/orders/{id}` — one order, its gateway response and log. */
+/** `GET /admin/payments/orders/{id}` — one order, its evidence and log. */
 export interface PaymentOrderDetail extends PaymentOrderOut {
-  /** Exactly what the gateway returned at order time, kept for diagnosis. */
+  /** Exactly what was recorded at order time, kept for diagnosis. */
   raw_response: string | null;
-  /** Every callback and query attempt against this order, newest first. */
+  /** Every callback and confirmation attempt against this order, newest first. */
   callbacks: CallbackLogOut[];
 }
 
@@ -181,8 +189,8 @@ export interface CodePoolStatus {
   total: number;
 }
 
-/** `POST /admin/payments/orders/{id}/recheck` — gateway recheck outcome. */
-export interface RecheckOut {
+/** `POST /admin/payments/orders/{id}/confirm` — manual confirmation outcome. */
+export interface ConfirmOut {
   order_id: string;
   out_trade_no: string;
   status: string;

@@ -116,9 +116,9 @@ function syncResume(): void {
 
 onBeforeUnmount(stopResume);
 
-/** v1.2.2：爱发电加量包通道启用后同样放行购买入口。 */
+/** 收款码或爱发电任一渠道启用即放行购买入口。 */
 const anyChannel = computed(
-  () => !!data.value?.channels?.hupijiao || !!data.value?.channels?.afdian,
+  () => !!data.value?.channels?.manual || !!data.value?.channels?.afdian,
 );
 
 async function load(): Promise<void> {
@@ -392,7 +392,7 @@ onMounted(() => {
     <TopupDialog
       v-model:open="buyOpen"
       :product="buyProduct"
-      :channels="data?.channels ?? { hupijiao: false, afdian: false, manual: false }"
+      :channels="data?.channels ?? { afdian: false, manual: false }"
       :sales-paused="data?.sales_paused ?? false"
       @settled="onSettled"
     />

@@ -58,7 +58,7 @@ export interface ShopOverview {
   wallet: WalletView;
   rates: RateRow[];
   products: Product[];
-  channels: { hupijiao: boolean; afdian: boolean; manual: boolean };
+  channels: { afdian: boolean; manual: boolean };
   manual: ManualPayInfo;
   notice: string;
   /** 成本护栏是否已暂停新购。 */
@@ -74,9 +74,11 @@ export interface TopupOrderOut {
   amount: string;
   credits: number;
   channel: string;
-  /** 虎皮椒：扫码 / H5 付款地址。 */
-  qrcode_url?: string;
-  mobile_url?: string;
+  /** 收款码：站点静态收款二维码图片地址。 */
+  qr_url?: string;
+  /** 收款码：收款方名称与付款提示。 */
+  payee_name?: string;
+  notice?: string;
   /** 爱发电：作者主页与必须填写的邮箱/金额。 */
   afdian_home_url?: string;
   match_email?: string;
@@ -123,7 +125,8 @@ export function fetchCreditTransactions(): Promise<CreditTx[]> {
  * 为当前账号创建加量包订单。
  *
  * 与激活码购买不同：加量包绑定已登录账号，由会话鉴权，无需邮箱验证码。
- * 虎皮椒返回二维码供轮询；爱发电返回作者主页与必须填写的邮箱/金额。
+ * 收款码返回站点静态二维码供站内扫码，到账由站长确认后轮询自动更新；
+ * 爱发电返回作者主页与必须填写的邮箱/金额。
  */
 export function createTopupOrder(
   productId: string,

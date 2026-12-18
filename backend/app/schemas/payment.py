@@ -1,4 +1,4 @@
-"""Payment (hupijiao) request and response schemas.
+"""Payment (own-QR / manual) request and response schemas.
 
 Kept in their own module rather than folded into ``admin.py``: the buyer-facing
 shapes here are public API, while ``admin.py`` is explicitly the admin-only
@@ -39,9 +39,9 @@ __all__ = [
 class _Base(BaseModel):
     """Project-wide Pydantic behaviour for payment models.
 
-    ``extra="ignore"`` on inbound payloads: the gateway's callback is a third
-    party whose fields have changed before, and rejecting an unknown field would
-    turn a harmless platform update into a dropped payment.
+    ``extra="ignore"`` on inbound payloads: a third-party platform's fields have
+    changed before, and rejecting an unknown field would turn a harmless update
+    into a dropped payment.
     """
 
     model_config = ConfigDict(populate_by_name=True, from_attributes=True, extra="ignore")
@@ -73,26 +73,32 @@ class CreateOrderIn(_Base):
 
 
 class CreateOrderOut(_Base):
-    """A freshly created order and its payment URLs.
+    """A freshly created order and the site collection QR.
 
-    This is the ONLY response that may carry the QR / H5 URLs, and it is returned
-    once, to the caller who created the order.
+    Returned once, to the caller who created the order. ``qrcode_url`` is the
+    site's static collection QR (not a short-lived gateway code), so the buyer
+    scans it and pays; the order settles only on admin confirmation.
 
     Attributes:
         out_trade_no: our merchant order number; the frontend polls with it.
         status: always ``pending`` at creation.
         amount: the price charged, as a string to avoid float drift in JSON.
-        qrcode_url: the PC scan-to-pay URL. Valid for about five minutes, so the
-            frontend must show a countdown and let the buyer refresh.
-        mobile_url: the H5 URL for a phone browser.
-        expires_at: when the locked code is released if still unpaid, so the
-            frontend can stop polling rather than poll a dead order forever.
+        qrcode_url: the site collection QR the buyer scans to pay.
+        channel: the collecting channel, ``manual`` for the own-QR flow.
+        payee_name: the payee shown beside the QR so the buyer can verify it.
+        notice: an operator note shown with the QR (e.g. remark the order number).
+        mobile_url: reserved H5 URL; empty for the own-QR flow.
+        expires_at: the display expiry; a manual order is not auto-cancelled and
+            waits for admin confirmation.
     """
 
     out_trade_no: str
     status: str = "pending"
     amount: str
     qrcode_url: str = ""
+    channel: str = "manual"
+    payee_name: str = ""
+    notice: str = ""
     mobile_url: str = ""
     expires_at: str | None = None
 
@@ -127,49 +133,6 @@ class OrderStatusOut(_Base):
 
 
 # ---------------------------------------------------------------------------
-# gateway callback
-# ---------------------------------------------------------------------------
-
-
-class HupijiaoNotify(_Base):
-    """The form fields the gateway POSTs to the notify URL.
-
-    Every field is optional at the type level because the payload is untrusted
-    and may be missing or malformed; the handler validates what it needs and
-    records the raw body regardless. ``hash`` is captured here so it can be
-    excluded from re-signing during verification.
-
-    Attributes:
-        trade_order_id: our merchant order number, echoed back.
-        total_fee: the amount the gateway says was paid.
-        transaction_id: the gateway's transaction number.
-        open_order_id: the gateway's internal order id.
-        order_title: the product title as recorded by the gateway.
-        status: ``OD`` paid, ``CD`` refunded, ``RD`` refunding, ``UD`` refund
-            failed.
-        plugins: the payment method used.
-        attach: the passthrough value we sent at order time.
-        appid: the application id the gateway used.
-        time: the gateway's timestamp.
-        nonce_str: the gateway's nonce.
-        hash: the signature over the other fields.
-    """
-
-    trade_order_id: str | None = None
-    total_fee: str | None = None
-    transaction_id: str | None = None
-    open_order_id: str | None = None
-    order_title: str | None = None
-    status: str | None = None
-    plugins: str | None = None
-    attach: str | None = None
-    appid: str | None = None
-    time: str | None = None
-    nonce_str: str | None = None
-    hash: str | None = None
-
-
-# ---------------------------------------------------------------------------
 # admin: order list / detail, pool generation, callback log
 # ---------------------------------------------------------------------------
 
@@ -179,7 +142,8 @@ class PaymentOrderOut(_Base):
 
     Attributes:
         id: local order id.
-        channel: which gateway placed it.
+        channel: which channel collected it (``manual`` / ``afdian``; historical
+            ``hupijiao`` rows are kept for old orders).
         out_trade_no: merchant order number.
         status: lifecycle state.
         buyer_email: the address the code was sold to.
@@ -200,7 +164,7 @@ class PaymentOrderOut(_Base):
     """
 
     id: str
-    channel: str = "hupijiao"
+    channel: str = "manual"
     out_trade_no: str
     status: str
     buyer_email: str | None = None
@@ -222,7 +186,8 @@ class CallbackLogOut(_Base):
 
     Attributes:
         id: log row id.
-        direction: ``notify`` (gateway pushed) or ``query`` (we polled).
+        direction: ``notify`` (platform pushed), ``query`` (we polled) or
+            ``manual`` (admin confirmed receipt).
         signature_valid: whether the hash matched.
         amount_matched: whether the amount matched, or null if never evaluated.
         result: the verdict recorded for this attempt.

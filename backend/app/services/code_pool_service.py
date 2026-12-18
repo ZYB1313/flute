@@ -6,7 +6,7 @@ the model a payment gateway needs, and the opposite of how afdian worked.
 WHY A POOL, AND WHY IT NEEDS LOCKING
 ------------------------------------
 Afdian minted a code *after* the platform reported payment, so there was never a
-moment when an unpaid order was holding a code. Hupijiao is different: the buyer
+moment when an unpaid order was holding a code. The own-QR channel is different: the buyer
 enters an email and gets a QR code *before* paying, and the code they will
 receive must be reserved at that moment -- otherwise two buyers could be shown
 the same code, or the pool could be oversold.
@@ -155,7 +155,9 @@ _MAX_GENERATE = 10_000
 #: is that one leaked code cannot silently become an unlimited site pass.
 _MAX_SEATS = 1_000
 
-#: Batch prefix that marks a code as belonging to the hupijiao allocatable pool.
+#: Batch prefix that marks a code as belonging to the payment allocatable pool.
+#: The literal value stays ``hupijiao`` for historical compatibility: existing
+#: batches and the queries that filter on them (v2.2.1 retired that gateway).
 #:
 #: :func:`acquire_code` only ever hands out a code whose ``batch`` starts with
 #: this, which is what keeps the pool closed. Without it, allocation would grab
@@ -278,7 +280,8 @@ async def generate_pool(
         valid_from_days: days from now before the codes become redeemable
             (B2 有效期起点); ``0`` means immediately.
         batch_prefix: namespace for the batch label. Defaults to ``hupijiao``
-            so the payment pool is unchanged; I17's console passes ``console``
+            (historical value kept for compatibility) so the payment pool is
+            unchanged; I17's console passes ``console``
             so an operator can tell "codes I minted for a class" apart from
             "codes the payment channel minted for buyers" in the batch list.
 
@@ -363,13 +366,13 @@ async def generate_pool(
         detail={
             "count": count,
             "kind": kind.value,
-            "channel": "hupijiao",
+            "channel": "manual",
             "seats": seats,
             "space_id": str(space_id) if space_id is not None else None,
             "valid_from_days": valid_from_days,
         },
     )
-    logger.info("generated %d hupijiao pool codes (batch=%s)", count, batch)
+    logger.info("generated %d payment pool codes (batch=%s)", count, batch)
     return plaintexts
 
 
@@ -542,7 +545,7 @@ async def bind_code(
                 [str(code_row.space_id)] if code_row.space_id is not None else None
             )
             existing_licence.extended_by = None
-            existing_licence.extend_note = "hupijiao renewal"
+            existing_licence.extend_note = "payment renewal"
         else:
             logger.warning(
                 "code %s paid for %s but account already holds a valid licence; "
@@ -617,7 +620,7 @@ async def bind_code(
             target_type="activation_code",
             target_id=code_row.code_prefix or None,
             ip=request_ip,
-            detail={"kind": code_row.kind.value, "batch": code_row.batch, "channel": "hupijiao"},
+            detail={"kind": code_row.kind.value, "batch": code_row.batch, "channel": "manual"},
         )
     return licence
 

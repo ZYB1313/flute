@@ -51,12 +51,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MASK",
-    "HupijiaoSettings",
     "MailSettings",
     "captcha_settings",
     "get_config",
     "get_secret",
-    "hupijiao_settings",
     "list_admin",
     "mail_settings",
     "notice_board",
@@ -254,13 +252,14 @@ PUBLIC_KEYS: frozenset[str] = frozenset(
         "footer_links",
         "afdian_enabled",
         "afdian_home_url",
-        # Frontend entry-point switches. Both are booleans the login page needs
-        # to decide which purchase button to render, and neither is sensitive.
-        # ``afdian_entry_visible`` defaults to false (afdian hidden); flipping it
-        # in the admin re-opens the afdian entry points without a deploy. The
-        # appsecret is NOT here -- see SECRET_KEYS.
+        # Frontend entry-point switches. Booleans the login page needs to decide
+        # which purchase button to render; none is sensitive. ``afdian_entry_visible``
+        # defaults to false (afdian hidden); ``manual_pay_enabled`` /
+        # ``manual_pay_entry_visible`` gate the own-QR purchase entry. Flipping them
+        # in the admin re-opens the entry points without a deploy.
         "afdian_entry_visible",
-        "hupijiao_enabled",
+        "manual_pay_enabled",
+        "manual_pay_entry_visible",
         "ai_enabled",
         # The login page must know whether to render the captcha widget, and
         # the widget needs the scenario id to initialise. Both are public by
@@ -643,71 +642,6 @@ async def notice_board(session: AsyncSession) -> dict[str, Any]:
     return board
 
 
-@dataclass(frozen=True, slots=True)
-class HupijiaoSettings:
-    """Resolved hupijiao gateway configuration for one request.
-
-    A frozen snapshot rather than a live config object: payment handling reads
-    these values several times across a single request (build the order, sign it,
-    verify the callback), and a value changing mid-request -- because an admin
-    saved the form -- would produce a signature computed against one secret and
-    verified against another. Resolving once at the top of the request removes
-    that class of bug.
-
-    ``frozen`` also makes accidental mutation a TypeError instead of a silent
-    divergence between the value used to sign and the value used to verify.
-
-    Attributes:
-        enabled: whether the gateway accepts new orders.
-        test_mode: reserved for a sandbox gateway; does not relax verification.
-        appid: public application id sent with every request.
-        appsecret: signing key. NEVER logged or returned to a client; this
-            object is the only place it is held in cleartext, and only for the
-            lifetime of one request.
-        gateway: order-creation endpoint.
-        query_gateway: order-status endpoint used by the polling fallback.
-        notify_url: where the gateway posts callbacks. Must be publicly
-            reachable and match the domain registered in the merchant console.
-        return_url: where the buyer's browser returns after paying.
-        price: the amount charged, as an exact Decimal. Empty when unset, which
-            makes ordering fail loudly rather than charging zero.
-        title: product description, sanitised at send time.
-        code_length: plaintext length of pool codes.
-        code_kind: entitlement tier the codes grant.
-        code_expire_days: redemption window; 0 means never expires.
-        order_ttl_minutes: how long an order holds its locked code before the
-            daily sweep cancels it.
-    """
-
-    enabled: bool
-    test_mode: bool
-    appid: str
-    appsecret: str
-    gateway: str
-    query_gateway: str
-    notify_url: str
-    return_url: str
-    price: Decimal | None
-    title: str
-    code_length: int
-    code_kind: CodeKind
-    code_expire_days: int
-    order_ttl_minutes: int
-
-    def __repr__(self) -> str:
-        """Return a log-safe representation.
-
-        Returns:
-            str: only the non-sensitive routing fields. ``appsecret`` is
-            deliberately absent -- repr output reaches logs, and this is the one
-            value in the whole payment flow that must never be written there.
-        """
-        return (
-            f"<HupijiaoSettings enabled={self.enabled} appid={self.appid!r} "
-            f"gateway={self.gateway!r} price={self.price}>"
-        )
-
-
 def _as_bool(value: Any, fallback: bool) -> bool:
     """Coerce a stored config value to bool, tolerating the JSON envelope.
 
@@ -825,86 +759,6 @@ def _as_code_kind(value: Any, fallback: CodeKind) -> CodeKind:
     return fallback
 
 
-async def hupijiao_settings(session: AsyncSession) -> HupijiaoSettings:
-    """Resolve the hupijiao configuration, database-first with env fallback.
-
-    Every field is read from ``site_config`` when an admin has set it, and from
-    :class:`~app.core.config.Settings` otherwise. That ordering is what lets a
-    deployer inject the secret through the environment (their secret manager)
-    while still letting an operator change the price or toggle the gateway from
-    the admin form without a redeploy.
-
-    Args:
-        session: database session.
-
-    Returns:
-        HupijiaoSettings: a frozen snapshot for this request. Never raises on a
-        missing or malformed value -- each field degrades to its env fallback or
-        a safe default, so a half-configured gateway yields ``enabled=False``
-        rather than a 500 on the login page that reads this to decide what to
-        render.
-    """
-    env = get_settings()
-
-    enabled = _as_bool(await get_config(session, "hupijiao_enabled"), env.hupijiao_enabled)
-    test_mode = _as_bool(await get_config(session, "hupijiao_test_mode"), env.hupijiao_test_mode)
-    appid = _as_str(await get_config(session, "hupijiao_appid"), env.hupijiao_appid)
-    # The secret is read through get_secret (cleartext, server-side only), never
-    # get_config, and never leaves this object except into the signing routine.
-    secret_raw = await get_secret(session, "hupijiao_appsecret")
-    appsecret = _as_str(secret_raw, env.hupijiao_appsecret)
-    gateway = _as_str(await get_config(session, "hupijiao_gateway"), env.hupijiao_gateway)
-    query_gateway = _as_str(
-        await get_config(session, "hupijiao_query_gateway"), env.hupijiao_query_gateway
-    )
-    notify_url = _as_str(await get_config(session, "hupijiao_notify_url"), env.hupijiao_notify_url)
-    return_url = _as_str(await get_config(session, "hupijiao_return_url"), env.hupijiao_return_url)
-
-    price = _as_price(await get_config(session, "hupijiao_price"))
-    if price is None:
-        price = _as_price(env.hupijiao_price)
-
-    title = _as_str(await get_config(session, "hupijiao_title"), env.hupijiao_title)
-    code_length = _as_int(
-        await get_config(session, "hupijiao_code_length"),
-        env.hupijiao_code_length,
-        minimum=8,
-        maximum=32,
-    )
-    code_kind = _as_code_kind(
-        await get_config(session, "hupijiao_code_kind"), CodeKind(env.hupijiao_code_kind)
-    )
-    code_expire_days = _as_int(
-        await get_config(session, "hupijiao_code_expire_days"),
-        env.hupijiao_code_expire_days,
-        minimum=0,
-        maximum=3650,
-    )
-    order_ttl_minutes = _as_int(
-        await get_config(session, "hupijiao_order_ttl_minutes"),
-        env.hupijiao_order_ttl_minutes,
-        minimum=5,
-        maximum=1440,
-    )
-
-    return HupijiaoSettings(
-        enabled=enabled,
-        test_mode=test_mode,
-        appid=appid,
-        appsecret=appsecret,
-        gateway=gateway,
-        query_gateway=query_gateway,
-        notify_url=notify_url,
-        return_url=return_url,
-        price=price,
-        title=title,
-        code_length=code_length,
-        code_kind=code_kind,
-        code_expire_days=code_expire_days,
-        order_ttl_minutes=order_ttl_minutes,
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class MailSettings:
     """Resolved mail configuration for one send.
@@ -918,7 +772,7 @@ class MailSettings:
     tell whether they had mistyped something or the site was broken. This object
     is the missing wire between the two.
 
-    Frozen for the same reason as :class:`HupijiaoSettings`: one send reads host,
+    A frozen snapshot rather than a live config object: one send reads host,
     port, credentials and TLS mode, and an admin saving the form mid-send must
     not produce a connection opened against one host and authenticated with
     another host's password.
@@ -962,10 +816,10 @@ class MailSettings:
 async def mail_settings(session: AsyncSession) -> MailSettings:
     """Resolve mail configuration, database-first with env fallback.
 
-    Same ordering as :func:`hupijiao_settings`: an operator's admin form wins,
-    and the environment supplies whatever they have not set. That keeps secret
-    -manager injection working while letting the site owner switch on DirectMail
-    from the console without a redeploy.
+    Database-first with env fallback: an operator's admin form wins, and the
+    environment supplies whatever they have not set. That keeps secret-manager
+    injection working while letting the site owner switch on DirectMail from the
+    console without a redeploy.
 
     Args:
         session: database session.

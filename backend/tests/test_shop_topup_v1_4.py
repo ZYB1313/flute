@@ -75,7 +75,7 @@ async def _enable(session: AsyncSession, key: str) -> None:
 
 @pytest.mark.asyncio
 async def test_topup_order_freezes_price_and_targets_account(session: AsyncSession) -> None:
-    await _enable(session, "hupijiao_enabled")
+    await _enable(session, "manual_pay_enabled")
     user = await _user(session, "topup-buyer@example.com")
 
     order = await shop_service.create_topup_order(
@@ -83,7 +83,7 @@ async def test_topup_order_freezes_price_and_targets_account(session: AsyncSessi
         user_id=user.id,
         email=user.email,
         product_id="credits_5000",
-        channel=PaymentChannel.HUPIJIAO,
+        channel=PaymentChannel.MANUAL,
         ip="203.0.113.9",
     )
     assert order.status is PaymentOrderStatus.PENDING
@@ -98,28 +98,28 @@ async def test_topup_order_freezes_price_and_targets_account(session: AsyncSessi
         session,
         "shop_products",
         [{"id": "credits_5000", "label": "Ⅰ", "credits": 5000, "price": "99.00",
-          "channels": ["hupijiao"]}],
+          "channels": ["manual"]}],
     )
     assert order.amount == Decimal("9.90")
 
 
 @pytest.mark.asyncio
 async def test_unknown_product_and_wrong_channel_are_refused(session: AsyncSession) -> None:
-    await _enable(session, "hupijiao_enabled")
+    await _enable(session, "manual_pay_enabled")
     user = await _user(session, "topup-noexist@example.com")
 
     with pytest.raises(NotFound):
         await shop_service.create_topup_order(
             session, user_id=user.id, email=user.email,
-            product_id="does_not_exist", channel=PaymentChannel.HUPIJIAO, ip=None,
+            product_id="does_not_exist", channel=PaymentChannel.MANUAL, ip=None,
         )
     # credits_5000 default is sold on afdian too, but a product restricted to
-    # hupijiao must not be orderable via afdian.
+    # manual must not be orderable via afdian.
     await config_service.set_config(
         session,
         "shop_products",
         [{"id": "only_hp", "label": "X", "credits": 100, "price": "1.00",
-          "channels": ["hupijiao"]}],
+          "channels": ["manual"]}],
     )
     await _enable(session, "afdian_enabled")
     with pytest.raises(NotFound):
@@ -132,21 +132,21 @@ async def test_unknown_product_and_wrong_channel_are_refused(session: AsyncSessi
 @pytest.mark.asyncio
 async def test_disabled_channel_is_refused(session: AsyncSession) -> None:
     user = await _user(session, "topup-off@example.com")
-    # hupijiao_enabled defaults to False.
+    # manual_pay_enabled defaults to False.
     with pytest.raises(Forbidden):
         await shop_service.create_topup_order(
             session, user_id=user.id, email=user.email,
-            product_id="credits_5000", channel=PaymentChannel.HUPIJIAO, ip=None,
+            product_id="credits_5000", channel=PaymentChannel.MANUAL, ip=None,
         )
 
 
 @pytest.mark.asyncio
 async def test_settle_grants_once_and_keeps_invariant(session: AsyncSession) -> None:
-    await _enable(session, "hupijiao_enabled")
+    await _enable(session, "manual_pay_enabled")
     user = await _user(session, "topup-settle@example.com")
     order = await shop_service.create_topup_order(
         session, user_id=user.id, email=user.email,
-        product_id="credits_5000", channel=PaymentChannel.HUPIJIAO, ip=None,
+        product_id="credits_5000", channel=PaymentChannel.MANUAL, ip=None,
     )
     before = await _balance(session, user.id)
 
@@ -173,11 +173,11 @@ async def test_settle_grants_once_and_keeps_invariant(session: AsyncSession) -> 
 
 @pytest.mark.asyncio
 async def test_settle_without_target_is_error_not_paid(session: AsyncSession) -> None:
-    await _enable(session, "hupijiao_enabled")
+    await _enable(session, "manual_pay_enabled")
     user = await _user(session, "topup-corrupt@example.com")
     order = await shop_service.create_topup_order(
         session, user_id=user.id, email=user.email,
-        product_id="credits_5000", channel=PaymentChannel.HUPIJIAO, ip=None,
+        product_id="credits_5000", channel=PaymentChannel.MANUAL, ip=None,
     )
     order.user_id = None  # corrupt state
     await session.flush()
@@ -193,7 +193,7 @@ async def test_settle_without_target_is_error_not_paid(session: AsyncSession) ->
 
 @pytest.mark.asyncio
 async def test_guardrail_pauses_new_sales_below_cost(session: AsyncSession) -> None:
-    await _enable(session, "hupijiao_enabled")
+    await _enable(session, "manual_pay_enabled")
     await config_service.set_config(session, "selfbuild_pause_on_negative_margin", True)
     # Make the worst-case per-page cost exceed the cheapest package's unit price.
     await config_service.set_config(session, "mineru_cost_per_page", 1.0)
@@ -203,13 +203,13 @@ async def test_guardrail_pauses_new_sales_below_cost(session: AsyncSession) -> N
     with pytest.raises(Forbidden):
         await shop_service.create_topup_order(
             session, user_id=user.id, email=user.email,
-            product_id="credits_5000", channel=PaymentChannel.HUPIJIAO, ip=None,
+            product_id="credits_5000", channel=PaymentChannel.MANUAL, ip=None,
         )
 
 
 @pytest.mark.asyncio
 async def test_guardrail_off_by_default_allows_sales(session: AsyncSession) -> None:
-    await _enable(session, "hupijiao_enabled")
+    await _enable(session, "manual_pay_enabled")
     # Even with a high cost, the pause switch defaults off -> sales proceed.
     await config_service.set_config(session, "mineru_cost_per_page", 1.0)
     assert await shop_service.sales_paused(session) is False

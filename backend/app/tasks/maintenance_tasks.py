@@ -544,11 +544,13 @@ async def _cancel_stale_orders_async(
         cutoff = datetime.now(UTC) - timedelta(hours=hours)
         now = datetime.now(UTC)
         # 爱发电加量包靠邮箱+金额匹配入账，买家可能隔天付款；一刀切取消会掉单。
-        # 这类订单不占激活码池，留待匹配或人工处理，不参与过期清理。
+        # 收款码（manual）订单没有回调，只能等站长核实到账后确认，买家也可能隔天
+        # 扫码；这两类都不参与过期清理，留待匹配或人工确认。
         stmt = select(PaymentOrder).where(
             PaymentOrder.status == PaymentOrderStatus.PENDING,
             PaymentOrder.created_at < cutoff,
             PaymentOrder.channel != PaymentChannel.AFDIAN,
+            PaymentOrder.channel != PaymentChannel.MANUAL,
         )
         stale = list((await db.execute(stmt)).scalars().all())
 

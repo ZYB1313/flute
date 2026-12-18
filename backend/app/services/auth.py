@@ -530,7 +530,7 @@ async def send_verification_code(
         #
         # ``registration_enabled`` deliberately does NOT gate this: selling is a
         # separate decision from open self-service registration, and the operator
-        # gates it explicitly through ``hupijiao_enabled``.
+        # gates it explicitly through ``manual_pay_enabled``.
         if not cfg.email_domain_allowed(addr):
             raise Forbidden(
                 "该邮箱域名不被允许购买",
@@ -773,7 +773,7 @@ async def redeem_activation_code(
     now = _now()
     code_row.seats_used += 1
     code_row.used_at = now
-    # Keep the pool status in step with used_at. A hupijiao pool code can reach
+    # Keep the pool status in step with used_at. A payment pool code can reach
     # this path too -- an admin may hand a pool code to someone directly, who then
     # redeems it at registration rather than through a payment. Without this, the
     # code would stay ``available`` in the pool and acquire_code could sell it a

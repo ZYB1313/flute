@@ -118,7 +118,21 @@ async def test_stale_canceller_spares_afdian_topups(session: AsyncSession) -> No
         user_id=user.id,
         expire_at=old + timedelta(hours=24),
     )
-    hupijiao = PaymentOrder(
+    # v2.2.1: the own-QR channel has no callback -- a stale pending order waits
+    # for admin confirmation and must NOT be auto-cancelled.
+    manual = PaymentOrder(
+        channel=PaymentChannel.MANUAL,
+        out_trade_no="CRSTALEMANUAL0001",
+        status=PaymentOrderStatus.PENDING,
+        buyer_email=user.email,
+        amount=Decimal("9.90"),
+        product_id="credits_5000",
+        credits_amount=5000,
+        user_id=user.id,
+        expire_at=old + timedelta(minutes=10),
+    )
+    # Historical hupijiao rows keep the old sweep behaviour.
+    legacy = PaymentOrder(
         channel=PaymentChannel.HUPIJIAO,
         out_trade_no="CRSTALEHUPIJIAO01",
         status=PaymentOrderStatus.PENDING,
@@ -129,19 +143,21 @@ async def test_stale_canceller_spares_afdian_topups(session: AsyncSession) -> No
         user_id=user.id,
         expire_at=old + timedelta(minutes=10),
     )
-    session.add_all([afdian, hupijiao])
+    session.add_all([afdian, manual, legacy])
     await session.flush()
-    # TimestampMixin sets created_at on write; force both into the past.
-    for row in (afdian, hupijiao):
+    # TimestampMixin sets created_at on write; force all into the past.
+    for row in (afdian, manual, legacy):
         row.created_at = old
     await session.flush()
 
     result = await _cancel_stale_orders_async(24, session)
     assert result["cancelled_count"] == 1
     await session.refresh(afdian)
-    await session.refresh(hupijiao)
+    await session.refresh(manual)
+    await session.refresh(legacy)
     assert afdian.status is PaymentOrderStatus.PENDING  # slow afdian payment survives
-    assert hupijiao.status is PaymentOrderStatus.CANCELLED
+    assert manual.status is PaymentOrderStatus.PENDING  # awaits admin confirmation
+    assert legacy.status is PaymentOrderStatus.CANCELLED
 
 
 # ---------------------------------------------------------------------------

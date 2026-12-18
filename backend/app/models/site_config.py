@@ -79,24 +79,6 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # on a visibility flag would silently drop callbacks for historical
         # orders the moment an operator hides the entry point.
         "afdian_entry_visible",
-        # ---------- hupijiao (虎皮椒) payment gateway ----------
-        # Mirrors the afdian_* group one-for-one so an operator familiar with
-        # either channel recognises the layout. appsecret is the only member of
-        # SECRET_KEYS here (see below); every other value is safe to display.
-        "hupijiao_enabled",
-        "hupijiao_test_mode",
-        "hupijiao_appid",
-        "hupijiao_appsecret",
-        "hupijiao_gateway",
-        "hupijiao_query_gateway",
-        "hupijiao_notify_url",
-        "hupijiao_return_url",
-        "hupijiao_price",
-        "hupijiao_title",
-        "hupijiao_code_length",
-        "hupijiao_code_kind",
-        "hupijiao_code_expire_days",
-        "hupijiao_order_ttl_minutes",
         # ---------- AI model integration (reserved, wired but inert) ----------
         # Present from the start so enabling the feature later is a config
         # change, not a schema migration. Nothing reads these until an AI
@@ -221,6 +203,11 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "manual_pay_qr_url",
         "manual_pay_payee_name",
         "manual_pay_notice",
+        # Licence price/title for the own-QR channel (v2.2.1). Kept in config so
+        # a price change is a console edit, not a deploy -- same rationale as the
+        # catalogue above.
+        "manual_pay_price",
+        "manual_pay_title",
         # Subscription page copy, editable without a deploy.
         "shop_notice",
         # ---------- referral / invite (v1.5) ----------
@@ -312,12 +299,6 @@ SECRET_KEYS: frozenset[str] = frozenset(
         # 之前它是明文 text 控件（AdminConfigView 的 ai_base_url 行），
         # 后端也就明文回显，是本次调查发现的现存泄漏点。
         "ai_base_url",
-        # The hupijiao signing key. This is the single most sensitive value in
-        # the payment flow: anyone holding it can forge a callback that passes
-        # verification and mint a free code. Membership here (not the "_secret"
-        # suffix, which "appid" also lacks) is what masks it in the admin GET
-        # and excludes it from the public payload.
-        "hupijiao_appsecret",
         # v1.3 self-built library: the DashScope key is a paid credential — a
         # leaked one lets anyone burn the operator's balance. base_url is masked
         # for the same reason as ai_base_url (it reveals the upstream entry point

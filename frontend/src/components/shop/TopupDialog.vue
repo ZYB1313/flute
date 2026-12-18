@@ -8,9 +8,10 @@
  * 加量包绑定**已登录账号**，由会话鉴权，付完直接给这个账号加 Credits，不铸码、
  * 不填注册框。因此这里没有验证码步骤，也没有「码回填」。
  *
- * 付法（v1.2.4：站内支付与爱发电双渠道均可用，入口由后台开关控制）
+ * 付法（站内收款码与爱发电双渠道均可用，入口由后台开关控制）
  * ------------------------------------------------------
- * 虎皮椒：下单拿二维码，轮询订单状态，付完自动到账。
+ * 收款码：下单拿站点静态收款二维码，用户站内扫码支付，站长核实到账确认后，
+ * 轮询自动显示购买结果并加 Credits。轮询只读状态，绝不自结算。
  * 爱发电：下单拿匹配邮箱/金额，跳转创作者页赞助，轮询匹配入账（历史订单同样保留）。
  *
  * 成本护栏
@@ -31,7 +32,7 @@ import {
 const props = defineProps<{
   open: boolean;
   product: Product | null;
-  channels: { hupijiao: boolean; afdian: boolean; manual: boolean };
+  channels: { afdian: boolean; manual: boolean };
   salesPaused: boolean;
 }>();
 const emit = defineEmits<{
@@ -40,10 +41,10 @@ const emit = defineEmits<{
   settled: [];
 }>();
 
-// v1.2.2：爱发电加量包通道恢复入口——下单拿匹配邮箱/金额，跳转赞助后轮询到账。
+// 收款码为默认渠道；爱发电保留为备选——下单拿匹配邮箱/金额，跳转赞助后轮询到账。
 type Step = "choose" | "pay" | "afdian" | "done" | "error";
 const step = ref<Step>("choose");
-const channel = ref<"hupijiao" | "afdian">("hupijiao");
+const channel = ref<"manual" | "afdian">("manual");
 const creating = ref(false);
 const errText = ref("");
 const order = ref<TopupOrderOut | null>(null);
@@ -53,8 +54,8 @@ const pollStopped = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 const availableChannels = computed(() => {
-  const list: { key: "hupijiao" | "afdian"; label: string }[] = [];
-  if (props.channels.hupijiao) list.push({ key: "hupijiao", label: "去支付" });
+  const list: { key: "manual" | "afdian"; label: string }[] = [];
+  if (props.channels.manual) list.push({ key: "manual", label: "扫码支付" });
   if (props.channels.afdian) list.push({ key: "afdian", label: "爱发电" });
   return list;
 });
@@ -80,7 +81,7 @@ watch(
     order.value = null;
     paid.value = false;
     pollStopped.value = false;
-    channel.value = props.channels.hupijiao ? "hupijiao" : "afdian";
+    channel.value = props.channels.manual ? "manual" : "afdian";
   },
 );
 
@@ -98,7 +99,8 @@ async function startOrder(): Promise<void> {
       startPolling(out.out_trade_no, 1800);
     } else {
       step.value = "pay";
-      startPolling(out.out_trade_no, 600);
+      // 收款码无网关回调，到账以站长确认为准，给三十分钟等待窗口。
+      startPolling(out.out_trade_no, 1800);
     }
   } catch (err) {
     errText.value = toApiError(err).message;
@@ -114,7 +116,8 @@ function startPolling(outTradeNo: string, capSeconds = 600): void {
   let elapsed = 0;
   pollTimer = setInterval(async () => {
     elapsed += 3;
-    // 虎皮椒二维码约五分钟有效，十分钟停轮；爱发电到账可能更慢，给三十分钟。
+    // 收款码与爱发电都以站长/平台确认为准，给三十分钟等待窗口；
+    // 超时只停轮询，订单不会被取消，重新打开弹窗或刷新页面可继续查看。
     if (elapsed > capSeconds) {
       stopPolling();
       pollStopped.value = true;
@@ -129,7 +132,7 @@ function startPolling(outTradeNo: string, capSeconds = 600): void {
         emit("settled");
       }
     } catch {
-      // 轮询失败不致命：回调可能仍会到达，下一次轮询重试。
+      // 轮询失败不致命：站长确认仍会落库，下一次轮询重试。
     }
   }, 3000);
 }
@@ -195,25 +198,26 @@ function openAfdian(): void {
         </div>
       </section>
 
-      <!-- 虎皮椒：二维码 + 轮询 -->
+      <!-- 收款码：站内静态二维码 + 轮询等待站长确认 -->
       <section v-else-if="step === 'pay'" class="tp__step">
-        <p class="tp__hint">请用扫码支付 ¥{{ order?.amount }}，付完自动到账。</p>
+        <p class="tp__hint">
+          请用手机扫码支付 ¥{{ order?.amount }}<template v-if="order?.payee_name">
+            （收款方：{{ order.payee_name }}）</template>。
+        </p>
         <div class="tp__qr">
-          <img v-if="order?.qrcode_url" :src="order.qrcode_url" alt="支付二维码" />
+          <img v-if="order?.qr_url" :src="order.qr_url" alt="收款二维码" />
           <NSpin v-else />
         </div>
-        <p class="tp__hint">二维码过期后可重新生成。支付成功后本页会自动更新。</p>
+        <p v-if="order?.notice" class="tp__hint">{{ order.notice }}</p>
+        <p class="tp__hint">
+          订单号：{{ order?.out_trade_no }}。付款后站长核实到账即自动入账，本页会自动显示购买结果。
+        </p>
+        <p v-if="pollStopped" class="tp__hint" role="status">
+          暂未确认到账。订单不会取消，支付完成后重新打开本弹窗或刷新订阅页即可看到结果；仍有问题联系站长。
+        </p>
+        <p v-else class="tp__hint" role="status">正在等待付款确认…（每 3 秒自动检查）</p>
         <div class="tp__actions">
-          <n-button size="small" secondary @click="close">关闭</n-button>
-          <n-button
-            v-if="order?.mobile_url"
-            size="small"
-            tag="a"
-            :href="order.mobile_url"
-            target="_blank"
-          >
-            手机支付
-          </n-button>
+          <n-button size="small" secondary @click="close">稍后查看</n-button>
         </div>
       </section>
 
@@ -248,7 +252,7 @@ function openAfdian(): void {
             {{ props.product.credits }} Credits 已加入你的账户，可立即用于 PDF / PPT 建库。
           </p>
           <p class="tp__hint">
-            订单 {{ order?.out_trade_no }}<template v-if="order?.channel === 'afdian'"> · 爱发电</template>
+            订单 {{ order?.out_trade_no }}<template v-if="order?.channel === 'afdian'"> · 爱发电</template><template v-else-if="order?.channel === 'manual'"> · 扫码支付</template>
           </p>
         </div>
         <div class="tp__actions">

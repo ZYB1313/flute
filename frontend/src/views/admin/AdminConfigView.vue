@@ -39,7 +39,6 @@ import {
   checkCaptcha,
   getAllConfig,
   getPublicPreview,
-  probePayment,
   putConfig,
   sendTestMail,
 } from "@/api/adminApi";
@@ -147,29 +146,17 @@ const GROUPS: GroupSchema[] = [
     ],
   },
   {
-    title: "虎皮椒支付（当前渠道）",
+    title: "收款码支付（当前渠道）",
     description:
-      "买家输入邮箱并通过验证码后下单，扫码支付成功即自动开通。appsecret 仅存于服务端，此处掩码显示，留空提交表示保持不变。启用前请先在「支付订单」页生成激活码入池，否则下单会因无码可用而失败。",
+      "买家输入邮箱并通过验证码后下单，在站内扫站点收款二维码支付；站长在「支付订单」页核实到账并确认后自动开通/入账。启用前请先在「支付订单」页生成激活码入池，否则下单会因无码可用而失败。收款码图片建议上传到本站静态资源后填写地址。",
     fields: [
-      { key: "hupijiao_enabled", label: "启用虎皮椒支付", control: "switch" },
-      { key: "hupijiao_test_mode", label: "测试模式", control: "switch", hint: "上线前用小额订单验证回调链路" },
-      { key: "hupijiao_appid", label: "AppID", control: "text" },
-      { key: "hupijiao_appsecret", label: "AppSecret", control: "secret", hint: "签名密钥，切勿泄露；用于下单签名与回调验签" },
-      { key: "hupijiao_gateway", label: "下单网关", control: "text", hint: "默认 https://api.xunhupay.com/payment/do.html" },
-      { key: "hupijiao_query_gateway", label: "查单网关", control: "text", hint: "默认 https://api.xunhupay.com/payment/query.html" },
-      {
-        key: "hupijiao_notify_url",
-        label: "回调地址",
-        control: "text",
-        hint: "需公网可达，形如 https://你的域名/api/v1/payments/hupijiao/notify；须与虎皮椒商户后台登记的域名一致",
-      },
-      { key: "hupijiao_return_url", label: "支付完成跳转", control: "text", hint: "买家支付后浏览器返回的地址，可留空" },
-      { key: "hupijiao_price", label: "售价（元）", control: "text", hint: "例如 19.90；留空则无法下单，避免误按 0 元收费" },
-      { key: "hupijiao_title", label: "商品名称", control: "text", hint: "最长 42 字，不可含 % 与表情符号" },
-      { key: "hupijiao_code_kind", label: "激活码类型", control: "text", hint: "full / trial / internal" },
-      { key: "hupijiao_code_length", label: "激活码长度", control: "number", min: 8, max: 32 },
-      { key: "hupijiao_code_expire_days", label: "激活码有效天数", control: "number", min: 0, max: 3650, hint: "0 表示永久" },
-      { key: "hupijiao_order_ttl_minutes", label: "订单锁定分钟数", control: "number", min: 5, max: 1440, hint: "超时未支付则释放激活码" },
+      { key: "manual_pay_enabled", label: "启用收款码支付", control: "switch" },
+      { key: "manual_pay_entry_visible", label: "显示收款码入口", control: "switch", hint: "关闭后登录页隐藏购买按钮" },
+      { key: "manual_pay_qr_url", label: "收款二维码图片地址", control: "text", hint: "微信/支付宝收款码图片的 URL，留空则无法下单" },
+      { key: "manual_pay_payee_name", label: "收款方名称", control: "text", hint: "展示给买家核对收款方，例如企业主体名称" },
+      { key: "manual_pay_notice", label: "付款提示", control: "textarea", hint: "例如：付款请备注订单号或邮箱，便于核对到账" },
+      { key: "manual_pay_price", label: "售价（元）", control: "text", hint: "例如 19.90；留空则无法下单，避免误按 0 元收费" },
+      { key: "manual_pay_title", label: "商品名称", control: "text", hint: "最长 42 字，不可含 % 与表情符号" },
     ],
   },
   {
@@ -450,32 +437,6 @@ async function onCaptchaCheck(): Promise<void> {
   }
 }
 
-const payProbing = ref(false);
-const payProbeMsg = ref("");
-const payProbeOk = ref(false);
-
-/**
- * 检测虎皮椒凭据是否填对。不下单、不扣钱。
- *
- * 原理：用不存在的订单号查单，网关先验签名再找订单，所以「订单不存在」
- * 恰恰是凭据正确的证明。先保存再测，避免测到旧配置。
- */
-async function onPayProbe(): Promise<void> {
-  payProbing.value = true;
-  payProbeMsg.value = "";
-  try {
-    await save();
-    const out = await probePayment();
-    payProbeOk.value = out.config_ok;
-    payProbeMsg.value = out.message;
-  } catch (err) {
-    payProbeOk.value = false;
-    payProbeMsg.value = toApiError(err).message;
-  } finally {
-    payProbing.value = false;
-  }
-}
-
 /**
  * v2.1.1（契约9）：立即检查 APK 上游更新（仿邮件自检：先保存再测）。
  * 复用 checkSolveApkUpdate()；端点未上线时如实报错，不假装成功。
@@ -687,23 +648,6 @@ onMounted(() => {
             </p>
             <p v-else class="cfg__selfcheck-hint">
               会先保存配置再检测。不用真人滑滑块，点一下就知道密钥和场景填对没有。
-            </p>
-          </div>
-
-          <!-- 支付分组：检测凭据是否填对，不创建订单、不扣钱。 -->
-          <div v-if="group.title.startsWith('虎皮椒')" class="cfg__selfcheck">
-            <n-button secondary :loading="payProbing" data-test="pay-probe" @click="onPayProbe">
-              检测收款配置是否正确
-            </n-button>
-            <p
-              v-if="payProbeMsg"
-              class="cfg__selfcheck-result"
-              :class="{ 'cfg__selfcheck-result--ok': payProbeOk }"
-            >
-              {{ payProbeMsg }}
-            </p>
-            <p v-else class="cfg__selfcheck-hint">
-              会先保存配置再检测。不会创建订单、不会扣钱，点一下就知道 AppID 与密钥填对没有。
             </p>
           </div>
 

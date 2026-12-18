@@ -1,55 +1,57 @@
-"""Hupijiao payment orchestration: order creation, callback, poll fallback.
+"""Own-QR payment orchestration: order creation, status polling, admin confirm.
 
-This is the decision layer for the hupijiao channel. It is transport-agnostic --
-no ``Request`` or ``Response`` objects appear here -- so the same functions are
-exercised by the HTTP routers and by the database-backed tests. Rate limiting and
-the ``success`` acknowledgement the gateway demands live in the router
-(:mod:`app.api.v1.payments`), because those are HTTP concerns.
+This is the decision layer for the MANUAL (own collection QR code) channel. It
+is transport-agnostic -- no ``Request`` or ``Response`` objects appear here -- so
+the same functions are exercised by the HTTP routers and by the database-backed
+tests. Rate limiting lives in the router (:mod:`app.api.v1.payments`), because
+that is an HTTP concern.
+
+v2.2.1 retired the hupijiao gateway. The site now collects money through its own
+QR code (after ICP filing), so there is no payment callback to verify: the buyer
+scans, pays, and the payment is confirmed by an operator (or, later, a merchant
+callback) through :func:`admin_confirm_manual`. **Polling never settles.** A
+buyer claiming "I paid" is not evidence of payment; only a confirmation through
+the settle path grants Credits or binds a licence.
 
 THE MONEY PATH, AND WHY ITS ORDER IS NOT NEGOTIABLE
 ---------------------------------------------------
-A paid callback turns real money into real access, so it is written to fail safe
-at every step. The checks run in a fixed order, and each failure is recorded
-before the next is attempted:
+A confirmation turns real money into real access, so it is written to fail safe
+at every step:
 
-1. **Record the raw payload first.** :func:`handle_notify` writes a
-   ``payment_callbacks`` row for every attempt, including ones it will reject. A
-   rejected notification that left no trace is undiagnosable -- you cannot tell a
-   lost callback from a forged one.
-2. **Verify the signature.** The callback is an unauthenticated POST from the
-   internet; anyone who learns the notify URL can forge one. A bad hash is fatal.
-3. **Lock the order row** (``SELECT ... FOR UPDATE``) so two concurrent
-   deliveries of the same notification cannot both proceed.
-4. **Check the amount** with exact ``Decimal`` arithmetic. Never float: a payment
-   confirmed against a slightly-wrong amount is a financial bug.
-5. **Check the status.** Only ``OD`` (paid) issues a code; ``CD``/``RD``/``UD``
-   are recorded and ignored.
-6. **Idempotency.** An order already ``PAID`` is a duplicate; it returns without
-   issuing a second code. The gateway retries any callback it does not hear
-   ``success`` for, and the frontend also polls, so the same payment can be
-   confirmed from two directions -- this is what makes that safe.
-7. **Bind the code**, granting the licence, in the same transaction.
+1. **Lock the order row** (``SELECT ... FOR UPDATE``) so two concurrent
+   confirmations of the same order cannot both proceed.
+2. **Check the channel.** Only MANUAL orders can be confirmed by an operator;
+   afdian orders settle through their platform re-query, and historical hupijiao
+   orders are terminal records.
+3. **Idempotency.** An order already ``PAID`` is a duplicate; it returns without
+   issuing a second code or granting a second balance. The frontend polls and an
+   operator may click twice -- this is what makes that safe.
+4. **Settle in one transaction.** Credits go through
+   :func:`~app.services.shop_service.settle_topup` (grant keyed by order number,
+   unique constraint); licences go through :func:`_settle_paid` → ``bind_code``.
+   Every outcome is recorded in the callback log and the audit trail.
 
-Every branch returns a :class:`~app.models.enums.CallbackResult` and the router
-always answers the gateway ``success``. Returning an error for a rejected
-callback would make the platform retry six more times, amplifying a forged or
-malformed request into log spam; the rejection is recorded in the callback log
-and the audit trail instead, which is where an operator looks.
-
-WHY ORDER CREATION LOCKS A CODE BEFORE CALLING THE GATEWAY
-----------------------------------------------------------
+WHY ORDER CREATION LOCKS A CODE BEFORE SHOWING THE QR
+-----------------------------------------------------
 The buyer gets a QR code *before* paying, so the code they will receive must be
-reserved at order time. :func:`acquire_code` locks one out of the pool first;
-only then is the gateway called. If the gateway call fails, the whole request
-rolls back (``get_db`` rolls back on exception), releasing the lock -- no code is
-stranded by an order that never existed. The reverse order would risk showing a
-buyer a QR code with no code behind it.
+reserved at order time. :func:`acquire_code` locks one out of the pool first. If
+anything later in the request fails, the whole request rolls back (``get_db``
+rolls back on exception), releasing the lock -- no code is stranded by an order
+that never existed. The reverse order would risk showing a buyer a QR code with
+no code behind it.
 
 An email that already holds a *currently valid* licence is rejected up front:
 ``licenses.user_id`` is unique, so such a purchase could not grant anything, and
 it is better to refuse the order than to take the money and fail to deliver. A
 *lapsed* licence is allowed through -- that is a renewal, and
 :func:`~app.services.code_pool_service.bind_code` reactivates it.
+
+MANUAL ORDERS ARE EXEMPT FROM THE STALE-ORDER SWEEP
+---------------------------------------------------
+A buyer may scan the QR hours later (the notice even asks them to quote the
+order number in the transfer remark). The daily sweep therefore skips MANUAL
+orders; ``expire_at`` is a display window, not a cancellation deadline. An
+operator confirms any PENDING MANUAL order regardless of age.
 """
 
 from __future__ import annotations
@@ -59,7 +61,6 @@ import logging
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -67,6 +68,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import (
+    BadRequest,
     Conflict,
     ErrorCode,
     Forbidden,
@@ -90,32 +92,32 @@ from app.services import config_service
 from app.services.audit import write_audit
 from app.services.auth import verify_code_row
 from app.services.code_pool_service import acquire_code, bind_code
-from app.services.config_service import HupijiaoSettings
-from app.services.hupijiao_service import (
-    STATUS_PAID,
-    HupijiaoClient,
-    HupijiaoError,
-    sanitize_title,
-    verify_sign,
-)
+from app.services.shop_service import sanitize_title
 
 __all__ = [
+    "admin_confirm_manual",
     "admin_count_orders",
     "admin_get_order",
     "admin_list_orders",
     "admin_pool_status",
-    "admin_recheck_order",
     "create_order",
     "get_order_status",
-    "handle_notify",
 ]
 
 logger = logging.getLogger("kbsite.payment")
 
-#: Merchant order-number prefix. The gateway restricts ``trade_order_id`` to
-#: digits, letters and ``_-*`` and to 32 characters; ``HP`` + a 14-digit
-#: timestamp + 8 hex characters is 24 and unambiguous in the admin list.
-_ORDER_PREFIX = "HP"
+#: Merchant order-number prefix. ``MP`` (manual pay) + a 14-digit timestamp +
+#: 8 hex characters is 24 characters, unambiguous in the admin list. Historical
+#: hupijiao orders keep their ``HP`` prefix on the row.
+_ORDER_PREFIX = "MP"
+
+#: Display window for a MANUAL order. Not a cancellation deadline -- the sweep
+#: skips MANUAL orders entirely (see module docstring).
+_ORDER_TTL = timedelta(hours=24)
+
+#: Status token recorded on a confirmed order. Kept as ``OD`` ("paid") for
+#: continuity with historical rows and the admin console's status column.
+_STATUS_PAID = "OD"
 
 
 def _now() -> datetime:
@@ -128,37 +130,16 @@ def _now() -> datetime:
 
 
 def _make_out_trade_no() -> str:
-    """Generate a merchant order number conforming to the gateway's rules.
+    """Generate a merchant order number.
 
     Returns:
-        str: ``HP`` + ``YYYYMMDDHHMMSS`` + 8 hex characters (24 total, within the
-        32-character limit, using only digits and letters). The random suffix is
-        from the CSPRNG, so two orders in the same second do not collide; the
-        ``out_trade_no`` unique constraint is the final guard.
+        str: ``MP`` + ``YYYYMMDDHHMMSS`` + 8 hex characters (24 total, using only
+        digits and letters). The random suffix is from the CSPRNG, so two orders
+        in the same second do not collide; the ``out_trade_no`` unique constraint
+        is the final guard.
     """
     stamp = _now().strftime("%Y%m%d%H%M%S")
     return f"{_ORDER_PREFIX}{stamp}{secrets.token_hex(4).upper()}"
-
-
-def _amounts_match(claimed: Any, expected: Decimal) -> bool:
-    """Compare a gateway-reported amount against the order's, exactly.
-
-    Args:
-        claimed: the ``total_fee`` string from the callback.
-        expected: the order amount, a ``Numeric(12, 2)`` loaded as ``Decimal``.
-
-    Returns:
-        bool: True only when both quantise to the same cents value. Decimal, never
-        float, so ``19.90`` is not compared through binary approximation. A
-        missing or unparseable claim is a mismatch (fail closed).
-    """
-    if claimed is None:
-        return False
-    try:
-        value = Decimal(str(claimed).strip()).quantize(Decimal("0.01"))
-    except (InvalidOperation, ValueError, ArithmeticError):
-        return False
-    return value == expected
 
 
 async def _has_active_licence(session: AsyncSession, email: str) -> bool:
@@ -187,26 +168,10 @@ async def _has_active_licence(session: AsyncSession, email: str) -> bool:
     return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
-def _client(cfg: HupijiaoSettings) -> HupijiaoClient:
-    """Build a gateway client from resolved settings.
-
-    Args:
-        cfg: the hupijiao configuration snapshot for this request.
-
-    Returns:
-        HupijiaoClient: a client holding the secret only for this call.
-    """
-    return HupijiaoClient(
-        appid=cfg.appid,
-        appsecret=cfg.appsecret,
-        gateway=cfg.gateway,
-        query_gateway=cfg.query_gateway,
-    )
-
-
 async def _log_callback(
     session: AsyncSession,
     *,
+    channel: PaymentChannel,
     order_id: Any | None,
     out_trade_no: str | None,
     direction: CallbackDirection,
@@ -221,11 +186,14 @@ async def _log_callback(
 
     Args:
         session: database session.
+        channel: the order's payment channel (no longer hardcoded -- afdian and
+            MANUAL confirmations must be distinguishable in the log).
         order_id: the matched order, or None when unmatched.
         out_trade_no: the merchant order number as claimed by the payload.
-        direction: notify (gateway pushed) or query (we polled).
+        direction: notify (platform pushed), query (we polled) or manual
+            (operator confirmed).
         raw_payload: the verbatim parameters, for dispute evidence.
-        signature_valid: whether the hash matched.
+        signature_valid: whether the confirmation source was trusted.
         amount_matched: whether the amount matched, or None if not evaluated.
         result: the verdict.
         error_detail: why it was rejected, if it was. Never a credential.
@@ -235,7 +203,7 @@ async def _log_callback(
         PaymentCallback(
             order_id=order_id,
             out_trade_no=out_trade_no,
-            channel=PaymentChannel.HUPIJIAO,
+            channel=channel,
             direction=direction,
             raw_payload=raw_payload,
             signature_valid=signature_valid,
@@ -263,8 +231,8 @@ async def _settle_paid(
 ) -> CallbackResult:
     """Confirm a paid order: bind the code, or record a duplicate.
 
-    Shared by the callback, the poll fallback and an operator-triggered recheck so
-    all three confirm a payment identically. Assumes the caller has already locked
+    Shared by the operator confirmation and any future merchant callback so all
+    sources confirm a payment identically. Assumes the caller has already locked
     the order row and established that the payment is genuine; it re-checks only
     idempotency, because a concurrent path may have settled this order between
     the caller's read and this call.
@@ -272,16 +240,16 @@ async def _settle_paid(
     Args:
         session: database session.
         order: the order row, already locked ``FOR UPDATE`` by the caller.
-        transaction_id: the gateway's transaction number, if known.
-        open_order_id: the gateway's internal order id, if known.
-        platform_status: the gateway's status token (``OD``).
+        transaction_id: the confirming source's transaction number, if known.
+        open_order_id: the confirming source's internal order id, if known.
+        platform_status: the paid status token (``OD``).
         direction: how this confirmation reached us.
         raw_payload: the verbatim parameters, for the callback log.
         signature_valid: recorded on the log row.
         amount_matched: recorded on the log row. None when the confirming source
-            carried no amount to compare -- the query and recheck paths report
-            only a status -- which is recorded as "not evaluated", distinct from
-            a mismatch.
+            carried no amount to compare -- an operator confirms against the
+            order's own frozen amount -- recorded as "not evaluated", distinct
+            from a mismatch.
         ip: source address.
 
     Returns:
@@ -292,8 +260,7 @@ async def _settle_paid(
     # v1.4: a Credits top-up settles through its own path -- grant the balance to
     # the account, not bind a licence code. The discriminator is credits_amount,
     # NOT product_id: licence orders carry product_id="licence" by default, so a
-    # truthy product_id check would misroute every licence. The signature/amount/
-    # status checks above already ran, so the payment is genuine.
+    # truthy product_id check would misroute every licence.
     if order.credits_amount > 0:
         from app.services.shop_service import settle_topup
 
@@ -311,10 +278,11 @@ async def _settle_paid(
         )
 
     if order.status == PaymentOrderStatus.PAID:
-        # Idempotent: already settled by an earlier callback or poll. Record the
+        # Idempotent: already settled by an earlier confirmation. Record the
         # duplicate and issue nothing.
         await _log_callback(
             session,
+            channel=order.channel,
             order_id=order.id,
             out_trade_no=order.out_trade_no,
             direction=direction,
@@ -335,6 +303,7 @@ async def _settle_paid(
         logger.error("paid order %s has no code_id; cannot fulfil", order.out_trade_no)
         await _log_callback(
             session,
+            channel=order.channel,
             order_id=order.id,
             out_trade_no=order.out_trade_no,
             direction=direction,
@@ -364,10 +333,11 @@ async def _settle_paid(
         target_type="payment_order",
         target_id=order.out_trade_no,
         ip=ip,
-        detail={"channel": PaymentChannel.HUPIJIAO.value, "amount": str(order.amount)},
+        detail={"channel": order.channel.value, "amount": str(order.amount)},
     )
     await _log_callback(
         session,
+        channel=order.channel,
         order_id=order.id,
         out_trade_no=order.out_trade_no,
         direction=direction,
@@ -385,7 +355,12 @@ async def _settle_paid(
 async def create_order(
     session: AsyncSession, *, email: str, code: str, ip: str | None
 ) -> CreateOrderOut:
-    """Create a pending order, lock a code, and get the gateway's pay URLs.
+    """Create a pending MANUAL order, lock a code, and return the site's QR.
+
+    The buyer proves control of the mailbox *before* paying (email + verification
+    code at order time), so on confirmation the licence binds straight to that
+    address -- no post-payment email lookup needed. The email lookup channel
+    (``/site/my-codes``) stays open as a fallback.
 
     Args:
         session: database session.
@@ -395,25 +370,25 @@ async def create_order(
         ip: client address, for the audit trail.
 
     Returns:
-        CreateOrderOut: the order number, amount, QR / H5 URLs and expiry.
+        CreateOrderOut: the order number, amount, site QR code and expiry.
 
     Raises:
-        Forbidden: the gateway is switched off.
-        ServiceUnavailable: the gateway is not fully configured, or the code pool
-            is empty (nothing to sell).
+        Forbidden: the own-QR channel is switched off.
+        ServiceUnavailable: the QR code or price is not configured, or the code
+            pool is empty (nothing to sell).
         Conflict: the email already holds a currently-valid licence.
         NotFound / Unauthorized: the verification code was never issued, or is
             wrong, expired or exhausted.
-        HupijiaoError: the gateway rejected the order or was unreachable.
     """
-    cfg = await config_service.hupijiao_settings(session)
-    if not cfg.enabled:
+    if not bool(await config_service.get_config(session, "manual_pay_enabled", default=False)):
         raise Forbidden("支付渠道未开启", code=ErrorCode.FORBIDDEN)
-    if not cfg.appid or not cfg.appsecret:
-        raise ServiceUnavailable("支付渠道未配置", code=ErrorCode.SERVICE_UNAVAILABLE)
-    if not cfg.notify_url:
-        raise ServiceUnavailable("支付回调地址未配置", code=ErrorCode.SERVICE_UNAVAILABLE)
-    if cfg.price is None:
+    qr_url = str(await config_service.get_config(session, "manual_pay_qr_url", default="") or "").strip()
+    if not qr_url:
+        raise ServiceUnavailable("收款码未配置", code=ErrorCode.SERVICE_UNAVAILABLE)
+    price = config_service._as_price(
+        await config_service.get_config(session, "manual_pay_price", default=None)
+    )
+    if price is None:
         raise ServiceUnavailable("支付价格未配置", code=ErrorCode.SERVICE_UNAVAILABLE)
 
     addr = email.strip().lower()
@@ -434,27 +409,26 @@ async def create_order(
     # and the per-IP rate limit cannot stop that, because IPs are cheap to rotate
     # while a receiving mailbox is not.
     #
-    # It is checked here rather than earlier so the cheap configuration and
-    # duplicate-purchase checks give their own specific errors first, and rather
-    # than later so no code is ever reserved for an unverified caller.
-    #
     # Consuming the code here is safe against a later failure: verify_code_row
-    # flushes into THIS transaction, so if the gateway call below raises,
-    # get_db rolls the whole request back and the buyer's code is still live for
-    # a retry. Nothing is burned by a gateway outage.
+    # flushes into THIS transaction, so if anything below raises, get_db rolls
+    # the whole request back and the buyer's code is still live for a retry.
     await verify_code_row(session, email=addr, purpose="purchase", code=code)
 
     # Lock a code first. Creating the order row before acquiring gives
     # acquire_code a real order id to point its foreign key at; if the pool is
     # empty the exception rolls the row back.
+    title_raw = str(
+        await config_service.get_config(session, "manual_pay_title", default="Flute 知识库会员")
+        or "Flute 知识库会员"
+    )
     order = PaymentOrder(
-        channel=PaymentChannel.HUPIJIAO,
+        channel=PaymentChannel.MANUAL,
         out_trade_no=_make_out_trade_no(),
         status=PaymentOrderStatus.PENDING,
         buyer_email=addr,
-        amount=cfg.price,
-        title=sanitize_title(cfg.title),
-        expire_at=_now() + timedelta(minutes=cfg.order_ttl_minutes),
+        amount=price,
+        title=sanitize_title(title_raw),
+        expire_at=_now() + _ORDER_TTL,
     )
     session.add(order)
     await session.flush()
@@ -464,33 +438,12 @@ async def create_order(
         # Pool exhausted. The order row rolls back with the request; nothing is
         # stranded. Surface as 503 so the buyer knows to retry later and the
         # operator sees it is a stocking problem, not a buyer error.
-        logger.error("hupijiao order failed: code pool empty (order=%s)", order.out_trade_no)
+        logger.error("manual order failed: code pool empty (order=%s)", order.out_trade_no)
         raise ServiceUnavailable(
             "暂无可用激活码，请稍后再试或联系管理员",
             code=ErrorCode.SERVICE_UNAVAILABLE,
         )
     order.code_id = pool_code.id
-    await session.flush()
-
-    # Now call the gateway. A failure here raises, rolling back the order and its
-    # code lock together -- the buyer is never shown a QR code with no code
-    # behind it.
-    result = await _client(cfg).create_order(
-        out_trade_no=order.out_trade_no,
-        total_fee=str(cfg.price),
-        title=order.title,
-        notify_url=cfg.notify_url,
-        return_url=cfg.return_url,
-    )
-    order.open_order_id = result.order_id or None
-    order.raw_response = json.dumps(
-        {
-            "openid": result.order_id,
-            "url_qrcode": result.qrcode_url,
-            "url": result.mobile_url,
-        },
-        ensure_ascii=False,
-    )
     await session.flush()
 
     await write_audit(
@@ -499,176 +452,49 @@ async def create_order(
         target_type="payment_order",
         target_id=order.out_trade_no,
         ip=ip,
-        detail={"channel": PaymentChannel.HUPIJIAO.value, "amount": str(cfg.price)},
+        detail={"channel": PaymentChannel.MANUAL.value, "amount": str(price)},
     )
-    logger.info("hupijiao order created: order=%s amount=%s", order.out_trade_no, cfg.price)
+    logger.info("manual order created: order=%s amount=%s", order.out_trade_no, price)
 
+    payee_name = str(
+        await config_service.get_config(session, "manual_pay_payee_name", default="") or ""
+    ).strip()
+    notice = str(
+        await config_service.get_config(session, "manual_pay_notice", default="") or ""
+    ).strip()
     return CreateOrderOut(
         out_trade_no=order.out_trade_no,
         status=order.status.value,
         amount=str(order.amount),
-        qrcode_url=result.qrcode_url,
-        mobile_url=result.mobile_url,
+        qrcode_url=qr_url,
+        mobile_url="",
+        channel=PaymentChannel.MANUAL.value,
+        payee_name=payee_name,
+        notice=notice,
         expires_at=order.expire_at.isoformat() if order.expire_at else None,
-    )
-
-
-async def handle_notify(
-    session: AsyncSession, *, params: dict[str, Any], ip: str | None
-) -> CallbackResult:
-    """Process a gateway payment notification.
-
-    The order of checks and the reason for each are in the module docstring. This
-    function never raises for a bad payload -- every outcome is a recorded
-    :class:`CallbackResult`, and the router answers the gateway ``success``
-    regardless, because a non-success response triggers six retries.
-
-    Args:
-        session: database session.
-        params: the callback's form fields, as received. Treated as untrusted.
-        ip: source address, for the callback log and audit.
-
-    Returns:
-        CallbackResult: what happened, for logging by the router.
-    """
-    cfg = await config_service.hupijiao_settings(session)
-    raw = json.dumps(params, ensure_ascii=False, default=str)
-    out_trade_no = str(params.get("trade_order_id") or "")
-    provided_hash = str(params.get("hash") or "")
-
-    # 1-2. Verify the signature before trusting anything. Without an appsecret we
-    # cannot verify, so every callback is rejected -- fail closed.
-    signature_valid = bool(cfg.appsecret) and verify_sign(params, cfg.appsecret, provided_hash)
-    if not signature_valid:
-        await _log_callback(
-            session,
-            order_id=None,
-            out_trade_no=out_trade_no or None,
-            direction=CallbackDirection.NOTIFY,
-            raw_payload=raw,
-            signature_valid=False,
-            amount_matched=None,
-            result=CallbackResult.REJECTED_SIGNATURE,
-            error_detail="signature mismatch" if cfg.appsecret else "appsecret not configured",
-            ip=ip,
-        )
-        await write_audit(
-            session,
-            action=AuditAction.PAYMENT_NOTIFY_REJECTED,
-            target_type="payment_order",
-            target_id=out_trade_no or None,
-            ip=ip,
-            detail={"reason": "signature"},
-        )
-        logger.warning("hupijiao notify rejected: bad signature order=%s", out_trade_no)
-        return CallbackResult.REJECTED_SIGNATURE
-
-    # 3. Lock the order row so concurrent deliveries serialise.
-    stmt = (
-        select(PaymentOrder)
-        .where(PaymentOrder.out_trade_no == out_trade_no)
-        .with_for_update()
-    )
-    order = (await session.execute(stmt)).scalar_one_or_none()
-    if order is None:
-        await _log_callback(
-            session,
-            order_id=None,
-            out_trade_no=out_trade_no or None,
-            direction=CallbackDirection.NOTIFY,
-            raw_payload=raw,
-            signature_valid=True,
-            amount_matched=None,
-            result=CallbackResult.NOT_FOUND,
-            error_detail="no such order",
-            ip=ip,
-        )
-        logger.warning("hupijiao notify: unknown order=%s", out_trade_no)
-        return CallbackResult.NOT_FOUND
-
-    # 4. Amount, with exact decimal arithmetic.
-    if not _amounts_match(params.get("total_fee"), order.amount):
-        await _log_callback(
-            session,
-            order_id=order.id,
-            out_trade_no=out_trade_no,
-            direction=CallbackDirection.NOTIFY,
-            raw_payload=raw,
-            signature_valid=True,
-            amount_matched=False,
-            result=CallbackResult.REJECTED_AMOUNT,
-            error_detail=f"claimed={params.get('total_fee')} expected={order.amount}",
-            ip=ip,
-        )
-        await write_audit(
-            session,
-            action=AuditAction.PAYMENT_NOTIFY_REJECTED,
-            target_type="payment_order",
-            target_id=out_trade_no,
-            ip=ip,
-            detail={"reason": "amount"},
-        )
-        logger.warning("hupijiao notify rejected: amount mismatch order=%s", out_trade_no)
-        return CallbackResult.REJECTED_AMOUNT
-
-    # 5. Status. Only OD issues a code.
-    platform_status = str(params.get("status") or "")
-    if platform_status != STATUS_PAID:
-        await _log_callback(
-            session,
-            order_id=order.id,
-            out_trade_no=out_trade_no,
-            direction=CallbackDirection.NOTIFY,
-            raw_payload=raw,
-            signature_valid=True,
-            amount_matched=True,
-            result=CallbackResult.REJECTED_STATUS,
-            error_detail=f"status={platform_status}",
-            ip=ip,
-        )
-        order.platform_status = platform_status or order.platform_status
-        await session.flush()
-        logger.info("hupijiao notify: non-paid status=%s order=%s", platform_status, out_trade_no)
-        return CallbackResult.REJECTED_STATUS
-
-    # 6-7. Settle: idempotent bind + audit + accepted log.
-    return await _settle_paid(
-        session,
-        order=order,
-        transaction_id=str(params.get("transaction_id") or "") or None,
-        open_order_id=str(params.get("open_order_id") or "") or None,
-        platform_status=platform_status,
-        direction=CallbackDirection.NOTIFY,
-        raw_payload=raw,
-        signature_valid=True,
-        amount_matched=True,
-        ip=ip,
     )
 
 
 async def get_order_status(
     session: AsyncSession, *, out_trade_no: str, ip: str | None
 ) -> OrderStatusOut:
-    """Report an order's status to the polling frontend, with a query fallback.
+    """Report an order's status to the polling frontend. READ-ONLY.
 
-    The frontend polls this every few seconds while a QR code is displayed. If
-    the order is still pending and within its window, we ask the gateway directly
-    -- this is the safety net for a callback that never arrived (a lost webhook,
-    a misconfigured notify URL). A confirmed payment settles through the same
-    :func:`_settle_paid` path as a callback, so the two can never disagree.
-
-    Polling is bounded by the order's own ``expire_at``: once it passes, we stop
-    querying and let the daily sweep cancel the order and release its code. The
-    frontend also stops at ten minutes per the gateway's guidance.
+    The frontend polls this every few seconds while the QR code is displayed.
+    Polling **never settles**: the own-QR channel has no callback to verify, so a
+    status read cannot establish that money arrived. Only an operator
+    confirmation (:func:`admin_confirm_manual`) -- or a future merchant callback
+    through the same settle path -- flips the order to paid. This is the security
+    boundary that stops "I paid, trust me" from granting access.
 
     Args:
         session: database session.
         out_trade_no: the merchant order number the buyer was given.
-        ip: client address, for the callback log.
+        ip: client address (unused for settlement; kept for signature stability).
 
     Returns:
-        OrderStatusOut: the current status. Carries no code -- a pool code's
-        plaintext is unrecoverable and the buyer needs only to sign in.
+        OrderStatusOut: the current status, plus the buyer's own activation code
+        once (and only once) the order is actually paid.
 
     Raises:
         NotFound: no such order.
@@ -678,69 +504,10 @@ async def get_order_status(
     if order is None:
         raise NotFound("订单不存在", code=ErrorCode.NOT_FOUND)
 
-    # Terminal or expired: report as-is, do not query the gateway.
-    if order.status != PaymentOrderStatus.PENDING or order.expire_at <= _now():
-        return OrderStatusOut(
-            out_trade_no=order.out_trade_no,
-            status=order.status.value,
-            activation_code=await _code_for_paid_order(session, order),
-        )
-
-    cfg = await config_service.hupijiao_settings(session)
-    if not cfg.appid or not cfg.appsecret:
-        # Cannot query without credentials; the callback path may still settle it.
-        return OrderStatusOut(out_trade_no=order.out_trade_no, status=order.status.value)
-
-    try:
-        query = await _client(cfg).query_order(out_trade_no=out_trade_no)
-    except HupijiaoError:
-        # Gateway unreachable on a poll is not fatal: the callback may still
-        # arrive, and the next poll retries. Report the unchanged status.
-        logger.warning("hupijiao query failed during poll: order=%s", out_trade_no)
-        return OrderStatusOut(out_trade_no=order.out_trade_no, status=order.status.value)
-
-    if not (query.found and query.status == STATUS_PAID):
-        # Still waiting, cancelled, or unknown. Nothing to settle; do not log a
-        # callback row for every poll (that would be dozens of rows per order).
-        # The daily sweep handles a genuinely abandoned order.
-        return OrderStatusOut(out_trade_no=order.out_trade_no, status=order.status.value)
-
-    # The gateway confirms payment but our callback never arrived. Re-read the
-    # order under a lock (another poll or a late callback may have settled it in
-    # the meantime) and settle through the shared path.
-    locked = (
-        await session.execute(
-            select(PaymentOrder)
-            .where(PaymentOrder.out_trade_no == out_trade_no)
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if locked is None:  # pragma: no cover - raced away; nothing to settle
-        return OrderStatusOut(out_trade_no=out_trade_no, status=order.status.value)
-
-    raw = json.dumps(
-        {"status": query.status, "open_order_id": query.open_order_id, "found": query.found},
-        ensure_ascii=False,
-    )
-    await _settle_paid(
-        session,
-        order=locked,
-        transaction_id=None,
-        open_order_id=query.open_order_id or None,
-        platform_status=query.status,
-        direction=CallbackDirection.QUERY,
-        raw_payload=raw,
-        # An outbound query over TLS to the fixed gateway host is trusted without
-        # a response-hash check (see hupijiao_service's docstring on the
-        # notify/query asymmetry); the amount is the one we set at order time.
-        signature_valid=True,
-        amount_matched=True,
-        ip=ip,
-    )
     return OrderStatusOut(
-        out_trade_no=locked.out_trade_no,
-        status=locked.status.value,
-        activation_code=await _code_for_paid_order(session, locked),
+        out_trade_no=order.out_trade_no,
+        status=order.status.value,
+        activation_code=await _code_for_paid_order(session, order),
     )
 
 
@@ -889,8 +656,7 @@ async def admin_get_order(session: AsyncSession, order_id: str) -> dict[str, Any
 
     The callback log is the reason this route exists separately from the list:
     when a buyer says "I paid and got nothing", this is the screen that answers
-    whether the notification never arrived, failed verification, or was rejected
-    for an amount mismatch.
+    whether a confirmation never happened, or was recorded as a duplicate.
 
     Args:
         session: database session.
@@ -930,11 +696,11 @@ async def admin_get_order(session: AsyncSession, order_id: str) -> dict[str, Any
 async def admin_pool_status(session: AsyncSession) -> dict[str, int]:
     """Report activation-code pool stock, so an operator knows to restock.
 
-    Counts by status across the hupijiao pool only -- afdian-minted and
+    Counts by status across the sellable pool only -- afdian-minted and
     historical codes are excluded by batch prefix, matching the scope
-    :func:`~app.services.code_pool_service.acquire_code` can draw from. An empty
-    ``available`` count means ordering will fail, which is the single most
-    important operational fact about this channel.
+    :func:`~app.services.code_pool_service.acquire_code` can draw from. The
+    prefix is still ``hupijiao`` for historical compatibility: existing batches
+    were minted under that name and renaming them would orphan the stock count.
 
     Args:
         session: database session.
@@ -957,27 +723,28 @@ async def admin_pool_status(session: AsyncSession) -> dict[str, int]:
     return counts
 
 
-async def admin_recheck_order(
+async def admin_confirm_manual(
     session: AsyncSession, *, order_id: str, actor_id: Any | None = None
 ) -> dict[str, Any]:
-    """Re-ask the gateway about an order and settle it if genuinely paid.
+    """Operator confirms an own-QR payment: settle it, idempotently.
 
-    The recovery path for a dropped callback: the buyer paid, the notification
-    never arrived, and the frontend's polling window has closed. An operator
-    clicks this instead of hand-editing data.
+    The recovery path for a channel with no callback: the buyer scanned the
+    site's QR code, paid, and quoted the order number (in the transfer remark or
+    to the operator). The operator verifies the money arrived in their own
+    account, then clicks confirm. Settlement goes through the same
+    :func:`_settle_paid` / ``settle_topup`` path as any future merchant callback,
+    so idempotency holds: confirming an already-paid order changes nothing and
+    reports ``duplicate``.
 
-    Deliberately NOT an "issue the code regardless" override. It asks the gateway
-    and settles only on a confirmed ``OD`` status, so an operator cannot mint
-    access from a mistaken belief that someone paid -- a real payment is always
-    confirmable, and if the gateway cannot confirm it, the honest answer is "not
-    paid yet", not "here is a free licence". The settlement goes through the same
-    :func:`_settle_paid` path as a callback, so idempotency holds: re-checking an
-    order that is already paid changes nothing and reports ``duplicate``.
+    Only MANUAL orders can be confirmed here. Afdian orders settle through their
+    platform re-query (a real payment is always confirmable from the platform);
+    historical hupijiao orders are terminal records. This is deliberately NOT an
+    "issue the code regardless" override for other channels.
 
     Args:
         session: database session.
         order_id: the local order id.
-        actor_id: the admin who triggered the recheck, for the audit trail.
+        actor_id: the admin who confirmed, for the audit trail.
 
     Returns:
         dict[str, Any]: ``{order_id, out_trade_no, status, result}`` where
@@ -985,7 +752,7 @@ async def admin_recheck_order(
 
     Raises:
         NotFound: no such order.
-        ServiceUnavailable: the gateway is unconfigured or unreachable.
+        BadRequest: the order is not on the MANUAL channel.
     """
     order = (
         await session.execute(
@@ -995,8 +762,15 @@ async def admin_recheck_order(
     if order is None:
         raise NotFound("订单不存在", code=ErrorCode.NOT_FOUND)
 
+    if order.channel != PaymentChannel.MANUAL:
+        raise BadRequest(
+            "仅收款码订单可人工确认",
+            code=ErrorCode.BAD_REQUEST,
+            detail={"channel": order.channel.value},
+        )
+
     if order.status != PaymentOrderStatus.PENDING:
-        # Already terminal. Nothing to recheck; report the state as-is so the
+        # Already terminal. Nothing to confirm; report the state as-is so the
         # operator sees why nothing changed.
         return {
             "order_id": str(order.id),
@@ -1005,49 +779,17 @@ async def admin_recheck_order(
             "result": CallbackResult.DUPLICATE.value,
         }
 
-    cfg = await config_service.hupijiao_settings(session)
-    if not cfg.appid or not cfg.appsecret:
-        raise ServiceUnavailable("支付渠道未配置", code=ErrorCode.SERVICE_UNAVAILABLE)
-
-    try:
-        query = await _client(cfg).query_order(out_trade_no=order.out_trade_no)
-    except HupijiaoError as exc:
-        raise ServiceUnavailable(exc.msg, code=exc.code) from exc
-
-    if not (query.found and query.status == STATUS_PAID):
-        # The gateway does not confirm payment. Log the attempt as a query so the
-        # operator can see the recheck happened and what the gateway said.
-        await _log_callback(
-            session,
-            order_id=order.id,
-            out_trade_no=order.out_trade_no,
-            direction=CallbackDirection.MANUAL,
-            raw_payload=json.dumps(
-                {"status": query.status, "found": query.found}, ensure_ascii=False
-            ),
-            signature_valid=True,
-            amount_matched=None,
-            result=CallbackResult.REJECTED_STATUS,
-            error_detail=f"recheck found status={query.status or 'none'}",
-            ip=None,
-        )
-        return {
-            "order_id": str(order.id),
-            "out_trade_no": order.out_trade_no,
-            "status": order.status.value,
-            "result": CallbackResult.REJECTED_STATUS.value,
-        }
-
+    raw = json.dumps({"confirmed_by": str(actor_id) if actor_id else None}, ensure_ascii=False)
     result = await _settle_paid(
         session,
         order=order,
         transaction_id=None,
-        open_order_id=query.open_order_id or None,
-        platform_status=query.status,
+        open_order_id=None,
+        platform_status=_STATUS_PAID,
         direction=CallbackDirection.MANUAL,
-        raw_payload=json.dumps(
-            {"status": query.status, "open_order_id": query.open_order_id}, ensure_ascii=False
-        ),
+        raw_payload=raw,
+        # The operator verified receipt in their own account; there is no
+        # response hash to check and the amount is the one frozen at order time.
         signature_valid=True,
         amount_matched=None,
         ip=None,
@@ -1058,7 +800,7 @@ async def admin_recheck_order(
         actor_user_id=actor_id,
         target_type="payment_order",
         target_id=order.out_trade_no,
-        detail={"via": "admin_recheck"},
+        detail={"via": "admin_confirm"},
     )
     return {
         "order_id": str(order.id),

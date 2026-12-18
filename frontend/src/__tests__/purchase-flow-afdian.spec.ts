@@ -2,11 +2,11 @@
  * 试用期购买必须走爱发电（1.2.1 任务一）。
  *
  * 要守住的性质：
- * 1. forceAfdian 入口（到期弹窗/药丸/自建库锁页）即使虎皮椒开着也走爱发电，
- *    全程不调用 createOrder（虎皮椒下单接口）。
+ * 1. forceAfdian 入口（到期弹窗/药丸/自建库锁页）即使收款码开着也走爱发电，
+ *    全程不调用 createOrder（收款码下单接口）。
  * 2. 爱发电步骤：打开主页 → 凭邮箱查码（/site/my-codes）→ 命中发 acquired。
  * 3. 未命中给统一提示，不暗示码存在；渠道未开启给配置提示而非静默换渠道。
- * 4. 非 force 入口保留旧行为：虎皮椒开时仍走虎皮椒（登录页不受影响）。
+ * 4. 非 force 入口：收款码开时走站内扫码流程（登录页不受影响）。
  */
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
@@ -56,7 +56,7 @@ const CONFIG_AFDIAN = {
   afdian_enabled: true,
   afdian_home_url: "https://ifdian.net/a/example",
   afdian_entry_visible: true,
-  hupijiao_enabled: true, // 关键：虎皮椒开着，force 入口仍须走爱发电
+  manual_pay_enabled: true, // 关键：收款码开着，force 入口仍须走爱发电
 };
 
 async function mountFlow(props: Record<string, unknown>) {
@@ -89,7 +89,7 @@ describe("试用期购买走爱发电（forceAfdian）", () => {
     vi.clearAllMocks();
   });
 
-  it("虎皮椒开着时 force 入口仍进爱发电步骤，不调 createOrder", async () => {
+  it("收款码开着时 force 入口仍进爱发电步骤，不调 createOrder", async () => {
     const { createOrder } = await import("@/api/paymentApi");
     const wrapper = await mountFlow({ forceAfdian: true });
     await agreeAndProceed(wrapper);
@@ -172,10 +172,10 @@ describe("试用期购买走爱发电（forceAfdian）", () => {
     wrapper.unmount();
   });
 
-  it("非 force 入口且虎皮椒开着时保留虎皮椒流程（登录页不受影响）", async () => {
+  it("非 force 入口且收款码开着时走站内扫码流程（登录页不受影响）", async () => {
     const wrapper = await mountFlow({});
     await agreeAndProceed(wrapper);
-    // 虎皮椒模式下一步进 pay 步（邮箱验证码表单），不是爱发电步骤。
+    // 收款码模式下一步进 pay 步（邮箱验证码表单），不是爱发电步骤。
     expect(wrapper.find("[data-test='purchase-create']").exists()).toBe(true);
     expect(wrapper.find("[data-test='purchase-afdian-open']").exists()).toBe(false);
     wrapper.unmount();

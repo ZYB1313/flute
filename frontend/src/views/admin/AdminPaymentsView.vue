@@ -1,20 +1,17 @@
 <script setup lang="ts">
 /**
- * Hupijiao payment console.
+ * Manual QR payment console.
  *
- * The operator's view of the live sales channel. Unlike the afdian console, this
- * one sells from a PRE-GENERATED pool, so it leads with stock: an empty pool
- * means ordering fails for every buyer, and that is the one operational fact an
- * operator must see before they see orders.
+ * The operator's view of the own-QR sales channel. It sells from a PRE-GENERATED
+ * pool, so it leads with stock: an empty pool means ordering fails for every
+ * buyer, and that is the one operational fact an operator must see first.
  *
  * Actions:
  * - list + filter orders by lifecycle status;
- * - open one order's gateway response and its full callback log (the screen for
- *   "the buyer says they paid" — it shows whether the notification arrived,
- *   failed verification, or was rejected on amount);
- * - recheck a pending order against the gateway (the dropped-callback recovery
- *   path — it settles only on a gateway-confirmed payment, never on the
- *   operator's word);
+ * - open one order's detail and its full confirmation log;
+ * - confirm receipt of a pending MANUAL order — the ONLY settlement path for
+ *   this channel. The operator verifies the transfer against the order number
+ *   in their collection account first; buyer polling never settles anything;
  * - generate a batch of codes into the pool.
  *
  * No plaintext code is shown for an ORDER: in the pool model a code's plaintext
@@ -35,6 +32,7 @@ import {
   NInputNumber,
   NModal,
   NPagination,
+  NPopconfirm,
   NSelect,
   NSpace,
   NStatistic,
@@ -49,7 +47,7 @@ import {
   getCodePoolStatus,
   getPaymentOrder,
   listPaymentOrders,
-  recheckPaymentOrder,
+  confirmPaymentOrder,
 } from "@/api/adminApi";
 import { toApiError } from "@/api/client";
 import type {
@@ -164,13 +162,14 @@ async function openDetail(row: PaymentOrderOut): Promise<void> {
   }
 }
 
-async function onRecheck(row: PaymentOrderOut): Promise<void> {
+/** Settle a pending MANUAL order after the operator verified the transfer. */
+async function onConfirm(row: PaymentOrderOut): Promise<void> {
   try {
-    const out = await recheckPaymentOrder(row.id);
+    const out = await confirmPaymentOrder(row.id);
     if (out.status === "paid") {
-      message.success(`订单 ${out.out_trade_no} 已确认支付并发卡`);
+      message.success(`订单 ${out.out_trade_no} 已确认收款并入账`);
     } else {
-      message.warning(`网关未确认支付（当前：${STATUS_META[out.status]?.label ?? out.status}）`);
+      message.warning(`订单未入账（当前：${STATUS_META[out.status]?.label ?? out.status}）`);
     }
     await Promise.all([load(), loadPool()]);
     if (detailOpen.value && detail.value?.id === row.id) {
@@ -247,13 +246,17 @@ const columns = computed<DataTableColumns<PaymentOrderOut>>(() => [
       h(NSpace, { size: 8 }, {
         default: () => [
           h(NButton, { size: "tiny", onClick: () => openDetail(row) }, { default: () => "详情" }),
-          // Recheck only helps a still-pending order; a terminal one is already
-          // settled or cancelled and the gateway would report the same.
-          row.status === "pending"
+          // Only a pending MANUAL order can be confirmed; terminal ones are
+          // already settled or cancelled, and other channels settle on their own.
+          row.status === "pending" && row.channel === "manual"
             ? h(
-                NButton,
-                { size: "tiny", type: "primary", onClick: () => onRecheck(row) },
-                { default: () => "复查" },
+                NPopconfirm,
+                { onPositiveClick: () => onConfirm(row) },
+                {
+                  default: () => `确认已收到订单 ${row.out_trade_no} 的款项？确认后立即发卡或加 Credits，操作不可撤销。`,
+                  trigger: () =>
+                    h(NButton, { size: "tiny", type: "primary" }, { default: () => "确认收款" }),
+                },
               )
             : null,
         ],
@@ -323,7 +326,7 @@ onMounted(() => {
       <n-pagination :page="page" :page-size="pageSize" :item-count="total" @update:page="onPageChange" />
     </div>
 
-    <!-- Order detail drawer: gateway response + full callback log -->
+    <!-- Order detail drawer: order snapshot + full confirmation log -->
     <n-drawer v-model:show="detailOpen" :width="600" placement="right">
       <n-drawer-content title="订单详情" closable>
         <n-spin :show="detailLoading">
@@ -333,30 +336,33 @@ onMounted(() => {
             <p><strong>买家邮箱：</strong>{{ detail.buyer_email ?? "—" }}</p>
             <p><strong>金额：</strong>{{ detail.amount ? `¥${detail.amount}` : "—" }}</p>
             <p><strong>商品：</strong>{{ detail.title ?? "—" }}</p>
-            <p><strong>网关交易号：</strong>{{ detail.transaction_id ?? "—" }}</p>
-            <p><strong>网关订单号：</strong>{{ detail.open_order_id ?? "—" }}</p>
-            <p><strong>网关状态：</strong>{{ detail.platform_status ?? "—" }}</p>
+            <p><strong>交易流水号：</strong>{{ detail.transaction_id ?? "—" }}</p>
+            <p><strong>平台订单号：</strong>{{ detail.open_order_id ?? "—" }}</p>
+            <p><strong>平台状态：</strong>{{ detail.platform_status ?? "—" }}</p>
             <p><strong>激活码前缀：</strong>{{ detail.code_prefix ?? "—" }}</p>
             <p><strong>支付时间：</strong>{{ detail.paid_at ?? "—" }}</p>
             <p><strong>取消时间：</strong>{{ detail.cancelled_at ?? "—" }}</p>
 
-            <p v-if="detail.status === 'pending'" class="pay__detail-action">
-              <n-button size="tiny" type="primary" @click="onRecheck(detail as PaymentOrderOut)">
-                向网关复查此订单
-              </n-button>
+            <p v-if="detail.status === 'pending' && detail.channel === 'manual'" class="pay__detail-action">
+              <n-popconfirm @positive-click="onConfirm(detail as PaymentOrderOut)">
+                <template #trigger>
+                  <n-button size="tiny" type="primary">确认收款并入账</n-button>
+                </template>
+                确认已收到此订单的款项？确认后立即发卡或加 Credits，操作不可撤销。
+              </n-popconfirm>
             </p>
 
-            <p class="pay__raw-label"><strong>网关下单响应：</strong></p>
+            <p class="pay__raw-label"><strong>下单响应快照：</strong></p>
             <pre class="pay__raw">{{ detail.raw_response ?? "（无）" }}</pre>
 
-            <p class="pay__raw-label"><strong>回调 / 查单记录（{{ detail.callbacks.length }}）：</strong></p>
+            <p class="pay__raw-label"><strong>确认 / 回调记录（{{ detail.callbacks.length }}）：</strong></p>
             <div v-if="detail.callbacks.length" class="pay__callbacks">
               <div v-for="cb in detail.callbacks" :key="cb.id" class="pay__callback">
                 <div class="pay__callback-head">
                   <n-tag :type="callbackType(cb.result)" size="small" :bordered="false">
                     {{ CALLBACK_META[cb.result] ?? cb.result }}
                   </n-tag>
-                  <span class="pay__callback-dir">{{ cb.direction === "notify" ? "回调" : cb.direction === "query" ? "查单" : "人工复查" }}</span>
+                  <span class="pay__callback-dir">{{ cb.direction === "notify" ? "回调" : cb.direction === "query" ? "查单" : "人工确认" }}</span>
                   <span class="pay__callback-time">{{ cb.created_at?.replace("T", " ").slice(0, 19) ?? "" }}</span>
                 </div>
                 <div class="pay__callback-meta">
@@ -367,7 +373,7 @@ onMounted(() => {
                 <pre class="pay__callback-raw">{{ cb.raw_payload }}</pre>
               </div>
             </div>
-            <p v-else class="pay__muted">暂无回调或查单记录。</p>
+            <p v-else class="pay__muted">暂无确认或回调记录。</p>
           </div>
         </n-spin>
       </n-drawer-content>

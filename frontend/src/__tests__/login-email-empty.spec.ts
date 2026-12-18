@@ -74,7 +74,7 @@ const AFDIAN_VISIBLE_CONFIG = {
   afdian_enabled: true,
   afdian_home_url: "https://ifdian.net/a/example",
   afdian_entry_visible: true,
-  hupijiao_enabled: false,
+  manual_pay_enabled: false,
 };
 
 describe("登录页邮箱默认为空", () => {

@@ -3,7 +3,7 @@
 Separate from :mod:`app.api.v1.admin.payments` even though codes and payments are
 related, for two reasons:
 
-* ``payments`` is the hupijiao sales channel -- its pool endpoints exist to keep a
+* ``payments`` is the payment sales channel -- its pool endpoints exist to keep a
   *sellable* stock. Codes an operator hands out directly (offline batches,
   semester batches) are not that, and mixing them puts a channel-specific batch
   prefix on codes that have no channel.

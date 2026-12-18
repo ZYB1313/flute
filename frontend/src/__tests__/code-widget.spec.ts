@@ -4,7 +4,7 @@
  * Pins the owner's requirements: the code is highlighted and copyable while the
  * buyer is unregistered, survives a refresh via localStorage, and NEVER shows
  * once a session exists; the purchase page shows the Afdian homepage link in
- * place of the email-verification-code area when Hupijiao is disabled.
+ * place of the email-verification-code area when the own-QR channel is disabled.
  */
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
@@ -63,7 +63,7 @@ const AFDIAN_CONFIG = {
   afdian_enabled: true,
   afdian_home_url: "https://ifdian.net/a/karlin_0623",
   afdian_entry_visible: true,
-  hupijiao_enabled: false,
+  manual_pay_enabled: false,
 };
 
 function pinia() {
@@ -182,7 +182,7 @@ describe("购买页爱发电模式", () => {
     return mount(View, { global: { plugins: [p, router] }, attachTo: document.body });
   }
 
-  it("虎皮椒关闭时显示爱发电主页链接（新标签），替代验证码区", async () => {
+  it("收款码关闭时显示爱发电主页链接（新标签），替代验证码区", async () => {
     const wrapper = await mountPurchase();
     await vi.waitFor(() => expect(wrapper.find("[data-test='purchase-afdian-link']").exists()).toBe(true));
     const link = wrapper.find("[data-test='purchase-afdian-link']");

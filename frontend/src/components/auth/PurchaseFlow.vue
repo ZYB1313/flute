@@ -4,7 +4,7 @@
  *
  * 四步一窗，不跳页：
  *   notice  购买须知（内部滚动，必须勾选才能继续）
- *   pay     虎皮椒付款二维码 + 轮询
+ *   pay     先填购买邮箱+验证码下单，再显示站点收款二维码 + 只读轮询
  *   done    欢迎语 + 高亮激活码 + 复制 + 自动回填注册框
  *   error   人话错误 + 重试
  *
@@ -35,15 +35,15 @@ const props = defineProps<{
   email: string;
   /**
    * 试用期入口强制走爱发电（1.2.1 任务一）：与登录页购买同一套赞助链路，
-   * 不再调用虎皮椒下单接口。渠道未启用时给出配置提示而不是静默换渠道。
+   * 不走收款码下单接口。渠道未启用时给出配置提示而不是静默换渠道。
    */
   forceAfdian?: boolean;
 }>();
-/** 合规切换后走爱发电：须知文案与下一步动作随之变化，虎皮椒流程保留作后备。 */
+/** 一键渠道切换：收款码开启时默认走收款码；仅爱发电开启（或强制）时走爱发电。 */
 const afdianMode = computed(
   () =>
     !!props.forceAfdian ||
-    (!!site.config?.afdian_enabled && !site.config?.hupijiao_enabled),
+    (!!site.config?.afdian_enabled && !site.config?.manual_pay_enabled),
 );
 const emit = defineEmits<{
   "update:open": [value: boolean];
@@ -70,7 +70,8 @@ const lookupNotice = ref("");
 
 const outTradeNo = ref("");
 const qrcodeUrl = ref("");
-const mobileUrl = ref("");
+const payeeName = ref("");
+const payNotice = ref("");
 const acquiredCode = ref("");
 
 /** 邮箱验证码倒计时（与登录页同一套 store 计时）。 */
@@ -135,7 +136,8 @@ async function startPay(): Promise<void> {
     const order = await createOrder(email.value.trim(), code.value.trim());
     outTradeNo.value = order.out_trade_no;
     qrcodeUrl.value = order.qrcode_url ?? "";
-    mobileUrl.value = order.mobile_url ?? "";
+    payeeName.value = order.payee_name ?? "";
+    payNotice.value = order.notice ?? "";
     step.value = "pay";
     beginPolling();
   } catch (err) {
@@ -147,18 +149,19 @@ async function startPay(): Promise<void> {
 }
 
 /**
- * 每 6 秒轮询一次，最多 10 分钟。
+ * 每 6 秒只读轮询一次，最多 30 分钟。
  *
- * 上限来自虎皮椒官方建议；二维码本身只有 5 分钟有效期，超时后提示刷新而不是
- * 无限轮询 —— 那只会对着一个已失效的码空转。
+ * 收款码是站点静态二维码，不会过期；到账以站长核实确认为准，可能比扫码晚。
+ * 超时只停轮询并提示等待，订单不会被取消 —— 绝不把「还没确认」当成「支付失败」。
  */
 function beginPolling(): void {
   stopPolling();
   pollStartedAt = Date.now();
   pollTimer = setInterval(async () => {
-    if (Date.now() - pollStartedAt > 10 * 60 * 1000) {
+    if (Date.now() - pollStartedAt > 30 * 60 * 1000) {
       stopPolling();
-      errText.value = "支付超时，请重新下单";
+      errText.value =
+        "暂未确认到账。订单不会取消，站长确认后重新打开本窗口或刷新页面即可看到激活码；如已付款请联系客服核实。";
       step.value = "error";
       return;
     }
@@ -207,7 +210,7 @@ function retry(): void {
   errText.value = "";
 }
 
-/** 须知读完后的下一步：爱发电模式进赞助取码步骤，否则进入虎皮椒下单页。 */
+/** 须知读完后的下一步：爱发电模式进赞助取码步骤，否则进入收款码下单页。 */
 function proceed(): void {
   if (afdianMode.value) {
     if (!site.config?.afdian_enabled) {
@@ -465,29 +468,22 @@ async function lookupAfdianCode(): Promise<void> {
           </div>
 
           <div v-else class="pf__pay">
-            <p class="pf__hint">用微信或支付宝扫码支付。二维码过期后可重新生成。</p>
+            <p class="pf__hint">
+              请用手机扫码支付<template v-if="payeeName">（收款方：{{ payeeName }}）</template>。
+            </p>
             <div class="pf__qr">
-              <iframe
+              <img
                 v-if="qrcodeUrl"
                 :src="qrcodeUrl"
-                title="付款二维码"
-                class="pf__qr-frame"
-                sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                alt="收款二维码"
+                class="pf__qr-img"
               />
               <n-spin v-else :size="22" />
             </div>
-            <a
-              v-if="mobileUrl"
-              class="pf__h5"
-              :href="mobileUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              手机上打不开？点此在新窗口支付
-            </a>
+            <p v-if="payNotice" class="pf__hint">{{ payNotice }}</p>
             <p class="pf__polling">
               <span class="pf__dot" />
-              正在等待支付结果，付完会自动显示激活码…
+              正在等待付款确认，站长核实到账后会自动显示激活码…
             </p>
             <p class="pf__order">订单号：{{ outTradeNo }}</p>
           </div>
@@ -700,16 +696,10 @@ async function lookupAfdianCode(): Promise<void> {
   overflow: hidden;
 }
 
-.pf__qr-frame {
-  width: 100%;
-  height: 300px;
-  border: 0;
-}
-
-.pf__h5 {
-  font-size: var(--fs-sm);
-  color: var(--c-accent);
-  text-align: center;
+.pf__qr-img {
+  width: 240px;
+  height: 240px;
+  object-fit: contain;
 }
 
 .pf__polling {

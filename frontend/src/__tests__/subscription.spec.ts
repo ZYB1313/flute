@@ -111,7 +111,7 @@ const OVERVIEW = {
       credits: 5000,
       price: "9.90",
       highlight: false,
-      channels: ["hupijiao", "manual"],
+      channels: ["afdian", "manual"],
       pages: 500,
       price_per_100_pages: 1.98,
     },
@@ -121,12 +121,12 @@ const OVERVIEW = {
       credits: 12000,
       price: "19.90",
       highlight: true,
-      channels: ["hupijiao"],
+      channels: ["manual"],
       pages: 1200,
       price_per_100_pages: 1.66,
     },
   ],
-  channels: { hupijiao: true, afdian: false, manual: false },
+  channels: { afdian: false, manual: true },
   manual: { qr_url: "", payee_name: "", notice: "" },
   notice: "",
   sales_paused: false,
@@ -203,7 +203,7 @@ describe("订阅页", () => {
   it("渠道全关时不画购买按钮，只给说明", async () => {
     vi.mocked(shopApi.fetchShopOverview).mockResolvedValue({
       ...OVERVIEW,
-      channels: { hupijiao: false, afdian: false, manual: false },
+      channels: { afdian: false, manual: false },
     } as never);
     const wrapper = mount(SubscriptionView);
     await flushPromises();
