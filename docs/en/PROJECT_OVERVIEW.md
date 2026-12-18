@@ -23,7 +23,8 @@ Capability stack (all shipped and in production):
 - **AI study modes** — Q&A chat, quiz generation, Feynman teaching (neon dialog
   tree), big-problem co-writing & error-drill (sympy-whitelist judging).
 - **Credits economy** — ledger where balance always equals sum of transactions;
-  idempotent spend via `(user_id, ref_key)`; dual payment channels.
+  idempotent spend via `(user_id, ref_key)`; payment via Afdian and an in-site
+  QR-code order flow (admin confirms settlement).
 - **Self-build library** — users upload their own PDFs and the AI builds a
   queryable knowledge space (own Celery queue).
 - **PBL (project-based learning)** — frontend skeleton live since v2.1.2; backend

@@ -42,15 +42,17 @@ A development round is **not finished** until all four are done:
   never a hardcoded constant.
 - Free upstream concurrency is counted **per verified account**, not per API key.
 - Circuit breaker trips on upstream 429/5xx; SSE passthrough must not buffer.
-- Free chat lane: GLM-4-Flash. Paid lanes and per-feature pricing are in `site_config`
-  whitelist; keys are encrypted at rest, never sent to the frontend or committed.
+- Model access is via the platform's AI gateway; the channel roster (names,
+  concurrency, keys) lives in the production DB only and is never written into docs.
+  Per-feature pricing is in `site_config` whitelist; keys are encrypted at rest,
+  never sent to the frontend or committed.
 
 ## 4. Credits contract
 
 - Invariant: `balance == sum(transactions)` — enforced and regression-tested.
 - Idempotency key `(user_id, ref_key)`; duplicate requests return the original result.
 - `spend` records the **actual** deducted amount, not the estimate.
-- PBL pricing (plan v1.1): free L0–L3 coaching on the GLM-4-Flash chat lane; retries
+- PBL pricing (plan v1.1): free L0–L3 coaching on the gateway's free chat lane; retries
   free (count-capped); paid points only for L4 demonstration (3 / micro) and path
   capstone review (12).
 

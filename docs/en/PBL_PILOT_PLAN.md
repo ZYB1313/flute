@@ -55,7 +55,7 @@ RAG quotes ≤60 chars). Takedown state machine + `copyright_contact` in site_co
 
 ## 4. AI integration
 
-Three coach personas on the existing gateway & chat SSE lane (free GLM-4-Flash for
+Three coach personas on the existing gateway & chat SSE lane (free gateway lane for
 L0–L3; no code-execution sandbox on 2 GB / single worker; deterministic checks via the
 existing sympy whitelist first, LLM only for semantics). Live-coach behaviors per act:
 Thread act = topology check + probing questions, never answers; Land act = instant
