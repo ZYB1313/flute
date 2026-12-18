@@ -1,5 +1,7 @@
 # skill 转写对照表 — tutor-universal-skills（命题测验）
 
+> 〔沿革参考〕本表为 skill 转写对照记录，仍是命题测验域 prompt 演进的原始依据；现行冻结版本以代码库 `quiz_prompt_v1/v2/v3` 模块为准。
+
 > 依据：MASTER_PROMPT D2（对照表三列：原文条款 → 压缩版对应哪一句 / 被改写 / 被删除 → 理由）、D3（文件类操作必须标注改写为哪个数据库动作）、D4（硬规则不得进「被删除」列；冲突项单列交裁决）。
 > **状态：v1.0 条款（T01–T41）已于 2026-11-13 获确认；1.2 换版增补（T42–T47、冲突③）由站主 2026-11-22 直接指令「替换原 tutor skill 为上传给你的新 skill」授权实施。**
 > 原文指纹（**1.2 现行版**）：`skills/tutor-universal-skills.zip` 内 `tutor-universal-skills/SKILL.md`，**18899 字节**，sha256 `91c1428cf62ac17d4e60719614605631b480b6f319eb11a8c23e4e2e9b17fb8d`（**390 行**）。已完整读取全文。

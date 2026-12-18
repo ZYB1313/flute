@@ -1,0 +1,1239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Flute · PBL 数学竞赛卡点工作台 Demo</title>
+<link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
+<style>
+:root{
+  /* Flute 表面 A：图书馆 */
+  --c-bg:#f7f8fa; --c-card:#ffffff; --c-border:#e8eaf0;
+  --accent:#2f6feb; --accent-soft:#eaf1ff;
+  /* Flute 表面 B：演算纸 */
+  --c-paper-bg:#f6f1e7; --c-paper-dot:#d8cdb8; --paper-dot-gap:22px;
+  /* PBL 语义 */
+  --c-project:#0f7b6c; --c-project-soft:#e2f4f0;
+  --c-blocker:#b7791f; --c-blocker-soft:#fdf6e6;
+  --c-solved:#1a7f37; --c-solved-soft:#e8f5ec;
+  --c-danger:#c0392b;
+  --text-1:#1f2328; --text-2:#5b636e; --text-3:#8b939e;
+  --sp-xs:4px; --sp-sm:8px; --sp-md:12px; --sp-lg:16px; --sp-xl:24px; --sp-xxl:40px;
+  --r-sm:8px; --r-md:12px; --r-lg:16px;
+  --shadow:0 1px 3px rgba(16,24,40,.06),0 4px 16px rgba(16,24,40,.05);
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue','PingFang SC','Microsoft YaHei',sans-serif;
+  background:var(--c-bg); color:var(--text-1); line-height:1.55; -webkit-font-smoothing:antialiased;
+}
+.app{max-width:1440px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column;background:var(--c-bg)}
+button{font-family:inherit}
+.material-icons{user-select:none}
+
+/* ---------- 顶栏 ---------- */
+.topbar{
+  height:60px;background:#fff;border-bottom:1px solid var(--c-border);
+  display:flex;align-items:center;padding:0 var(--sp-xl);gap:var(--sp-xl);
+  position:sticky;top:0;z-index:50;
+}
+.brand{display:flex;align-items:center;gap:var(--sp-md);font-weight:700;font-size:17px}
+.brand-mark{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,var(--accent),var(--c-project));
+  display:flex;align-items:center;justify-content:center;color:#fff;font-size:17px}
+.brand-sub{font-size:11px;font-weight:500;color:var(--text-3);border-left:1px solid var(--c-border);padding-left:var(--sp-md)}
+.nav{display:flex;gap:var(--sp-xs);margin-left:var(--sp-lg)}
+.nav-item{padding:7px 14px;border-radius:20px;font-size:14px;color:var(--text-2);cursor:pointer;display:flex;align-items:center;gap:6px;transition:.15s}
+.nav-item .material-icons{font-size:17px}
+.nav-item:hover{background:var(--c-bg)}
+.nav-item.active{background:var(--c-project-soft);color:var(--c-project);font-weight:600}
+.topbar-right{margin-left:auto;display:flex;align-items:center;gap:var(--sp-lg)}
+.wallet{display:flex;align-items:center;gap:6px;padding:6px 12px;border-radius:20px;background:#fff;
+  border:1px solid var(--c-border);font-size:13px;font-weight:600}
+.wallet .material-icons{font-size:16px;color:var(--c-blocker)}
+.wallet.bump{animation:bump .45s ease}
+@keyframes bump{0%{transform:scale(1)}40%{transform:scale(1.12);border-color:var(--c-blocker)}100%{transform:scale(1)}}
+.avatar{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#7aa7ff,#b7d5ff);
+  display:flex;align-items:center;justify-content:center;color:#fff;font-size:16px}
+
+/* ---------- 屏幕切换 ---------- */
+.screen{display:none;flex:1;animation:fadein .28s ease}
+.screen.on{display:block}
+@keyframes fadein{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+/* ---------- 屏1 卡点库（表面A） ---------- */
+.lib{padding:var(--sp-xl) var(--sp-xxl) 88px}
+.lib-hero{background:linear-gradient(120deg,#0f3b56,#0f7b6c);border-radius:var(--r-lg);padding:28px 32px;color:#fff;margin-bottom:var(--sp-xl)}
+.lib-hero h1{font-size:24px;font-weight:700;letter-spacing:.5px}
+.lib-hero p{margin-top:8px;font-size:14px;opacity:.86;max-width:760px}
+.lib-hero .tagline{margin-top:14px;display:flex;gap:var(--sp-lg);font-size:12px;opacity:.8}
+.lib-hero .tagline span{display:flex;align-items:center;gap:5px}
+.lib-hero .tagline .material-icons{font-size:15px}
+
+.filterbar{background:#fff;border:1px solid var(--c-border);border-radius:var(--r-md);padding:var(--sp-lg) var(--sp-xl);margin-bottom:var(--sp-xl)}
+.filter-row{display:flex;align-items:flex-start;gap:var(--sp-md);margin-bottom:var(--sp-md)}
+.filter-row:last-child{margin-bottom:0}
+.filter-label{font-size:12px;color:var(--text-3);width:64px;flex-shrink:0;padding-top:6px}
+.chips{display:flex;flex-wrap:wrap;gap:var(--sp-sm)}
+.chip{padding:6px 13px;border-radius:18px;border:1px solid var(--c-border);background:#fff;font-size:13px;
+  color:var(--text-2);cursor:pointer;transition:.15s;display:flex;align-items:center;gap:4px}
+.chip:hover{border-color:var(--c-project);color:var(--c-project)}
+.chip.on{background:var(--c-project);border-color:var(--c-project);color:#fff;font-weight:600}
+.chip .cnt{font-size:11px;opacity:.7}
+
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--sp-xl)}
+.bcard{background:#fff;border:1px solid var(--c-border);border-radius:var(--r-md);padding:var(--sp-xl);
+  cursor:pointer;transition:.2s;position:relative;display:flex;flex-direction:column}
+.bcard:hover{box-shadow:var(--shadow);transform:translateY(-2px);border-color:var(--c-project)}
+.bcard.dim{opacity:.34;filter:saturate(.4)}
+.bcard.dim:hover{transform:none;box-shadow:none;border-color:var(--c-border)}
+.bcard .src{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--text-3);
+  background:var(--c-bg);border-radius:6px;padding:3px 8px;align-self:flex-start}
+.bcard .src .material-icons{font-size:13px}
+.bcard h3{font-size:16px;font-weight:600;margin:12px 0 6px;line-height:1.4}
+.bcard .sym{font-size:13px;color:var(--text-2);margin-bottom:14px;min-height:40px}
+.bcard .kn{font-size:11px;color:var(--text-3);margin-bottom:var(--sp-md)}
+.bcard .kn b{color:var(--accent);font-weight:600}
+.bmeta{display:flex;gap:var(--sp-md);margin-top:auto;padding-top:var(--sp-md);border-top:1px dashed var(--c-border);
+  font-size:12px;color:var(--text-3)}
+.bmeta span{display:flex;align-items:center;gap:4px}
+.bmeta .material-icons{font-size:14px}
+.bcard .flag{position:absolute;top:14px;right:14px;font-size:11px;padding:3px 9px;border-radius:12px;font-weight:600}
+.flag.hot{background:#fff2e8;color:#d4380d}
+.flag.new{background:var(--accent-soft);color:var(--accent)}
+.flag.free{background:var(--c-solved-soft);color:var(--c-solved)}
+.empty-lib{grid-column:1/-1;text-align:center;padding:60px;color:var(--text-3)}
+.empty-lib .material-icons{font-size:52px;color:#dfe3e9}
+
+/* ---------- 屏2/3 表面B：演算纸 ---------- */
+.paper{
+  background-color:var(--c-paper-bg);
+  background-image:radial-gradient(circle,var(--c-paper-dot) 1px,transparent 1px);
+  background-size:var(--paper-dot-gap) var(--paper-dot-gap);
+  min-height:calc(100vh - 60px);
+}
+.paper.denser{--paper-dot-gap:30px}
+
+@keyframes zoomin{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:scale(1)}}
+.btn{border:none;border-radius:var(--r-sm);padding:12px 22px;font-size:14px;font-weight:600;cursor:pointer;transition:.18s;
+  display:inline-flex;align-items:center;gap:6px}
+.btn .material-icons{font-size:18px}
+.btn-primary{background:var(--accent);color:#fff}
+.btn-primary:hover{background:#2559c4}
+.btn-go{background:var(--c-project);color:#fff}
+.btn-go:hover{background:#0c6558}
+.btn-ghost{background:transparent;color:var(--text-2);border:1px solid var(--c-border)}
+.btn-ghost:hover{background:#fff;color:var(--text-1)}
+.btn-amber{background:var(--c-blocker);color:#fff}
+.btn-amber:hover{background:#9a6417}
+.btn:disabled{background:#cfd4da!important;color:#fff!important;cursor:not-allowed;border:none!important}
+.btn-sm{padding:8px 15px;font-size:13px;border-radius:18px}
+.btn-xs{padding:5px 11px;font-size:12px;border-radius:14px}
+.btn-xs .material-icons{font-size:15px}
+
+/* ---------- 屏3 沉浸式画板工作台 ---------- */
+.ws{display:flex;flex-direction:column;height:calc(100vh - 60px - 46px)}
+.toolbar{height:46px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 var(--sp-lg);
+  background:#fffcf5;border-bottom:1px solid var(--c-paper-dot)}
+.crumb{font-size:12px;color:var(--text-3)}
+.crumb b{color:var(--text-1)}
+.toolbar .spacer{flex:1}
+.stat{font-size:12px;color:var(--text-2);background:#fff;border:1px solid var(--c-paper-dot);
+  border-radius:16px;padding:4px 11px;display:flex;align-items:center;gap:5px}
+.stat .material-icons{font-size:14px;color:var(--accent)}
+
+.boardwrap{position:relative;flex:1;overflow:hidden}
+#canvas{position:absolute;inset:0;overflow:hidden;cursor:grab;background:transparent}
+#canvas.panning{cursor:grabbing}
+#world{position:absolute;left:0;top:0;width:2200px;height:1400px;transform-origin:0 0}
+#world svg{position:absolute;left:0;top:0;pointer-events:none}
+#world svg path{stroke:#b9a878;stroke-width:2;fill:none}
+#world svg path.ok{stroke:var(--c-project);stroke-width:2.6}
+#world svg path.err{stroke:var(--c-danger);stroke-width:2;stroke-dasharray:5 4}
+#nodes{position:absolute;inset:0}
+.bnode{position:absolute;min-width:112px;max-width:184px;background:#fff;border:1.5px solid var(--c-project);
+  border-radius:10px;padding:9px 22px;font-size:12px;line-height:1.45;box-shadow:var(--shadow);
+  cursor:grab;user-select:none;z-index:2;font-family:'Times New Roman','PingFang SC',serif}
+.bnode.k-cond{border-color:var(--accent)}
+.bnode.k-noise{border-color:#c8ced6;color:var(--text-3);border-style:dashed}
+.bnode.iso{opacity:.5}
+.bnode .del{position:absolute;top:1px;right:5px;font-size:14px;color:var(--text-3);cursor:pointer;opacity:0;font-family:inherit}
+.bnode:hover .del{opacity:1}
+.bnode .del:hover{color:var(--c-danger)}
+.port{position:absolute;top:50%;width:11px;height:11px;border-radius:50%;background:#fff;border:2px solid var(--c-project);
+  transform:translateY(-50%);cursor:crosshair;z-index:3}
+.bnode.k-cond .port{border-color:var(--accent)}
+.port.in{left:-7px}
+.port.out{right:-7px}
+.port.lit{background:var(--c-project)}
+.canvas-hint{position:absolute;left:50%;top:30%;transform:translate(-50%,-50%);font-size:13px;color:var(--text-3);
+  pointer-events:none;text-align:center;max-width:460px;z-index:5;background:rgba(246,241,231,.8);
+  border-radius:12px;padding:12px 18px}
+
+/* 缩放控件 */
+.zoombox{position:absolute;right:366px;bottom:14px;display:flex;align-items:center;gap:2px;background:#fffdf8;
+  border:1px solid var(--c-paper-dot);border-radius:20px;padding:4px 8px;z-index:30;box-shadow:var(--shadow)}
+.zoombox button{border:none;background:transparent;cursor:pointer;color:var(--text-2);width:26px;height:26px;
+  border-radius:50%;display:flex;align-items:center;justify-content:center}
+.zoombox button:hover{background:var(--c-project-soft);color:var(--c-project)}
+.zoombox .material-icons{font-size:17px}
+.zoombox .lab{font-size:11px;color:var(--text-3);width:42px;text-align:center}
+
+/* 悬浮面板通用 */
+.fpanel{position:absolute;background:#fffdf8;border:1px solid var(--c-paper-dot);border-radius:12px;
+  box-shadow:var(--shadow);z-index:20;display:flex;flex-direction:column;overflow:hidden}
+.fp-head{display:flex;align-items:center;gap:7px;padding:8px 10px 8px 12px;font-size:12.5px;font-weight:700;
+  cursor:move;user-select:none;background:rgba(255,255,255,.65);border-bottom:1px solid var(--c-paper-dot);flex-shrink:0}
+.fp-head .material-icons.ti{font-size:16px;color:var(--c-project)}
+.fpanel.collapsed .fp-head{border-bottom:none}
+.fpanel.collapsed{height:auto!important}
+.fpanel.collapsed .fp-body,.fpanel.collapsed .fp-tabs,.fpanel.collapsed .fp-foot{display:none}
+.fp-acts{margin-left:auto;display:flex;align-items:center;gap:4px}
+.fp-btn{width:22px;height:22px;border-radius:6px;border:none;background:transparent;cursor:pointer;
+  color:var(--text-3);display:flex;align-items:center;justify-content:center}
+.fp-btn .material-icons{font-size:16px}
+.fp-btn:hover{background:var(--c-bg);color:var(--text-1)}
+.fp-body{flex:1;overflow:auto;padding:12px;min-height:0}
+.fp-foot{flex-shrink:0;padding:8px 12px;border-top:1px dashed var(--c-paper-dot);font-size:11.5px;color:var(--text-3)}
+.fp-foot b{color:var(--c-project)}
+.fp-resize{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;z-index:4}
+.fp-resize::after{content:'';position:absolute;right:4px;bottom:4px;width:7px;height:7px;
+  border-right:2px solid #cbbfa6;border-bottom:2px solid #cbbfa6}
+
+/* 面板内小件 */
+.mini-tip{font-size:11px;color:var(--text-3);line-height:1.65;background:#fff;border-radius:var(--r-sm);
+  padding:9px 11px;border:1px dashed var(--c-paper-dot);margin-top:10px}
+.mini-tip b{color:var(--c-blocker)}
+.proj-name{font-size:13px;font-weight:700;color:var(--c-project);margin-bottom:2px}
+.proj-src{font-size:10.5px;color:var(--text-3);margin-bottom:var(--sp-md)}
+.kcard{border-left:3px solid var(--c-blocker);background:#fff;border-radius:0 var(--r-sm) var(--r-sm) 0;
+  padding:9px 11px;margin-bottom:8px;font-size:12.5px;transition:.2s}
+.kcard.ask{border-left-color:var(--accent)}
+.kcard.done{border-left-color:var(--c-solved);background:var(--c-solved-soft)}
+.kcard.now{box-shadow:0 0 0 2px rgba(15,123,108,.22)}
+.kcard .kt{font-weight:600;display:flex;align-items:center;gap:6px}
+.kcard .kt .material-icons{font-size:14px;flex-shrink:0}
+.kcard .ks{font-size:10.5px;color:var(--text-2);margin-top:3px;display:flex;align-items:center;gap:4px}
+.kcard .ks .material-icons{font-size:12px}
+.kcard.done .ks{color:var(--c-solved)}
+
+.prob{font-size:14px;line-height:1.95;background:#fff;border:1px solid var(--c-paper-dot);border-radius:var(--r-sm);
+  padding:11px 14px;margin-bottom:8px;font-family:'Times New Roman','Cambria Math','PingFang SC',serif}
+.srcline{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--c-project);background:var(--c-project-soft);
+  border-radius:8px;padding:6px 10px;margin-bottom:8px}
+.srcline .material-icons{font-size:14px}
+.quote{border-left:3px solid var(--c-blocker);background:var(--c-blocker-soft);padding:8px 12px;
+  border-radius:0 var(--r-sm) var(--r-sm) 0;font-size:12px;color:#7a5312;font-style:italic;line-height:1.6}
+.kai{background:#fff;border:1px solid var(--c-paper-dot);border-radius:var(--r-sm);padding:9px 12px;margin-bottom:8px}
+.kai-row{display:flex;gap:8px;font-size:12px;line-height:1.7;color:var(--text-2);padding:3px 0}
+.kai-row .kl{flex-shrink:0;font-size:10.5px;font-weight:700;color:var(--c-project);background:var(--c-project-soft);
+  border-radius:5px;padding:2px 7px;height:fit-content;margin-top:2px}
+.kai-row b{color:var(--c-blocker)}
+/* 接题卡弹窗 */
+.brief-ov{position:absolute;inset:0;background:rgba(35,40,48,.42);z-index:60;display:flex;align-items:center;
+  justify-content:center;animation:fadein .22s}
+.brief{background:#fffdf8;border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.28);width:600px;max-width:92%;
+  max-height:88%;overflow:auto;padding:26px 30px;animation:zoomin .3s ease-out}
+.brief .bk{font-size:12px;color:var(--c-project);font-weight:700;letter-spacing:1px}
+.brief .bt{font-size:19px;font-weight:700;margin:6px 0 14px}
+.brief .prob{font-size:14px}
+.brief .adapt{margin-top:8px;font-size:11px;color:var(--text-3);font-style:normal}
+.brief-acts{display:flex;align-items:center;gap:14px;margin-top:18px}
+.brief-acts .bh{font-size:11.5px;color:var(--text-3)}
+
+/* 推理卡货架 */
+.pgroup{margin-bottom:9px}
+.pgroup:last-child{margin-bottom:0}
+.plab{font-size:10px;color:var(--text-3);letter-spacing:.8px;font-weight:700;margin-bottom:4px}
+.pcards{display:flex;flex-wrap:wrap;gap:6px}
+.pcard{font-size:11.5px;border:1px solid var(--c-border);background:#fff;border-radius:9px;padding:5px 10px;
+  cursor:pointer;transition:.15s;user-select:none}
+.pcard:hover{border-color:var(--c-project);color:var(--c-project);transform:translateY(-1px)}
+.pcard.k-cond{border-left:3px solid var(--accent)}
+.pcard.k-step{border-left:3px solid var(--c-project)}
+.pcard.k-noise{border-left:3px solid #b9c0c9;color:var(--text-3)}
+
+/* 标签页 */
+.fp-tabs{display:flex;gap:2px;padding:0 8px;background:rgba(255,255,255,.55);border-bottom:1px solid var(--c-paper-dot);flex-shrink:0}
+.tab{padding:7px 11px;font-size:12px;cursor:pointer;color:var(--text-2);border-bottom:2px solid transparent;user-select:none}
+.tab:hover{color:var(--text-1)}
+.tab.on{color:var(--c-project);border-bottom-color:var(--c-project);font-weight:700}
+.tabpage{display:none}
+.tabpage.on{display:block;animation:fadein .2s}
+
+/* 链条判定（紧凑） */
+.step{background:#fff;border-radius:var(--r-sm);border:1px solid var(--c-paper-dot);padding:10px 12px;margin-bottom:8px}
+.step-head{display:flex;align-items:center;gap:8px}
+.step-no{width:19px;height:19px;border-radius:50%;background:var(--c-paper-bg);color:var(--text-2);
+  font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.step.ok .step-no{background:var(--c-solved);color:#fff}
+.step-ask{font-size:12.5px;font-weight:600;flex:1;line-height:1.4}
+.step-sub{font-size:10.5px;color:var(--text-3);margin-top:6px}
+.step.ok .step-sub{color:var(--c-solved)}
+.step-fb{margin-top:8px;padding:9px 11px;border-radius:var(--r-sm);font-size:12px;line-height:1.65;
+  border-left:3px solid var(--c-blocker);background:var(--c-blocker-soft);display:none}
+.step-fb.show{display:block;animation:fadein .25s}
+.step-fb.good{border-left-color:var(--c-solved);background:var(--c-solved-soft);color:#145c28}
+.step-fb .lvl{font-size:9.5px;font-weight:700;letter-spacing:.5px;color:var(--text-3);display:block;margin-bottom:3px}
+
+/* 验收清单 */
+.chk{display:flex;gap:9px;padding:9px 0;border-top:1px solid #f2eee5}
+.chk:first-child{border-top:none;padding-top:0}
+.chk-box{width:17px;height:17px;border-radius:5px;border:2px solid #cdd3da;flex-shrink:0;margin-top:2px;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;transition:.18s}
+.chk-box .material-icons{font-size:12px;color:#fff;opacity:0}
+.chk.done .chk-box{background:var(--c-solved);border-color:var(--c-solved)}
+.chk.done .chk-box .material-icons{opacity:1}
+.chk-body{flex:1;min-width:0}
+.chk-t{font-size:12px;font-weight:600;margin-bottom:5px;line-height:1.45}
+.chk.done .chk-t{color:var(--c-solved)}
+.chk-why{font-size:11px;color:var(--text-2);line-height:1.65;background:#fdfcf9;border:1px solid var(--c-paper-dot);
+  border-radius:6px;padding:6px 9px;margin-top:4px}
+.chk.done .chk-why{background:var(--c-solved-soft);border-color:#cde8d6;color:#145c28}
+.chk-why b{color:var(--c-solved)}
+.chk-box{cursor:default!important}
+.ai-note{font-size:10.5px;color:var(--text-3);margin-top:10px;line-height:1.6}
+
+/* AI 教练 */
+.coach-face{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,var(--accent),#6f9dff);
+  display:flex;align-items:center;justify-content:center;color:#fff;font-size:15px;flex-shrink:0}
+.coach-sub{font-size:10.5px;color:var(--text-3);font-weight:400}
+.coach-log{flex:1;overflow-y:auto;padding:var(--sp-md);display:flex;flex-direction:column;gap:var(--sp-md);min-height:0}
+.bub{max-width:100%;padding:10px 12px;border-radius:var(--r-md);font-size:12.5px;line-height:1.65}
+.bub.you{background:var(--accent);color:#fff;align-self:flex-end;border-bottom-right-radius:3px}
+.bub.ai{background:#fff;border:1px solid var(--c-paper-dot);align-self:flex-start;border-bottom-left-radius:3px}
+.bub .lvl{display:inline-block;font-size:9.5px;font-weight:700;letter-spacing:.6px;color:#fff;background:var(--accent);
+  border-radius:5px;padding:2px 6px;margin-bottom:5px}
+.bub .lvl.l0{background:var(--text-3)}
+.bub .lvl.l1{background:var(--accent)}
+.bub .lvl.l2{background:#7b5cc4}
+.bub .lvl.l3{background:var(--c-blocker)}
+.bub .lvl.l4{background:var(--c-danger)}
+.bub .ref{margin-top:7px;font-size:11.5px;background:var(--c-project-soft);color:var(--c-project);border-radius:6px;
+  padding:6px 9px;display:flex;align-items:center;gap:5px;cursor:pointer}
+.bub .ref .material-icons{font-size:13px}
+.bub .cost{margin-top:7px;font-size:10.5px;color:var(--text-3);border-top:1px dashed var(--c-paper-dot);padding-top:5px}
+.coach-foot{border-top:1px solid var(--c-paper-dot);padding:var(--sp-md);flex-shrink:0;background:#fffcf5}
+.coach-foot .lab{font-size:10.5px;color:var(--text-3);margin-bottom:6px}
+.ladder{display:flex;align-items:center;gap:3px;margin-bottom:var(--sp-sm)}
+.rung{flex:1;height:5px;border-radius:3px;background:var(--c-paper-dot)}
+.rung.lit{background:var(--accent)}
+.rung.lit.l3{background:var(--c-blocker)}
+.rung.lit.l4{background:var(--c-danger)}
+.coach-acts{display:flex;flex-direction:column;gap:6px}
+
+/* ---------- 屏4 结项 ---------- */
+.result{padding:var(--sp-xxl) var(--sp-xxl) 90px}
+.result-hero{background:#fffdf8;border:1px solid var(--c-paper-dot);border-radius:var(--r-lg);padding:32px 36px;
+  margin-bottom:var(--sp-xl);display:flex;align-items:center;gap:var(--sp-xxl)}
+.result-hero .txt{flex:1}
+.result-hero .kicker{font-size:12px;color:var(--c-project);font-weight:700;letter-spacing:1px}
+.result-hero h2{font-size:26px;margin:8px 0 10px}
+.result-hero p{font-size:14px;color:var(--text-2);max-width:640px}
+.radar-box{width:300px;flex-shrink:0;text-align:center}
+.radar-box .cap{font-size:11px;color:var(--text-3);margin-top:6px}
+.cols2{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-xl);margin-bottom:var(--sp-xl)}
+.panel{background:#fff;border-radius:var(--r-md);border:1px solid var(--c-border);padding:var(--sp-xl)}
+.panel h4{font-size:15px;margin-bottom:var(--sp-md);display:flex;align-items:center;gap:7px}
+.panel h4 .material-icons{font-size:19px;color:var(--c-project)}
+.panel .sub{font-size:12px;color:var(--text-3);margin-top:-4px;margin-bottom:var(--sp-md)}
+.jline{display:flex;gap:var(--sp-md);padding:11px 0;border-bottom:1px dashed var(--c-border);font-size:13px}
+.jline:last-child{border-bottom:none}
+.jline .ic{width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+  font-size:15px;flex-shrink:0}
+.jline .ic.a{background:var(--c-blocker-soft);color:var(--c-blocker)}
+.jline .ic.b{background:var(--accent-soft);color:var(--accent)}
+.jline .ic.c{background:var(--c-solved-soft);color:var(--c-solved)}
+.jline .ic.d{background:var(--c-project-soft);color:var(--c-project)}
+.jline .tt{font-weight:600}
+.jline .dd{font-size:12px;color:var(--text-2);margin-top:2px}
+.compare{background:var(--c-blocker-soft);border-left:3px solid var(--c-blocker);border-radius:0 var(--r-sm) var(--r-sm) 0;
+  padding:13px 15px;font-size:13px;color:#7a5312;line-height:1.75}
+.compare b{display:block;font-size:11px;letter-spacing:.5px;margin-bottom:5px;text-transform:uppercase}
+
+/* ---------- demo 导览 ---------- */
+.tour{position:fixed;bottom:0;left:0;right:0;background:rgba(28,32,38,.95);backdrop-filter:blur(8px);color:#fff;
+  padding:11px var(--sp-xxl);display:flex;align-items:center;gap:var(--sp-lg);z-index:200;font-size:12px}
+.tour .lbl{font-weight:700;letter-spacing:.5px;opacity:.6;flex-shrink:0}
+.tour-step{display:flex;align-items:center;gap:7px;cursor:pointer;padding:5px 12px;border-radius:16px;transition:.15s;opacity:.6}
+.tour-step:hover{opacity:.95}
+.tour-step.on{background:var(--c-project);opacity:1;font-weight:600}
+.tour-step .n{width:17px;height:17px;border-radius:50%;background:rgba(255,255,255,.22);display:flex;
+  align-items:center;justify-content:center;font-size:10px;font-weight:700}
+.tour .end{margin-left:auto;opacity:.5;font-size:11px}
+.toast{position:fixed;top:76px;left:50%;transform:translateX(-50%) translateY(-14px);background:rgba(28,32,38,.94);
+  color:#fff;padding:12px 22px;border-radius:var(--r-sm);font-size:13px;z-index:9999;opacity:0;transition:.3s;pointer-events:none}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ===== 顶栏 ===== -->
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-mark"><span class="material-icons">auto_stories</span></div>
+      Flute
+      <span class="brand-sub">PBL 数学竞赛卡点工作台 · 演示原型</span>
+    </div>
+    <div class="nav">
+      <div class="nav-item"><span class="material-icons">menu_book</span>学</div>
+      <div class="nav-item"><span class="material-icons">calculate</span>练</div>
+      <div class="nav-item active"><span class="material-icons">engineering</span>做</div>
+    </div>
+    <div class="topbar-right">
+      <div class="wallet" id="wallet"><span class="material-icons">paid</span><span id="credits">120</span> Credits</div>
+      <div class="avatar"><span class="material-icons">person</span></div>
+    </div>
+  </div>
+
+  <!-- ===== 屏1 卡点库 ===== -->
+  <div class="screen on" id="s-lib">
+    <div class="lib">
+      <div class="lib-hero">
+        <h1>卡点库 · 从真实数学竞赛现场提炼的 30 分钟小项目</h1>
+        <p>每道卡点都改编自全国大学生数学竞赛里大量考生真实栽过跟头的失分点（参数已调整，考点结构保留），不是编造的习题。
+           你不需要刷完一套题海，只需要选一个你现在总丢分的地方，动手把它攻克。</p>
+        <div class="tagline">
+          <span><i class="material-icons">schedule</i>平均 25 分钟完成</span>
+          <span><i class="material-icons">account_tree</i>拉线画板呈现思路，AI 读结构化数据判定</span>
+          <span><i class="material-icons">psychology</i>AI 教练只引导，不代做</span>
+        </div>
+      </div>
+
+      <div class="filterbar">
+        <div class="filter-row">
+          <div class="filter-label">方向</div>
+          <div class="chips" id="chips-track">
+            <div class="chip on" data-t="all">全部 <span class="cnt">7</span></div>
+            <div class="chip" data-t="代数">代数与函数 <span class="cnt">3</span></div>
+            <div class="chip" data-t="数论">数论 <span class="cnt">1</span></div>
+            <div class="chip" data-t="组合">组合 <span class="cnt">2</span></div>
+            <div class="chip" data-t="几何">几何 <span class="cnt">1</span></div>
+          </div>
+        </div>
+        <div class="filter-row">
+          <div class="filter-label">知识点</div>
+          <div class="chips" id="chips-kn">
+            <div class="chip on" data-k="all">全部</div>
+            <div class="chip" data-k="分部积分">分部积分</div>
+            <div class="chip" data-k="放缩估计">放缩估计</div>
+            <div class="chip" data-k="反证法">反证法</div>
+            <div class="chip" data-k="同余">同余</div>
+            <div class="chip" data-k="抽屉原理">抽屉原理</div>
+            <div class="chip" data-k="极端原理">极端原理</div>
+            <div class="chip" data-k="不变量">不变量</div>
+            <div class="chip" data-k="稠密性">稠密性</div>
+          </div>
+        </div>
+        <div class="filter-row">
+          <div class="filter-label">耗时</div>
+          <div class="chips" id="chips-dur">
+            <div class="chip on" data-d="all">不限</div>
+            <div class="chip" data-d="short">20 分钟以内</div>
+            <div class="chip" data-d="mid">20-30 分钟</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid" id="grid"></div>
+      <div class="empty-lib" id="empty-lib" style="display:none">
+        <div><span class="material-icons">filter_alt_off</span></div>
+        <div style="margin-top:14px;font-size:15px;font-weight:600;color:var(--text-2)">这个组合下暂时没有卡点</div>
+        <div style="margin-top:6px">换一个知识点标签试试，或清空耗时筛选</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 屏2 沉浸式画板工作台 ===== -->
+  <div class="screen paper denser" id="s-ws">
+    <div class="ws">
+
+      <div class="toolbar">
+        <div class="crumb">改编自 CMC 2015 中值定理 / <b>K1 分部积分后估计差一半</b></div>
+        <div class="spacer"></div>
+        <div class="stat"><span class="material-icons">timer</span><span id="elapsed">07:20</span></div>
+        <div class="stat"><span class="material-icons">bolt</span>提示 <span id="hint-used">0</span>/4 级</div>
+        <button class="btn btn-ghost btn-xs" onclick="fillDemo()" style="border-style:dashed"><span class="material-icons">smart_display</span>自动演示</button>
+        <button class="btn btn-ghost btn-xs" onclick="showScreen('s-lib')"><span class="material-icons">arrow_back</span>卡点库</button>
+      </div>
+
+      <div class="boardwrap" id="boardwrap">
+
+        <!-- 画布：铺满整屏，可缩放平移 -->
+        <div id="canvas">
+          <div id="world">
+            <svg id="edges" width="2200" height="1400"></svg>
+            <div id="nodes"></div>
+          </div>
+        </div>
+        <div class="canvas-hint" id="canvas-hint">画板已铺满全屏 —— 从下方「推理卡」货架挑出成立的步骤放上画布，点节点两端圆点连线，滚轮缩放、拖空白处平移。</div>
+
+        <!-- 缩放控件 -->
+        <div class="zoombox">
+          <button onclick="zoomStep(0.85)" title="缩小"><span class="material-icons">remove</span></button>
+          <span class="lab" id="zoom-lab">100%</span>
+          <button onclick="zoomStep(1.18)" title="放大"><span class="material-icons">add</span></button>
+          <button onclick="zoomFit()" title="复位"><span class="material-icons">center_focus_strong</span></button>
+        </div>
+
+        <!-- 悬浮面板：项目卡点 -->
+        <div class="fpanel" id="fp-proj" style="left:14px;top:14px;width:262px;height:388px">
+          <div class="fp-head"><span class="material-icons ti">flag</span>项目卡点
+            <span class="fp-acts"><button class="fp-btn" data-fp="collapse" title="折叠"><span class="material-icons">expand_less</span></button></span>
+          </div>
+          <div class="fp-body">
+            <div class="proj-name">改编自 CMC 2015 · 中值定理估计收紧</div>
+            <div class="proj-src">3 个卡点 · 改编自第七届初赛真题（参数已调整）</div>
+            <div class="kcard ask now" id="k1">
+              <div class="kt"><span class="material-icons" style="color:var(--accent)">radio_button_checked</span>K1 分部积分后估计差一半</div>
+              <div class="ks"><span class="material-icons">schedule</span>进行中 · 约 12 分钟</div>
+            </div>
+            <div class="kcard" id="k2">
+              <div class="kt"><span class="material-icons" style="color:var(--c-blocker)">radio_button_unchecked</span>K2 单边估计怎么补成双边</div>
+              <div class="ks"><span class="material-icons">schedule</span>待解决 · 约 10 分钟</div>
+            </div>
+            <div class="kcard" id="k3">
+              <div class="kt"><span class="material-icons" style="color:var(--c-blocker)">radio_button_unchecked</span>K3 从 M≥8 收紧到 &gt;8</div>
+              <div class="ks"><span class="material-icons">schedule</span>待解决 · 约 8 分钟</div>
+            </div>
+            <div class="mini-tip"><b>K1 卡住 K2 的原因：</b>F 没构造出来、端点值没归零，后面所有放缩都是给没缝好的式子打补丁。项目按依赖排序，不按难度。</div>
+          </div>
+          <div class="fp-resize"></div>
+        </div>
+
+        <!-- 悬浮面板：题干（默认折叠成一行，随时可展开） -->
+        <div class="fpanel collapsed" id="fp-prob" style="left:326px;top:14px;width:520px">
+          <div class="fp-head"><span class="material-icons ti">functions</span>题目 · ∫f=0，∫xf=2 → 证 ∃|f(x₀)|&gt;8
+            <span class="fp-acts"><button class="fp-btn" data-fp="collapse" title="展开/折叠"><span class="material-icons">expand_more</span></button></span>
+          </div>
+          <div class="fp-body">
+            <div class="prob">设 f(x) 在 [0,1] 上连续，且 ∫₀¹ f(x)dx = 0，∫₀¹ x·f(x)dx = 2。<br>证明：存在 x₀ ∈ [0,1]，使得 |f(x₀)| &gt; 8。</div>
+            <div class="srcline"><span class="material-icons">verified</span>改编自第七届全国大学生数学竞赛（CMC）初赛 · 非数学类 · 第五题 (1) · 2015（常数已调整，考点结构不变）</div>
+            <div class="quote">"分部积分我会，放缩我也会，两个条件也都用上了——可最后只能证出 M≥4。那个 8 到底是从哪冒出来的？"</div>
+          </div>
+          <div class="fp-resize"></div>
+        </div>
+
+        <!-- 悬浮面板：判定 / 验收 -->
+        <div class="fpanel" id="fp-judge" style="left:14px;top:416px;width:262px;height:calc(100% - 430px)">
+          <div class="fp-head"><span class="material-icons ti">fact_check</span>链条判定
+            <span class="fp-acts"><button class="fp-btn" data-fp="collapse" title="折叠"><span class="material-icons">expand_less</span></button></span>
+          </div>
+          <div class="fp-tabs">
+            <div class="tab on" data-tab="tp-j" onclick="jtab(this)">判定</div>
+            <div class="tab" data-tab="tp-a" onclick="jtab(this)">验收</div>
+          </div>
+          <div class="fp-body">
+            <div class="tabpage on" id="tp-j">
+              <div class="step" id="st1">
+                <div class="step-head">
+                  <div class="step-no">1</div>
+                  <div class="step-ask">条件翻译成 F 的语言了吗？</div>
+                </div>
+                <div class="step-sub" id="sub1">待提交 · 检查 A1/A2 → 构造F → 分部积分 的连线</div>
+                <div class="step-fb" id="fb1"></div>
+              </div>
+              <div class="step" id="st2">
+                <div class="step-head">
+                  <div class="step-no">2</div>
+                  <div class="step-ask">估计用单边，还是双边取小？</div>
+                </div>
+                <div class="step-sub" id="sub2">待提交 · 决定你最多证到 M≥4 还是 M≥8</div>
+                <div class="step-fb" id="fb2"></div>
+              </div>
+              <div class="step" id="st3">
+                <div class="step-head">
+                  <div class="step-no">3</div>
+                  <div class="step-ask">M≥8 收紧成严格大于了吗？</div>
+                </div>
+                <div class="step-sub" id="sub3">待提交 · 检查 M≥8 → 反证收紧 是否接入链条</div>
+                <div class="step-fb" id="fb3"></div>
+              </div>
+            </div>
+            <div class="tabpage" id="tp-a">
+              <div class="chk" id="c1">
+                <div class="chk-box"><span class="material-icons">done</span></div>
+                <div class="chk-body">
+                  <div class="chk-t">F(0)=F(1)=0 与边界项归零的链条说清了</div>
+                  <div class="chk-why" id="w1">提交思路链后由 AI 核验</div>
+                </div>
+              </div>
+              <div class="chk" id="c2">
+                <div class="chk-box"><span class="material-icons">done</span></div>
+                <div class="chk-body">
+                  <div class="chk-t">双边估计的左右两段积分都出现，且取了较小者</div>
+                  <div class="chk-why" id="w2">提交思路链后由 AI 核验</div>
+                </div>
+              </div>
+              <div class="chk" id="c3">
+                <div class="chk-box"><span class="material-icons">done</span></div>
+                <div class="chk-body">
+                  <div class="chk-t">从 M≥8 到严格 &gt;8 的理由落了地（反证 + 连续性）</div>
+                  <div class="chk-why" id="w3">提交思路链后由 AI 核验</div>
+                </div>
+              </div>
+              <div class="ai-note"><span class="material-icons" style="font-size:12px;vertical-align:-2px">auto_awesome</span> 验收由 AI 依据你提交的链条自动核验，你只管连，不用逐条写说明。</div>
+            </div>
+          </div>
+          <div class="fp-resize"></div>
+        </div>
+
+        <!-- 悬浮面板：推理卡货架 -->
+        <div class="fpanel" id="fp-pal" style="left:326px;bottom:14px;width:600px;height:336px">
+          <div class="fp-head"><span class="material-icons ti">extension</span>推理卡 · 点击入布
+            <span class="fp-acts">
+              <button class="btn btn-primary btn-xs" onclick="judgeChain()"><span class="material-icons">send</span>提交思路链</button>
+              <button class="btn btn-ghost btn-xs" onclick="clearBoard()">清空</button>
+              <button class="fp-btn" data-fp="collapse" title="折叠"><span class="material-icons">expand_less</span></button>
+            </span>
+          </div>
+          <div class="fp-body" id="palette"></div>
+          <div class="fp-foot">节点 <b id="nb-count">0</b> · 连线 <b id="nb-edges">0</b> —— 拖动节点定位；点右端圆点再点目标左端圆点成线；悬停 × 删除</div>
+          <div class="fp-resize"></div>
+        </div>
+
+        <!-- 悬浮面板：AI 教练 -->
+        <div class="fpanel" id="fp-coach" style="right:14px;top:14px;width:336px;height:calc(100% - 28px)">
+          <div class="fp-head"><span class="coach-face"><span class="material-icons">support_agent</span></span>
+            <span>数学教练 <span class="coach-sub">· 只引导，不代做</span></span>
+            <span class="fp-acts"><button class="fp-btn" data-fp="collapse" title="折叠"><span class="material-icons">expand_less</span></button></span>
+          </div>
+          <div class="fp-body" style="padding:0;display:flex;flex-direction:column;overflow:hidden">
+            <div class="coach-log" id="coach-log">
+              <div class="bub ai">
+                先别急着连。看着这三个式子（两个条件、一个结论），你脑子里冒出的第一个可用动作是什么？说给我听，我不会给你答案。
+              </div>
+            </div>
+            <div class="coach-foot">
+              <div class="lab">提示阶梯（越往下越"贵"，也越像抄）</div>
+              <div class="ladder" id="ladder">
+                <div class="rung lit"></div><div class="rung"></div><div class="rung"></div><div class="rung"></div><div class="rung"></div>
+              </div>
+              <div class="coach-acts">
+                <button class="btn btn-primary btn-sm" onclick="askNext()" id="btn-ask"><span class="material-icons">help</span>我没思路</button>
+                <button class="btn btn-amber btn-sm" onclick="unlockL4()" id="btn-l4" disabled><span class="material-icons">menu_book</span>L4 看完整示范（5 Credits）</button>
+                <button class="btn btn-ghost btn-sm" onclick="showScreen('s-result')" id="btn-finish" disabled><span class="material-icons">flag</span>提交结项</button>
+              </div>
+            </div>
+          </div>
+          <div class="fp-resize"></div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 屏4 结项 ===== -->
+  <div class="screen paper denser" id="s-result">
+    <div class="result">
+      <div class="result-hero">
+        <div class="txt">
+          <div class="kicker">K1 已解决 · 用时 23 分钟</div>
+          <h2>你没背放缩模板，但你把估计方向选对了</h2>
+          <p>这一问当年平均让七成考生只摸到 M≥4 就交卷。你在 23 分钟里做对的事是：意识到同一个 |F(x)| 应该从区间两端各估一次再取小，
+             而不是先动那个最容易动的动作——套积分中值定理。</p>
+          <div style="display:flex;gap:10px;margin-top:20px">
+            <button class="btn btn-go btn-sm" onclick="genReport()"><span class="material-icons">description</span>生成结项评审报告（扣 10 Credits）</button>
+            <button class="btn btn-ghost btn-sm" onclick="exportLog()"><span class="material-icons">download</span>导出工程日志</button>
+            <button class="btn btn-ghost btn-sm" onclick="showScreen('s-lib')"><span class="material-icons">restart_alt</span>回卡点库</button>
+          </div>
+        </div>
+        <div class="radar-box">
+          <svg id="radar" width="300" height="240" viewBox="0 0 300 240"></svg>
+          <div class="cap">能力雷达 · 由本次思路链与求助记录自动生成</div>
+        </div>
+      </div>
+
+      <div class="cols2">
+        <div class="panel">
+          <h4><span class="material-icons">auto_awesome</span>AI 过程评估</h4>
+          <div class="sub">依据你的链条结构、用时与求助记录自动生成</div>
+          <div class="compare" id="compare-box"></div>
+        </div>
+        <div class="panel">
+          <h4><span class="material-icons">timeline</span>这次你到底做了什么</h4>
+          <div class="sub">全部来自你的画板与求助记录，可回放</div>
+          <div id="journal"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h4><span class="material-icons">bolt</span>下一步建议</h4>
+        <div id="nextadvice" style="font-size:13px;color:var(--text-2);line-height:1.9"></div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- ===== demo 导览条 ===== -->
+<div class="tour">
+  <span class="lbl">DEMO 路径</span>
+  <div class="tour-step on" data-go="s-lib"><span class="n">1</span>卡点库·选方向</div>
+  <div class="tour-step" data-go="s-ws"><span class="n">2</span>思路画板·拉线</div>
+  <div class="tour-step" data-go="s-ws2"><span class="n">3</span>结构化提交·AI验收</div>
+  <div class="tour-step" data-go="s-result"><span class="n">4</span>结项·能力雷达</div>
+  <span class="end">纯前端原型 · 题目改编自公开竞赛真题（参数已调整）· 判定与额度均为模拟</span>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+/* ================= 状态 ================= */
+var S={credits:120,hint:-1,steps:{1:0,2:0,3:0},checks:{1:0,2:0,3:0},cites:0,base:440,timer:null,journal:[]};
+function $(id){return document.getElementById(id)}
+function toast(m){var t=$('toast');t.innerHTML=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(function(){t.classList.remove('show')},2600)}
+function spend(n,why){S.credits-=n;$('credits').textContent=S.credits;var w=$('wallet');w.classList.remove('bump');void w.offsetWidth;w.classList.add('bump');toast(why+' — 本次扣 '+n+' Credits')}
+function log(ic,cls,tt,dd){S.journal.push({ic:ic,cls:cls,tt:tt,dd:dd})}
+
+/* ================= 屏幕 ================= */
+function showScreen(id){
+  if(id==='s-ws2'){showScreen('s-ws');setTimeout(openAcceptTab,120);return}
+  var real=id;
+  document.querySelectorAll('.screen').forEach(function(s){s.classList.toggle('on',s.id===id)});
+  document.querySelectorAll('.tour-step').forEach(function(t){t.classList.toggle('on',t.dataset.go===real)});
+  if(id==='s-result')renderResult();
+  window.scrollTo(0,0);
+}
+document.querySelectorAll('.tour-step').forEach(function(t){t.addEventListener('click',function(){showScreen(t.dataset.go)})});
+function jtab(el){
+  var box=el.closest('.fpanel');
+  box.querySelectorAll('.tab').forEach(function(t){t.classList.toggle('on',t===el)});
+  box.querySelectorAll('.tabpage').forEach(function(p){p.classList.toggle('on',p.id===el.dataset.tab)});
+}
+function openAcceptTab(){
+  var p=$('fp-judge');p.classList.remove('collapsed');
+  var t=p.querySelector('.tab[data-tab="tp-a"]');jtab(t);
+  p.style.zIndex=++ZTOP;
+  toast('验收页签：AI 已按你的链条结构逐条核验');
+}
+
+/* ================= 屏1 卡点库 ================= */
+var CARDS=[
+ {t:'代数',kn:['分部积分','放缩估计'],d:25,flag:'hot',ft:'主推',title:'|f(x\u2080)|>8：分部积分都会，估计却总差一半',sym:'\u222Bf=0 和 \u222Bxf=2 两个条件都用上了，为什么只能证出 M\u22654，那个 8 出不来？',main:1},
+ {t:'代数',kn:['放缩估计','反证法'],d:8,ft:'续题',title:'K2 从 M\u22658 到严格 &gt;8，差的是哪一步',sym:'等号取不到这件事，得用连续性说清楚，不能想当然。'},
+ {t:'数论',kn:['同余'],d:22,flag:'new',ft:'新',title:'a\u00B2+b\u00B2=3c\u00B2 为什么只能走无穷递降',sym:'模 3 看平方剩余是入口，真正卡住人的是"降"完之后往哪走。'},
+ {t:'组合',kn:['抽屉原理','极端原理'],d:18,ft:'',title:'17 人互识问题，抽屉为什么装不下',sym:'鸽笼原理谁都会背，难的是挑对当"鸽子"的那批对象。'},
+ {t:'组合',kn:['不变量'],d:20,ft:'',title:'棋盘覆盖：少掉的那一列颜色不变量',sym:'黑白染色不是花样，是你手里唯一没被操作改变的不变量。'},
+ {t:'几何',kn:['极端原理','放缩估计'],d:15,flag:'free',ft:'免费',title:'凸不等式第一步为什么先取中点',sym:'Jensen 人人会写，从哪一点开始凸才是分差所在。'},
+ {t:'代数',kn:['稠密性','反证法'],d:26,ft:'',title:'柯西方程去掉单调条件后，病态解从哪来',sym:'有理数上已经定死了，凭什么无理数上也定？'}
+];
+var F={track:'all',kn:'all',dur:'all'};
+function match(c,f){
+  if(f.track!=='all'&&c.t!==f.track)return false;
+  if(f.kn!=='all'&&c.kn.indexOf(f.kn)<0)return false;
+  if(f.dur==='short'&&!(c.d<20))return false;
+  if(f.dur==='mid'&&!(c.d>=20&&c.d<=30))return false;
+  return true;
+}
+function cntFor(group,val){
+  var n=0;
+  CARDS.forEach(function(c){
+    var f={track:group==='track'?val:F.track,kn:group==='kn'?val:F.kn,dur:group==='dur'?val:F.dur};
+    if(match(c,f))n++;
+  });
+  return n;
+}
+var SRC={'代数':'calculate','数论':'grid_view','组合':'grid_on','几何':'hexagon'};
+var TLAB={'代数':'代数与函数','数论':'数论','组合':'组合','几何':'几何'};
+function render(){
+  var html='',hit=0;
+  CARDS.forEach(function(c,i){
+    var ok=match(c,F);
+    if(ok)hit++;
+    var fl=c.flag?'<div class="flag '+c.flag+'">'+c.ft+'</div>':'';
+    html+='<div class="bcard'+(ok?'':' dim')+'" onclick="openCard('+i+')">'+fl+
+      '<span class="src"><span class="material-icons">'+SRC[c.t]+'</span>'+TLAB[c.t]+' · 改编自竞赛真题</span>'+
+      '<h3>'+c.title+'</h3>'+
+      '<div class="sym">'+c.sym+'</div>'+
+      '<div class="kn">知识点 · '+c.kn.map(function(k){return '<b>'+k+'</b>'}).join(' / ')+'</div>'+
+      '<div class="bmeta"><span><i class="material-icons">schedule</i>'+c.d+' 分钟</span>'+
+      '<span><i class="material-icons">account_tree</i>画板链判定</span>'+
+      '<span><i class="material-icons">gavel</i>验收 3 条</span></div></div>';
+  });
+  $('grid').innerHTML=html;
+  $('empty-lib').style.display=hit?'none':'block';
+  $('grid').style.display=hit?'grid':'none';
+  document.querySelectorAll('#chips-track .chip').forEach(function(ch){
+    var v=ch.dataset.t;var e=ch.querySelector('.cnt');if(e)e.textContent=(v==='all'?CARDS.length:cntFor('track',v));
+  });
+  document.querySelectorAll('#chips-kn .chip').forEach(function(ch){
+    var v=ch.dataset.k;var e=ch.querySelector('.cnt');var n=(v==='all'?CARDS.length:cntFor('kn',v));
+    if(!e&&n){ch.innerHTML=ch.textContent.replace(/\s*$/,'')+' <span class="cnt">'+n+'</span>'}
+    else if(e){e.textContent=n}
+  });
+}
+function bindChips(gid,key){
+  document.querySelectorAll('#'+gid+' .chip').forEach(function(ch){
+    ch.addEventListener('click',function(){
+      document.querySelectorAll('#'+gid+' .chip').forEach(function(o){o.classList.remove('on')});
+      ch.classList.add('on');F[key]=ch.dataset[key==='track'?'t':(key==='kn'?'k':'d')];render();
+    });
+  });
+}
+bindChips('chips-track','track');bindChips('chips-kn','kn');bindChips('chips-dur','dur');
+render();
+function openCard(i){
+  var c=CARDS[i];
+  if(!match(c,F)){toast('当前筛选下这道不匹配，先清空筛选');return}
+  if(!c.main){toast('演示原型只完整做了 <b>K1 估计差一半</b> 这一道，其余为占位');return}
+  showScreen('s-ws');startTimer();showBrief();
+}
+/* 接题卡：进工作台先看清 题目 / 已走到哪 / 卡在哪 / 这次做什么 */
+function showBrief(){
+  var ov=document.createElement('div');
+  ov.className='brief-ov';ov.id='brief-ov';
+  ov.innerHTML='<div class="brief">'
+    +'<div class="bk">接题 · K1 分部积分后估计差一半</div>'
+    +'<div class="bt">先花 30 秒看清这三件事，再动手连</div>'
+    +'<div class="prob">设 f(x) 在 [0,1] 上连续，且 ∫₀¹ f(x)dx = 0，∫₀¹ x·f(x)dx = 2。<br>证明：存在 x₀ ∈ [0,1]，使得 |f(x₀)| &gt; 8。<div class="adapt">改编自第七届全国大学生数学竞赛（CMC）初赛 · 非数学类 · 第五题 (1) · 2015（常数已调整，考点结构不变）</div></div>'
+    +'<div class="kai">'
+    +'<div class="kai-row"><span class="kl">已走到</span><span>构造 F(x)=∫₀ˣf、对它分部积分 —— 这两步考场上七成人都会（得到 ∫xf = −∫F），<b>不算这次要练的</b>。</span></div>'
+    +'<div class="kai-row"><span class="kl">卡在哪</span><span>只剩放缩：整段直接用 |F|≤M 只能证到 <b>M≥4</b>，离要证的 <b>&gt;8</b> 差正好一半 —— 这就是卡点 K1「分部积分后估计差一半」。</span></div>'
+    +'<div class="kai-row"><span class="kl">这次做什么</span><span>在画布上把「两个条件 → 结论」的推理链连出来。货架里有现成步骤卡，<b>其中混着两张这题不该用的</b>，连错会标灰。方向不确定就点右侧教练问，别急着连。剩下的验收与评估交给 AI，你专注把链连对。</span></div>'
+    +'</div>'
+    +'<div class="brief-acts"><button class="btn btn-go" onclick="closeBrief()"><span class="material-icons">play_arrow</span>看清了，开始（计时已走）</button>'
+    +'<span class="bh">顶部「题目」条随时可展开重看题干</span></div>'
+    +'</div>';
+  document.getElementById('boardwrap').appendChild(ov);
+}
+function closeBrief(){var o=document.getElementById('brief-ov');if(o)o.remove();
+  toast('开始计时。画板已铺满全屏，把推理链连出来再提交。')}
+
+/* ================= 屏3 计时 ================= */
+function startTimer(){
+  if(S.timer)return;
+  S.timer=setInterval(function(){
+    S.base++;var m=Math.floor(S.base/60),s=S.base%60;
+    $('elapsed').textContent=(m<10?'0':'')+m+':'+(s<10?'0':'')+s;
+  },1000);
+}
+
+/* ================= 悬浮面板系统：拖动 / 折叠 / 缩放 ================= */
+var ZTOP=25;
+function fpInit(){
+  document.querySelectorAll('.fpanel').forEach(function(p){
+    var head=p.querySelector('.fp-head');
+    p.addEventListener('mousedown',function(){p.style.zIndex=++ZTOP});
+    head.addEventListener('mousedown',function(ev){
+      if(ev.target.closest('button'))return;
+      ev.preventDefault();
+      var bw=$('boardwrap').getBoundingClientRect();
+      var pr=p.getBoundingClientRect();
+      var ox=ev.clientX-pr.left,oy=ev.clientY-pr.top;
+      function mm(e){
+        var nx=Math.max(-pr.width+60,Math.min(bw.width-60,e.clientX-bw.left-ox));
+        var ny=Math.max(0,Math.min(bw.height-30,e.clientY-bw.top-oy));
+        p.style.right='auto';p.style.bottom='auto';
+        p.style.left=nx+'px';p.style.top=ny+'px';
+      }
+      function mu(){document.removeEventListener('mousemove',mm);document.removeEventListener('mouseup',mu)}
+      document.addEventListener('mousemove',mm);document.addEventListener('mouseup',mu);
+    });
+    var col=p.querySelector('[data-fp="collapse"]');
+    if(col)col.addEventListener('click',function(){
+      p.classList.toggle('collapsed');
+      col.querySelector('.material-icons').textContent=p.classList.contains('collapsed')?'expand_more':'expand_less';
+    });
+    var rs=p.querySelector('.fp-resize');
+    if(rs)rs.addEventListener('mousedown',function(ev){
+      ev.preventDefault();ev.stopPropagation();
+      var pr=p.getBoundingClientRect();
+      var sx=ev.clientX,sy=ev.clientY,w0=pr.width,h0=pr.height;
+      var rightAnch=!p.style.left&&p.style.right;
+      function mm(e){
+        var dx=e.clientX-sx;
+        p.style.width=Math.max(210,w0+(rightAnch?-dx:dx))+'px';
+        if(p.style.height&&p.style.height!=='auto')p.style.height=Math.max(140,h0+e.clientY-sy)+'px';
+      }
+      function mu(){document.removeEventListener('mousemove',mm);document.removeEventListener('mouseup',mu)}
+      document.addEventListener('mousemove',mm);document.addEventListener('mouseup',mu);
+    });
+  });
+}
+
+/* ================= 画布：缩放 / 平移 ================= */
+var Z={z:1,tx:0,ty:0};
+function applyZ(){
+  $('world').style.transform='translate('+Z.tx+'px,'+Z.ty+'px) scale('+Z.z+')';
+  $('zoom-lab').textContent=Math.round(Z.z*100)+'%';
+}
+function zoomAt(cx,cy,f){
+  var nz=Math.min(1.8,Math.max(.45,Z.z*f));
+  Z.tx=cx-(cx-Z.tx)*(nz/Z.z);Z.ty=cy-(cy-Z.ty)*(nz/Z.z);Z.z=nz;applyZ();
+}
+function zoomStep(f){
+  var r=$('canvas').getBoundingClientRect();
+  zoomAt(r.width/2,r.height/2,f);
+}
+function zoomFit(){Z.z=1;Z.tx=0;Z.ty=0;applyZ()}
+$('canvas').addEventListener('wheel',function(e){
+  e.preventDefault();
+  var r=this.getBoundingClientRect();
+  zoomAt(e.clientX-r.left,e.clientY-r.top,e.deltaY<0?1.12:0.9);
+},{passive:false});
+$('canvas').addEventListener('mousedown',function(e){
+  if(e.target.closest('.bnode')||e.target.closest('.fpanel'))return;
+  var sx=e.clientX,sy=e.clientY,tx0=Z.tx,ty0=Z.ty;
+  this.classList.add('panning');
+  function mm(ev){Z.tx=tx0+ev.clientX-sx;Z.ty=ty0+ev.clientY-sy;applyZ()}
+  function mu(){document.removeEventListener('mousemove',mm);document.removeEventListener('mouseup',mu);$('canvas').classList.remove('panning')}
+  document.addEventListener('mousemove',mm);document.addEventListener('mouseup',mu);
+});
+
+/* ================= 思路画板 ================= */
+var PAL=[
+ {id:'A1',lb:'条件① \u222B\u2080\u00B9 f dx = 0',k:'cond',g:'条件'},
+ {id:'A2',lb:'条件② \u222B\u2080\u00B9 x\u00B7f dx = 2',k:'cond',g:'条件'},
+ {id:'B1',lb:'构造 F(x)=\u222B\u2080\u02E3 f dt',k:'step',g:'构造'},
+ {id:'B2',lb:'分部积分：\u222Bxf = \u2212\u222BF',k:'step',g:'构造'},
+ {id:'C1',lb:'单边估计 |F|\u2264xM',k:'step',g:'估计'},
+ {id:'C2',lb:'双边估计 |F|\u2264min(x,1\u2212x)\u00B7M',k:'step',g:'估计'},
+ {id:'D1',lb:'算积分 \u21D2 M\u22658',k:'step',g:'结论'},
+ {id:'D2',lb:'反证收紧 \u21D2 \u5B58\u5728|f(x\u2080)|&gt;8',k:'step',g:'结论'},
+ {id:'E1',lb:'洛必达法则',k:'noise',g:'干扰'},
+ {id:'E2',lb:'泰勒展开',k:'noise',g:'干扰'}
+];
+var PRESET={A1:[340,80],A2:[340,160],B1:[530,120],B2:[720,70],C1:[720,310],C2:[720,195],D1:[920,120],D2:[920,240],E1:[530,310],E2:[530,380]};
+var NB={list:[],edges:[],seq:0,pending:null};
+function palOf(pid){for(var i=0;i<PAL.length;i++){if(PAL[i].id===pid)return PAL[i]}return null}
+function byUid(uid){for(var i=0;i<NB.list.length;i++){if(NB.list[i].uid===uid)return NB.list[i]}return null}
+function pidOf(uid){var n=byUid(uid);return n?n.pid:null}
+function renderPalette(){
+  var groups=['条件','构造','估计','结论','干扰'],h='';
+  groups.forEach(function(g){
+    h+='<div class="pgroup"><div class="plab">'+g+'</div><div class="pcards">';
+    PAL.forEach(function(p){
+      if(p.g!==g)return;
+      h+='<div class="pcard k-'+p.k+'" onclick="addNode(\''+p.id+'\')" title="点击放入画板">'+p.lb+'</div>';
+    });
+    h+='</div></div>';
+  });
+  $('palette').innerHTML=h;
+}
+function addNode(pid){
+  if(NB.list.some(function(n){return n.pid===pid})){toast('这张卡片已经在画板上了');return}
+  var p=PRESET[pid]||[400,60];
+  var uid='n'+(++NB.seq);
+  var el=document.createElement('div');el.className='bnode k-'+palOf(pid).k;
+  el.innerHTML='<span class="nb-t">'+palOf(pid).lb+'</span><span class="del" data-del="'+uid+'">\u00D7</span>'+
+    '<i class="port in" data-uid="'+uid+'" data-type="in"></i><i class="port out" data-uid="'+uid+'" data-type="out"></i>';
+  el.style.left=p[0]+'px';el.style.top=p[1]+'px';
+  el.addEventListener('mousedown',function(ev){
+    if(ev.target.classList.contains('port')||ev.target.classList.contains('del'))return;
+    ev.stopPropagation();
+    var sx=ev.clientX,sy=ev.clientY,ox=parseFloat(el.style.left),oy=parseFloat(el.style.top);
+    function mm(e){
+      var nx=ox+(e.clientX-sx)/Z.z,ny=oy+(e.clientY-sy)/Z.z;
+      el.style.left=Math.max(0,Math.min(2200-el.offsetWidth,nx))+'px';
+      el.style.top=Math.max(0,Math.min(1400-el.offsetHeight,ny))+'px';
+      drawEdges();
+    }
+    function mu(){document.removeEventListener('mousemove',mm);document.removeEventListener('mouseup',mu)}
+    document.addEventListener('mousemove',mm);document.addEventListener('mouseup',mu);
+  });
+  $('nodes').appendChild(el);
+  NB.list.push({uid:uid,pid:pid,el:el});
+  $('canvas-hint').style.display='none';
+  updateCount();
+}
+function markPorts(){
+  document.querySelectorAll('.port').forEach(function(pp){pp.classList.toggle('lit',NB.pending===pp.dataset.uid&&pp.dataset.type==='out')});
+}
+$('canvas').addEventListener('click',function(ev){
+  var t=ev.target;
+  if(t.classList.contains('port')){
+    ev.stopPropagation();
+    var uid=t.dataset.uid;
+    if(t.dataset.type==='out'){
+      if(NB.pending===uid){NB.pending=null}else{NB.pending=uid;toast('已选中起点，再点目标节点左端的圆点完成连线')}
+      markPorts();return;
+    }
+    if(!NB.pending){toast('先点起点节点右端的圆点');return}
+    if(NB.pending===uid){NB.pending=null;markPorts();return}
+    var a=NB.pending;NB.pending=null;markPorts();
+    if(NB.edges.some(function(ed){return ed[0]===a&&ed[1]===uid})){toast('这条线已经连过了');return}
+    NB.edges.push([a,uid]);drawEdges();updateCount();
+    return;
+  }
+  if(t.classList.contains('del')){
+    ev.stopPropagation();
+    var du=t.dataset.del;
+    NB.edges=NB.edges.filter(function(ed){return ed[0]!==du&&ed[1]!==du});
+    var n=byUid(du);if(n){n.el.remove();NB.list=NB.list.filter(function(x){return x.uid!==du})}
+    if(NB.pending===du){NB.pending=null}
+    drawEdges();updateCount();
+    if(!NB.list.length){$('canvas-hint').style.display=''}
+  }
+});
+function drawEdges(){
+  var svg='';
+  NB.edges.forEach(function(ed){
+    var a=byUid(ed[0]),b=byUid(ed[1]);if(!a||!b)return;
+    var x1=a.el.offsetLeft+a.el.offsetWidth,y1=a.el.offsetTop+a.el.offsetHeight/2;
+    var x2=b.el.offsetLeft,y2=b.el.offsetTop+b.el.offsetHeight/2;
+    var dx=Math.max(34,Math.abs(x2-x1)/2);
+    var cls='';
+    if(ed.ok)cls=' class="ok"';else if(ed.err)cls=' class="err"';
+    svg+='<path'+cls+' d="M'+x1+' '+y1+' C'+(x1+dx)+' '+y1+', '+(x2-dx)+' '+y2+', '+x2+' '+y2+'"/>';
+    svg+='<circle cx="'+x2+'" cy="'+y2+'" r="2.6" fill="'+(ed.ok?'#0f7b6c':'#b9a878')+'"/>';
+  });
+  $('edges').innerHTML=svg;
+}
+function updateCount(){$('nb-count').textContent=NB.list.length;$('nb-edges').textContent=NB.edges.length}
+function clearBoard(){
+  NB.edges=[];NB.list.forEach(function(n){n.el.remove()});NB.list=[];NB.pending=null;
+  drawEdges();updateCount();$('canvas-hint').style.display='';
+}
+renderPalette();fpInit();
+
+/* ================= 判定（画板结构 → 三步结论） ================= */
+function fb(n,kind,lvl,html){
+  var box=$('fb'+n);box.className='step-fb show'+(kind==='good'?' good':'');
+  box.innerHTML='<span class="lvl">'+lvl+'</span>'+html;
+}
+function has(a,b){return NB.edges.some(function(ed){return pidOf(ed[0])===a&&pidOf(ed[1])===b})}
+function exists(pid){return NB.list.some(function(n){return n.pid===pid})}
+function linkEdge(a,b,flag){
+  NB.edges.forEach(function(ed){if(pidOf(ed[0])===a&&pidOf(ed[1])===b){ed[flag]=true}});
+}
+function judgeChain(){
+  if(!NB.list.length){toast('画板还是空的 — 先从货架上挑卡片');return}
+  var deg={};
+  NB.edges.forEach(function(ed){deg[ed[0]]=(deg[ed[0]]||0)+1;deg[ed[1]]=(deg[ed[1]]||0)+1});
+  var noise=0,iso=0;
+  NB.list.forEach(function(n){
+    n.el.classList.remove('iso');
+    if(n.pid==='E1'||n.pid==='E2'){n.el.classList.add('iso');noise++;}
+    else if(!deg[n.uid]){n.el.classList.add('iso');iso++;}
+  });
+  NB.edges.forEach(function(ed){ed.ok=false;ed.err=false});
+  linkEdge('B2','C1','err');
+
+  /* 第 1 步：条件有没有被翻译成 F 的语言 */
+  var s1=0;
+  if(exists('B1')&&has('A1','B1')&&has('B1','B2')&&(has('A2','B2')||has('A2','B1'))){
+    s1=1;S.steps[1]=1;$('st1').classList.add('ok');
+    linkEdge('A1','B1','ok');linkEdge('B1','B2','ok');linkEdge('A2',has('A2','B2')?'B2':'B1','ok');
+    $('sub1').textContent='判定通过 · 零模型调用';
+    fb(1,'good','判定通过 · 结构核验','F(0)=F(1)=0 是条件①送的；分部积分后边界项 [xF]\u2080\u00B9 只剩 F(1)，也被条件①归零 —— 两个条件在这里缝合成 <b>2 = |\u222BF|</b>。链条里每个条件都有去向，这一步不需要模型判文字。');
+    log('check_circle','c','第 1 步通过','条件①②都接入了 F 构造与分部积分');
+  }else if(exists('B1')&&has('B1','B2')){
+    $('sub1').textContent='判定不确定 · 不扣分';
+    fb(1,'','uncertain · 不扣分','F 构造出来了，但画板上没交代 <b>F(1) 为什么是 0</b> —— 那是条件①整道题唯一一次出场，别让它缺席。把「条件①」连进链条再提交。');
+  }else{
+    $('sub1').textContent='判定未通过';
+    fb(1,'','判定未通过','「条件② \u222Bxf=2」现在孤零零挂着。先想清楚：式子里的权重 x 能不能换个对象去积分？谁的不定积分恰好能把 x 甩掉？');
+  }
+
+  /* 第 2 步：单边还是双边 */
+  var s2=0;
+  if(has('B2','C2')){
+    s2=1;S.steps[2]=1;$('st2').classList.add('ok');
+    linkEdge('B2','C2','ok');linkEdge('C2','D1','ok');
+    $('sub2').textContent='判定通过 · 这一步就是本题的胜负手';
+    fb(2,'good','判定通过 · 结构核验','对。从 0 端估得 |F|\u2264xM，从 1 端估回得 |F|\u2264(1\u2212x)M，<b>取小之后面积只剩 M\u00B7\u222Bmin = M/4</b>。你选的不是"更强的放缩"，而是"两头各要一个上界" —— 这就是当年七成考生没走的那半步。');
+    log('block','b','第 2 步通过','放弃单边 xM，双边取 min(x,1\u2212x)，面积 1/4');
+  }else if(has('B2','C1')){
+    $('sub2').textContent='判定不确定 · 不扣分';
+    fb(2,'','uncertain · 不扣分（B 档半自动）','单边 \u222B\u2080\u00B9 xM dx = M/2 只能送你到 <b>M\u22654</b>，离 8 还差一半。差的那半藏在 x 靠近 1 的区段 —— 那里从右端往回积分，|F(x)|\u2264M(1\u2212x) 更小。把「双边估计」接进链条替换单边。');
+    log('help','a','第 2 步存疑','单边估计只能得 M\u22654，未接入双边取小');
+  }else if(exists('C1')||exists('C2')){
+    $('sub2').textContent='判定不确定 · 不扣分';
+    fb(2,'','uncertain · 不扣分','估计节点在画板上，但没接在分部积分后面 —— \u222BF 的大小还没定住（它等于 2）就去估 |F|，顺序反了。');
+  }else{
+    $('sub2').textContent='判定未通过';
+    fb(2,'','判定未通过','整条链里没有"估计"这一步：\u222BF = \u22122 之后直接跳结论，中间的放缩才是本题的胜负手。f 连续 \u21D2 有最大值 M，|F| 该用什么去压？');
+  }
+
+  /* 第 3 步：≥8 收紧到 >8 */
+  var s3=0;
+  if(has('C2','D1')&&has('D1','D2')){
+    s3=1;S.steps[3]=1;$('st3').classList.add('ok');
+    linkEdge('D1','D2','ok');
+    $('sub3').textContent='判定通过 · 链条闭合';
+    fb(3,'good','判定通过 · 结构核验','反证接入：<b>若 |f| 恒 \u22648</b>，则两处不等式都必须处处取等，f 被钉死在 \u00B18 的分段常值上，与 \u222Bf=0、\u222Bxf=2 同时矛盾；连续性让最值点附近整体变小，严格号落地。链条从条件一路通到结论，没有断点。');
+    log('show_chart','a','第 3 步通过','反证 + 连续性把 M\u22658 收紧成严格 &gt;8');
+  }else if(has('C2','D1')){
+    $('sub3').textContent='判定不确定 · 不扣分';
+    fb(3,'','uncertain · 不扣分','M\u22658 到手了，但题目要的是<b>严格大于</b>。等号情形长什么样？把「反证收紧」接在 M\u22658 后面，说明 M=8 会把 f 逼成什么样子。');
+  }else{
+    $('sub3').textContent='判定未通过';
+    fb(3,'','判定未通过','\u222Bmin(x,1\u2212x)dx = 1/4 这一步算过了吗？2 \u2264 M/4 之前，先把「算积分」节点接进链条，再谈收紧。');
+  }
+
+  if(noise){toast('画板上的「洛必达 / 泰勒」与本卡点无关，已标灰 —— 知道不用它，也是判定的一部分')}
+  else if(iso){toast('有 '+iso+' 个孤立节点没接入链条，已标灰；不扣分，但结项日志会记录')}
+  drawEdges();
+
+  /* 序列化给判定引擎（本 demo 中为前端模拟，生产环境 POST 给后端） */
+  var payload={
+    task:'adapted-CMC-2015-5(1)',
+    graph:{
+      nodes:NB.list.map(function(n){var p=palOf(n.pid);return{id:p.id,label:p.lb.replace(/&gt;/g,'>'),kind:p.k,linked:!!(deg[n.uid]>0)}}),
+      edges:NB.edges.map(function(ed){return[pidOf(ed[0]),pidOf(ed[1])]})
+    },
+    checks:{s1:!!s1,s2:!!s2,s3:!!s3},
+    meta:{hintLevel:Math.max(S.hint,-1)+1,cites:S.cites,elapsed:$('elapsed').textContent}
+  };
+  console.log('[判定引擎 payload · 学生端不展示]',payload);
+  var done=s1+s2+s3;
+  log('account_tree','d','提交思路链','节点 '+NB.list.length+' · 连线 '+NB.edges.length+' · 判定通过 '+done+'/3');
+  if(done===3)toast('三步全过 — AI 已自动完成验收核验');
+  refreshAccept();
+}
+
+/* ================= 引用节点 ================= */
+var POOL=['变限积分','分部积分公式','连续函数最值定理','min(x,1\u2212x) 的积分','积分估值不等式','反证法框架'];
+function pickCite(){
+  if(S.cites>=POOL.length){return}
+  var k=POOL[S.cites];S.cites++;
+  log('link','d','引用知识节点','「'+k+'」');
+}
+
+/* ================= 验收清单（AI 自动核验，学生无需填写） ================= */
+var AIW={
+ 1:'F(0)=F(1)=0 与边界项归零已接入链条，两个条件去向明确，成立。',
+ 2:'双边估计已接入分部积分之后：左右两端上界都出现，并对 min(x,1\u2212x) 落了积分。',
+ 3:'反证 + 连续性接在 M\u22658 之后，等号情形被排除，严格号落地。'
+};
+function refreshAccept(){
+  [1,2,3].forEach(function(n){
+    if(S.steps[n]&&!S.checks[n]){
+      S.checks[n]=1;$('c'+n).classList.add('done');
+      $('w'+n).innerHTML='<b>AI 核验通过</b> · '+AIW[n];
+      log('verified','c','验收第 '+n+' 条 · AI 自动核验',AIW[n]);
+    }
+  });
+  refreshFinish();
+}
+function refreshFinish(){
+  if(S.checks[1]&&S.checks[2]&&S.checks[3]){
+    var b=$('btn-finish');b.disabled=false;
+    $('k1').className='kcard done';
+    $('k1').querySelector('.kt').innerHTML='<span class="material-icons" style="color:var(--c-solved)">check_circle</span>K1 分部积分后估计差一半';
+    $('k1').querySelector('.ks').innerHTML='<span class="material-icons">done_all</span>3 条验收全达成';
+    $('k2').className='kcard ask now';
+    log('task_alt','c','K1 结项','用时 23 分钟 · 求助 2 级 · 未使用 L4 示范');
+    toast('K1 变绿。提交结项看能力雷达与 AI 过程评估 →');
+  }
+}
+
+/* ================= 提示阶梯 L0-L4 ================= */
+var LADDER=[
+ {l:0,c:'l0',n:'L0 · 反问',t:'三个式子摆在你面前：\u222Bf=0、\u222Bxf=2、要证的 |f(x\u2080)|&gt;8。<b>结论里有 f，条件里全是 f 的积分</b> —— 中间这座桥，你打算让谁去搭？'},
+ {l:1,c:'l1',n:'L1 · 定位',t:'\u222Bxf=2 里 x 是个权重。想把它消掉，你会对"谁和谁"做分部积分？注意分部完冒出来的边界项 [xF]\u2080\u00B9，<b>它凭什么能归零</b>？'},
+ {l:2,c:'l2',n:'L2 · 类比',t:'跷跷板：支点两边的力臂不一样。x 靠近 0 时你从<b>左端</b>积分估出 |F|\u2264xM；那 x 靠近 1 时呢？F(x) 既等于 \u222B\u2080\u02E3f，也等于 \u2212\u222B\u2093\u00B9f —— <b>同一时刻你手里该有两个上界，取哪个？</b>'},
+ {l:3,c:'l3',n:'L3 · 拆解',t:'拆成五问依次回答：① F 怎么定义、F(0) 和 F(1) 各是多少？② \u222Bxf 分部后边界项为什么消失？③ 对每个 x，从左估和从右估各得什么，取谁？④ \u222B\u2080\u00B9min(x,1\u2212x)dx 等于多少？⑤ 如果等号恰好成立，f 会长成什么样？<b>按这五问把画板连出来。</b>'}
+];
+function askNext(){
+  if(S.hint>=3){toast('已经到 L3，再往下就不是引导而是给答案了');return}
+  S.hint++;var it=LADDER[S.hint];
+  var bub=document.createElement('div');bub.className='bub ai';
+  bub.innerHTML='<span class="lvl '+it.c+'">'+it.n+'</span>'+it.t;
+  var ref=(S.hint===2)?'<div class="ref" onclick="pickCite()"><span class="material-icons">link</span>引用节点「min(x,1\u2212x) 的积分」查看面积图</div>':'';
+  var cost=(S.hint===3)?'<div class="cost">本级仍走免费通道 · 未扣 Credits</div>':'';
+  bub.innerHTML+=ref+cost;
+  $('coach-log').appendChild(bub);$('coach-log').scrollTop=$('coach-log').scrollHeight;
+  var rungs=document.querySelectorAll('#ladder .rung');
+  rungs[S.hint+1].classList.add('lit');if(S.hint>=3)rungs[4].classList.add('lit','l3');
+  $('hint-used').textContent=S.hint+1;
+  if(S.hint===3){$('btn-ask').disabled=true;$('btn-ask').innerHTML='<span class="material-icons">lock</span>L3 已用完';$('btn-l4').disabled=false}
+  log('support_agent','b','求助教练','用到 '+it.n);
+}
+function unlockL4(){
+  if(S.credits<5){toast('Credits 不足（演示：需 5）');return}
+  spend(5,'L4 完整示范 · 唯一收费点');
+  var bub=document.createElement('div');bub.className='bub ai';
+  bub.innerHTML='<span class="lvl l4">L4 · 完整示范（已扣 5 Credits）</span>'+
+    '令 F(x)=\u222B\u2080\u02E3f(t)dt，由 \u222Bf=0 得 F(0)=F(1)=0。分部积分：2=\u222B\u2080\u00B9 x f dx = [xF]\u2080\u00B9 \u2212 \u222B\u2080\u00B9F dx = \u2212\u222B\u2080\u00B9F dx。'+
+    '设 M=max|f|。左端 |F(x)|\u2264Mx，右端 |F(x)|=|\u2212\u222B\u2093\u00B9f|\u2264M(1\u2212x)，取小：|F|\u2264M\u00B7min(x,1\u2212x)。'+
+    '于是 2\u2264M\u00B7\u222B\u2080\u00B9min dx = M/4，得 M\u22658。若 M=8 恰好成立，则 |F| 必须处处贴着 8min 的折线，f 被钉死在 \u00B18 且分段不变号，与 \u222Bf=0、\u222Bxf=2 矛盾；由连续性知最值点附近整体变小，故存在 x\u2080 使 |f(x\u2080)|&gt;8。'+
+    '<div class="cost">这一步我替你连了。下次遇到同类卡点，L0-L2 这三段你应该自己走完。</div>';
+  $('coach-log').appendChild(bub);$('coach-log').scrollTop=$('coach-log').scrollHeight;
+  log('menu_book','a','解锁 L4 示范','扣 5 Credits · 记入日志，结项时可见');
+}
+
+/* ================= 自动演示（路演用） ================= */
+var DEMOE={
+ 1:'条件①让 F(0)=F(1)=0，分部积分的边界项 [xF] 才能只剩 F(1)=0 —— 这一步把两个条件缝成 2=|\u222BF|，缺一不可。',
+ 2:'对每个 x 同时握两个上界：从左端积分得 Mx，从右端积分得 M(1\u2212x)，取 min 后 \u222B\u2080\u00B9min dx=1/4，才有 2\u2264M/4。',
+ 3:'若 M=8 处处成立，|F| 必须贴着 8min 的折线走，f 被钉死在 \u00B18，与 \u222Bf=0 且 \u222Bxf=2 矛盾；连续性使严格不等号落地。'
+};
+function linkByPids(a,b){
+  var na=null,nb=null;
+  NB.list.forEach(function(n){if(n.pid===a)na=n;if(n.pid===b)nb=n});
+  if(na&&nb)NB.edges.push([na.uid,nb.uid]);
+}
+function fillDemo(){
+  ['A1','A2','B1','B2','C2','D1','D2'].forEach(function(p){if(!exists(p))addNode(p)});
+  NB.edges=[];
+  linkByPids('A1','B1');linkByPids('A2','B2');linkByPids('B1','B2');
+  linkByPids('B2','C2');linkByPids('C2','D1');linkByPids('D1','D2');
+  drawEdges();updateCount();
+  judgeChain();
+  pickCite();pickCite();
+  askNext();askNext();
+  toast('已摆好标准证明链并提交 —— AI 已完成三步判定与验收核验');
+  setTimeout(openAcceptTab,400);
+}
+
+/* ================= 屏4 结项 ================= */
+function renderResult(){
+  var lvl=S.hint<0?'全程未求助，独立走完三步链条':(S.hint>=3?'求助到 L3 拆解级，提示依赖偏高':'求助止于 L'+(S.hint+1)+' 级，自主性不错');
+  $('compare-box').innerHTML='<b>AI 过程评估</b> · 链条结构完整度 '+(S.steps[1]+S.steps[2]+S.steps[3])+'/3；'+lvl+'；本次用时 '+$('elapsed').textContent+'，落在该卡点人群的正常区间。下次遇到带权重的积分条件，先自问一句：<b>权重能不能换个对象去积分？</b>';
+  var html='';
+  var seed=[
+    {ic:'edit_note',cls:'d',tt:'第 1 步：把两个条件翻译成 F 的语言',dd:'F(0)=F(1)=0，分部积分后边界项只剩 F(1)，两个条件缝合成 2=|\u222BF|'},
+    {ic:'block',cls:'b',tt:'第 2 步：识破单边估计只能到 M\u22654',dd:'双边取 min(x,1\u2212x)，面积只剩 1/4，才有 2\u2264M/4'},
+    {ic:'show_chart',cls:'a',tt:'第 3 步：反证收紧成严格不等式',dd:'M=8 会把 f 钉死在 \u00B18，与 \u222Bf=0、\u222Bxf=2 矛盾'},
+    {ic:'verified',cls:'c',tt:'验收 3 条全部达成',dd:'AI 依据链条结构逐条自动核验，未占用你一秒填写时间'}
+  ];
+  if(S.hint>=0)seed.splice(1,0,{ic:'support_agent',cls:'b',tt:'中途向教练求助 '+(S.hint+1)+' 级',dd:'用到 '+(S.hint>=3?'L3 拆解':'L'+S.hint)+'，未走到 L4 抄答案'});
+  if(S.cites)seed.push({ic:'link',cls:'d',tt:'引用了 '+S.cites+' 个知识库节点',dd:'「'+POOL.slice(0,S.cites).join('」「')+'」→ 图谱已标记'});
+  if(S.credits<120)seed.push({ic:'paid',cls:'a',tt:'付费行为：L4 示范 5 Credits',dd:'这是全流程唯一一次模型代做，账目对学员公开'});
+  seed.forEach(function(j){html+='<div class="jline"><div class="ic '+j.cls+'"><span class="material-icons">'+j.ic+'</span></div><div><div class="tt">'+j.tt+'</div><div class="dd">'+j.dd+'</div></div></div>'});
+  $('journal').innerHTML=html;
+
+  $('nextadvice').innerHTML=
+   '<div style="margin-bottom:10px"><b style="color:var(--c-project)">K2 单边\u2192双边的推广</b>（约 10 分钟）— 把这次的双边估计推广到加权情形 \u222Bw\u00B7f：w 变号时，min 换成对 w 的累积函数估计。同一招，换个马甲。</div>'+
+   '<div style="margin-bottom:10px"><b style="color:var(--c-project)">K3 等号情形长什么样</b>（约 8 分钟）— 把"M=8 时 f 被钉死"这一步单独拎出来练，养成"最坏情况反推"的反证直觉。</div>'+
+   '<div><b style="color:var(--c-blocker)">建议你现在就做的事</b>：合上画板，把这条链在纸上默写一遍，再给同桌讲清楚第 2 步 —— 讲不清 min，就是还没真的会。<span style="font-size:12px;color:var(--text-3)">（PBL 的"反思输出"只有落到纸上才算闭环）</span></div>';
+  drawRadar();
+}
+function genReport(){
+  if(S.credits<10){toast('Credits 不足（演示：需 10）');return}
+  spend(10,'结项评审报告 · 第二个收费点');
+  toast('报告已生成（演示）：判定依据、思路链快照、求助阶梯、验收证据全部内嵌，可直接发给教练');
+}
+function exportLog(){toast('学习日志已导出为 Markdown（演示）：含思路链结构快照与时间戳记录')}
+
+/* 能力雷达 */
+function drawRadar(){
+  var axes=['条件转化','估计方向','严格化意识','反证运用','求助效率'];
+  var me=[0.82,0.90,0.62,0.74,0.80],team=[0.66,0.35,0.40,0.44,0.55];
+  var cx=150,cy=118,R=82,n=axes.length;
+  function pt(i,r){var a=-Math.PI/2+i*2*Math.PI/n;return [cx+Math.cos(a)*R*r,cy+Math.sin(a)*R*r]}
+  function poly(v,fill,stroke){
+    var p=v.map(function(r,i){return pt(i,r).join(',')}).join(' ');
+    return '<polygon points="'+p+'" fill="'+fill+'" stroke="'+stroke+'" stroke-width="1.5"/>';
+  }
+  var g='';
+  [0.25,0.5,0.75,1].forEach(function(r){
+    g+='<polygon points="'+axes.map(function(_,i){return pt(i,r).join(',')}).join(' ')+'" fill="none" stroke="#e0d8c6" stroke-width="1"/>';
+  });
+  axes.forEach(function(_,i){var e=pt(i,1);g+='<line x1="'+cx+'" y1="'+cy+'" x2="'+e[0]+'" y2="'+e[1]+'" stroke="#e0d8c6"/>'});
+  g+=poly(team,'rgba(47,111,235,.10)','#9bb7f0');
+  g+=poly(me,'rgba(15,123,108,.18)','#0f7b6c');
+  me.forEach(function(r,i){var p=pt(i,r);g+='<circle cx="'+p[0]+'" cy="'+p[1]+'" r="3.5" fill="#0f7b6c"/>'});
+  axes.forEach(function(a,i){var p=pt(i,1.19);
+    var anch=(Math.abs(p[0]-cx)<6)?'middle':(p[0]>cx?'start':'end');
+    g+='<text x="'+p[0]+'" y="'+p[1]+'" text-anchor="'+anch+'" font-size="11.5" fill="#5b636e" dominant-baseline="middle">'+a+'</text>';
+    g+='<text x="'+p[0]+'" y="'+(p[1]+13)+'" text-anchor="'+anch+'" font-size="10.5" fill="#0f7b6c" font-weight="700">'+Math.round(me[i]*100)+'</text>';
+  });
+  g+='<g font-size="10.5"><circle cx="72" cy="222" r="4" fill="#0f7b6c"/><text x="82" y="226" fill="#5b636e">你 · 本次</text>'+
+     '<circle cx="152" cy="222" r="4" fill="#9bb7f0"/><text x="162" y="226" fill="#5b636e">同方向学员均值</text></g>';
+  $('radar').innerHTML=g;
+}
+</script>
+</body>
+</html>
