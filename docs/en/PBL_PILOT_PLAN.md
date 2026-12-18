@@ -1,11 +1,9 @@
 # Flute × Math Modeling: Micro PBL Pilot Plan (EN)
 
-> Part of `docs/en/`. Chinese source of truth: `docs/数学建模PBL试点规划_v1.md` (**v1.1,
-> rewritten 2026-12-18 per owner directive**). On conflict, Chinese wins.
-> v1's "3 large packs + 4-week cohort schedule + S4 long-range commitments" is retired;
-> the unit of product is now the **Micro PBL**.
+> Part of `docs/en/`. Chinese source of truth: `docs/数学建模PBL试点规划_v1.md` (**v1.1**).
+> On conflict, Chinese wins. The unit of product is the **Micro PBL**.
 
-## 0. Positioning (unchanged)
+## 0. Positioning
 
 Flute is **not** a competition-prep product. Contest problems are ore for a
 **blocker library**: real scenario → extracted sticking point → tagged micro-project.
@@ -30,22 +28,22 @@ Every Micro PBL carries: **attribution** (original problem id + official link, f
 1–2 **knowledge-point refs** (existing node/wikilink graph), one of 5 **ability
 dimensions**, difficulty, `lang` (zh/en/bilingual from day 1).
 
-## 2. Library & discovery (replaces packs & cohorts)
+## 2. Library & discovery
 
 Pipeline: real problem → blocker candidates → transformative rewrite → tag →
 **manual review gate** → published row → student searches by tags/knowledge point,
 picks freely. First target: **30–50 micros** covering 20–30 high-frequency calculus /
-linear-algebra / probability knowledge points. Old Packs A/B/C demoted to optional
-"paths" (aggregation views only — micros stay independently completable). No classes,
+linear-algebra / probability knowledge points. Same-family micros can be grouped into
+optional "paths" (aggregation views only — each micro stays independently completable). No classes,
 no fixed schedule; the spaced-review queue is the only platform-initiated touch (≤1
-email/week). The W4-showpiece survives as a path-level capstone: map each knowledge
+email/week). Path-level capstone: map each knowledge
 point back to the student's own textbook chapters → personalized review list.
 
 ## 3. Sources & copyright (owner directive: attribution-first)
 
 Three layers; only L1 scheduled: **L1 CUMCM / MCM-ICM** (now), L2 big-tech OSS
 engineering issues and L3 engineering-competition banks (post-S3, data-triggered, no
-dates). Tier rules unchanged (T1 original rewrite / T2 licensed / T3 user-owned).
+dates). Tier rules: T1 original rewrite / T2 licensed / T3 user-owned).
 Copyright posture: **mathematical structure is fact, wording is protected** → always
 reskin scenario (people/data/story swapped, structure kept), always cite the original
 problem id + official link, never reprint problem text, never ingest winning-paper full
@@ -65,11 +63,11 @@ All prompts versioned/frozen per repo discipline.
 
 ## 5. Credits (micro-sized defaults, all tunable via site_config `pbl_credit_prices`)
 
-Invariants unchanged (balance == Σ transactions; `(user_id, ref_key)`;
+Invariants: balance == Σ transactions; `(user_id, ref_key)`;
 `pbl:{user}:{micro}:{event}:{seq}`; spend records actual deduction).
 Closed-loop moments are **always free** (prediction, idea-graph, delivery line,
-L0–L3 coaching, retries — the old 2-credit retry fee is removed: 20-minute units
-should invite redo, cap abuse with per-unit counts). Paid points: **L4 similar-problem
+L0–L3 coaching, retries — 20-minute units should invite redo (free, capped by
+per-unit counts)). Paid points: **L4 similar-problem
 demo 3 /micro**, **path capstone review report 12**; production-side draft tool 8/pack.
 Trial hook: 2 free L4 per account. Retail: single micro / path / annual pass
 (~1.9–2.9 / 9.9 / 199 CNY proposed) — final pricing owned by the dev AI after pilot data.
