@@ -43,6 +43,8 @@ export interface SolveProblem {
   title: string;
   statement_md: string;
   ref_steps: SolveRefStep[];
+  /** V2.2.1（需求⑤）：开头引导（保留数学段），重进恢复用。旧后端可缺省。 */
+  opening_md?: string;
   /** V2.1.1（契约1）：最近新出（跨书）投影附带的归属与时间；书内列表不带。 */
   space_slug?: string;
   space_name?: string;
@@ -401,6 +403,18 @@ export function solveErrorStep3(
   return apiPost<SolveCheckResult>(
     `/solve/error-items/${encodeURIComponent(itemId)}/step3`,
     { corrected_latex: correctedLatex },
+  );
+}
+
+/**
+ * V2.2.1（需求③）台阶三「AI 填写」：零模型返回参考步原式，
+ * 学生确认后仍需自己点「提交订正」走符号判定。守卫与 step3 同口径。
+ */
+export function fetchSolveCorrectAssist(
+  itemId: string,
+): Promise<{ corrected_latex: string }> {
+  return apiPost<{ corrected_latex: string }>(
+    `/solve/error-items/${encodeURIComponent(itemId)}/correct-assist`,
   );
 }
 

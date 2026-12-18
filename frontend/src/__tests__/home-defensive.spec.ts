@@ -55,6 +55,8 @@ vi.mock("@/api/solve", () => ({
   revealSolveSteps: vi.fn(),
   skipSolveStep: vi.fn(),
   submitSolveIdea: vi.fn(),
+  // V2.2.1（需求③）：改错末步 AI 填写（补导出纪律）。
+  fetchSolveCorrectAssist: vi.fn(),
 }));
 
 vi.mock("naive-ui", () => ({

@@ -24,6 +24,7 @@ import {
   checkSolveExpressions,
   completeSolveAttempt,
   createSolveAttempt,
+  fetchSolveCorrectAssist,
   fetchSolveErrorHint,
   fetchSolveErrorItems,
   fetchSolveHint,
@@ -53,6 +54,22 @@ import {
   type SolveVerdict,
 } from "@/api/solve";
 
+/**
+ * V2.2.1（需求④）：参考步是否含难以手输的内容——命中即在关键步卡片弹
+ * 气泡，建议学生只写公式名称或思路方向，由 AI 代写本步。
+ * 系统性覆盖：极限式（\lim）、半角/倍角公式及其变形、多层嵌套分式。
+ * 单层分式（如 \frac{a}{b}）不算复杂——口述转写已能覆盖。
+ */
+export function isComplexStepMd(md: string): boolean {
+  // \lim 后常接 _{…}（下划线是单词字符，\b 会失效）——只挡字母续接。
+  if (/\\lim(?![a-zA-Z])/.test(md)) return true;
+  if (/半角|倍角/.test(md)) return true;
+  // 嵌套分式：\frac 的分子或分母里又出现 \frac（含 \dfrac/\tfrac）。
+  if (/\\[dt]?frac\{[^{}]*\\[dt]?frac/.test(md)) return true;
+  if (/\\[dt]?frac\{(?:[^{}]|\{[^{}]*\})*\}\{[^{}]*\\[dt]?frac/.test(md)) return true;
+  return false;
+}
+
 /** 一步作答的本地记录（ordinal 1-based，与后端契约一致）。 */
 export interface SolveStepState {
   ordinal: number;
@@ -64,6 +81,11 @@ export interface SolveStepState {
   feedbackMd: string | null;
   /** V2.1.1（契约4）：本步文本由最高级提示代写填入（只读展示，不算写对）。 */
   revealed?: boolean;
+  /** V2.2.1（需求④）：参考步含难手输内容（极限式/半角倍角变形/嵌套分式），
+   *  视图弹气泡建议只写公式名或思路、由 AI 代写。 */
+  complex?: boolean;
+  /** V2.2.1（需求④）：AI 代写本步进行中（防连点）。 */
+  assisting?: boolean;
 }
 
 /** 某个关键步的多层次提示状态（level 递增到 max_level）。 */
@@ -130,6 +152,8 @@ export interface ErrorItemProgress {
   correctedVerdict: SolveVerdict | null;
   /** 台阶三提交中。 */
   correcting: boolean;
+  /** V2.2.1（需求③）：AI 填写参考式进行中（防连点）。 */
+  assisting: boolean;
 }
 
 /** 功能未开放（后端 solve_enabled 关闭时端点 404）的降级标记。 */
@@ -181,6 +205,11 @@ export const useSolveStore = defineStore("solve", () => {
   const solvingGenerateError = ref<string | null>(null);
   /** 当前陪写题（generate 响应投影；与列表题分开持有）。 */
   const solvingProblem = ref<SolveGenerateResult | null>(null);
+  /**
+   * V2.2.1（需求⑤）：开头引导独立持有——generate 与列表题开答（含重进/
+   * 最近续答/深链）都写它，resetSolving 不再把它清丢；视图两模式共用。
+   */
+  const openingMd = ref<string | null>(null);
   /** 陪写模式的关键步槽位（只铺 key 步；ordinal 与后端步骤序一致）。 */
   const solvingSteps = ref<SolveStepState[]>([]);
   /** 已揭晓的 routine 步（reveal 返回，只读渲染）。 */
@@ -257,6 +286,7 @@ export const useSolveStore = defineStore("solve", () => {
       correctedLatex: "",
       correctedVerdict: null,
       correcting: false,
+      assisting: false,
     };
   }
 
@@ -353,6 +383,7 @@ export const useSolveStore = defineStore("solve", () => {
   /** 陪写态清空（切书/离开/登出共用）。 */
   function resetSolving(): void {
     solvingProblem.value = null;
+    openingMd.value = null;
     solvingSteps.value = [];
     revealedSteps.value = [];
     hints.value = {};
@@ -374,6 +405,9 @@ export const useSolveStore = defineStore("solve", () => {
       attemptId.value = out.attempt_id;
       summary.value = null;
       resetSolving();
+      // V2.2.1（需求⑤）：重进恢复——投影带 opening_md 就重建开头引导，
+      // 不再随 resetSolving 丢失（缺陷⑤「再进去就没了」的根因）。
+      openingMd.value = problem.opening_md ?? null;
       // 参考步骤数是公开的步数骨架；每一步的内容仍由学生自己写。
       const count = Math.max(problem.ref_steps.length, 1);
       steps.value = Array.from({ length: count }, (_, i) => ({
@@ -382,6 +416,7 @@ export const useSolveStore = defineStore("solve", () => {
         verdict: null,
         busy: false,
         feedbackMd: null,
+        complex: isComplexStepMd(problem.ref_steps[i]?.step_md ?? ""),
       }));
     } catch (err) {
       const api = toApiError(err);
@@ -438,6 +473,7 @@ export const useSolveStore = defineStore("solve", () => {
       summary.value = null;
       steps.value = [];
       solvingProblem.value = out;
+      openingMd.value = out.opening_md ?? null;
       revealedSteps.value = [];
       hints.value = {};
       const keySteps = (Array.isArray(out.steps) ? out.steps : [])
@@ -449,6 +485,7 @@ export const useSolveStore = defineStore("solve", () => {
         verdict: null,
         busy: false,
         feedbackMd: null,
+        complex: isComplexStepMd(s.step_md),
       }));
       // generate 直接带回最新额度；失败静默兜底。
       if (out.quota) quota.value = out.quota;
@@ -672,6 +709,29 @@ export const useSolveStore = defineStore("solve", () => {
       attemptError.value = toApiError(err).message;
     } finally {
       step.busy = false;
+    }
+  }
+
+  /**
+   * V2.2.1（需求④）：复杂关键步「AI 帮我写」——reveal 带 include_anchor=true，
+   * AI 先写本步完整正确解答（只读面板），再补写到下一关键步前。
+   * 不覆盖学生输入框、不自动判对：学生仍可自己写公式名/思路提交判定。
+   */
+  async function assistKeyStep(ordinal: number): Promise<void> {
+    if (!attemptId.value) return;
+    const step =
+      solvingSteps.value.find((s) => s.ordinal === ordinal) ??
+      steps.value.find((s) => s.ordinal === ordinal);
+    if (!step || step.assisting) return;
+    step.assisting = true;
+    attemptError.value = null;
+    try {
+      const out = await revealSolveSteps(attemptId.value, ordinal, true);
+      applyRevealedSteps(Array.isArray(out.steps) ? out.steps : []);
+    } catch (err) {
+      attemptError.value = `AI 代写失败：${toApiError(err).message}（不影响继续作答，可重试）`;
+    } finally {
+      step.assisting = false;
     }
   }
 
@@ -1007,6 +1067,25 @@ export const useSolveStore = defineStore("solve", () => {
   }
 
   /**
+   * V2.2.1（需求③）台阶三「AI 填写」：取参考步原式填进订正框。
+   * 只填写不自动提交——订正仍由学生点「提交订正」走符号判定。
+   * 失败不动已有输入（诚实降级，错误走 step1Feedback）。
+   */
+  async function assistCorrect(itemId: string): Promise<void> {
+    const entry = progressFor(itemId);
+    if (entry.assisting) return;
+    entry.assisting = true;
+    try {
+      const out = await fetchSolveCorrectAssist(itemId);
+      entry.correctedLatex = out.corrected_latex;
+    } catch (err) {
+      step1Feedback.value = toApiError(err).message;
+    } finally {
+      entry.assisting = false;
+    }
+  }
+
+  /**
    * V2.1.2「再做一遍」：错题三台阶整体归零重刷。
    *
    * 服务端清解释/订正式/提示与解释历史；本地同步归零进度、阶段、
@@ -1121,6 +1200,7 @@ export const useSolveStore = defineStore("solve", () => {
     solvingGenerating,
     solvingGenerateError,
     solvingProblem,
+    openingMd,
     solvingSteps,
     revealedSteps,
     hints,
@@ -1135,6 +1215,7 @@ export const useSolveStore = defineStore("solve", () => {
     ideaFor,
     submitIdea,
     revealAfter,
+    assistKeyStep,
     continuePanel,
     startContinue,
     dismissContinue,
@@ -1149,6 +1230,7 @@ export const useSolveStore = defineStore("solve", () => {
     submitStep1,
     runStep2,
     submitStep3,
+    assistCorrect,
     restartErrorItem,
     appealCheck,
     reset,

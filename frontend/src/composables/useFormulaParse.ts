@@ -300,13 +300,19 @@ export function normalizeFormulaInput(raw: string, keepLeading = false): string 
     (_m, n: string) => `${cnToNumber(n)}%`,
   );
 
-  // a分之b → (b)/(a)：分子/分母各取一个括号块或字母数字项。
-  const fracPair = /(\([^()]*\)|[A-Za-z0-9.²³]+)\s*分之\s*(\([^()]*\)|[A-Za-z0-9.²³]+)/g;
+  // a分之b → (b)/(a)：分子/分母各取一个括号块、LaTeX 命令或字母数字项。
+  // V2.2.1 分子额外允许「函数名+项」（2分之sin T / 2分之余弦x）：函数词留在
+  // 括号内交词表/解析器处理，整个函数做分子。分母不吸收函数前缀——
+  // 「sin 2分之T」的 sin 在分数外（分母只是 2），「sin T分之2」同理。
+  const fracTerm = String.raw`(?:\([^()]*\)|\\[A-Za-z]+|[A-Za-z0-9.²³]+)`;
+  const fnWord = String.raw`(?:arcsinh|arccosh|arctanh|arcsin|arccos|arctan|sinh|cosh|tanh|sin|cos|tan|cot|sec|csc|ln|log|lim|exp|双曲正弦|双曲余弦|双曲正切|自然对数|反正弦|反余弦|反正切|正弦|余弦|正切|余切|正割|余割|对数)`;
+  const fracNum = String.raw`(?:${fnWord}\s*${fracTerm}|${fracTerm})`;
+  const fracPair = new RegExp(String.raw`(${fracTerm})\s*分之\s*(${fracNum})`, "g");
   text = text.replace(fracPair, (_m, den: string, num: string) => `(${num})/(${den})`);
   // 「a分之b+c」的整和辖域歧义在 parseFormula 里给多候选（见 fracSumVariants），
   // 这里保持字面读法：分子只取首项。
   // 尾随「X分之」没接分子：按 1/X 兜底（学生接着写分子）。
-  text = text.replace(/(\([^()]*\)|[A-Za-z0-9.²³]+)\s*分之\s*/g, "1/($1)*");
+  text = text.replace(new RegExp(String.raw`(${fracTerm})\s*分之\s*`, "g"), "1/($1)*");
 
   // 词表替换（长词优先）。英文键（alpha…omega）只按整词边界替换，且跳过
   // 反斜杠命令内部（\beta 不能被 beta→\beta 二次展开成 \b\eta）。
@@ -910,10 +916,11 @@ function parseRelation(ctx: ParseCtx): Node | null {
   return left;
 }
 
-/** 组内容（不带外层括号）。 */
+/** 组内容（不带外层括号）。V2.2.1 去尾空格：\pi 命令自带尾空格，
+ * 做分子/分母/函数参数时不能把空格带进 \frac{…}（\frac{\pi }{2}）。 */
 function groupInnerTex(node: Node): string {
-  if (node.t !== "group") return nodeTex(node);
-  return node.inner ? nodeTex(node.inner) : "";
+  if (node.t !== "group") return nodeTex(node).trim();
+  return node.inner ? nodeTex(node.inner).trim() : "";
 }
 
 /** 节点 → LaTeX（括号语义读法：含运算符的分组显式带括号）。 */
@@ -1971,6 +1978,89 @@ function fnScopeDivisionVariants(root: Node): Node[] {
   return out;
 }
 
+/**
+ * V2.2.1 函数 × 分式绑定（用户核心诉求：「sin 2分之T」「sin T/2」必须猜出
+ * sin(T/2)，cos/tan/cot/ln/exp/arcsin… 全函数族同口径）。
+ *
+ * 解析器里函数 arg 只吃一个一元项，「/」「分之」把整个 fn 当分子，字面树
+ * 形如 frac(fn, den)。这里给「分式收进函数参数」的读法：frac(fn(arg), d)
+ * → fn(frac(arg, d))；分子是隐式乘积链（2x sin T / 3）时逐 fn 因子给读法，
+ * 其余因子留在分数外。显式括号组（frac(group, d)）是「任意函数记法」
+ * f(x)/2 → f(x/2) 的读法来源。字面读法仍由主通路保留。
+ */
+function fnFracVariants(root: Node): Node[] {
+  const out: Node[] = [];
+  const visit = (n: Node): void => {
+    if (n.t === "frac") {
+      const den = n.den;
+      const num = n.num;
+      const emit = (replacement: Node): void => {
+        out.push(replaceNode(root, n, replacement));
+      };
+      if (num.t === "fn" && num.arg) {
+        const arg = num.arg.t === "group" && num.arg.inner ? num.arg.inner : num.arg;
+        emit({ t: "fn", name: num.name, arg: { t: "frac", num: arg, den } });
+      } else if (num.t === "group" && num.inner) {
+        // 口述「2分之sin T」归一化成 (sin T)/(2)：分子是括号包函数。
+        // 仅 inner 恰为 fn 时触发；(a^2+5-b^3)/3 的 inner 是 bin，不受影响。
+        const inner = num.inner;
+        if (inner.t === "fn" && inner.arg) {
+          const innerArg = inner.arg;
+          const arg = innerArg.t === "group" && innerArg.inner ? innerArg.inner : innerArg;
+          emit({ t: "fn", name: inner.name, arg: { t: "frac", num: arg, den } });
+        }
+      } else if (
+        num.t === "atom" &&
+        /^[A-Za-z](?:_\{?[A-Za-z0-9]+\}?)?\\left\((.*)\\right\)$/.test(num.tex)
+      ) {
+        // 函数调用原子 f(x)：整个分式收进参数 → f(x/2)。
+        const m = /^([A-Za-z](?:_\{?[A-Za-z0-9]+\}?)?)\\left\((.*)\\right\)$/.exec(num.tex)!;
+        emit({ t: "atom", tex: `${m[1]}\\left(\\frac{${m[2]}}{${groupInnerTex(den)}}\\right)` });
+      } else {
+        // 隐式乘积链做分子（2x sin T / 3）：每个 fn 因子给分式入参读法，
+        // 其余因子留在分数外乘（字面读法已由主通路保留）。
+        const factors = productFactors(num);
+        if (factors && factors.length >= 2) {
+          for (let i = 0; i < factors.length; i += 1) {
+            const f = factors[i]!;
+            if (f.t !== "fn" || !f.arg) continue;
+            const arg = f.arg.t === "group" && f.arg.inner ? f.arg.inner : f.arg;
+            const newF: Node = { t: "fn", name: f.name, arg: { t: "frac", num: arg, den } };
+            const rest = [...factors.slice(0, i), ...factors.slice(i + 1)];
+            emit(rest.length > 0 ? chainProduct([newF, ...rest]) : newF);
+          }
+        }
+      }
+    }
+    switch (n.t) {
+      case "bin":
+        visit(n.l);
+        visit(n.r);
+        break;
+      case "group":
+        if (n.inner) visit(n.inner);
+        break;
+      case "frac":
+        visit(n.num);
+        visit(n.den);
+        break;
+      case "sqrt":
+        visit(n.body);
+        break;
+      case "pow":
+        visit(n.base);
+        break;
+      case "fn":
+        if (n.arg) visit(n.arg);
+        break;
+      default:
+        break;
+    }
+  };
+  visit(root);
+  return out;
+}
+
 /** 递归收集「隐式乘积」节点（显式 ×/· 不算歧义）。 */
 function collectImplicitProducts(node: Node, out: Extract<Node, { t: "bin" }>[]): void {
   switch (node.t) {
@@ -2148,6 +2238,8 @@ export function parseFormula(raw: string): string[] {
             if (clean && !mcands.includes(clean)) mcands.push(clean);
           };
           mpush(nodeTex(mroot));
+          // V2.2.1 函数×分式绑定读法（sin 2分之T → sin(T/2)）。
+          for (const v of fnFracVariants(mroot)) mpush(nodeTex(v));
           // 函数 argument 辖域读法优先：口述「ln （1−t/1+t）」意在整段做自变量，
           // 比「ln(1)−…」的字面读法更符合直觉，排在分数辖域变体之前。
           for (const v of fnSumVariants(mroot)) mpush(nodeTex(v));
@@ -2174,8 +2266,14 @@ export function parseFormula(raw: string): string[] {
     /\\[A-Za-z]+/.test(normalized) &&
     !/[\u3400-\u9fff²³√∫∑|ⅆ𝕕𝕡𝔸]/.test(normalized) &&
     !/^(?:\\lim|lim)_\{/.test(normalized) &&
+    // V2.2.1：裸函数名（sin π/2 这类 ASCII 函数式）不算成熟 LaTeX——
+    // 必须进解析器给函数×分式绑定候选（\sin 已带反斜杠的不受影响）。
+    !/(?<![\\A-Za-z])(?:arcsinh|arccosh|arctanh|arcsin|arccos|arctan|sinh|cosh|tanh|sin|cos|tan|cot|sec|csc|ln|log|lim|exp)\b/.test(normalized) &&
     // V2.1.1：含顶层逗号的区间括号（[0,1)、(a,b]…）要进解析器渲染定界符。
-    !/[\[(][^\[\]()]*,[^\[\]()]*[\])]/.test(normalized)
+    !/[\[(][^\[\]()]*,[^\[\]()]*[\])]/.test(normalized) &&
+    // V2.2.1：口述「X分之Y」的归一化产物 (num)/(den)（如 (\pi)/(2)）
+    // 不是用户手写的成熟 LaTeX，必须进解析器渲染成 \frac。
+    !/\)\/\(/.test(normalized)
   ) {
     return [normalized.replace(/\s+/g, " ").trim()];
   }
@@ -2222,6 +2320,17 @@ export function parseFormula(raw: string): string[] {
       );
     }
   } else {
+    // ⓪ V2.2.1 函数×分式绑定：根就是 frac 且分子是函数（sin 2分之T /
+    // sin T/2）时，「分式收进函数参数」读法排首位——用户口述意在 sin(T/2)；
+    // 字面读法 sin(T)/2 紧随其后作歧义候选。其余位置（和式/关系式里）
+    // 字面优先不变，绑定读法在 ③a 补。
+    const fnFracRoot =
+      root.t === "frac" &&
+      (root.num.t === "fn" ||
+        (root.num.t === "atom" && /^[A-Za-z](?:_\{?[A-Za-z0-9]+\}?)?\\left\(/.test(root.num.tex)));
+    if (fnFracRoot) {
+      for (const variant of fnFracVariants(root)) push(nodeTex(variant));
+    }
     // ① 字面/括号语义读法。
     push(nodeTex(root));
     // ② 「根号x加1」的辖域歧义：√(x+1) 与 √x + 1（根号未显式闭合时）。
@@ -2239,6 +2348,12 @@ export function parseFormula(raw: string): string[] {
     // ③ 「a分之b+c」：分子辖域盖住右侧整段和式的读法（字面读法已在①）。
     const sumVar = fracSumVariants(root);
     if (sumVar) push(nodeTex(sumVar));
+    // ③a V2.2.1 函数×分式绑定（非根位置）：y=sin T/2、sin T/2 加 1 等
+    // 语境里「分式收进函数参数」读法不丢；根位置已在 ⓪ 给过，去重兜住。
+    for (const variant of fnFracVariants(root)) {
+      if (candidates.length >= FORMULA_MAX_CANDIDATES - 1) break;
+      push(nodeTex(variant));
+    }
     // ③b V2.1.3 函数辖域×除法组合：「ln t方减6÷5」给 ln((t²−6)/5)、
     // ln(t²−6)/5 等读法。只对含分数的和链产候选，纯加减（cosx加1、
     // sin x 加 cos x）保持既有单候选契约；排在分数辖域变体之前。

@@ -391,10 +391,12 @@ async def test_generate_solve_shape_and_persistence(
     data = resp.json()["data"]
     assert set(data) == {"problem_id", "title", "statement_md", "steps", "quota", "opening_md"}
     assert data["title"] == _PROBLEM_JSON["title"]
-    # V2.2.0 需求⑬：开头引导是非空散文、有长度上限，且不夹带数学定界符。
+    # V2.2.1 需求①：开头引导保留公式与 Markdown（旧口径剥光数学段是缺陷），
+    # 非空、上限 400；样本解答里的公式必须原样可见。
     assert isinstance(data["opening_md"], str) and data["opening_md"]
-    assert len(data["opening_md"]) <= 200
-    assert "$" not in data["opening_md"]
+    assert len(data["opening_md"]) <= 400
+    assert "$E=1.1V$" in data["opening_md"]
+    assert "标准解答" in data["opening_md"]
     assert data["quota"]["trial"] is True
     assert len(data["steps"]) == 4
     # V2.0.3：出题改走 SOLVE 专属路由（后台可配通道/模型池），不再复用 QUIZ。
@@ -628,12 +630,12 @@ async def test_check_no_context_stays_symbolic(
 
 
 # ---------------------------------------------------------------------------
-# Correct: 1-2 error steps, auto item, error_item_id
+# Correct: exactly ONE error step, auto item, error_item_id (V2.2.1 需求②)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_correct_injects_at_most_two_errors(
+async def test_correct_injects_exactly_one_error(
     db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
     user = await _trial_user(db, email="correct@example.com")
@@ -651,7 +653,7 @@ async def test_correct_injects_at_most_two_errors(
     item = await db.get(SolveErrorItem, uuid.UUID(data["error_item_id"]))
     assert item is not None
     wrong = [s for s in item.wrong_steps if s["verdict"] == "incorrect"]
-    assert 1 <= len(wrong) <= 2, "错步必须 1-2 处，不要多"
+    assert len(wrong) == 1, "V2.2.1：每道改错题恰好一个典型错误步"
     assert item.source.value == "auto"
     assert item.attempt_id is None
     assert item.first_error_idx is not None
@@ -661,14 +663,14 @@ async def test_correct_injects_at_most_two_errors(
 
 @pytest.mark.asyncio
 async def test_compose_error_steps_bounds() -> None:
-    # 纯函数边界：key 步可变异时注入 ≤2；V2.2.0 无规则命中不再对调兜底。
+    # 纯函数边界：多个 key 步都可变异时也只注入第一处（V2.2.1 需求②）。
     steps = [
         {"ordinal": 1, "kind": "key", "step_md": "$a \\leq b$"},
         {"ordinal": 2, "kind": "key", "step_md": "$\\frac{a}{b}$"},
         {"ordinal": 3, "kind": "key", "step_md": "$\\sqrt{x}$"},
     ]
     snapshot, indices, reasons = ai_problem.compose_error_steps(steps)
-    assert 1 <= len(indices) <= 2
+    assert indices == [0], "只取第一个可变异的关键步，其余保持正确"
     assert len(reasons) == len(indices)
     assert sum(1 for s in snapshot if s["verdict"] == "incorrect") == len(indices)
     # V2.2.0：快照每步带推理文字字段（学生端只读展示）。
@@ -717,7 +719,7 @@ async def test_corrections_generate_falls_back_to_ai(
     row = await db.get(SolveErrorItem, uuid.UUID(item["id"]))
     assert row is not None and row.attempt_id is None
     wrong = [s for s in row.wrong_steps if s["verdict"] == "incorrect"]
-    assert 1 <= len(wrong) <= 2
+    assert len(wrong) == 1
     problem = await db.get(SolveProblem, row.problem_id)
     assert problem is not None and problem.source == "ai"
     # 走了统一网关（V2.0.3 起 SOLVE 出题 + 可能的短判定），不是零模型规则。

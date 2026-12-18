@@ -83,8 +83,9 @@ from app.services.solve_service import (
     problem_student_projection,
     require_solve_enabled,
     solve_trial_usage,
+    OPENING_FALLBACK,
+    opening_lead_from_md,
     step_latex_from_md,
-    step_prose_from_md,
     visible_published_problems,
 )
 
@@ -712,7 +713,7 @@ async def generate_problem(
 
     mode=solve：落 source='ai' 的已发布题（node_id=NULL，空间内 ai 序号），
     返回 {problem_id, title, statement_md, steps, quota}。
-    mode=correct：生成后注入 1-2 处概念性错步（优先 concept_perturb 规则），
+    mode=correct：生成后注入恰好一处概念性错步（V2.2.1，优先 concept_perturb 规则），
     steps 为含错步展示版，附加 error_item_id，落 SolveErrorItem(source='auto')。
     试用第 6 道 40313（额度闸口与陪写/改错同口径）。
     """
@@ -736,16 +737,16 @@ async def generate_problem(
         steps: list[dict[str, Any]] = [
             {"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md} for ref in refs
         ]
-        # V2.2.0（需求⑬）：首个关键步之前给一点答案开头作引导——只取解答
-        # 首个数学段之前的散文（≤200 字），不写出任何关键步；无散文时给
-        # 静态审题引导。完整解答仍只存服务端（V-F3）。
-        opening = step_prose_from_md(problem.answer_md or "")[:200].strip()
+        # V2.2.1（需求①）：开头引导保留公式与 Markdown（旧口径剥光数学段，
+        # 学生看到的引导全是空洞）；只取解答开头 ≤400、截在完整片段边界，
+        # 不写出完整解答。无散文时给静态审题引导。完整解答仍只存服务端（V-F3）。
+        opening = opening_lead_from_md(problem.answer_md or "")
         payload: dict[str, Any] = {
             "problem_id": str(problem.id),
             "title": problem.title,
             "statement_md": problem.statement_md,
             "steps": steps,
-            "opening_md": opening or "先审题：把已知条件与所求写清楚，再决定第一步的方向。",
+            "opening_md": opening or OPENING_FALLBACK,
         }
     else:
         try:
@@ -1694,7 +1695,7 @@ async def generate_correction(
     """Auto-compose one conceptual-error correction problem of this book.
 
     有可用抽取题时保持零模型规则扰动（V-D4）；**无可用抽取题时走
-    AI generate(correct)**（V2.0.1：统一网关命制后注入 1-2 处错步）。
+    AI generate(correct)**（V2.0.1 统一网关命制；V2.2.1 起恰好注入一处错步）。
     Trial accounts get 5 auto items lifetime; the 6th request answers
     40313 so the frontend shows the purchase modal. An existing active
     auto item on the chosen problem is returned without consuming quota
@@ -2117,6 +2118,34 @@ async def error_step3(
     await session.flush()
     await session.commit()
     return ok({"verdict": verdict, "reason": reason})
+
+
+@router.post("/error-items/{item_id}/correct-assist")
+async def error_correct_assist(
+    item_id: str,
+    current: CurrentUser,
+    session: DbSession,
+) -> dict[str, Any]:
+    """V2.2.1（需求③）：台阶三「AI 填写」——零模型返回参考步原式。
+
+    学生定位并理解错因后，可让 AI 直接把正确的表达式填进订正框。
+    取法与 step3 判定同源（first_error_idx 对应的参考步原式），绝不
+    调模型、不泄下标/错因/整段解答（V-F3）。守卫与 step3 同口径：
+    必须先完成前两步（explained/corrected）。
+    """
+    await require_solve_enabled(session)
+    iid = parse_uuid_param(item_id, what="item_id")
+    item = await load_owned_error_item(session, user_id=current.user.id, item_id=iid)
+    if item.stage not in (SolveErrorStage.EXPLAINED, SolveErrorStage.CORRECTED):
+        raise BadRequest("请先完成前两步", code=ErrorCode.BAD_REQUEST)
+    expected = item.first_error_idx
+    refs = await _ref_steps(session, item.problem_id)
+    ref = next(
+        (step for step in refs if expected is not None and step.ordinal == expected + 1), None
+    )
+    if ref is None:
+        raise NotFound("这道题暂无可填写的参考步骤")
+    return ok({"corrected_latex": step_latex_from_md(ref.step_md)})
 
 
 @router.post("/error-items/{item_id}/restart")

@@ -3,7 +3,7 @@
 新语义：选书 → AI 经统一网关通道自动命制**知识应用大题**（计算/证明应用题，
 禁书内公理定理证明）。模型先自解，把重要公式应用/变形拆成 1-3 个 key 步
 （柯西中值、拉格朗日中值、能斯特方程等），其余为 routine；考虑多解法；
-改错模式在生成后注入 1-2 处概念性错步（优先复用 concept_perturb 规则）。
+改错模式在生成后注入恰好一处概念性错步（V2.2.1，优先复用 concept_perturb 规则）。
 
 纪律：
 
@@ -91,8 +91,8 @@ _MAX_POOL_ATTEMPTS: Final[int] = 3
 #: hint 三级的层级语义（越来越直白：方向 → 公式名 → 公式本体）。
 HINT_MAX_LEVEL: Final[int] = 3
 
-#: 改错题注入的错步数上限（1-2 处，不要多）。
-_MAX_ERROR_STEPS: Final[int] = 2
+#: V2.2.1（需求②）：每道改错题恰好注入一个典型错误步。
+_MAX_ERROR_STEPS: Final[int] = 1
 
 #: 多解法短判定接受的表达式长度上限（与白名单输入同量级）。
 _ALT_EXPR_MAX: Final[int] = 2000
@@ -146,6 +146,10 @@ _AI_PROBLEM_ROLE: Final[str] = (
     "题面与步骤尽量不使用希腊字母（α、β、γ、ξ、θ 等）——学生难以输入；"
     "请改用拉丁字母（如 a、b、c、t、u）或中文名称表述，"
     "确需希腊字母的定理陈述请用文字转述。"
+    "key 步是学生要亲手输入的一步，必须避开难以手输的内容："
+    "极限式（\\lim 及其上下标）、半角/倍角公式的变形、多层嵌套分式等，"
+    "一律放进 routine 步由 AI 补写；key 步只留学生能用口述或简单式子"
+    "写出的公式应用与定理引用（如写出公式名称或一步简单变形）。"
     "同时给出标准解答全文，并考虑多解法：若有其他等价解法，"
     "在 alternative_hints 里逐条写清思路要点与关键公式。"
 )
@@ -966,19 +970,20 @@ async def _persist_ai_problem(
 
 
 # ---------------------------------------------------------------------------
-# Correction composition: 1-2 conceptual error steps after generation
+# Correction composition: exactly ONE conceptual error step (V2.2.1)
 # ---------------------------------------------------------------------------
 
 
 def compose_error_steps(
     steps: Sequence[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[int], list[str]]:
-    """Inject 1-2 conceptual errors into a step list (display snapshot).
+    """Inject exactly one conceptual error into a step list (display snapshot).
 
     复用 concept_perturb.perturb_step（确定性概念变异，只动 key 步、
     拒纯数值步）。V2.2.0 审核加严：**一条典型错误规则都不命中时不再
     强行「对调两步」兜底**，返回空错步下标，由调用方拒绝生成（宁可不出，
-    不出乱改的题）。错步总数 1-2，绝不多。
+    不出乱改的题）。V2.2.1（需求②）：每题恰好一个典型错误步，取第一处
+    可变异的关键步，其余保持正确。
 
     Args:
         steps: ``[{ordinal, kind, step_md}]`` 参考步骤（ordinal 连续）。

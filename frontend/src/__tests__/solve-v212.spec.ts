@@ -49,6 +49,8 @@ vi.mock("@/api/solve", () => ({
   submitSolveIdea: vi.fn(),
   // V2.2.0（需求④）：大题从头重做（store 顶层 import，必须同步补）。
   restartSolveAttempt: vi.fn(),
+  // V2.2.1（需求③）：改错末步 AI 填写（store 顶层 import，必须同步补）。
+  fetchSolveCorrectAssist: vi.fn(),
 }));
 
 vi.mock("@/api/content", () => ({
@@ -364,22 +366,23 @@ describe("SolveView：V2.2.0 从头重做（需求④）", () => {
 });
 
 describe("SolveView：V2.2.0 参考步骤栏与开头引导（需求⑤⑬）", () => {
-  it("参考栏默认折叠且折叠时参考文本不进 DOM（V-F3）；点开才渲染全部参考步", async () => {
+  it("V2.2.1：参考栏统一默认展开；手动折叠时参考文本退出 DOM（V-F3）", async () => {
     const wrapper = await mountAndGenerate();
     const refs = wrapper.find('[data-test="solve-refs"]');
     expect(refs.exists()).toBe(true);
     expect(refs.text()).toContain("查看参考步骤");
     expect(refs.text()).toContain("3 步");
-    // 折叠态：秘密关键步参考绝不预渲染进 DOM。
-    expect(wrapper.text()).not.toContain("秘密关键步参考一");
-    expect(wrapper.text()).not.toContain("秘密关键步参考二");
-    // 主动点开 → 渲染全部参考步（含关键步正确内容）。
-    (refs.element as HTMLDetailsElement).open = true;
-    await refs.trigger("toggle");
-    await flushPromises();
+    // V2.2.1（需求⑤）：默认展开，参考步直接可见。
+    expect((refs.element as HTMLDetailsElement).open).toBe(true);
     expect(wrapper.text()).toContain("秘密关键步参考一");
     expect(wrapper.text()).toContain("秘密关键步参考二");
     expect(refs.findAll(".solve__ref-step").length).toBe(3);
+    // 手动折叠 → 参考文本退出 DOM（不预渲染）。
+    (refs.element as HTMLDetailsElement).open = false;
+    await refs.trigger("toggle");
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("秘密关键步参考一");
+    expect(wrapper.text()).not.toContain("秘密关键步参考二");
     wrapper.unmount();
   });
 

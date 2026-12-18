@@ -153,6 +153,12 @@ function onRevealTo(ordinal: number): void {
   void store.startContinue(ordinal);
 }
 
+/** V2.2.1（需求④）：复杂关键步「AI 帮我写」——代写本步完整解答，
+ *  学生只需在框里写公式名称或思路方向，仍可自己提交判定。 */
+function onComplexAssist(ordinal: number): void {
+  void store.assistKeyStep(ordinal);
+}
+
 /** 本锚步的补写面板（一次一个，插在锚步行之后）。 */
 function continueFor(ordinal: number) {
   const panel = store.continuePanel;
@@ -330,9 +336,9 @@ async function onRestartConfirm(): Promise<void> {
   await store.restartAttempt();
 }
 
-/** V2.2.0（需求⑤）陪写参考栏展开态：折叠时参考 step_md 完全不进 DOM
- *  （V-F3 不预渲染），学生主动点开才渲染——与列表题参考栏同精神。 */
-const refsOpen = ref(false);
+/** V2.2.1（需求⑤）参考栏统一默认展开（两模式一致）；折叠时参考 step_md
+ *  完全不进 DOM（V-F3 不预渲染），学生手动折叠才退出渲染。 */
+const refsOpen = ref(true);
 
 function onRefsToggle(event: Event): void {
   refsOpen.value = (event.target as HTMLDetailsElement).open;
@@ -670,6 +676,18 @@ onMounted(async () => {
               </button>
             </div>
 
+      <!-- V2.2.1（需求①⑤）：开头引导——两模式共用（陪写 generate 与列表题
+           开答/重进/最近续答/深链都恢复）。服务端保留数学段，AiMarkdown
+           本地 KaTeX 渲染公式与 Markdown，不再是剥掉公式的空洞散文。 -->
+      <div
+        v-if="store.attemptId && store.openingMd"
+        class="solve__opening"
+        data-test="solve-opening"
+      >
+        <span class="solve__opening-badge">开头引导</span>
+        <AiMarkdown :text="store.openingMd" />
+      </div>
+
       <!-- 陪写做题区（generate 进入） -->
       <template v-if="store.solvingProblem">
         <h2 class="solve__attempt-title">{{ store.solvingProblem.title }}</h2>
@@ -691,17 +709,6 @@ onMounted(async () => {
           :text="store.solvingProblem.statement_md"
           data-test="solve-statement"
         />
-
-        <!-- V2.2.0（需求⑬）：开头引导——第一个关键步之前只给答案开头一点点
-             （服务端剥掉全部数学段后的散文，截 200 字），绝不写出第一个关键步。 -->
-        <div
-          v-if="store.solvingProblem.opening_md"
-          class="solve__opening"
-          data-test="solve-opening"
-        >
-          <span class="solve__opening-badge">开头引导</span>
-          <AiMarkdown :text="store.solvingProblem.opening_md" />
-        </div>
 
         <p v-if="store.attemptError" class="solve__error" role="alert">
           {{ store.attemptError }}
@@ -806,6 +813,31 @@ onMounted(async () => {
                     跳过本步
                   </button>
                 </div>
+              </div>
+
+              <!-- V2.2.1（需求④）：复杂步输入提示气泡——只写公式名/思路，AI 代写。 -->
+              <div
+                v-if="
+                  solvingStep(row.ordinal)?.complex &&
+                  solvingStep(row.ordinal)?.verdict !== 'correct' &&
+                  solvingStep(row.ordinal)?.verdict !== 'skipped'
+                "
+                class="solve__bubble solve__bubble--complex"
+                :data-test="`solve-complex-${row.ordinal}`"
+              >
+                <span class="solve__bubble-tag">输入提示</span>
+                <p class="solve__complex-text">
+                  这一步输入有些复杂，你只需要写出所用的公式名称或思路方向，我可以帮你完成。
+                </p>
+                <button
+                  type="button"
+                  class="solve__complex-assist"
+                  :disabled="solvingStep(row.ordinal)?.assisting || solvingStep(row.ordinal)?.busy"
+                  :data-test="`solve-complex-assist-${row.ordinal}`"
+                  @click="onComplexAssist(row.ordinal)"
+                >
+                  {{ solvingStep(row.ordinal)?.assisting ? "代写中…" : "AI 帮我写" }}
+                </button>
               </div>
 
               <!-- 提示气泡：level 递增展示，越来越直白（布局内占位，不遮挡输入） -->
@@ -935,9 +967,9 @@ onMounted(async () => {
           <p v-else class="solve__summary-note">没有需要订正的步骤，继续保持。</p>
         </div>
 
-        <!-- V2.2.0（需求⑤）：陪写参考步骤栏——默认折叠且折叠时不渲染任何
-             参考文本（V-F3 不预渲染）；学生主动点开才读取正确解题步骤。 -->
-        <details class="solve__refs" data-test="solve-refs" @toggle="onRefsToggle">
+        <!-- V2.2.1（需求⑤）：陪写参考步骤栏——统一默认展开；手动折叠时
+             不渲染任何参考文本（V-F3 不预渲染）。 -->
+        <details class="solve__refs" data-test="solve-refs" open @toggle="onRefsToggle">
           <summary class="solve__refs-summary">
             查看参考步骤（{{ store.solvingProblem.steps?.length ?? 0 }} 步）
           </summary>
@@ -1021,6 +1053,31 @@ onMounted(async () => {
                   {{ hintOrbLabel(step.ordinal) }}
                 </span>
               </div>
+            </div>
+            <!-- V2.2.1（需求④）：复杂步输入提示气泡（列表题同款）。 -->
+            <div
+              v-if="
+                step.complex &&
+                !step.revealed &&
+                step.verdict !== 'correct' &&
+                step.verdict !== 'skipped'
+              "
+              class="solve__bubble solve__bubble--complex"
+              :data-test="`solve-complex-${step.ordinal}`"
+            >
+              <span class="solve__bubble-tag">输入提示</span>
+              <p class="solve__complex-text">
+                这一步输入有些复杂，你只需要写出所用的公式名称或思路方向，我可以帮你完成。
+              </p>
+              <button
+                type="button"
+                class="solve__complex-assist"
+                :disabled="step.assisting || step.busy"
+                :data-test="`solve-complex-assist-${step.ordinal}`"
+                @click="onComplexAssist(step.ordinal)"
+              >
+                {{ step.assisting ? "代写中…" : "AI 帮我写" }}
+              </button>
             </div>
             <!-- 提示气泡：level 递增展示（revealed 代写步已填框，气泡给说明）。 -->
             <div
@@ -1160,12 +1217,19 @@ onMounted(async () => {
           <p v-else class="solve__summary-note">没有需要订正的步骤，继续保持。</p>
         </div>
 
-        <!-- 参考步骤：默认折叠，写完再看（V-F3 不预先糊答案） -->
-        <details v-if="store.currentProblem" class="solve__refs">
+        <!-- V2.2.1（需求⑤）：参考栏与陪写模式统一默认展开；手动折叠时
+             参考文本退出 DOM（V-F3 不预渲染）。 -->
+        <details
+          v-if="store.currentProblem"
+          class="solve__refs"
+          data-test="solve-refs"
+          open
+          @toggle="onRefsToggle"
+        >
           <summary class="solve__refs-summary">
             查看参考步骤（{{ store.currentProblem.ref_steps.length }} 步）
           </summary>
-          <ol class="solve__refs-list">
+          <ol v-if="refsOpen" class="solve__refs-list">
             <li
               v-for="refStep in store.currentProblem.ref_steps"
               :key="refStep.ordinal"
@@ -1970,6 +2034,38 @@ onMounted(async () => {
 
 .solve__bubble--hint .solve__bubble-tag {
   color: var(--co-hint-title);
+}
+
+/* V2.2.1（需求④）：复杂步输入提示——沿用提示档配色，非告警。 */
+.solve__bubble--complex {
+  background: color-mix(in srgb, var(--co-hint-bg) 86%, transparent);
+  border-color: color-mix(in srgb, var(--co-hint-edge) 35%, transparent);
+}
+
+.solve__bubble--complex .solve__bubble-tag {
+  color: var(--co-hint-title);
+}
+
+.solve__complex-text {
+  margin: 0 0 var(--sp-1);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+
+.solve__complex-assist {
+  padding: 4px 12px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--co-hint-title);
+  background: color-mix(in srgb, var(--co-hint-edge) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--co-hint-edge) 45%, transparent);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.solve__complex-assist:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .solve__bubble--correct {

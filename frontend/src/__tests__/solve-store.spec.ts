@@ -36,6 +36,8 @@ vi.mock("@/api/solve", () => ({
   streamSolveContinue: vi.fn(),
   // V2.2.0（需求④）：大题从头重做（store 顶层 import，必须同步补）。
   restartSolveAttempt: vi.fn(),
+  // V2.2.1（需求③）：改错末步 AI 填写（store 顶层 import，必须同步补）。
+  fetchSolveCorrectAssist: vi.fn(),
 }));
 
 import {
@@ -449,6 +451,92 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     expect(mockedReveal).not.toHaveBeenCalled();
     expect(mockedHint).toHaveBeenCalledWith("a1", 1);
     expect(store.hints[1]?.hint_md).toBe("想想中值定理");
+  });
+
+  it("V2.2.1（需求④）：复杂参考步打 complex 标（极限/半角倍角/嵌套分式），简单步不打", async () => {
+    mockedGenSolve.mockResolvedValue({
+      problem_id: "gp-cx",
+      title: "复杂步检测",
+      statement_md: "求极限与半角变形",
+      steps: [
+        { ordinal: 1, kind: "key", step_md: "重要极限 $\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1$" },
+        { ordinal: 2, kind: "routine", step_md: "$2x$" },
+        { ordinal: 3, kind: "key", step_md: "半角公式变形 $\\sin^2\\frac{x}{2} = \\frac{1-\\cos x}{2}$" },
+        { ordinal: 4, kind: "key", step_md: "倍角公式 $\\cos 2x = 1 - 2\\sin^2 x$" },
+        { ordinal: 5, kind: "key", step_md: "嵌套分式 $\\frac{1}{1+\\frac{1}{x}}$" },
+        { ordinal: 6, kind: "key", step_md: "简单式 $2x+1$" },
+      ],
+    } as never);
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    const byOrdinal = new Map(store.solvingSteps.map((s) => [s.ordinal, s]));
+    expect(byOrdinal.get(1)!.complex).toBe(true);
+    expect(byOrdinal.get(3)!.complex).toBe(true);
+    expect(byOrdinal.get(4)!.complex).toBe(true);
+    expect(byOrdinal.get(5)!.complex).toBe(true);
+    // 正对照：简单关键步不打标；routine 不铺槽。
+    expect(byOrdinal.get(6)!.complex).toBe(false);
+    expect(store.solvingSteps.map((s) => s.ordinal)).toEqual([1, 3, 4, 5, 6]);
+  });
+
+  it("V2.2.1（需求④）：列表题参考步同样打 complex 标", async () => {
+    mockedProblems.mockResolvedValue({
+      problems: [
+        {
+          id: "pcx",
+          ordinal: 1,
+          title: "极限题",
+          statement_md: "求极限",
+          ref_steps: [
+            { ordinal: 1, step_md: "$\\lim_{n \\to \\infty} a_n$", kind: "key" },
+            { ordinal: 2, step_md: "$2x$", kind: "routine" },
+          ],
+        },
+      ] as never,
+    });
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.startProblem("pcx");
+    expect(store.steps[0]!.complex).toBe(true);
+    expect(store.steps[1]!.complex).toBe(false);
+  });
+
+  it("V2.2.1（需求④）：assistKeyStep 代写复杂关键步——include_anchor=true，只读面板不覆盖学生框", async () => {
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    store.setStepLatex(1, "半角公式");
+    await store.assistKeyStep(1);
+    expect(mockedReveal).toHaveBeenCalledWith("a1", 1, true);
+    // 学生草稿原样保留（代写进只读面板，不是覆盖输入）。
+    expect(store.solvingSteps[0]!.latex).toBe("半角公式");
+    expect(store.revealedSteps.length).toBeGreaterThan(0);
+  });
+
+  it("V2.2.1（需求④）：assistKeyStep 防连点；失败给人话提示不挡作答", async () => {
+    let release: (v: { steps: { ordinal: number; kind: string; step_md: string }[] }) => void =
+      () => {};
+    mockedReveal.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }) as never,
+    );
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.generateSolving();
+    const first = store.assistKeyStep(1);
+    await store.assistKeyStep(1);
+    expect(mockedReveal).toHaveBeenCalledTimes(1);
+    release({ steps: [{ ordinal: 1, kind: "key", step_md: "$\\lim_{x \\to 0} \\frac{\\sin x}{x}=1$" }] });
+    await first;
+    expect(store.solvingSteps[0]!.assisting).toBe(false);
+
+    mockedReveal.mockRejectedValue(new ApiError("网关忙", 50300, null, 503));
+    await store.assistKeyStep(1);
+    expect(store.attemptError).toContain("网关忙");
+    expect(store.solvingSteps[0]!.assisting).toBe(false);
   });
 
   it("后端带指出文案时直接展示，不再重复请求提示", async () => {

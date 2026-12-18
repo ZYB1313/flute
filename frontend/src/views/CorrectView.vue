@@ -120,6 +120,12 @@ async function onCorrect(): Promise<void> {
   await store.submitStep3(store.currentItemId);
 }
 
+/** V2.2.1（需求③）：AI 填写参考式进订正框（只填写，提交仍由学生确认）。 */
+async function onAssist(): Promise<void> {
+  if (!store.currentItemId) return;
+  await store.assistCorrect(store.currentItemId);
+}
+
 /**
  * 自动命制一道改错题（概念性错误，非低级计算错误）。
  *
@@ -553,6 +559,16 @@ onMounted(async () => {
             @update:model-value="(v: string) => { if (entry) entry.correctedLatex = v; }"
           />
           <div class="correct__stage-actions">
+            <!-- V2.2.1（需求③）：AI 填写——把参考式填进订正框，学生确认后提交。 -->
+            <NButton
+              size="small"
+              secondary
+              :disabled="entry.assisting || entry.correcting || store.currentItem.stage === 'corrected'"
+              data-test="correct-assist"
+              @click="onAssist"
+            >
+              {{ entry.assisting ? "填写中…" : "AI 填写" }}
+            </NButton>
             <NButton
               size="small"
               type="primary"

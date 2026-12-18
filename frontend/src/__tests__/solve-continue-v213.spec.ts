@@ -37,6 +37,8 @@ vi.mock("@/api/solve", () => ({
   submitSolveIdea: vi.fn(),
   // V2.2.0（需求④）：大题从头重做（store 顶层 import，必须同步补）。
   restartSolveAttempt: vi.fn(),
+  // V2.2.1（需求③）：改错末步 AI 填写（store 顶层 import，必须同步补）。
+  fetchSolveCorrectAssist: vi.fn(),
 }));
 
 import {

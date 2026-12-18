@@ -41,6 +41,8 @@ vi.mock("@/api/solve", () => ({
   streamSolveContinue: vi.fn(),
   // V2.2.0（需求④）：大题从头重做（store 顶层 import，必须同步补）。
   restartSolveAttempt: vi.fn(),
+  // V2.2.1（需求③）：改错末步 AI 填写（store 顶层 import，必须同步补）。
+  fetchSolveCorrectAssist: vi.fn(),
 }));
 
 // 购买流程组件桩：额度弹窗用例只验证「弹出来/收回去」，真实支付链路
@@ -641,10 +643,11 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     // 两个 key 槽、零个 routine 块。
     expect(wrapper.findAll('[data-test="solve-latex-input"]')).toHaveLength(2);
     expect(wrapper.find('[data-test="solve-routine-2"]').exists()).toBe(false);
-    // V-F3：generate 返回的 key 步参考文本绝不预先渲染。
-    const html = wrapper.html();
-    expect(html).not.toContain("秘密关键步参考一");
-    expect(html).not.toContain("秘密关键步参考二");
+    // V-F3：key 步参考绝不进做题时间线（学生只写关键步，AI 补写才揭晓）。
+    // V2.2.1 起参考栏统一默认展开——那是服务端公开投影的参考步，属学习材料；
+    // 这里钉的是时间线不预渲染，用 routine 块缺席作正对照。
+    expect(wrapper.find('[data-test="solve-routine-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="solve-routine-3"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

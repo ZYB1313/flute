@@ -62,8 +62,8 @@ _STEP_LATEX_MAX = 2000
 #: Trial quota per solve mode, LIFETIME total (not daily): 5 problems each.
 SOLVE_TRIAL_LIMIT: Final[int] = 5
 
-#: V2.2.0：自动命制最多注入的错步数（1-2 处，典型可解释，绝不乱改）。
-_MAX_ERROR_STEPS: Final[int] = 2
+#: V2.2.1（需求②）：每道改错题恰好注入一个典型错误步（典型可解释，绝不乱改）。
+_MAX_ERROR_STEPS: Final[int] = 1
 
 
 async def require_solve_enabled(session: AsyncSession) -> None:
@@ -138,6 +138,57 @@ def step_prose_from_md(step_md: str) -> str:
             rest = rest[end + len(closer) :]
         text = "".join(out)
     return " ".join(text.split())[:300]
+
+
+#: V2.2.1 开头引导上限：保留数学段后比纯散文放宽到 400。
+_OPENING_MAX = 400
+
+#: 无解答散文时的静态审题引导（generate 与题目投影同文案）。
+OPENING_FALLBACK = "先审题：把已知条件与所求写清楚，再决定第一步的方向。"
+
+
+def opening_lead_from_md(answer_md: str, limit: int = _OPENING_MAX) -> str:
+    r"""V2.2.1: opening lead of a solution WITH math/markdown preserved.
+
+    缺陷①根因修复：旧 ``step_prose_from_md`` 把数学段整段剥掉，引导里所有
+    公式位置全是空洞。这里按完整片段（散文段 + 完整数学段）顺序截取到
+    ``limit``：绝不产出半个 ``$`` 的残缺定界符；未闭合定界符原样保留
+    （前端 KaTeX 兜底），不猜补。空输入返回空串，调用方给静态引导。
+    """
+    text = answer_md.strip()
+    if not text:
+        return ""
+    segments: list[str] = []
+    rest = text
+    while rest:
+        # 找最先出现的数学定界符（$$ 先于 $，避免把展示式拆成两个行内式）。
+        best_start = -1
+        best_opener = ""
+        best_closer = ""
+        for opener, closer in (("$$", "$$"), ("\\(", "\\)"), ("\\[", "\\]"), ("$", "$")):
+            start = rest.find(opener)
+            if start != -1 and (best_start == -1 or start < best_start):
+                best_start, best_opener, best_closer = start, opener, closer
+        if best_start == -1:
+            segments.append(rest)
+            break
+        if best_start > 0:
+            segments.append(rest[:best_start])
+        end = rest.find(best_closer, best_start + len(best_opener))
+        if end <= best_start:
+            # 未闭合：剩余原样作一段，不猜补定界符。
+            segments.append(rest[best_start:])
+            break
+        segments.append(rest[best_start : end + len(best_closer)])
+        rest = rest[end + len(best_closer) :]
+    out: list[str] = []
+    used = 0
+    for seg in segments:
+        if used + len(seg) > limit:
+            break
+        out.append(seg)
+        used += len(seg)
+    return "".join(out).strip()
 
 
 def error_steps_student_view(wrong_steps: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -228,6 +279,10 @@ async def problem_student_projection(
         "ref_steps": [
             {"ordinal": step.ordinal, "step_md": step.step_md, "kind": step.kind} for step in steps
         ],
+        # V2.2.1（需求⑤）：开头引导随题目投影下发——重进（列表/最近/深链）
+        # 能恢复引导，不再只有首次生成可见。仍只是解答开头（≤400），
+        # 完整 answer_md 绝不外泄（V-F3）。
+        "opening_md": opening_lead_from_md(problem.answer_md or "") or OPENING_FALLBACK,
     }
 
 
@@ -467,8 +522,8 @@ async def create_auto_correction(
     )
     if existing:
         return cast(SolveErrorItem, existing[0])
-    # V2.2.0：收集最多 _MAX_ERROR_STEPS 处可解释的概念性错步（按步骤顺序），
-    # 不再只取第一处；无规则命中的步骤保持原样，绝不乱改。
+    # V2.2.1：只注入第一个可解释的概念性错步（按步骤顺序取首处命中），
+    # 其余步骤保持原样，绝不乱改。
     mutations: list[tuple[int, Perturbation]] = []
     for index, step in enumerate(ref_steps):
         mutation = perturb_step(step.step_md, kind=step.kind)

@@ -236,13 +236,151 @@ def _move_term_without_sign(expr: str) -> Perturbation | None:
     )
 
 
+# ---------------------------------------------------------------------------
+# V2.2.1（需求②）：跨学科典型错误规则。每条只替换第一处命中，中文错因、
+# 稳定 rule id；固定序首命中，保证同一步骤永远得到同一变异。
+# ---------------------------------------------------------------------------
+
+#: \ln(a+b) / \log(a+b)：括号内恰为两个相加项（不含嵌套括号）。
+_LOG_SUM_RE: Final[re.Pattern[str]] = re.compile(r"\\(ln|log)\(([^(){}]+)\+([^(){}]+)\)")
+#: \sqrt{a+b}：根号内恰为两个相加项（_SQRT_RE 组内无嵌套花括号）。
+_SQRT_SUM_RE: Final[re.Pattern[str]] = re.compile(r"\\sqrt\{([^{}+]+)\+([^{}]+)\}")
+#: \sin(a+b) / \cos(a+b) / \tan(a+b)：括号内恰为两个相加项。
+_TRIG_SUM_RE: Final[re.Pattern[str]] = re.compile(
+    r"\\(sin|cos|tan)\(([^(){}]+)\+([^(){}]+)\)"
+)
+#: (a^m)^n：幂的乘方（底数与两层指数均为简单记号）。
+_POWER_POWER_RE: Final[re.Pattern[str]] = re.compile(r"\(([A-Za-z]\^\{?[A-Za-z0-9]\}?)\)\^\{?([A-Za-z0-9])\}?")
+#: \frac{a}{b} + \frac{c}{d}：两个分式相加（中间只允许空白）。
+_FRAC_ADD_RE: Final[re.Pattern[str]] = re.compile(
+    r"\\frac\{([^{}]+)\}\{([^{}]+)\}\s*\+\s*\\frac\{([^{}]+)\}\{([^{}]+)\}"
+)
+#: 化学方程式的前置计量系数（如 2H_2），出现在等号/箭头之前。
+_CHEM_COEFF_RE: Final[re.Pattern[str]] = re.compile(r"(?<![A-Za-z0-9_^{}\\])(\d+)(?=[A-Z])")
+
+
+def _log_sum_split(expr: str) -> Perturbation | None:
+    """Split log of a sum into sum of logs (conceptual: log law misused)."""
+    match = _LOG_SUM_RE.search(expr)
+    if match is None:
+        return None
+    fn, a, b = match.group(1), match.group(2).strip(), match.group(3).strip()
+    mutated = expr[: match.start()] + f"\\{fn} {a} + \\{fn} {b}" + expr[match.end() :]
+    if mutated == expr:
+        return None
+    return Perturbation(
+        mutated,
+        "对数的和被拆成了对数的和：ln(a+b)≠ln a+ln b，对数运算法则只对乘积成立，"
+        "这是对对数性质的概念性误用。",
+        "log_sum_split",
+    )
+
+
+def _sqrt_sum_split(expr: str) -> Perturbation | None:
+    """Split root of a sum into sum of roots (conceptual: root law misused)."""
+    match = _SQRT_SUM_RE.search(expr)
+    if match is None:
+        return None
+    a, b = match.group(1).strip(), match.group(2).strip()
+    mutated = (
+        expr[: match.start()] + f"\\sqrt{{{a}}} + \\sqrt{{{b}}}" + expr[match.end() :]
+    )
+    if mutated == expr:
+        return None
+    return Perturbation(
+        mutated,
+        "根号内的和被逐项开方：√(a+b)≠√a+√b，开方对加法不满足分配律，"
+        "这是对根式运算性质的概念性误用。",
+        "sqrt_sum_split",
+    )
+
+
+def _trig_sum_split(expr: str) -> Perturbation | None:
+    """Split trig of a sum into sum of trigs (conceptual: addition formula ignored)."""
+    match = _TRIG_SUM_RE.search(expr)
+    if match is None:
+        return None
+    fn, a, b = match.group(1), match.group(2).strip(), match.group(3).strip()
+    mutated = expr[: match.start()] + f"\\{fn} {a} + \\{fn} {b}" + expr[match.end() :]
+    if mutated == expr:
+        return None
+    return Perturbation(
+        mutated,
+        "三角函数的和被逐项展开：sin(a+b)≠sin a+sin b，和角必须用两角和公式，"
+        "这是对三角恒等式的概念性误用。",
+        "trig_sum_split",
+    )
+
+
+def _power_of_power(expr: str) -> Perturbation | None:
+    """Add exponents in a power of a power (conceptual: exponent law confused)."""
+    match = _POWER_POWER_RE.search(expr)
+    if match is None:
+        return None
+    base = match.group(1)
+    inner = base[2:].strip("{}")
+    outer = match.group(2)
+    mutated = expr[: match.start()] + f"{base[0]}^{{{inner}+{outer}}}" + expr[match.end() :]
+    if mutated == expr:
+        return None
+    return Perturbation(
+        mutated,
+        "幂的乘方把指数相加了：(a^m)^n=a^{mn} 而不是 a^{m+n}，指数相乘与相加"
+        "两条法则被混淆，属于幂运算的概念错误。",
+        "power_of_power",
+    )
+
+
+def _fraction_add(expr: str) -> Perturbation | None:
+    """Add fractions by adding tops and bottoms (conceptual: common denominator lost)."""
+    match = _FRAC_ADD_RE.search(expr)
+    if match is None:
+        return None
+    a, b, c, d = (match.group(i).strip() for i in range(1, 5))
+    mutated = expr[: match.start()] + f"\\frac{{{a}+{c}}}{{{b}+{d}}}" + expr[match.end() :]
+    if mutated == expr:
+        return None
+    return Perturbation(
+        mutated,
+        "分式相加把分子分母分别相加：a/b+c/d≠(a+c)/(b+d)，必须先通分，"
+        "这是对分式加法法则的概念性误用。",
+        "fraction_add",
+    )
+
+
+def _chem_coefficient_drop(expr: str) -> Perturbation | None:
+    """Drop a stoichiometric coefficient in a chemical equation (conceptual)."""
+    if "=" not in expr and "\\rightarrow" not in expr and "\\to" not in expr:
+        return None
+    if "_" not in expr:
+        return None
+    match = _CHEM_COEFF_RE.search(expr)
+    if match is None:
+        return None
+    mutated = expr[: match.start()] + expr[match.end() :]
+    if mutated == expr:
+        return None
+    return Perturbation(
+        mutated,
+        "化学方程式的计量系数被删掉：原子不再守恒，方程式失去配平关系，"
+        "这是对质量守恒定律的概念性误用，不是算错了一个数。",
+        "chem_coefficient_drop",
+    )
+
+
 _RULES: Final[tuple[Callable[[str], Perturbation | None], ...]] = (
     _flip_inequality,
+    _fraction_add,
     _swap_fraction,
     _flip_exponent_sign,
+    _sqrt_sum_split,
     _drop_sqrt,
     _equivalent_infinitesimal_in_sum,
+    _trig_sum_split,
     _swap_trig,
+    _log_sum_split,
+    _power_of_power,
+    _chem_coefficient_drop,
     _move_term_without_sign,
 )
 
