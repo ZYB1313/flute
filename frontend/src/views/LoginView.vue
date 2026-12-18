@@ -412,7 +412,7 @@ async function submit(): Promise<void> {
     <div class="login__shell">
       <aside class="login__hero">
       <div class="login__brand">
-        <img class="login__logo" src="/flute.jpg" alt="Flute" />
+        <img class="login__logo" src="/flute-icon-dark.png" alt="Flute" />
         <h1 class="login__title">{{ siteName }}</h1>
         <p class="login__positioning">面向大学生的学习知识库</p>
         <p class="login__slogan">让知识被看见</p>
@@ -926,8 +926,8 @@ async function submit(): Promise<void> {
 .login__logo {
   width: 56px;
   height: 56px;
-  border-radius: 50%;
-  object-fit: cover;
+  /* v2.2.1 新 logo：徽章 PNG 自带圆角与深色底，不再圆形裁切。 */
+  border-radius: 12px;
   display: block;
   margin: 0;
   box-shadow: var(--shadow-1);

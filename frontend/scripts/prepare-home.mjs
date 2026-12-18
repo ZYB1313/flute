@@ -94,24 +94,50 @@ const glb = readFileSync(glbPath);
 if (glb.readUInt32LE(0) !== 0x46546c67) throw new Error("glass-cube.glb magic 不是 glTF");
 console.log(`PASS GLB 校验：${glb.length} bytes，magic=glTF`);
 
-/* ---- 3. 官方 logo 裁边（黑底白线横版）+ favicon ---- */
-// 源图 1280×1280 大黑边；按非黑像素裁边得横版 logo，内联进导航。
+/* ---- 3. 官方 logo 裁边（v2.2.1 新标：白底蓝紫图形）+ favicon ---- */
+// 源图 1280×1280 近白底；按「色度差」分离图形（背景 max-min<10，图形>60），
+// 裁边后着亮蓝渐变（对齐深色主题 --c-accent #6ea1ff）产出透明底横版，内联进导航。
 // 依赖 Python PIL（本机已有）；产物 flute-logo.png / favicon.png 随 dist 拷贝。
+// 完整多配色派生（SPA 徽章/矢量）见 backups-local/gen_logo_v221.py。
 import { execFileSync } from "node:child_process";
-const logoSrc = process.argv[3] || "D:\\我的文件\\Flute资料\\Flute路演\\flute.jpg";
+const logoSrc = process.argv[3] || join(here, "..", "..", "Flute_new_logo.jpg");
 if (existsSync(logoSrc)) {
   execFileSync(
     "python",
     [
       "-c",
-      `from PIL import Image
+      `from PIL import Image, ImageFilter
 im = Image.open(${JSON.stringify(logoSrc)}).convert('RGB')
 w,h = im.size; px = im.load()
-xs=[x for x in range(w) if any(max(px[x,y])>40 for y in range(0,h,4))]
-ys=[y for y in range(h) if any(max(px[x,y])>40 for x in range(0,w,4))]
-crop = im.crop((max(0,min(xs)-4),max(0,min(ys)-4),min(w,max(xs)+5),min(h,max(ys)+5)))
-crop.save(${JSON.stringify(join(homeDir, "flute-logo.png"))})
-im.resize((64,64)).save(${JSON.stringify(join(homeDir, "favicon.png"))})`,
+mask = Image.new('L',(w,h),0); mp = mask.load()
+xs=[]; ys=[]
+for y in range(h):
+    for x in range(w):
+        r,g,b = px[x,y]
+        if max(r,g,b)-min(r,g,b) > 40:
+            mp[x,y]=255; xs.append(x); ys.append(y)
+mask = mask.filter(ImageFilter.GaussianBlur(0.8))
+pad=8
+box=(max(0,min(xs)-pad),max(0,min(ys)-pad),min(w,max(xs)+pad+1),min(h,max(ys)+pad+1))
+mc = mask.crop(box); cw,ch = mc.size
+grad = Image.new('RGB',(cw,ch)); gp = grad.load()
+c1=(158,180,255); c2=(110,161,255)
+for x in range(cw):
+    t=x/max(1,cw-1); col=tuple(round(c1[i]+(c2[i]-c1[i])*t) for i in range(3))
+    for y in range(ch): gp[x,y]=col
+logo = Image.new('RGBA',(cw,ch),(0,0,0,0)); logo.paste(grad,(0,0),mc)
+logo.save(${JSON.stringify(join(homeDir, "flute-logo.png"))})
+art = logo.crop(logo.getbbox()); aw,ah = art.size
+size=64; inner=int(size*0.78); s=min(inner/aw,inner/ah)
+art = art.resize((max(1,round(aw*s)),max(1,round(ah*s))),Image.LANCZOS)
+from PIL import ImageDraw
+fav = Image.new('RGBA',(size,size),(0,0,0,0))
+tile = Image.new('RGBA',(size,size),(22,24,28,255))
+rm = Image.new('L',(size,size),0)
+ImageDraw.Draw(rm).rounded_rectangle([0,0,size-1,size-1],radius=int(size*0.22),fill=255)
+fav.paste(tile,(0,0),rm)
+fav.alpha_composite(art,((size-art.size[0])//2,(size-art.size[1])//2))
+fav.save(${JSON.stringify(join(homeDir, "favicon.png"))})`,
     ],
     { stdio: "inherit" },
   );

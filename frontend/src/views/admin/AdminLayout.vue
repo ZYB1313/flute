@@ -88,7 +88,11 @@ function backToSite(): void {
   <div class="admin">
     <aside class="admin__sider">
       <div class="admin__brand">
-        <img class="admin__brand-mark" src="/flute.jpg" alt="Flute" />
+        <img
+          class="admin__brand-mark"
+          :src="ui.isDark ? '/flute-icon-dark.png' : '/flute-icon-light.png'"
+          alt="Flute"
+        />
         <span class="admin__brand-text">Flute 管理后台</span>
       </div>
 
@@ -162,8 +166,8 @@ function backToSite(): void {
   flex: none;
   width: 30px;
   height: 30px;
-  border-radius: 50%;
-  object-fit: cover;
+  /* v2.2.1 新 logo：徽章 PNG 自带圆角与底色，不再圆形裁切。 */
+  border-radius: 7px;
 }
 
 .admin__brand-text {

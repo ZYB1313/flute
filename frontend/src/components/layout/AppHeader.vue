@@ -357,7 +357,11 @@ watch(
       :title="APP_TITLE"
       @click="goHome"
     >
-      <img class="app-header__logo" src="/flute.jpg" alt="" />
+      <img
+        class="app-header__logo"
+        :src="ui.isDark ? '/flute-icon-dark.png' : '/flute-icon-light.png'"
+        alt=""
+      />
       <span class="app-header__title">{{ APP_TITLE }}</span>
     </button>
 
@@ -690,8 +694,8 @@ watch(
   flex: none;
   width: 26px;
   height: 26px;
-  border-radius: 50%;
-  object-fit: cover;
+  /* v2.2.1 新 logo：徽章 PNG 自带圆角与底色，不再圆形裁切。 */
+  border-radius: 6px;
 }
 
 .app-header__title {

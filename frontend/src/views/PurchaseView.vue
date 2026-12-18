@@ -219,7 +219,11 @@ function goLogin(): void {
 
     <div class="purchase__card">
       <div class="purchase__brand">
-        <img class="purchase__logo" src="/flute.jpg" alt="Flute" />
+        <img
+          class="purchase__logo"
+          :src="ui.isDark ? '/flute-icon-dark.png' : '/flute-icon-light.png'"
+          alt="Flute"
+        />
         <h1 class="purchase__title">{{ site.config?.site_name || "Flute" }}</h1>
         <p class="purchase__slogan">让知识真正被看见</p>
       </div>
@@ -416,8 +420,8 @@ function goLogin(): void {
 .purchase__logo {
   width: 52px;
   height: 52px;
-  border-radius: 50%;
-  object-fit: cover;
+  /* v2.2.1 新 logo：徽章 PNG 自带圆角与底色，不再圆形裁切。 */
+  border-radius: 12px;
 }
 
 .purchase__title {
