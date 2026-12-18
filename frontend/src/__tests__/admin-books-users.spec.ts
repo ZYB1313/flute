@@ -17,6 +17,8 @@ vi.mock("@/api/adminConsole", () => ({
   extendUserLicense: vi.fn(),
   extendUserTrial: vi.fn(),
   getTrialFunnel: vi.fn().mockResolvedValue(null),
+  // V2.2.0（需求⑫）：活度卡（视图顶层 import，必须同步补）。
+  getUserActivity: vi.fn().mockResolvedValue(null),
   forceLogoutUser: vi.fn(),
   adjustUserCredits: vi.fn(),
 }));
@@ -136,6 +138,40 @@ describe("v1.6 需求11：自定义任意用户 Credits", () => {
     await modal.find(".stub-positive").trigger("click");
     await flushPromises();
     expect(api.adjustUserCredits).toHaveBeenCalledWith("u1", 500, "后台自定义");
+    wrapper.unmount();
+  });
+});
+
+describe("V2.2.0 需求⑫：用户活度卡", () => {
+  it("按学习行为口径渲染 DAU/WAU/MAU、粘性与人均行为，并注明不含登录", async () => {
+    vi.mocked(api.getUserActivity).mockResolvedValue({
+      dau: 3,
+      wau: 8,
+      mau: 20,
+      stickiness: 0.15,
+      actions_7d: 40,
+      actions_per_active_user_7d: 5,
+      basis: "solve_events + learning_entries + ai_user_messages（学习行为，不含登录/浏览）",
+    });
+    const wrapper = mount(AdminUsersView);
+    await flushPromises();
+    const card = wrapper.find("[data-test='user-activity']");
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain("日活 DAU");
+    expect(card.text()).toContain("周活 WAU");
+    expect(card.text()).toContain("月活 MAU");
+    expect(card.text()).toContain("15.0%"); // 粘性 = DAU/MAU
+    expect(card.text()).toContain("近7天人均行为");
+    expect(card.text()).toContain("登录与浏览不计");
+    wrapper.unmount();
+  });
+
+  it("接口失败时活度卡不渲染（不阻塞用户列表）", async () => {
+    vi.mocked(api.getUserActivity).mockRejectedValue(new Error("boom"));
+    const wrapper = mount(AdminUsersView);
+    await flushPromises();
+    expect(wrapper.find("[data-test='user-activity']").exists()).toBe(false);
+    expect(wrapper.findAll("[data-test='user-row']").length).toBe(1);
     wrapper.unmount();
   });
 });

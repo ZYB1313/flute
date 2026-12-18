@@ -48,6 +48,8 @@ vi.mock("@/api/solve", () => ({
   skipSolveStep: vi.fn(),
   fetchSolveRecent: vi.fn(),
   submitSolveIdea: vi.fn(),
+  // V2.2.0（需求④）：大题从头重做（store 顶层 import，必须同步补）。
+  restartSolveAttempt: vi.fn(),
 }));
 
 vi.mock("@/api/content", () => ({
@@ -163,8 +165,8 @@ const ERROR_ITEM: SolveErrorItem = {
   problem_title: "求极限",
   statement_md: "题面",
   steps: [
-    { ordinal: 1, latex: "x", verdict: "incorrect" },
-    { ordinal: 2, latex: "1", verdict: "correct" },
+    { ordinal: 1, latex: "x" },
+    { ordinal: 2, latex: "1" },
   ],
   stage: "none",
   created_at: null,
@@ -345,8 +347,8 @@ describe("store：V2.1.1 最近聚合 / 分级解释 / 思路引导", () => {
   });
 });
 
-describe("CorrectView：V2.1.1 最近两区（契约1）", () => {
-  it("未选书默认展示「最近新出 / 最近做过」，点最近新出进入订正面板", async () => {
+describe("CorrectView：V2.1.1 最近区（契约1；V2.2.0 起仅最近新出）", () => {
+  it("未选书默认展示「最近新出」且不展示解答题，点最近新出进入订正面板", async () => {
     mockedRecent.mockResolvedValue(
       recentPayload({
         error_items: [structuredClone(RECENT_ERROR)] as never,
@@ -357,7 +359,8 @@ describe("CorrectView：V2.1.1 最近两区（契约1）", () => {
     await flushPromises();
     expect(mockedRecent).toHaveBeenCalled();
     expect(wrapper.find('[data-test="correct-recent-errors"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="correct-recent-attempts"]').exists()).toBe(true);
+    // V2.2.0：改错题界面不得出现最近生成的解答题。
+    expect(wrapper.find('[data-test="correct-recent-attempts"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="correct-recent-errors"]').text()).toContain("数学分析");
 
     await wrapper.find('[data-test="correct-recent-error-e1"]').trigger("click");
@@ -369,19 +372,15 @@ describe("CorrectView：V2.1.1 最近两区（契约1）", () => {
     wrapper.unmount();
   });
 
-  it("点最近做过：带 space/problem 参数跳陪写页续答", async () => {
+  it("即使后端返回最近解答题，改错题页也不渲染任何续答入口（V2.2.0）", async () => {
     mockedRecent.mockResolvedValue(
       recentPayload({ attempts: [structuredClone(RECENT_ATTEMPT)] as never }),
     );
-    const router = makeViewRouter();
-    await router.push("/app/correct");
-    await router.isReady();
-    const wrapper = mount(CorrectView, { global: { plugins: [router] } });
+    const wrapper = mount(CorrectView, { global: { plugins: [makeViewRouter()] } });
     await flushPromises();
-    await wrapper.find('[data-test="correct-recent-attempt-a1"]').trigger("click");
-    await flushPromises();
-    expect(router.currentRoute.value.name).toBe("solve");
-    expect(router.currentRoute.value.query).toEqual({ space: "book-a", problem: "p1" });
+    expect(wrapper.find('[data-test="correct-recent-attempts"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="correct-recent-attempt-a1"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("最近做过");
     wrapper.unmount();
   });
 

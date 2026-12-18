@@ -967,8 +967,9 @@ async def update_nickname(
     """Set or clear the account-bound display nickname (v2.1.2).
 
     首页大字「今天做些什么，{昵称}？」的数据源。昵称绑定在账号行
-    （users.username，唯一可空），跨设备跟随；空串清除后前端回退邮箱。
-    重名由服务层前置判定为 409，长度上限在 schema（20 字符，引导取短名）。
+    （users.username，可空），跨设备跟随；空串清除后前端回退邮箱。
+    V2.2.0 起昵称只是展示名，不同账号可共用同一昵称（不做查重）；
+    长度上限在 schema（20 字符，引导取短名）。
 
     Args:
         payload: the raw nickname (trimmed server-side; empty clears).
@@ -977,9 +978,6 @@ async def update_nickname(
 
     Returns:
         dict[str, Any]: ``ok`` envelope with the refreshed user projection.
-
-    Raises:
-        Conflict: another account already uses this nickname.
     """
     out = await set_nickname(session, current.user, payload.nickname)
     return ok(out.model_dump())

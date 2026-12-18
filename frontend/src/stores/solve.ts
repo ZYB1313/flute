@@ -32,6 +32,7 @@ import {
   fetchSolveTrialQuota,
   generateSolveCorrection,
   generateSolveProblem,
+  restartSolveAttempt,
   restartSolveErrorItem,
   revealSolveSteps,
   skipSolveStep,
@@ -611,7 +612,12 @@ export const useSolveStore = defineStore("solve", () => {
         const panel = continuePanel.value;
         if (!panel || panel.fromOrdinal !== fromOrdinal) return;
         if (event.type === "delta") panel.text += event.text;
-        else if (event.type === "done") panel.streaming = false;
+        else if (event.type === "done") {
+          // V2.2.0（需求⑦）：done 帧即补写完成——立刻停光标，
+          // 不再等服务端落库后的连接关闭（落库慢时学生看到光标一直闪）。
+          panel.streaming = false;
+          break;
+        }
       }
       const panel = continuePanel.value;
       if (panel && panel.fromOrdinal === fromOrdinal) panel.streaming = false;
@@ -781,6 +787,40 @@ export const useSolveStore = defineStore("solve", () => {
     resetAttempt();
   }
 
+  /**
+   * V2.2.0（需求④）「从头重做」：后端清空步骤与过程事件后，本地同步归零。
+   * 题目对象（含 opening_md 开头引导）与 attemptId 保留——重做的是同一道题；
+   * 输入/判定/补写/提示/思路/收尾汇总全部清空，补写流中止。失败给人话。
+   */
+  async function restartAttempt(): Promise<void> {
+    if (!attemptId.value || completing.value) return;
+    attemptError.value = null;
+    try {
+      await restartSolveAttempt(attemptId.value);
+      for (const step of solvingSteps.value) {
+        step.latex = "";
+        step.verdict = null;
+        step.busy = false;
+        step.feedbackMd = null;
+        step.revealed = false;
+      }
+      for (const step of steps.value) {
+        step.latex = "";
+        step.verdict = null;
+        step.busy = false;
+        step.feedbackMd = null;
+        step.revealed = false;
+      }
+      revealedSteps.value = [];
+      hints.value = {};
+      ideas.value = {};
+      summary.value = null;
+      dismissContinue();
+    } catch (err) {
+      attemptError.value = toApiError(err).message;
+    }
+  }
+
   // ---- 改错三台阶 ---------------------------------------------------------
 
   async function loadErrorItems(targetSlug: string): Promise<void> {
@@ -897,6 +937,10 @@ export const useSolveStore = defineStore("solve", () => {
         const item = errorItems.value.find((i) => i.id === itemId);
         if (item && item.stage === "none") item.stage = "located";
         step1Feedback.value = "定位正确，进入下一步。";
+      } else if (out.is_error) {
+        // V2.2.0 多错步：猜中的确是错步，但不是第一个——诚实反馈，
+        // 不泄露其余错步位置，仍从第一个错步开始订正。
+        step1Feedback.value = "这一步确实有错，不过请从第一个出错的步骤开始订正。";
       } else {
         // V-D2：猜错不扣分、不惩罚，提示再试。
         step1Feedback.value = "这一步似乎没错，再看看其他步骤。";
@@ -1073,6 +1117,7 @@ export const useSolveStore = defineStore("solve", () => {
     submitStep,
     completeAttempt,
     leaveProblem,
+    restartAttempt,
     solvingGenerating,
     solvingGenerateError,
     solvingProblem,

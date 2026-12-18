@@ -126,10 +126,10 @@ async def test_me_nickname_null_then_set_persist_and_echo(
 
 
 @pytest.mark.asyncio
-async def test_nickname_conflict_trim_clear_and_validation(
+async def test_nickname_shared_trim_clear_and_validation(
     client: AsyncClient, db: AsyncSession
 ) -> None:
-    """重名 409；空白裁剪；空串清除；超长 400；匿名 401。"""
+    """V2.2.0：重名可共用；空白裁剪；空串清除；超长 400；匿名 401。"""
     _, headers_a = await _register(client, db)
     _, headers_b = await _register(client, db)
 
@@ -138,12 +138,12 @@ async def test_nickname_conflict_trim_clear_and_validation(
     )
     assert ok_a.status_code == 200, ok_a.text
 
-    # 重名 → 409 CONFLICT（唯一约束前置判定，文案不暗示账号存在细节）。
+    # V2.2.0（需求⑥）：昵称只是展示名，另一账号用同名也成功（不再 409）。
     dup = await client.post(
         "/api/v1/auth/me/nickname", json={"nickname": "星辰"}, headers=headers_b
     )
-    assert dup.status_code == 409, dup.text
-    assert dup.json()["code"] == ErrorCode.CONFLICT
+    assert dup.status_code == 200, dup.text
+    assert dup.json()["data"]["nickname"] == "星辰"
 
     # 首尾空白裁剪后落库。
     trimmed = await client.post(
@@ -152,11 +152,12 @@ async def test_nickname_conflict_trim_clear_and_validation(
     assert trimmed.status_code == 200, trimmed.text
     assert trimmed.json()["data"]["nickname"] == "星河"
 
-    # 改成与 A 相同但带空白 → 裁剪后仍判重名。
+    # 改成与 A 相同但带空白 → 裁剪后共用成功。
     dup2 = await client.post(
         "/api/v1/auth/me/nickname", json={"nickname": " 星辰 "}, headers=headers_b
     )
-    assert dup2.status_code == 409
+    assert dup2.status_code == 200
+    assert dup2.json()["data"]["nickname"] == "星辰"
 
     # 空串 = 清除昵称（前端回退邮箱）。
     cleared = await client.post(

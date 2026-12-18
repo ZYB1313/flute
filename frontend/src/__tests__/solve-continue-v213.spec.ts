@@ -35,6 +35,8 @@ vi.mock("@/api/solve", () => ({
   skipSolveStep: vi.fn(),
   fetchSolveRecent: vi.fn(),
   submitSolveIdea: vi.fn(),
+  // V2.2.0（需求④）：大题从头重做（store 顶层 import，必须同步补）。
+  restartSolveAttempt: vi.fn(),
 }));
 
 import {

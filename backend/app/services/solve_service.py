@@ -62,6 +62,9 @@ _STEP_LATEX_MAX = 2000
 #: Trial quota per solve mode, LIFETIME total (not daily): 5 problems each.
 SOLVE_TRIAL_LIMIT: Final[int] = 5
 
+#: V2.2.0：自动命制最多注入的错步数（1-2 处，典型可解释，绝不乱改）。
+_MAX_ERROR_STEPS: Final[int] = 2
+
 
 async def require_solve_enabled(session: AsyncSession) -> None:
     """Raise 404 when the solve feature switch is off (DB config over env).
@@ -108,6 +111,52 @@ def step_latex_from_md(step_md: str) -> str:
         if end > start:
             return text[start + len(opener) : end].strip()[:_STEP_LATEX_MAX]
     return text[:_STEP_LATEX_MAX]
+
+
+def step_prose_from_md(step_md: str) -> str:
+    r"""V2.2.0: prose of a reference step with all math segments removed.
+
+    Used as the read-only reasoning lead shown between key steps of a
+    correction item. Math delimiters (``$$…$$``, ``$…$``, ``\\(…\\)``,
+    ``\\[…\\]``) are stripped; the remaining prose is returned trimmed and
+    capped. Pure-math steps yield an empty string (no lead rendered).
+    """
+    text = step_md.strip()
+    for opener, closer in (("$$", "$$"), ("\\(", "\\)"), ("\\[", "\\]"), ("$", "$")):
+        out: list[str] = []
+        rest = text
+        while True:
+            start = rest.find(opener)
+            if start == -1:
+                out.append(rest)
+                break
+            end = rest.find(closer, start + len(opener))
+            if end <= start:
+                out.append(rest)
+                break
+            out.append(rest[:start])
+            rest = rest[end + len(closer) :]
+        text = "".join(out)
+    return " ".join(text.split())[:300]
+
+
+def error_steps_student_view(wrong_steps: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """V2.2.0 / V-F3: student-visible step rows WITHOUT verdict.
+
+    The stored snapshot keeps ``verdict`` for server-side judgement; the
+    student projection must never expose which steps are wrong. ``lead_md``
+    (read-only reasoning prose) passes through when present.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in wrong_steps or []:
+        if not isinstance(row, dict):
+            continue
+        view: dict[str, Any] = {"ordinal": row.get("ordinal"), "latex": row.get("latex", "")}
+        lead = row.get("lead_md")
+        if isinstance(lead, str) and lead.strip():
+            view["lead_md"] = lead
+        rows.append(view)
+    return rows
 
 
 async def visible_published_problems(
@@ -228,7 +277,13 @@ async def create_error_items_for_attempt(
     if existing:
         return 0
     wrong_snapshot = [
-        {"ordinal": step.ordinal, "latex": step.latex, "verdict": step.verdict.value}
+        {
+            "ordinal": step.ordinal,
+            "latex": step.latex,
+            "verdict": step.verdict.value,
+            # V2.2.0：学生自己的作答没有参考散文，推理文字留空。
+            "lead_md": "",
+        }
         for step in steps
     ]
     await repo.insert(
@@ -404,7 +459,7 @@ async def create_auto_correction(
         SolveErrorItem | None: the created (or existing) item, or None when
         no key step admits a conceptual mutation.
     """
-    from app.services.solve.concept_perturb import perturb_step
+    from app.services.solve.concept_perturb import Perturbation, perturb_step
 
     repo = UserScopedRepository(session, SolveErrorItem, user_id=user_id)
     existing = await repo.list(
@@ -412,38 +467,51 @@ async def create_auto_correction(
     )
     if existing:
         return cast(SolveErrorItem, existing[0])
+    # V2.2.0：收集最多 _MAX_ERROR_STEPS 处可解释的概念性错步（按步骤顺序），
+    # 不再只取第一处；无规则命中的步骤保持原样，绝不乱改。
+    mutations: list[tuple[int, Perturbation]] = []
     for index, step in enumerate(ref_steps):
         mutation = perturb_step(step.step_md, kind=step.kind)
         if mutation is None:
             continue
-        snapshot = [
-            {
-                "ordinal": ref.ordinal,
-                "latex": (
-                    mutation.wrong_latex
-                    if ref.ordinal == step.ordinal
-                    else step_latex_from_md(ref.step_md)
-                ),
-                "verdict": (
-                    SolveVerdict.INCORRECT.value
-                    if ref.ordinal == step.ordinal
-                    else SolveVerdict.CORRECT.value
-                ),
-            }
-            for ref in ref_steps
-        ]
-        item_id = await repo.insert(
-            space_id=space_id,
-            problem_id=problem.id,
-            attempt_id=None,
-            source=SolveErrorSource.AUTO,
-            wrong_steps=snapshot,
-            first_error_idx=index,
-            standard_reason=mutation.reason,
-            stage=SolveErrorStage.NONE,
-        )
-        return cast(SolveErrorItem, await repo.get(item_id))
-    return None
+        mutations.append((index, mutation))
+        if len(mutations) >= _MAX_ERROR_STEPS:
+            break
+    if not mutations:
+        return None
+    wrong_ordinals = {ref_steps[index].ordinal for index, _ in mutations}
+    wrong_latex_by_ordinal = {
+        ref_steps[index].ordinal: mutation.wrong_latex for index, mutation in mutations
+    }
+    snapshot = [
+        {
+            "ordinal": ref.ordinal,
+            "latex": (
+                wrong_latex_by_ordinal[ref.ordinal]
+                if ref.ordinal in wrong_ordinals
+                else step_latex_from_md(ref.step_md)
+            ),
+            "verdict": (
+                SolveVerdict.INCORRECT.value
+                if ref.ordinal in wrong_ordinals
+                else SolveVerdict.CORRECT.value
+            ),
+            # V2.2.0：参考步的散文推理（只读展示，不含公式答案）。
+            "lead_md": step_prose_from_md(ref.step_md),
+        }
+        for ref in ref_steps
+    ]
+    item_id = await repo.insert(
+        space_id=space_id,
+        problem_id=problem.id,
+        attempt_id=None,
+        source=SolveErrorSource.AUTO,
+        wrong_steps=snapshot,
+        first_error_idx=mutations[0][0],
+        standard_reason="\n".join(mutation.reason for _, mutation in mutations),
+        stage=SolveErrorStage.NONE,
+    )
+    return cast(SolveErrorItem, await repo.get(item_id))
 
 
 def error_item_student_projection(
@@ -464,7 +532,8 @@ def error_item_student_projection(
         "problem_id": str(item.problem_id),
         "problem_title": title,
         "statement_md": statement_md,
-        "steps": item.wrong_steps,
+        # V2.2.0 / V-F3：verdict 留在服务端判定，学生端只见序号/公式/推理文字。
+        "steps": error_steps_student_view(item.wrong_steps),
         "stage": item.stage.value,
         "source": item.source.value,
         "created_at": item.created_at.isoformat() if item.created_at else None,

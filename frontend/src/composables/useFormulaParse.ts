@@ -218,7 +218,8 @@ export function normalizeFormulaInput(raw: string, keepLeading = false): string 
   // （与 stripMathFillers 同口径；只剥前缀，绝不碰式子内部）。
   // V2.1.1 keepLeading：混写通路保留「令/则」等口述词，交给 \text{…} 包裹。
   if (!keepLeading && /[㐀-鿿]/.test(text)) {
-    text = text.replace(/^(?:设函数|设|令|已知|若|当|求(?!和|导)|计算|证明|解[:：]?|由题意(?:可得)?)+/, "").trim();
+    // V2.2.0：「解得」整体剥（先于「解」），避免残留「得」并入公式（需求⑩）。
+    text = text.replace(/^(?:设函数|设|令|已知|若|当|求(?!和|导)|计算|证明|解得|解[:：]?|由题意(?:可得)?)+/, "").trim();
     if (!text) return "";
   }
   // 尾部残留除号（「a/b/」「a除以」）：学生还没写分母，先去掉尾除号给出

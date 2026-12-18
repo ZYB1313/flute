@@ -313,6 +313,31 @@ async function onSkipConfirm(): Promise<void> {
   if (ordinal !== null) await store.skipStep(ordinal);
 }
 
+/** V2.2.0（需求④）从头重做：先弹二次确认，确认才调 store.restartAttempt。
+ *  已写步骤/提示/补写全部清空（学习台账与改错队列保留），不可撤销。 */
+const restartConfirmOpen = ref(false);
+
+function onRestartAsk(): void {
+  restartConfirmOpen.value = true;
+}
+
+function onRestartCancel(): void {
+  restartConfirmOpen.value = false;
+}
+
+async function onRestartConfirm(): Promise<void> {
+  restartConfirmOpen.value = false;
+  await store.restartAttempt();
+}
+
+/** V2.2.0（需求⑤）陪写参考栏展开态：折叠时参考 step_md 完全不进 DOM
+ *  （V-F3 不预渲染），学生主动点开才渲染——与列表题参考栏同精神。 */
+const refsOpen = ref(false);
+
+function onRefsToggle(event: Event): void {
+  refsOpen.value = (event.target as HTMLDetailsElement).open;
+}
+
 /** V2.0.5 提示气泡落地后自动下滚：滚到气泡下缘可见，保证看全提示。 */
 const panelScrollRef = ref<HTMLElement | null>(null);
 const lastHintSig = new Map<number, string>();
@@ -616,6 +641,16 @@ onMounted(async () => {
                 </svg>
               </button>
               <span class="solve-panel__top-label">作答中 · 进度自动保留已提交部分</span>
+              <!-- V2.2.0（需求④）：从头重做（二次确认；台账与改错队列保留）。 -->
+              <button
+                type="button"
+                class="solve-panel__restart"
+                title="清空已写步骤与提示，从第一个关键步重新写"
+                data-test="solve-restart"
+                @click="onRestartAsk"
+              >
+                从头重做
+              </button>
               <!-- V2.1.3（需求二）：右上角深浅色切换（只改本面板，不动全局）。 -->
               <button
                 type="button"
@@ -656,6 +691,17 @@ onMounted(async () => {
           :text="store.solvingProblem.statement_md"
           data-test="solve-statement"
         />
+
+        <!-- V2.2.0（需求⑬）：开头引导——第一个关键步之前只给答案开头一点点
+             （服务端剥掉全部数学段后的散文，截 200 字），绝不写出第一个关键步。 -->
+        <div
+          v-if="store.solvingProblem.opening_md"
+          class="solve__opening"
+          data-test="solve-opening"
+        >
+          <span class="solve__opening-badge">开头引导</span>
+          <AiMarkdown :text="store.solvingProblem.opening_md" />
+        </div>
 
         <p v-if="store.attemptError" class="solve__error" role="alert">
           {{ store.attemptError }}
@@ -888,6 +934,24 @@ onMounted(async () => {
           </p>
           <p v-else class="solve__summary-note">没有需要订正的步骤，继续保持。</p>
         </div>
+
+        <!-- V2.2.0（需求⑤）：陪写参考步骤栏——默认折叠且折叠时不渲染任何
+             参考文本（V-F3 不预渲染）；学生主动点开才读取正确解题步骤。 -->
+        <details class="solve__refs" data-test="solve-refs" @toggle="onRefsToggle">
+          <summary class="solve__refs-summary">
+            查看参考步骤（{{ store.solvingProblem.steps?.length ?? 0 }} 步）
+          </summary>
+          <ol v-if="refsOpen" class="solve__refs-list">
+            <li
+              v-for="refStep in store.solvingProblem.steps ?? []"
+              :key="refStep.ordinal"
+              class="solve__ref-step"
+            >
+              <span class="solve__step-ordinal">步骤 {{ refStep.ordinal }}</span>
+              <div v-html="refStepHtml(refStep.step_md)" />
+            </li>
+          </ol>
+        </details>
       </template>
 
       <!-- 列表题作答区（全步骤） -->
@@ -1168,6 +1232,34 @@ onMounted(async () => {
             </NButton>
             <NButton size="small" type="primary" data-test="solve-skip-ok" @click="onSkipConfirm">
               确定跳过
+            </NButton>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- V2.2.0（需求④）从头重做二次确认：取消不重做；确认才清空已写步骤。 -->
+    <Transition name="solve-panel">
+      <div
+        v-if="restartConfirmOpen"
+        class="solve-leave-confirm"
+        role="dialog"
+        aria-modal="true"
+        aria-label="从头重做确认"
+        data-test="solve-restart-confirm"
+      >
+        <div class="solve-leave-confirm__backdrop" data-test="solve-restart-backdrop" @click="onRestartCancel" />
+        <div class="solve-leave-confirm__card">
+          <h3 class="solve-leave-confirm__title">从头重做？</h3>
+          <p class="solve-leave-confirm__desc">
+            已写的步骤、提示与 AI 补写会全部清空，从第一个关键步重新写；学习记录与改错队列保留。此操作不可撤销，确定吗？
+          </p>
+          <div class="solve-leave-confirm__actions">
+            <NButton size="small" secondary data-test="solve-restart-cancel" @click="onRestartCancel">
+              继续作答
+            </NButton>
+            <NButton size="small" type="primary" data-test="solve-restart-ok" @click="onRestartConfirm">
+              确定重做
             </NButton>
           </div>
         </div>
@@ -1698,6 +1790,8 @@ onMounted(async () => {
   margin: 0 0 var(--sp-2);
   font-size: var(--fs-base);
   font-weight: 650;
+  /* V2.2.0（需求④）：显式取面板令牌，深浅色切换后文字可读。 */
+  color: var(--c-text);
 }
 
 .solve__mode-card-list {
@@ -1708,6 +1802,7 @@ onMounted(async () => {
   gap: var(--sp-1);
   font-size: var(--fs-sm);
   line-height: var(--lh-prose);
+  color: var(--c-text);
 }
 
 /* 做题区滚动容器：底部留出胶囊高度，滚动到底不被胶囊遮挡。 */
@@ -2113,6 +2208,9 @@ onMounted(async () => {
   inset: 0;
   /* 高于外壳（header/drawer/overlay），低于额度购买弹窗（190）与水印。 */
   z-index: calc(var(--z-overlay) + 40);
+  /* V2.2.0（需求④）：面板根显式取文字令牌——局部主题切换后，
+     未单独设色的文字（玩法卡/参考栏等）也随面板深浅色可读。 */
+  color: var(--c-text);
   background-color: var(--c-paper-bg, var(--c-bg));
   background-image: radial-gradient(
     var(--c-paper-dot, var(--c-border)) 1px,
@@ -2188,6 +2286,48 @@ onMounted(async () => {
   border-color: var(--c-accent);
   color: var(--c-accent);
   background: var(--c-bg-hover);
+}
+
+/* V2.2.0（需求④）：从头重做文字胶囊（触控 ≥44px，深浅色随面板令牌）。 */
+.solve-panel__restart {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-pill, 999px);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elev);
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow-1);
+  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+
+.solve-panel__restart:hover {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+  background: var(--c-bg-hover);
+}
+
+/* V2.2.0（需求⑬）：开头引导块——题面之后、第一个关键步之前的一小段散文。 */
+.solve__opening {
+  border-left: 3px solid var(--c-accent);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+  padding: var(--sp-3) var(--sp-4);
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-prose);
+  box-shadow: var(--shadow-1);
+}
+
+.solve__opening-badge {
+  display: inline-block;
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  color: var(--c-accent);
 }
 
 /* ---- V2.1.3（需求二）：答题面板局部主题覆盖 ----

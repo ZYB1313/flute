@@ -34,6 +34,8 @@ vi.mock("@/api/solve", () => ({
   submitSolveIdea: vi.fn(),
   // V2.1.3（需求一）：独立流式补写面板。
   streamSolveContinue: vi.fn(),
+  // V2.2.0（需求④）：大题从头重做（store 顶层 import，必须同步补）。
+  restartSolveAttempt: vi.fn(),
 }));
 
 import {
@@ -191,8 +193,8 @@ describe("solve store：改错三台阶", () => {
     problem_title: "求极限",
     statement_md: "题面",
     steps: [
-      { ordinal: 1, latex: "x", verdict: "incorrect" as const },
-      { ordinal: 2, latex: "1", verdict: "correct" as const },
+      { ordinal: 1, latex: "x", lead_md: "先观察结构。" },
+      { ordinal: 2, latex: "1" },
     ],
     stage: "none" as const,
     created_at: null,
@@ -269,7 +271,7 @@ describe("solve store：试用额度与自动命制（V2.0.0 补充需求）", (
     problem_id: "p1",
     problem_title: "求极限",
     statement_md: "题面",
-    steps: [{ ordinal: 1, latex: "x", verdict: "incorrect" }],
+    steps: [{ ordinal: 1, latex: "x" }],
     stage: "none",
     created_at: null,
     source: "auto",
@@ -621,7 +623,7 @@ describe("solve store：V2.0.4 弹窗选书直接传 slug（无需先加载列�
       problem_id: "p1",
       problem_title: "求极限",
       statement_md: "题面",
-      steps: [{ ordinal: 1, latex: "x", verdict: "incorrect" }],
+      steps: [{ ordinal: 1, latex: "x" }],
       stage: "none",
       created_at: null,
       source: "auto",
@@ -684,7 +686,7 @@ describe("solve store：V2.0.6 分级提示与命制超时恢复", () => {
       problem_id: "p1",
       problem_title: "求极限",
       statement_md: "题面",
-      steps: [{ ordinal: 1, latex: "x", verdict: "incorrect" }],
+      steps: [{ ordinal: 1, latex: "x" }],
       stage: "none",
       created_at: null,
       source: "auto",

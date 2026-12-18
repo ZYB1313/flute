@@ -156,6 +156,46 @@ def _drop_sqrt(expr: str) -> Perturbation | None:
     )
 
 
+#: V2.2.0 典型错误：等价无穷小替换（sin x / tan x / ln(1+x) / e^x-1 / 1-cos x）。
+_EQUIV_INF_RE: Final[re.Pattern[str]] = re.compile(
+    r"\\sin\s*x|\\tan\s*x|\\ln\s*\(\s*1\s*\+\s*x\s*\)|e\^\{?x\}?\s*-\s*1|1\s*-\s*\\cos\s*x"
+)
+def _equivalent_infinitesimal_in_sum(expr: str) -> Perturbation | None:
+    """V2.2.0: replace an equivalent infinitesimal inside a SUM (conceptual).
+
+    Equivalent-infinitesimal substitution is only valid for multiplicative
+    factors; using it on additive terms drops higher-order terms and changes
+    the limit. Fires only when the expression contains +/- AND a recognised
+    infinitesimal pattern, so products alone are never perturbed this way.
+    """
+    if "+" not in expr and "-" not in expr:
+        return None
+    match = _EQUIV_INF_RE.search(expr)
+    if match is None:
+        return None
+    token = match.group(0)
+    if token.startswith("\\sin"):
+        mutated = expr[: match.start()] + "x" + expr[match.end() :]
+    elif token.startswith("\\tan"):
+        mutated = expr[: match.start()] + "x" + expr[match.end() :]
+    elif token.startswith("\\ln"):
+        mutated = expr[: match.start()] + "x" + expr[match.end() :]
+    elif token.startswith("e^"):
+        # e^x - 1 → x（把整个 e^x-1 换成 x）
+        mutated = expr[: match.start()] + "x" + expr[match.end() :]
+    else:
+        # 1 - cos x → x^2/2 是正确等价；错误版本是换成 x（丢阶）。
+        mutated = expr[: match.start()] + "x" + expr[match.end() :]
+    if mutated == expr:
+        return None
+    return Perturbation(
+        mutated,
+        "等价无穷小只能作为乘除因子替换，在加减项中直接替换会丢掉高阶项、"
+        "改变极限值，这是对等价无穷小适用条件的概念性误用。",
+        "equiv_infinitesimal_in_sum",
+    )
+
+
 def _swap_trig(expr: str) -> Perturbation | None:
     """Swap sin and cos (conceptual: opposite/adjacent roles confused)."""
     if "\\sin" in expr:
@@ -201,6 +241,7 @@ _RULES: Final[tuple[Callable[[str], Perturbation | None], ...]] = (
     _swap_fraction,
     _flip_exponent_sign,
     _drop_sqrt,
+    _equivalent_infinitesimal_in_sum,
     _swap_trig,
     _move_term_without_sign,
 )

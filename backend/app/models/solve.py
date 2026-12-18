@@ -57,6 +57,8 @@ class SolveProblem(UUIDPkMixin, TimestampMixin, Base):
         node_id: 来源练习页节点（AI 生成题为 NULL）。节点软删后抽取题对学生
             隐藏（查询层过滤）。
         source: ``extract``（练习页抽取）或 ``ai``（V2.0.1 统一网关自动命制）。
+        created_by: V2.2.0 命制者账号（AI 题按账号隔离）；NULL=历史公共题，
+            所有人可见。抽取题为 NULL（归书不归人）。
         ordinal: 抽取题=页内题号（与 node_id 联合唯一，抽取幂等键）；
             AI 题=空间内 ai 序号（部分唯一索引兜幂等）。均 1-based。
         title: 题目标题（切题启发式产出，可空串）。
@@ -96,6 +98,10 @@ class SolveProblem(UUIDPkMixin, TimestampMixin, Base):
     # （与 solve_ref_steps.kind 同一理由：取值来自服务层，集合外值只降级不炸请求）。
     source: Mapped[str] = mapped_column(
         String(16), nullable=False, default="extract", server_default=text("'extract'")
+    )
+    # V2.2.0：AI 题命制者（账号隔离）。NULL=历史公共题/抽取题，所有人可见。
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Guid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     title: Mapped[str] = mapped_column(String(400), nullable=False, default="")

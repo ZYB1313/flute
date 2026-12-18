@@ -165,16 +165,15 @@ describe("auth store：昵称绑定账号（需求4）", () => {
     expect(auth.user?.license_status).toBe("active");
   });
 
-  it("setNickname 重名冲突：抛 ApiError(40900)，user 不变，error 给服务端文案", async () => {
+  it("setNickname 服务端失败：抛 ApiError，user 不变，error 给服务端文案", async () => {
+    // V2.2.0 起昵称可共用，不再有撞名 409；这里验证通用错误透传路径。
     seedUser("旧名");
-    mockedUpdate.mockRejectedValue(
-      new ApiError("这个昵称已被其他账号使用，换一个吧", 40900, null, 409),
-    );
+    mockedUpdate.mockRejectedValue(new ApiError("服务暂时不可用，请稍后再试", 50300, null, 503));
     const auth = useAuthStore();
 
-    await expect(auth.setNickname("别人用的名")).rejects.toBeInstanceOf(ApiError);
+    await expect(auth.setNickname("新名字")).rejects.toBeInstanceOf(ApiError);
     expect(auth.user?.nickname).toBe("旧名");
-    expect(auth.error).toBe("这个昵称已被其他账号使用，换一个吧");
+    expect(auth.error).toBe("服务暂时不可用，请稍后再试");
   });
 
   it("boot/adopt 保留 nickname：手工逐字段拷贝不能漏抄新字段", async () => {
@@ -231,15 +230,13 @@ describe("NicknameDialog：简短昵称浮窗（需求2/3/4）", () => {
 
   it("保存失败：内联显示服务端文案，浮窗不关闭", async () => {
     seedUser(null);
-    mockedUpdate.mockRejectedValue(
-      new ApiError("这个昵称已被其他账号使用，换一个吧", 40900, null, 409),
-    );
+    mockedUpdate.mockRejectedValue(new ApiError("服务暂时不可用，请稍后再试", 50300, null, 503));
     const wrapper = mount(NicknameDialog, { props: { open: true } });
     await flushPromises();
     const input = document.body.querySelector(
       '[data-test="nickname-input"]',
     ) as HTMLInputElement;
-    input.value = "撞名";
+    input.value = "新名字";
     input.dispatchEvent(new Event("input"));
     await flushPromises();
     (document.body.querySelector('[data-test="nickname-save"]') as HTMLElement).click();
@@ -247,7 +244,7 @@ describe("NicknameDialog：简短昵称浮窗（需求2/3/4）", () => {
 
     const err = document.body.querySelector('[data-test="nickname-error"]');
     expect(err).not.toBeNull();
-    expect(err!.textContent).toContain("这个昵称已被其他账号使用");
+    expect(err!.textContent).toContain("服务暂时不可用");
     expect(document.body.querySelector('[data-test="nickname-dialog"]')).not.toBeNull();
     wrapper.unmount();
   });

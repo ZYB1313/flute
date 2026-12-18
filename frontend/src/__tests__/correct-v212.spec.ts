@@ -6,8 +6,8 @@
  *   本地进度整体归零（guessIdx/located/explanation/correctedLatex/verdict）、
  *   item.stage 回 none、explanation_level 回 0、分级提示缓存清零；
  * * 失败不重置本地态（诚实降级，错误走 step1Feedback）；
- * * CorrectView 订正完成态出现醒目「再做一遍」按钮（correct-restart），
- *   点击后猜错步按钮与订正输入框解禁、解释/判定清空；未完成态不出现；
+ * * CorrectView 打开题目即出现醒目「再做一遍」按钮（correct-restart，V2.2.0
+ *   起任意进度可用），点击后猜错步按钮与订正输入框解禁、解释/判定清空；
  * * 源码契约：api 含 restart 路径、视图含按钮与 reduced-motion 降级。
  */
 
@@ -39,6 +39,8 @@ vi.mock("@/api/solve", () => ({
   submitSolveIdea: vi.fn(),
   // V2.1.2（任务8）：再做一遍。mock 工厂替换整模块，新增导出必须同步补。
   restartSolveErrorItem: vi.fn(),
+  // V2.2.0（需求④）：大题从头重做（store 顶层 import，必须同步补）。
+  restartSolveAttempt: vi.fn(),
 }));
 
 vi.mock("@/components/auth/PurchaseFlow.vue", () => ({
@@ -114,8 +116,8 @@ const CORRECTED_ITEM = {
   problem_title: "求极限",
   statement_md: "题面",
   steps: [
-    { ordinal: 1, latex: "x", verdict: "incorrect" as const },
-    { ordinal: 2, latex: "1", verdict: "correct" as const },
+    { ordinal: 1, latex: "x", lead_md: "先观察结构，再决定化简方向。" },
+    { ordinal: 2, latex: "1" },
   ],
   stage: "corrected",
   created_at: null,
@@ -276,14 +278,32 @@ describe("CorrectView：醒目「再做一遍」按钮", () => {
     expect(wrapper.find('[data-test="correct-restart"]').exists()).toBe(true);
   });
 
-  it("未完成态（none）不出现再做一遍按钮", async () => {
+  it("未完成态（none）也出现再做一遍按钮，点击清空上一轮记录（V2.2.0）", async () => {
     mockedErrorItems.mockImplementation(async () => ({
       items: [{ ...structuredClone(CORRECTED_ITEM), stage: "none", explanation_level: 0 }] as never,
     }));
     const wrapper = await mountCorrectPicked();
     await wrapper.find('[data-test="correct-open-e1"]').trigger("click");
     await flushPromises();
-    expect(wrapper.find('[data-test="correct-restart"]').exists()).toBe(false);
+    const restart = wrapper.find('[data-test="correct-restart"]');
+    expect(restart.exists()).toBe(true);
+    // 造出上一轮猜过的记录，点重做后应清空。
+    await wrapper.find('[data-test="correct-guess-1"]').trigger("click");
+    await flushPromises();
+    await restart.trigger("click");
+    await flushPromises();
+    expect(mockedRestart).toHaveBeenCalledWith("e1");
+    expect(wrapper.find('[data-test="correct-guess-0"]').attributes("disabled")).toBeUndefined();
+  });
+
+  it("步骤间推理文字只读展示：lead_md 渲染为文本而非按钮（V2.2.0）", async () => {
+    const wrapper = await mountCorrectPicked();
+    await wrapper.find('[data-test="correct-open-e1"]').trigger("click");
+    await flushPromises();
+    const leads = wrapper.findAll('[data-test="correct-step-lead"]');
+    expect(leads.length).toBe(1);
+    expect(leads[0].text()).toContain("先观察结构");
+    expect(leads[0].element.tagName).not.toBe("BUTTON");
   });
 });
 

@@ -4,7 +4,8 @@
  *
  * 三个入口共用：新用户首进主页自动弹、首页大字虚线点击弹、
  * 头像-设置里的「修改」弹。昵称绑定账号（服务端 users.username，
- * 唯一约束），不是本机偏好——所以保存走 auth.setNickname 而非 ui store。
+ * V2.2.0 起可共用、不唯一），不是本机偏好——所以保存走 auth.setNickname
+ * 而非 ui store。
  *
  * 视觉纪律：与 UserSettingsDialog 同配方——tokens 明暗双主题、
  * 340ms 进入/200ms 离开 scale(0.92)、reduced-motion 全关、触控 ≥44px。
@@ -22,7 +23,7 @@ const auth = useAuthStore();
 const draft = ref("");
 /** 保存中（防连点）。 */
 const saving = ref(false);
-/** 失败的人话原因（服务端 409 文案等）；成功/关闭时清空。 */
+/** 失败的人话原因（网络/校验等服务端文案）；成功/关闭时清空。 */
 const error = ref<string | null>(null);
 
 watch(

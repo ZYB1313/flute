@@ -321,11 +321,12 @@ class UserOut(_Base):
 class NicknameIn(_Base):
     """Set or clear the account-bound display nickname (v2.1.2).
 
-    The nickname lives on ``users.username`` (unique, nullable). An empty
+    The nickname lives on ``users.username`` (nullable, NOT unique since
+    V2.2.0 -- different accounts may share one display name). An empty
     string clears it so the client falls back to the email address. The cap
     is deliberately short: the nickname is rendered inside the home hero
-    headline, where a long string would break the layout. Trimming and the
-    uniqueness pre-check live in the service layer.
+    headline, where a long string would break the layout. Trimming lives in
+    the service layer.
 
     Attributes:
         nickname: raw nickname; trimmed server-side. Empty/whitespace clears.

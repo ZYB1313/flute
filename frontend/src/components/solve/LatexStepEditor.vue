@@ -513,15 +513,6 @@ function onKeydown(event: KeyboardEvent): void {
 
 <template>
   <div class="solve-editor" :class="{ 'solve-editor--compact': compact }">
-    <!-- V2.1.3 口述公式候选：绝对定位浮层，向上展开覆盖而不占文档流——
-         输入框与下方内容位置恒定，页面不上下跳动（需求七）。 -->
-    <div v-if="!disabled" class="solve-editor__suggest-slot">
-      <FormulaSuggest
-        :candidates="visibleCandidates"
-        :active-index="suggestIndex"
-        @pick="pickCandidate"
-      />
-    </div>
     <!-- V2.0.5 可转写段高亮块：点击切换该段的公式候选，再点一次取消。 -->
     <div v-if="showSegRow && !disabled" class="solve-editor__segs" data-test="solve-formula-segments">
       <span class="solve-editor__segs-label">可转写段：</span>
@@ -553,6 +544,16 @@ function onKeydown(event: KeyboardEvent): void {
       @input="onInput"
       @keydown="onKeydown"
     />
+    <!-- V2.2.0 口述公式候选：锚点移到输入框正下方，浮层向下展开覆盖——
+         首步输入框贴面板顶时不再被边缘裁掉（需求⑪）；零高度锚点不占文档流，
+         输入框与下方内容位置恒定，页面不上下跳动。 -->
+    <div v-if="!disabled" class="solve-editor__suggest-slot">
+      <FormulaSuggest
+        :candidates="visibleCandidates"
+        :active-index="suggestIndex"
+        @pick="pickCandidate"
+      />
+    </div>
     <div class="solve-editor__toolbar">
       <button
         type="button"
@@ -716,8 +717,8 @@ function onKeydown(event: KeyboardEvent): void {
   gap: var(--sp-2);
 }
 
-/* V2.1.3 候选浮层槽：零高度锚点，候选框向上展开（bottom:100%），
-   不占文档流 → 输入框不被往下顶、页面不上下乱动。 */
+/* V2.2.0 候选浮层槽：零高度锚点位于输入框正下方，候选框向下展开（top:100%），
+   不占文档流 → 输入框不被往下顶、页面不上下乱动；首步贴面板顶也不被裁（需求⑪）。 */
 .solve-editor__suggest-slot {
   position: relative;
   height: 0;
@@ -725,7 +726,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 .solve-editor__suggest-slot > .formula-suggest {
   position: absolute;
-  bottom: calc(100% + var(--sp-1));
+  top: calc(100% + var(--sp-1));
   left: 0;
   right: 0;
   z-index: 30;

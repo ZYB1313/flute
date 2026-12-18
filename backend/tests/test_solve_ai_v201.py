@@ -389,8 +389,12 @@ async def test_generate_solve_shape_and_persistence(
         )
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
-    assert set(data) == {"problem_id", "title", "statement_md", "steps", "quota"}
+    assert set(data) == {"problem_id", "title", "statement_md", "steps", "quota", "opening_md"}
     assert data["title"] == _PROBLEM_JSON["title"]
+    # V2.2.0 需求⑬：开头引导是非空散文、有长度上限，且不夹带数学定界符。
+    assert isinstance(data["opening_md"], str) and data["opening_md"]
+    assert len(data["opening_md"]) <= 200
+    assert "$" not in data["opening_md"]
     assert data["quota"]["trial"] is True
     assert len(data["steps"]) == 4
     # V2.0.3：出题改走 SOLVE 专属路由（后台可配通道/模型池），不再复用 QUIZ。
@@ -642,10 +646,12 @@ async def test_correct_injects_at_most_two_errors(
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
     assert "error_item_id" in data
-    wrong = [s for s in data["steps"] if s["verdict"] == "incorrect"]
-    assert 1 <= len(wrong) <= 2, "错步必须 1-2 处，不要多"
+    # V2.2.0：学生投影不再携带 verdict（V-F3），错步数量改查服务端快照。
+    assert all("verdict" not in s for s in data["steps"])
     item = await db.get(SolveErrorItem, uuid.UUID(data["error_item_id"]))
     assert item is not None
+    wrong = [s for s in item.wrong_steps if s["verdict"] == "incorrect"]
+    assert 1 <= len(wrong) <= 2, "错步必须 1-2 处，不要多"
     assert item.source.value == "auto"
     assert item.attempt_id is None
     assert item.first_error_idx is not None
@@ -655,7 +661,7 @@ async def test_correct_injects_at_most_two_errors(
 
 @pytest.mark.asyncio
 async def test_compose_error_steps_bounds() -> None:
-    # 纯函数边界：key 步可变异时注入 ≤2；全 routine 无规则时退化为对调（≤2）。
+    # 纯函数边界：key 步可变异时注入 ≤2；V2.2.0 无规则命中不再对调兜底。
     steps = [
         {"ordinal": 1, "kind": "key", "step_md": "$a \\leq b$"},
         {"ordinal": 2, "kind": "key", "step_md": "$\\frac{a}{b}$"},
@@ -665,6 +671,33 @@ async def test_compose_error_steps_bounds() -> None:
     assert 1 <= len(indices) <= 2
     assert len(reasons) == len(indices)
     assert sum(1 for s in snapshot if s["verdict"] == "incorrect") == len(indices)
+    # V2.2.0：快照每步带推理文字字段（学生端只读展示）。
+    assert all("lead_md" in s for s in snapshot)
+
+
+@pytest.mark.asyncio
+async def test_compose_error_steps_no_swap_fallback() -> None:
+    # V2.2.0 审核加严：无典型规则命中时不再强行对调，返回空错步下标。
+    steps = [
+        {"ordinal": 1, "kind": "routine", "step_md": "代入数据得 $x = 1$"},
+        {"ordinal": 2, "kind": "routine", "step_md": "整理结论 $x = 1$"},
+    ]
+    snapshot, indices, reasons = ai_problem.compose_error_steps(steps)
+    assert indices == [] and reasons == []
+    assert all(s["verdict"] == "correct" for s in snapshot)
+
+
+@pytest.mark.asyncio
+async def test_equivalent_infinitesimal_misuse_rule() -> None:
+    # V2.2.0 典型错误：加减项中误用等价无穷小替换（丢高阶项）。
+    from app.services.solve.concept_perturb import perturb_step
+
+    hit = perturb_step("求极限 $\\sin x + x^2$", kind="key")
+    assert hit is not None and hit.rule == "equiv_infinitesimal_in_sum"
+    assert "等价无穷小" in hit.reason
+    # 纯乘除因子不触发该规则（可能命中其他规则，但不应是此规则）。
+    product = perturb_step("计算 $\\sin x \\cdot x$", kind="key")
+    assert product is None or product.rule != "equiv_infinitesimal_in_sum"
 
 
 @pytest.mark.asyncio
@@ -680,10 +713,11 @@ async def test_corrections_generate_falls_back_to_ai(
     assert resp.status_code == 200, resp.text
     item = resp.json()["data"]["item"]
     assert item["source"] == "auto"
-    wrong = [s for s in item["steps"] if s["verdict"] == "incorrect"]
-    assert 1 <= len(wrong) <= 2
+    assert all("verdict" not in s for s in item["steps"])
     row = await db.get(SolveErrorItem, uuid.UUID(item["id"]))
     assert row is not None and row.attempt_id is None
+    wrong = [s for s in row.wrong_steps if s["verdict"] == "incorrect"]
+    assert 1 <= len(wrong) <= 2
     problem = await db.get(SolveProblem, row.problem_id)
     assert problem is not None and problem.source == "ai"
     # 走了统一网关（V2.0.3 起 SOLVE 出题 + 可能的短判定），不是零模型规则。

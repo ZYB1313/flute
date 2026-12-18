@@ -36,7 +36,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 
 from app.api.deps import CurrentUser
 from app.api.isolation import RequestScope, ResolvedSpace, space_isolation
@@ -77,12 +77,14 @@ from app.services.solve_service import (
     create_error_items_for_attempt,
     enforce_solve_trial_quota,
     error_item_student_projection,
+    error_steps_student_view,
     load_owned_attempt,
     load_owned_error_item,
     problem_student_projection,
     require_solve_enabled,
     solve_trial_usage,
     step_latex_from_md,
+    step_prose_from_md,
     visible_published_problems,
 )
 
@@ -411,8 +413,9 @@ async def list_problems(
 ) -> dict[str, Any]:
     """Published problems of one book whose source page the caller may read.
 
-    V2.0.1：AI 生成题（source='ai'，node_id=NULL）没有来源节点，
-    书可读即可见；抽取题仍走节点可见性过滤。
+    V2.0.1：AI 生成题（source='ai'，node_id=NULL）没有来源节点；
+    V2.2.0 起 AI 题按账号隔离：只见本人命制的题与历史公共题
+    （created_by=NULL）；抽取题仍走节点可见性过滤。
     """
     await require_solve_enabled(session)
     pairs = await visible_published_problems(session, scope=scope, space_id=space.space_id)
@@ -425,6 +428,10 @@ async def list_problems(
                     SolveProblem.space_id == space.space_id,
                     SolveProblem.status == SolveProblemStatus.PUBLISHED,
                     SolveProblem.source == "ai",
+                    or_(
+                        SolveProblem.created_by == current.user.id,
+                        SolveProblem.created_by.is_(None),
+                    ),
                 )
                 # v2.1.1（需求4）：新出的题排最上面一行——按生成时间倒序。
                 .order_by(SolveProblem.created_at.desc(), SolveProblem.id.desc())
@@ -493,6 +500,12 @@ async def recent_activity(
                     SolveProblem.space_id.in_(space_ids),
                     SolveProblem.status == SolveProblemStatus.PUBLISHED,
                     or_(SolveProblem.node_id.is_(None), Node.deleted_at.is_(None)),
+                    # V2.2.0：他人命制的 AI 题不出现在我的最近列表（历史公共题保留）。
+                    or_(
+                        SolveProblem.source != "ai",
+                        SolveProblem.created_by == current.user.id,
+                        SolveProblem.created_by.is_(None),
+                    ),
                 )
                 .order_by(SolveProblem.created_at.desc(), SolveProblem.id.desc())
                 .limit(12)
@@ -723,11 +736,16 @@ async def generate_problem(
         steps: list[dict[str, Any]] = [
             {"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md} for ref in refs
         ]
+        # V2.2.0（需求⑬）：首个关键步之前给一点答案开头作引导——只取解答
+        # 首个数学段之前的散文（≤200 字），不写出任何关键步；无散文时给
+        # 静态审题引导。完整解答仍只存服务端（V-F3）。
+        opening = step_prose_from_md(problem.answer_md or "")[:200].strip()
         payload: dict[str, Any] = {
             "problem_id": str(problem.id),
             "title": problem.title,
             "statement_md": problem.statement_md,
             "steps": steps,
+            "opening_md": opening or "先审题：把已知条件与所求写清楚，再决定第一步的方向。",
         }
     else:
         try:
@@ -755,8 +773,9 @@ async def generate_problem(
             problem=problem,
             steps=steps,
         )
-        # V-F3：学生拿到的是 latex 展示快照（含错步），不是参考 step_md 原文。
-        steps = [dict(row) for row in item.wrong_steps]
+        # V-F3：学生拿到的是 latex 展示快照（含错步），不是参考 step_md 原文；
+        # V2.2.0 起投影剥掉 verdict，学生无法直接看出哪步有错。
+        steps = error_steps_student_view(item.wrong_steps)
         payload = {
             "problem_id": str(problem.id),
             "title": problem.title,
@@ -1591,23 +1610,35 @@ async def complete_attempt(
     already_done = attempt.status == SolveAttemptStatus.COMPLETED
     if not already_done:
         attempt.status = SolveAttemptStatus.COMPLETED
-        session.add(
-            LearningEntry(
-                user_id=current.user.id,
-                space_id=attempt.space_id,
-                chapter=problem.title if problem is not None else None,
-                entry_type=EntryType.SOLVE,
-                concept_name=(problem.title[:200] if problem is not None else None),
-                severity=None,
-                payload={
-                    "attempt_id": str(attempt.id),
-                    "problem_id": str(attempt.problem_id),
-                    "steps_total": len(steps),
-                    **counts,
-                },
-                tokens_used=None,
+        # V2.2.0（需求④）：从头重做后再完成，同一 attempt 只写一条台账
+        # （V-C2：ONE summary per attempt）——按 payload.attempt_id 查重。
+        entry_exists = (
+            await session.execute(
+                select(LearningEntry.id).where(
+                    LearningEntry.user_id == current.user.id,
+                    LearningEntry.entry_type == EntryType.SOLVE,
+                    LearningEntry.payload["attempt_id"].as_string() == str(attempt.id),
+                )
             )
-        )
+        ).first()
+        if entry_exists is None:
+            session.add(
+                LearningEntry(
+                    user_id=current.user.id,
+                    space_id=attempt.space_id,
+                    chapter=problem.title if problem is not None else None,
+                    entry_type=EntryType.SOLVE,
+                    concept_name=(problem.title[:200] if problem is not None else None),
+                    severity=None,
+                    payload={
+                        "attempt_id": str(attempt.id),
+                        "problem_id": str(attempt.problem_id),
+                        "steps_total": len(steps),
+                        **counts,
+                    },
+                    tokens_used=None,
+                )
+            )
         await create_error_items_for_attempt(session, user_id=current.user.id, attempt=attempt)
         await _append_event(
             session, attempt_id=attempt.id, kind="attempt_completed", payload=counts
@@ -1819,17 +1850,26 @@ async def error_step1(
     The response carries ONLY whether the guess was right -- never the correct
     index, never the reason (V-F3). A wrong guess keeps the stage at ``none``
     so the student can try again; nothing is deducted (V-D2).
+
+    V2.2.0 多错步：``is_error`` 表示所猜是否任一错步（快照 verdict=incorrect）。
+    猜中非首个错步时前端给诚实反馈，但仍从第一个错步开始订正；不泄露其余位置。
     """
     await require_solve_enabled(session)
     iid = parse_uuid_param(item_id, what="item_id")
     item = await load_owned_error_item(session, user_id=current.user.id, item_id=iid)
     expected = item.first_error_idx
     accepted = expected is not None and body.first_error_idx == expected
+    error_ordinals = {
+        int(row["ordinal"])
+        for row in (item.wrong_steps or [])
+        if isinstance(row, dict) and row.get("verdict") == "incorrect" and "ordinal" in row
+    }
+    is_error = (body.first_error_idx + 1) in error_ordinals
     if accepted and item.stage == SolveErrorStage.NONE:
         item.stage = SolveErrorStage.LOCATED
     await session.flush()
     await session.commit()
-    return ok({"accepted": accepted})
+    return ok({"accepted": accepted, "is_error": is_error})
 
 
 @router.post("/error-items/{item_id}/hint")
@@ -2112,3 +2152,46 @@ async def error_restart(
             statement_md=problem.statement_md if problem is not None else "",
         )
     )
+
+
+#: 「从头重做」清掉的过程事件（V2.2.0 需求④）。提示级别按 hint_given
+#: len+1、补写/continue 幂等回放按 steps_revealed——删掉这些事件，
+#: 层级与缓存自然归零；attempt_started/attempt_completed 留痕不删。
+_RESTART_CLEARED_EVENT_KINDS = (
+    "step_submitted",
+    "step_skipped",
+    "hint_given",
+    "steps_revealed",
+    "idea_guided",
+)
+
+
+@router.post("/attempts/{attempt_id}/restart")
+async def attempt_restart(
+    attempt_id: str,
+    current: CurrentUser,
+    session: DbSession,
+) -> dict[str, Any]:
+    """V2.2.0（需求④）「从头重做」：把一次大题作答整体归零重写.
+
+    清空全部 SolveStep 与过程事件（提交/跳过/提示/揭晓/思路），status 回
+    ``in_progress``——已完成的作答也能重做（完成端点的台账防重见
+    ``complete_attempt``：同一 attempt 只写一条 learning_entries）。
+    ``attempt_started`` / ``attempt_completed`` 事件与既有学习台账、改错
+    队列原样保留：重做不退还历史，也不重复入账。额度按 DISTINCT 题计，
+    重做同一道题不消耗新额度。确定性用户态重置：零 AI。
+    """
+    await require_solve_enabled(session)
+    aid = parse_uuid_param(attempt_id, what="attempt_id")
+    attempt = await load_owned_attempt(session, user_id=current.user.id, attempt_id=aid)
+    await session.execute(delete(SolveStep).where(SolveStep.attempt_id == attempt.id))
+    await session.execute(
+        delete(SolveEvent).where(
+            SolveEvent.attempt_id == attempt.id,
+            SolveEvent.kind.in_(_RESTART_CLEARED_EVENT_KINDS),
+        )
+    )
+    attempt.status = SolveAttemptStatus.IN_PROGRESS
+    await _append_event(session, attempt_id=attempt.id, kind="attempt_restarted", payload={})
+    await session.commit()
+    return ok({"attempt_id": str(attempt.id), "reset": True})

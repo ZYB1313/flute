@@ -26,9 +26,11 @@ import {
   extendUserTrial,
   forceLogoutUser,
   getTrialFunnel,
+  getUserActivity,
   listUsers,
   setUserStatus,
   type TrialFunnel,
+  type UserActivity,
 } from "@/api/adminConsole";
 import type { AdminUserRow } from "@/api/adminConsoleTypes";
 import { toApiError } from "@/api/client";
@@ -56,6 +58,15 @@ async function loadFunnel(): Promise<void> {
     funnel.value = await getTrialFunnel();
   } catch {
     funnel.value = null;
+  }
+}
+/** V2.2.0（需求⑫）用户活度卡：按真实学习行为计，与转化漏斗并列。 */
+const activity = ref<UserActivity | null>(null);
+async function loadActivity(): Promise<void> {
+  try {
+    activity.value = await getUserActivity();
+  } catch {
+    activity.value = null;
   }
 }
 /** 每个用户各自的延长试用天数。 */
@@ -121,6 +132,7 @@ async function onFilterChange(): Promise<void> {
 onMounted(() => {
   void refresh();
   void loadFunnel();
+  void loadActivity();
 });
 
 async function goPage(delta: number): Promise<void> {
@@ -233,6 +245,19 @@ function isExpired(iso: string | null): boolean {
       <div class="us-funnel-item"><span class="us-funnel-num">{{ funnel.activated }}</span><span>已激活</span></div>
       <div class="us-funnel-item"><span class="us-funnel-num">{{ (funnel.last_7_days.rate * 100).toFixed(1) }}%</span><span>近7天转化</span></div>
       <div class="us-funnel-item"><span class="us-funnel-num">{{ (funnel.last_30_days.rate * 100).toFixed(1) }}%</span><span>近30天转化</span></div>
+    </div>
+
+    <!-- V2.2.0（需求⑫）用户活度卡：按真实学习行为计，不含登录/浏览。 -->
+    <div v-if="activity" class="us-funnel" data-test="user-activity">
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ activity.dau }}</span><span>日活 DAU</span></div>
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ activity.wau }}</span><span>周活 WAU</span></div>
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ activity.mau }}</span><span>月活 MAU</span></div>
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ (activity.stickiness * 100).toFixed(1) }}%</span><span>粘性 DAU/MAU</span></div>
+      <div class="us-funnel-item"><span class="us-funnel-num">{{ activity.actions_per_active_user_7d }}</span><span>近7天人均行为</span></div>
+      <p class="us-activity-note">
+        口径：近 1/7/30 天内有学习行为（大题陪写事件、学习记录、AI 问答输入）的去重用户；
+        登录与浏览不计。粘性 = DAU÷MAU；人均行为 = 近 7 天行为总数÷WAU。
+      </p>
     </div>
 
     <div class="us-filter">
@@ -392,6 +417,10 @@ function isExpired(iso: string | null): boolean {
   font-size: var(--fs-xs); color: var(--c-text-muted);
 }
 .us-funnel-num { font-size: var(--fs-lg); font-weight: 700; color: var(--c-text); }
+.us-activity-note {
+  flex-basis: 100%; margin: 0;
+  font-size: var(--fs-xs); color: var(--c-text-faint); line-height: var(--lh-tight);
+}
 .us-filter { margin-top: var(--sp-3); }
 .us-extend { display: inline-flex; gap: var(--sp-1); align-items: center; }
 

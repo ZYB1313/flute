@@ -39,6 +39,8 @@ vi.mock("@/api/solve", () => ({
   submitSolveIdea: vi.fn(),
   // V2.1.3（需求一）：独立流式补写面板。
   streamSolveContinue: vi.fn(),
+  // V2.2.0（需求④）：大题从头重做（store 顶层 import，必须同步补）。
+  restartSolveAttempt: vi.fn(),
 }));
 
 // 购买流程组件桩：额度弹窗用例只验证「弹出来/收回去」，真实支付链路
@@ -153,8 +155,8 @@ const ERROR_ITEM = {
   problem_title: "求极限",
   statement_md: "题面",
   steps: [
-    { ordinal: 1, latex: "x", verdict: "incorrect" },
-    { ordinal: 2, latex: "1", verdict: "correct" },
+    { ordinal: 1, latex: "x" },
+    { ordinal: 2, latex: "1" },
   ],
   stage: "none",
   created_at: null,

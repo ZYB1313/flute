@@ -55,19 +55,14 @@ class User(UUIDPkMixin, TimestampMixin, Base):
     )
 
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False, index=True)
-    #: B1 要求的展示名。**可空且唯一**，这两个选择都是为了不破坏既有功能：
+    #: B1 要求的展示名。**可空、不唯一**（V2.2.0 起昵称允许不同用户共用）：
     #:
     #: * 可空 —— ``email`` 才是本项目的身份主键（既有注册流程是邮箱 + 验证码，
     #:   见模块 docstring）。若把 ``username`` 设成 NOT NULL，所有既有账号与所有
     #:   走邮箱注册的新账号都无法插入，等于直接废掉现有注册链路。
-    #: * 唯一 —— PostgreSQL 默认把 NULL 视为互不相等，所以「唯一且可空」正好表达
-    #:   「填了就不得撞名，没填的人随便多少个」。这是想要的语义，不需要
-    #:   NULLS NOT DISTINCT（那个特性是给 ``user_activations`` 防重复兑换用的，
-    #:   那里恰恰需要 NULL 相等）。
-    #:
-    #: 本阶段只建列，不改注册与登录流程（W1：不提前做后续阶段的事）。B4 的兑换
-    #: 流程要不要用它建号、I 组后台要不要展示它，都留给对应阶段决定。
-    username: Mapped[str | None] = mapped_column(String(120), unique=True, nullable=True)
+    #: * 不唯一 —— 昵称只是展示名，不是身份标识；账号隔离一律按 user_id，
+    #:   撞名不影响任何数据归属（V2.2.0 需求⑥，迁移删除 uq_users_username）。
+    username: Mapped[str | None] = mapped_column(String(120), nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String(100), nullable=True)
     role: Mapped[UserRole] = mapped_column(
         str_enum(UserRole, length=16),

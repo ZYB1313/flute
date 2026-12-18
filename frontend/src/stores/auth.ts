@@ -269,8 +269,8 @@ export const useAuthStore = defineStore("auth", () => {
    *
    * The nickname lives on the account server-side; this action posts it,
    * adopts the authoritative projection, and lets the caller close its
-   * dialog. A collision (409) surfaces via `fail()` -- the inline error in
-   * the dialog reads `error`, and the current user stays untouched.
+   * dialog. V2.2.0 起昵称可共用（不查重）；服务端失败经 `fail()` 透出，
+   * 弹窗内联读 `error`，当前 user 保持不变。
    *
    * Args:
    *   nickname: the desired nickname; empty/whitespace clears it.

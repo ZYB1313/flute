@@ -49,7 +49,7 @@ from app.services.isolation import UserScopedRepository
 from app.services.rag_context import estimate_tokens
 from app.services.scope import ContentScope, apply_node_scope, node_visible_to_user
 from app.services.solve.concept_perturb import perturb_step
-from app.services.solve_service import step_latex_from_md
+from app.services.solve_service import step_latex_from_md, step_prose_from_md
 
 __all__ = [
     "FEEDBACK_CORRECT",
@@ -875,7 +875,9 @@ async def generate_ai_problem(
     if payload is None:
         raise ServiceUnavailable("本次生成没有成功，请稍后重试")
 
-    problem = await _persist_ai_problem(session, space_id=space_id, payload=payload)
+    problem = await _persist_ai_problem(
+        session, space_id=space_id, user_id=user.id, payload=payload
+    )
     # 台账（观测面，best-effort）：用户请求 + 模型产物全文（含服务端解答）。
     from app.services.ai_content_service import record_ai_reply, record_user_input
 
@@ -891,7 +893,11 @@ async def generate_ai_problem(
 
 
 async def _persist_ai_problem(
-    session: AsyncSession, *, space_id: uuid.UUID, payload: AiProblemPayload
+    session: AsyncSession,
+    *,
+    space_id: uuid.UUID,
+    user_id: uuid.UUID,
+    payload: AiProblemPayload,
 ) -> SolveProblem:
     """Insert the AI problem + reference steps with a space-wide ai ordinal.
 
@@ -899,9 +905,13 @@ async def _persist_ai_problem(
     (space_id, ordinal) WHERE source='ai' 兜底；撞索引（并发同序号）时
     回滚到 savepoint 重取序号重试。
 
+    V2.2.0：记录 created_by（命制者），列表/最近动态按账号隔离；
+    历史行 created_by=NULL 视为公共题，所有人可见。
+
     Args:
         session: database session (caller commits).
         space_id: the book.
+        user_id: the composer (account isolation).
         payload: the validated problem.
 
     Returns:
@@ -925,6 +935,7 @@ async def _persist_ai_problem(
                     space_id=space_id,
                     node_id=None,
                     source="ai",
+                    created_by=user_id,
                     ordinal=next_ordinal,
                     title=payload.title,
                     statement_md=payload.statement_md,
@@ -964,16 +975,18 @@ def compose_error_steps(
 ) -> tuple[list[dict[str, Any]], list[int], list[str]]:
     """Inject 1-2 conceptual errors into a step list (display snapshot).
 
-    优先复用 concept_perturb.perturb_step（确定性概念变异，只动 key 步、
-    拒纯数值步）；一条规则都不命中时退化为「相邻两步内容对调」的概念性
-    顺序错误。错步总数 1-2，绝不多。
+    复用 concept_perturb.perturb_step（确定性概念变异，只动 key 步、
+    拒纯数值步）。V2.2.0 审核加严：**一条典型错误规则都不命中时不再
+    强行「对调两步」兜底**，返回空错步下标，由调用方拒绝生成（宁可不出，
+    不出乱改的题）。错步总数 1-2，绝不多。
 
     Args:
         steps: ``[{ordinal, kind, step_md}]`` 参考步骤（ordinal 连续）。
 
     Returns:
-        tuple: ``(展示快照 [{ordinal, latex, verdict}], 错步 0-based 下标,
-        服务端错因列表)``。快照其余步标 correct。
+        tuple: ``(展示快照 [{ordinal, latex, verdict, lead_md}], 错步
+        0-based 下标, 服务端错因列表)``。快照其余步标 correct；lead_md
+        为剥离公式后的推理文字（学生端只读）。
     """
     mutations: dict[int, tuple[str, str]] = {}
     for index, step in enumerate(steps):
@@ -982,10 +995,6 @@ def compose_error_steps(
         mutation = perturb_step(step["step_md"], kind=step["kind"])
         if mutation is not None:
             mutations[index] = (mutation.wrong_latex, mutation.reason)
-    swapped: tuple[int, int] | None = None
-    if not mutations and len(steps) >= 2:
-        # 无规则可命中：对调前两步的内容（推导顺序错乱是概念错误，不是算错数）。
-        swapped = (0, 1)
     snapshot: list[dict[str, Any]] = []
     error_indices: list[int] = []
     reasons: list[str] = []
@@ -997,13 +1006,14 @@ def compose_error_steps(
             verdict = SolveVerdict.INCORRECT.value
             error_indices.append(index)
             reasons.append(reason)
-        elif swapped is not None and index in swapped:
-            other = swapped[1] if index == swapped[0] else swapped[0]
-            latex = step_latex_from_md(steps[other]["step_md"])
-            verdict = SolveVerdict.INCORRECT.value
-            error_indices.append(index)
-            reasons.append("推导顺序被对调：两步的先后依赖是概念性约束，顺序错了结论不成立。")
-        snapshot.append({"ordinal": step["ordinal"], "latex": latex, "verdict": verdict})
+        snapshot.append(
+            {
+                "ordinal": step["ordinal"],
+                "latex": latex,
+                "verdict": verdict,
+                "lead_md": step_prose_from_md(step["step_md"]),
+            }
+        )
     return snapshot, error_indices, reasons
 
 
@@ -1028,6 +1038,9 @@ async def create_ai_error_item(
         SolveErrorItem: the created item (source='auto', attempt_id=None).
     """
     snapshot, error_indices, reasons = compose_error_steps(steps)
+    if not error_indices:
+        # V2.2.0：无典型概念错误可注入 → 不出题（不对调、不乱改）。
+        raise NotFound("本书暂无可自动命制的题目")
     repo = UserScopedRepository(session, SolveErrorItem, user_id=user_id)
     item_id = await repo.insert(
         space_id=space_id,

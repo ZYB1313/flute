@@ -539,3 +539,91 @@ async def trial_funnel(
         "last_7_days": await _window(7),
         "last_30_days": await _window(30),
     })
+
+
+@router.get("/users/activity")
+async def users_activity(
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """用户活度统计（V2.2.0 需求⑫）——按真实学习行为计，不按登录计.
+
+    口径（全部为滚动时间窗，UTC）：
+
+    * **行为事件** = 三张只追加台账的并集：``solve_events``（大题陪写的
+      提交/跳过/提示/揭晓/思路/开始/完成，经 attempt 归属到用户）、
+      ``learning_entries``（答错/薄弱概念/费曼结论等学习记录）、
+      ``ai_user_messages``（问答/费曼/命题的用户输入）。登录、浏览不计。
+    * **DAU / WAU / MAU** = 近 1 / 7 / 30 天内至少产生 1 条行为事件的
+      去重用户数（仅计未删除账号；已软删的学习记录不计）。
+    * **粘性** = DAU / MAU（MAU 为 0 时记 0，不除零）。
+    * **近 7 天人均行为** = 近 7 天行为事件总数 / WAU（WAU 为 0 时记 0）。
+
+    与「试用转化漏斗」的区别：漏斗量的是**权限状态**（注册→试用→激活），
+    一个激活后从不学习的账号在漏斗里是「成功」，在活度里是零——本端点
+    补的就是这个盲区。
+
+    Args:
+        session: request-scoped database session.
+        current: authenticated admin principal.
+
+    Returns:
+        dict[str, Any]: activity counters, stickiness and per-capita actions.
+    """
+    from sqlalchemy import union_all
+
+    from app.models.ai_message import AiUserMessage
+    from app.models.learning import LearningEntry
+    from app.models.solve import SolveAttempt, SolveEvent
+
+    now = datetime.now(UTC)
+    non_deleted = User.status != UserStatus.DELETED
+
+    # 三路行为事件归一成 (user_id, created_at)；solve_events 经 attempt 挂用户。
+    streams = [
+        select(SolveAttempt.user_id.label("user_id"), SolveEvent.created_at.label("at")).join(
+            SolveAttempt, SolveEvent.attempt_id == SolveAttempt.id
+        ),
+        select(LearningEntry.user_id.label("user_id"), LearningEntry.created_at.label("at")).where(
+            LearningEntry.deleted_at.is_(None)
+        ),
+        select(
+            AiUserMessage.user_id.label("user_id"), AiUserMessage.created_at.label("at")
+        ),
+    ]
+    events = union_all(*streams).subquery()
+
+    async def _active_users(days: int) -> int:
+        since = now - timedelta(days=days)
+        stmt = (
+            select(func.count(func.distinct(events.c.user_id)))
+            .select_from(events.join(User, User.id == events.c.user_id))
+            .where(non_deleted, events.c.at >= since)
+        )
+        return int(await session.scalar(stmt) or 0)
+
+    dau = await _active_users(1)
+    wau = await _active_users(7)
+    mau = await _active_users(30)
+
+    since_7 = now - timedelta(days=7)
+    actions_7d = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(events.join(User, User.id == events.c.user_id))
+            .where(non_deleted, events.c.at >= since_7)
+        )
+        or 0
+    )
+    stickiness = round(dau / mau, 4) if mau else 0.0
+    actions_per_wau = round(actions_7d / wau, 2) if wau else 0.0
+
+    return ok({
+        "dau": dau,
+        "wau": wau,
+        "mau": mau,
+        "stickiness": stickiness,
+        "actions_7d": actions_7d,
+        "actions_per_active_user_7d": actions_per_wau,
+        "basis": "solve_events + learning_entries + ai_user_messages（学习行为，不含登录/浏览）",
+    })

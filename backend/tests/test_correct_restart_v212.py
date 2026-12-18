@@ -175,7 +175,8 @@ async def test_restart_resets_stage_and_histories(
     data = resp.json()["data"]
     assert data["stage"] == "none"
     assert data["explanation_level"] == 0
-    assert data["steps"] == [{"ordinal": 1, "latex": "x", "verdict": "incorrect"}]
+    # V2.2.0：学生投影剥掉 verdict（V-F3），只留展示字段。
+    assert data["steps"] == [{"ordinal": 1, "latex": "x"}]
     # V-F3：判定依据绝不出学生端。
     assert "first_error_idx" not in data
     assert "standard_reason" not in data

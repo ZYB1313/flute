@@ -397,6 +397,21 @@ export function getTrialFunnel(): Promise<TrialFunnel> {
   return adminGet<TrialFunnel>("/admin/trial/funnel");
 }
 
+/** V2.2.0（需求⑫）用户活度卡数据：按真实学习行为计（不含登录/浏览）。 */
+export interface UserActivity {
+  dau: number;
+  wau: number;
+  mau: number;
+  /** DAU/MAU，0–1；MAU 为 0 时后端记 0。 */
+  stickiness: number;
+  actions_7d: number;
+  actions_per_active_user_7d: number;
+  basis: string;
+}
+export function getUserActivity(): Promise<UserActivity> {
+  return adminGet<UserActivity>("/admin/users/activity");
+}
+
 /**
  * 启用 / 禁用账号。
  *

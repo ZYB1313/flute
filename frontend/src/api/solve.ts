@@ -74,7 +74,8 @@ export interface SolveErrorItem {
   problem_id: string;
   problem_title: string;
   statement_md: string;
-  steps: { ordinal: number; latex: string; verdict: SolveVerdict }[];
+  /** V2.2.0：投影不含 verdict（防泄露 V-F3）；lead_md 是步骤间只读推理文字。 */
+  steps: { ordinal: number; latex: string; lead_md?: string }[];
   stage: SolveErrorStage;
   created_at: string | null;
   /**
@@ -144,6 +145,8 @@ export interface SolveGenerateResult {
   statement_md: string;
   steps: SolveGenStep[];
   quota: SolveTrialQuota;
+  /** V2.2.0：第一个关键步之前的答案开头引导（不含关键步本身）。旧后端可缺省。 */
+  opening_md?: string;
 }
 
 /**
@@ -377,12 +380,14 @@ export function fetchSolveErrorHint(itemId: string): Promise<SolveHintResult> {
   );
 }
 
-/** 台阶一：学生自己定位第一个错步（0-based）。响应只有 accepted，无正确答案。 */
+/** 台阶一：学生自己定位第一个错步（0-based）。
+ *  accepted=是否第一个错步（推进台阶二）；V2.2.0 多错步：is_error=所猜是否
+ *  任一错步（猜中非首个错步时给诚实反馈，不泄露其余错步位置）。 */
 export function solveErrorStep1(
   itemId: string,
   firstErrorIdx: number,
-): Promise<{ accepted: boolean }> {
-  return apiPost<{ accepted: boolean }>(
+): Promise<{ accepted: boolean; is_error?: boolean }> {
+  return apiPost<{ accepted: boolean; is_error?: boolean }>(
     `/solve/error-items/${encodeURIComponent(itemId)}/step1`,
     { first_error_idx: firstErrorIdx },
   );
@@ -407,6 +412,19 @@ export function solveErrorStep3(
 export function restartSolveErrorItem(itemId: string): Promise<SolveErrorItem> {
   return apiPost<SolveErrorItem>(
     `/solve/error-items/${encodeURIComponent(itemId)}/restart`,
+  );
+}
+
+/**
+ * V2.2.0（需求④）「从头重做」：把一次大题作答整体归零重写。
+ * 服务端清空全部步骤与过程事件（提交/跳过/提示/揭晓/思路），状态回
+ * in_progress；学习台账与改错队列保留（同一作答只入账一次）。零 AI。
+ */
+export function restartSolveAttempt(
+  attemptId: string,
+): Promise<{ attempt_id: string; reset: boolean }> {
+  return apiPost<{ attempt_id: string; reset: boolean }>(
+    `/solve/attempts/${encodeURIComponent(attemptId)}/restart`,
   );
 }
 

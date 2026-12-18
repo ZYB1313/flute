@@ -338,8 +338,8 @@ async def test_generate_correction_shape_and_idempotency(
         assert item["source"] == "auto"
         assert "first_error_idx" not in item
         assert "standard_reason" not in item
-        assert item["steps"][0]["verdict"] == "incorrect"
-        assert item["steps"][1]["verdict"] == "correct"
+        # V2.2.0：学生投影不再携带 verdict（V-F3），判定只在服务端快照。
+        assert all("verdict" not in s for s in item["steps"])
         # 幂等：同题再命制返回同一项，不重复扣额。
         second = await client.post(f"/api/v1/solve/spaces/{space.slug}/corrections/generate")
         assert second.status_code == 200

@@ -54,9 +54,11 @@ export function cnToNumber(s: string): string {
  */
 export function stripMathFillers(raw: string): string {
   let t = raw.trim();
-  t = t.replace(/^(?:设函数|设|令|已知|若|当|求(?!和|导)|计算|证明|解[:：]?|由题意(?:可得)?)+/g, "");
+  // V2.2.0：「解得」整体剥（先于「解」匹配），残留的单字「得」也剥——
+  // 否则「解得x=2」剩「得x=2」，「得」被并入公式造成语法错误（需求⑩）。
+  t = t.replace(/^(?:设函数|设|令|已知|若|当|求(?!和|导)|计算|证明|解得|解[:：]?|由题意(?:可得)?)+/g, "");
   // V2.1.1：「所以」改走符号映射（\therefore），不再当填充词剥掉。
-  t = t.replace(/^(?:函数|其中|并且|且|则|于是|因此|可得|得到|有)+/g, "");
+  t = t.replace(/^(?:函数|其中|并且|且|则|于是|因此|可得|得到|得|有)+/g, "");
   t = t.replace(/(?:时的值|时的取值|时的结果|时的解|的值|处的值|处|时)$/g, "");
   return t.trim();
 }
@@ -214,7 +216,8 @@ export function splitMathSegments(raw: string): RawSegment[] {
     if (ch === ")" || ch === "）" || ch === "]" || ch === "］") d = Math.max(0, d - 1);
   }
   // 「溶/反应/生成/加热/沉淀/催化」是化学语境动词，不作为切分点（保化学名完整）。
-  const sep = /[，。；、！？\n]|其中|求(?!和|导|溶|反应|生成)|当(?=[A-Za-z0-9])|[,;]|\s+(?=[A-Za-z]\s*=)/g;
+  // V2.2.0：「解得」是段间连接词，切开而不是并进公式（需求⑩）。
+  const sep = /[，。；、！？\n]|解得|其中|求(?!和|导|溶|反应|生成)|当(?=[A-Za-z0-9])|[,;]|\s+(?=[A-Za-z]\s*=)/g;
   const cuts: number[] = [];
   let m: RegExpExecArray | null;
   while ((m = sep.exec(raw)) !== null) {

@@ -123,9 +123,10 @@ export function redeemCode(activation_code: string): Promise<UserOut> {
 /**
  * Set (or clear) the account nickname (V2.1.2 需求4).
  *
- * The nickname is bound to the account server-side (users.username, unique);
- * a collision comes back as 409 with a human-readable message. An empty or
- * whitespace-only value clears it, falling back to the email in the UI.
+ * The nickname is bound to the account server-side (users.username). Since
+ * V2.2.0 it is a display name only -- different accounts may share it (no
+ * uniqueness check). An empty or whitespace-only value clears it, falling
+ * back to the email in the UI.
  *
  * Args:
  *   nickname: the desired nickname; server trims and caps at 20 chars.

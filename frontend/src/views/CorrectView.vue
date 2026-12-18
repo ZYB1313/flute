@@ -13,9 +13,9 @@
 import katex from "katex";
 import { NButton, NSelect, NSpin } from "naive-ui";
 import { computed, onMounted, ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { useRoute } from "vue-router";
 
-import type { SolveErrorItem, SolveRecentAttempt, SolveVerdict } from "@/api/solve";
+import type { SolveErrorItem, SolveVerdict } from "@/api/solve";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
@@ -28,7 +28,6 @@ import { useSolveStore } from "@/stores/solve";
 const store = useSolveStore();
 const reader = useReaderStore();
 const route = useRoute();
-const router = useRouter();
 
 const slug = ref<string | null>(null);
 
@@ -169,13 +168,13 @@ async function onHint(): Promise<void> {
   await store.requestErrorHint(store.currentItemId);
 }
 
-// ---- V2.1.2：改完的题可以「再做一遍」，三步订正从头重走 ----------------------
+// ---- V2.1.2 / V2.2.0：任意进度都可「再做一遍」，清空上一轮记录从头重走 --------
 async function onRestart(): Promise<void> {
   if (!store.currentItemId) return;
   await store.restartErrorItem(store.currentItemId);
 }
 
-// ---- V2.1.1（契约1）：未选书时的「最近新出 / 最近做过」两区 ----------------
+// ---- V2.1.1（契约1）：未选书时的「最近新出」区（V2.2.0 起不再展示解答题） ----
 
 /** 点最近新出的一道改错题：按投影 space_slug 加载该书队列后打开条目。 */
 async function onOpenRecent(item: SolveErrorItem): Promise<void> {
@@ -191,28 +190,12 @@ async function onOpenRecent(item: SolveErrorItem): Promise<void> {
   }
 }
 
-/** 点最近做过的一条：带 space/problem 参数跳陪写页续答（attempt 服务端续用）。
- *  订正页不渲染作答面板，续答走 SolveView 的深链约定（与首页大卡同口径）。 */
-function onResumeRecent(attempt: SolveRecentAttempt): void {
-  if (!attempt.space_slug || !attempt.problem_id) return;
-  void router.push({
-    name: "solve",
-    query: { space: attempt.space_slug, problem: attempt.problem_id },
-  });
-}
-
-/** 「最近做过」状态短语（与 SolveView 同口径）。 */
-const ATTEMPT_STATUS_LABEL: Record<string, string> = {
-  in_progress: "进行中",
-  completed: "已完成",
-};
-
 onMounted(async () => {
   void store.loadQuota();
   if (reader.spaces.length === 0) {
     await reader.loadSpaces();
   }
-  // V2.1.1（契约1）：未选书时默认展示「最近新出 / 最近做过」两区。
+  // V2.1.1（契约1）：未选书时默认展示「最近新出」区（V2.2.0 起不展示解答题）。
   void store.loadRecent();
   // 首页「去订正」带 space/item 参数直达订正面板。
   const qSpace = route.query.space;
@@ -285,7 +268,7 @@ onMounted(async () => {
         <p v-if="store.generateError" class="correct__generate-error" role="alert">
           {{ store.generateError }}
         </p>
-        <!-- V2.1.1（契约1）：未选书默认展示「最近新出 / 最近做过」，点题进入。 -->
+        <!-- V2.1.1（契约1）：未选书默认展示「最近新出」，点题进入（V2.2.0 移除解答题区）。 -->
         <template v-if="!slug">
           <p class="correct__recent-guide">
             先选一本书，或直接命制；也可以从下面的最近动态接着练。
@@ -317,33 +300,8 @@ onMounted(async () => {
                 </li>
               </ul>
             </section>
-            <section
-              v-if="store.recentAttempts.length"
-              class="correct__recent"
-              aria-label="最近做过"
-              data-test="correct-recent-attempts"
-            >
-              <h2 class="correct__recent-title">最近做过</h2>
-              <ul class="correct__recent-list">
-                <li v-for="attempt in store.recentAttempts" :key="attempt.attempt_id">
-                  <button
-                    type="button"
-                    class="correct__recent-item"
-                    :data-test="`correct-recent-attempt-${attempt.attempt_id}`"
-                    @click="onResumeRecent(attempt)"
-                  >
-                    <span class="correct__recent-name">{{ attempt.title }}</span>
-                    <span class="correct__recent-meta">
-                      {{ attempt.space_name }} ·
-                      {{ ATTEMPT_STATUS_LABEL[attempt.status] ?? attempt.status }} ·
-                      已写 {{ attempt.steps_done }} 步
-                    </span>
-                  </button>
-                </li>
-              </ul>
-            </section>
             <EmptyState
-              v-if="!store.recentErrorItems.length && !store.recentAttempts.length"
+              v-if="!store.recentErrorItems.length"
               variant="empty"
               title="先选一本书，或直接命制"
               description="在上方选择一本书可浏览待订正错题；点「自动命制一道改错题」，在弹窗里选书后即刻开始。"
@@ -417,7 +375,6 @@ onMounted(async () => {
               </button>
               <span class="correct-panel__top-label">订正中 · 猜错不扣分</span>
               <NButton
-                v-if="store.currentItem.stage === 'corrected'"
                 type="primary"
                 size="small"
                 class="correct__restart"
@@ -455,6 +412,13 @@ onMounted(async () => {
               :key="step.ordinal"
               class="correct__step"
             >
+              <!-- V2.2.0：关键步骤之间的推理过程文字，只读不可点击。 -->
+              <div
+                v-if="step.lead_md"
+                class="correct__step-lead"
+                data-test="correct-step-lead"
+                v-html="statementHtml(step.lead_md)"
+              />
               <button
                 type="button"
                 class="correct__step-btn"
@@ -833,6 +797,20 @@ onMounted(async () => {
   gap: var(--sp-2);
 }
 
+/* V2.2.0：关键步骤之间的推理过程文字——只读排版，无点击语义。 */
+.correct__step-lead {
+  margin: 0 0 var(--sp-1);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-prose);
+  color: var(--c-text-muted);
+  user-select: text;
+}
+
+.correct__step-lead :deep(p) {
+  margin: 0;
+}
+
 .correct__step-btn {
   width: 100%;
   min-height: 44px;
@@ -1028,6 +1006,8 @@ onMounted(async () => {
   inset: 0;
   /* 高于外壳（header/drawer/overlay），低于选书弹窗（+60）与额度购买弹窗。 */
   z-index: calc(var(--z-overlay) + 40);
+  /* V2.2.0：显式文字色，避免继承外壳在深浅色切换后玩法卡读不出。 */
+  color: var(--c-text);
   background-color: var(--c-paper-bg, var(--c-bg));
   background-image: radial-gradient(
     var(--c-paper-dot, var(--c-border)) 1px,
@@ -1082,7 +1062,7 @@ onMounted(async () => {
   color: var(--c-text-muted);
 }
 
-/* V2.1.2：再做一遍——订正完成后的醒目实底主按钮。 */
+/* V2.1.2 / V2.2.0：再做一遍——任意进度可用的醒目实底主按钮。 */
 .correct__restart {
   margin-left: auto;
   background: var(--c-accent);
@@ -1142,6 +1122,7 @@ onMounted(async () => {
   margin: 0 0 var(--sp-2);
   font-size: var(--fs-base);
   font-weight: 650;
+  color: var(--c-text);
 }
 
 .correct__mode-card-list {
@@ -1152,6 +1133,7 @@ onMounted(async () => {
   gap: var(--sp-1);
   font-size: var(--fs-sm);
   line-height: var(--lh-prose);
+  color: var(--c-text);
 }
 
 /* ---- 台阶一行：步骤列表 + 题旁 AI 提示球 ---- */

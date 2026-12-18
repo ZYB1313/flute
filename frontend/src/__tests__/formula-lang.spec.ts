@@ -151,6 +151,20 @@ describe("填充词过滤与长文本分段", () => {
     expect(segs.map((s) => s.text)).toEqual(["f(x,y)=x+y"]);
   });
 
+  it("V2.2.0（需求⑩）：「解得」整体剥离/切分，绝不残留单字「得」并入公式", () => {
+    expect(stripMathFillers("解得x=2")).toBe("x=2");
+    expect(stripMathFillers("解得 x=2")).toBe("x=2");
+    // 段间连接词：「解得」切开，前后各成一段，「得」不进任何公式段。
+    const segs = splitMathSegments("由题意x+1=3解得x=2");
+    const texts = segs.map((s) => s.text);
+    expect(texts).toContain("x=2");
+    expect(texts.some((t) => t.includes("得"))).toBe(false);
+    // 整句提取同样干净。
+    const extracted = extractFormulaSegments("两边平方解得x=2").map((s) => s.text);
+    expect(extracted).toContain("x=2");
+    expect(extracted.some((t) => t.includes("得"))).toBe(false);
+  });
+
   it("无数学含义的纯文字段被丢弃", () => {
     const segs = extractFormulaSegments("综上所述，由题意可得结论成立");
     expect(segs).toEqual([]);

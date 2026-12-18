@@ -47,6 +47,8 @@ vi.mock("@/api/solve", () => ({
   skipSolveStep: vi.fn(),
   fetchSolveRecent: vi.fn(),
   submitSolveIdea: vi.fn(),
+  // V2.2.0（需求④）：大题从头重做（store 顶层 import，必须同步补）。
+  restartSolveAttempt: vi.fn(),
 }));
 
 vi.mock("@/api/content", () => ({
@@ -119,12 +121,14 @@ import {
   fetchSolveRecent,
   fetchSolveTrialQuota,
   generateSolveProblem,
+  restartSolveAttempt,
   revealSolveSteps,
   streamSolveContinue,
   submitSolveStep,
   type SolveGenerateResult,
 } from "@/api/solve";
 import { useReaderStore } from "@/stores/reader";
+import { useSolveStore } from "@/stores/solve";
 import SolveView from "@/views/SolveView.vue";
 
 const mockedProblems = vi.mocked(fetchSolveProblems);
@@ -136,6 +140,7 @@ const mockedGenSolve = vi.mocked(generateSolveProblem);
 const mockedReveal = vi.mocked(revealSolveSteps);
 const mockedContinue = vi.mocked(streamSolveContinue);
 const mockedHint = vi.mocked(fetchSolveHint);
+const mockedRestart = vi.mocked(restartSolveAttempt);
 
 /** V2.1.3：补写改走独立流式面板——mock 一个吐帧即结束的生成器。 */
 function continueFrames(anchorMd: string, fillMd: string) {
@@ -172,6 +177,8 @@ const GEN: SolveGenerateResult = {
   problem_id: "gp1",
   title: "拉格朗日中值定理应用",
   statement_md: "证明存在 $\\xi$ 使 $f'(\\xi)=1$",
+  // V2.2.0（需求⑬）：开头引导——只给答案开头一点点，不写出第一个关键步。
+  opening_md: "先确认函数在闭区间上连续、开区间内可导，再考虑套用中值定理。",
   steps: [
     { ordinal: 1, kind: "key", step_md: "秘密关键步参考一" },
     { ordinal: 2, kind: "routine", step_md: "$f(b)-f(a)=2$" },
@@ -206,6 +213,7 @@ beforeEach(() => {
     continueFrames("$f'(\\xi)=1$ 的完整推导", "接着化简 $f(b)-f(a)=2$。") as never,
   );
   mockedHint.mockResolvedValue({ level: 1, max_level: 2, hint_md: "想想**中值定理**" });
+  mockedRestart.mockResolvedValue({ attempt_id: "a1", reset: true });
 });
 
 /** 陪写模式：生成 → 选书 → 进入做题面板（与 solve-views 同范式）。 */
@@ -305,6 +313,85 @@ describe("SolveView：V2.1.2 写到下一步（门控＋高亮＋锚解答）", 
     // 面板只读：没有输入槽；学生输入原样保留。
     expect(panel.find("textarea").exists()).toBe(false);
     expect((input.element as HTMLTextAreaElement).value).toBe("f'(\\xi)=1");
+    wrapper.unmount();
+  });
+});
+
+describe("SolveView：V2.2.0 从头重做（需求④）", () => {
+  it("顶栏有重做按钮；点击弹二次确认，取消不调接口、不清输入", async () => {
+    const wrapper = await mountAndGenerate();
+    const btn = wrapper.find('[data-test="solve-restart"]');
+    expect(btn.exists()).toBe(true);
+    expect(btn.text()).toContain("从头重做");
+    // 先写一步，确认取消后输入仍在。
+    await wrapper.findAll('[data-test="solve-latex-input"]')[0]!.setValue("f'(\\xi)=1");
+    await btn.trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-restart-confirm"]').exists()).toBe(true);
+    await wrapper.find('[data-test="solve-restart-cancel"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-restart-confirm"]').exists()).toBe(false);
+    expect(mockedRestart).not.toHaveBeenCalled();
+    expect(
+      (wrapper.findAll('[data-test="solve-latex-input"]')[0]!.element as HTMLTextAreaElement).value,
+    ).toBe("f'(\\xi)=1");
+    wrapper.unmount();
+  });
+
+  it("确认重做：调接口清空已写步骤与判定，保留题面与开头引导", async () => {
+    const wrapper = await mountAndGenerate();
+    const store = useSolveStore();
+    await wrapper.findAll('[data-test="solve-latex-input"]')[0]!.setValue("f'(\\xi)=1");
+    await wrapper.find('[data-test="solve-submit-1"]').trigger("click");
+    await flushPromises();
+    expect(store.solvingSteps[0]!.verdict).toBe("correct");
+    await wrapper.find('[data-test="solve-restart"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-test="solve-restart-ok"]').trigger("click");
+    await flushPromises();
+    expect(mockedRestart).toHaveBeenCalledWith("a1");
+    expect(wrapper.find('[data-test="solve-restart-confirm"]').exists()).toBe(false);
+    // 输入与判定清空，但题面/开头引导/参考栏仍在（同一 attempt 重写）。
+    expect(
+      (wrapper.findAll('[data-test="solve-latex-input"]')[0]!.element as HTMLTextAreaElement).value,
+    ).toBe("");
+    expect(store.solvingSteps[0]!.verdict).toBeNull();
+    expect(store.solvingSteps[0]!.latex).toBe("");
+    expect(wrapper.find('[data-test="solve-opening"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="solve-refs"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("SolveView：V2.2.0 参考步骤栏与开头引导（需求⑤⑬）", () => {
+  it("参考栏默认折叠且折叠时参考文本不进 DOM（V-F3）；点开才渲染全部参考步", async () => {
+    const wrapper = await mountAndGenerate();
+    const refs = wrapper.find('[data-test="solve-refs"]');
+    expect(refs.exists()).toBe(true);
+    expect(refs.text()).toContain("查看参考步骤");
+    expect(refs.text()).toContain("3 步");
+    // 折叠态：秘密关键步参考绝不预渲染进 DOM。
+    expect(wrapper.text()).not.toContain("秘密关键步参考一");
+    expect(wrapper.text()).not.toContain("秘密关键步参考二");
+    // 主动点开 → 渲染全部参考步（含关键步正确内容）。
+    (refs.element as HTMLDetailsElement).open = true;
+    await refs.trigger("toggle");
+    await flushPromises();
+    expect(wrapper.text()).toContain("秘密关键步参考一");
+    expect(wrapper.text()).toContain("秘密关键步参考二");
+    expect(refs.findAll(".solve__ref-step").length).toBe(3);
+    wrapper.unmount();
+  });
+
+  it("开头引导渲染服务端 opening_md，带「开头引导」标记", async () => {
+    const wrapper = await mountAndGenerate();
+    const opening = wrapper.find('[data-test="solve-opening"]');
+    expect(opening.exists()).toBe(true);
+    expect(opening.text()).toContain("开头引导");
+    // AiMarkdown ~100ms 节流，等一个窗口让正文落地。
+    await new Promise((r) => setTimeout(r, 160));
+    await flushPromises();
+    expect(opening.element.textContent).toContain("先确认函数在闭区间上连续");
     wrapper.unmount();
   });
 });
