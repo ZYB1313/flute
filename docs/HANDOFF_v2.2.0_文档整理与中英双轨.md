@@ -14,6 +14,7 @@
 - 参考类加沿革注记：真机测试清单、三份转写对照表、HANDOFF_v2.1.2（沿革文档，禁改正文数字）。
 - 新建英文组 `docs/en/` 4 篇：PROJECT_OVERVIEW / HANDOFF_MASTER / PBL_PILOT_PLAN / PROJECT_HANDOFF（与中文组同口径，多文档形式，不揉一篇）。
 - `.gitignore` 追加 `/backend/backups-local/` 与 `/frontend/.tmp-formula/`。
+- **同日追加清理（站主指令）**：删除 docs 内 6 份纯沿革存档——三份转写对照表（tutor测验/费曼讲解/自建库搭建）、语法探测报告、费曼对话树方案_v1、HANDOFF_v2.1.2。其结论均已冻结在代码 prompt 模块（quiz_prompt_v*、feynman_prompt_v1_*、自建库模块）与概述/总纲正文，原件 git 历史可找回；HANDOFF模板、概述 §12、总纲 §3、en/PROJECT_HANDOFF 的残留引用已同步改写。
 
 ## 2. 验收结果
 

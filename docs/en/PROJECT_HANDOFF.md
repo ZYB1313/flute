@@ -12,8 +12,7 @@ cd flute
 ```
 Then read, in order:
 1. `docs/en/PROJECT_OVERVIEW.md` → `docs/en/HANDOFF_MASTER.md` → `docs/en/PBL_PILOT_PLAN.md`
-2. `docs/HANDOFF_v2.2.0_文档整理与中英双轨.md` (latest round) and, if needed,
-   `docs/HANDOFF_v2.1.2_测试报告与修复效果.md`
+2. `docs/HANDOFF_v2.2.0_文档整理与中英双轨.md` (latest round). Older HANDOFF files have been pruned; use git history if needed.
 3. `docs/MASTER_PROMPT.md` — engineering law (calibration note on top distinguishes
    still-valid disciplines from historical status descriptions)
 4. `docs/项目概述.md` — full system detail (zh)
