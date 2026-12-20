@@ -160,6 +160,7 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
         "learning_entries": 0,
         "solve_attempts": 0,
         "solve_error_items": 0,
+        "pbl_rows": 0,
     }
     async with task_session(session) as db:
         cfg = await trial_config(db)
@@ -222,6 +223,19 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
             )
             purged_rows["solve_attempts"] += int(sa_result.rowcount or 0)
             purged_rows["solve_error_items"] += int(sei_result.rowcount or 0)
+            # V2.3.0：微项目学习记录同口径逻辑删除。解锁与评审记录不动——那是
+            # 已经付过的钱（或用掉的免费次数），恢复后不能重新计。
+            from app.models.pbl import PblEvent, PblMastery, PblSession
+
+            pbl_rows = 0
+            for model in (PblSession, PblMastery):
+                gone = await db.execute(
+                    update(model)
+                    .where(model.user_id == user.id, model.deleted_at.is_(None))
+                    .values(deleted_at=now)
+                )
+                pbl_rows += int(getattr(gone, "rowcount", 0) or 0)
+            purged_rows["pbl_rows"] += pbl_rows
             user.trial_data_purged_at = now
             purged_accounts += 1
             await write_audit(
@@ -234,6 +248,7 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
                     "learning_entries": int(le.rowcount or 0),
                     "solve_attempts": int(sa_result.rowcount or 0),
                     "solve_error_items": int(sei_result.rowcount or 0),
+                    "pbl_rows": pbl_rows,
                     "physical": cfg.physical_purge,
                 },
             )
@@ -251,6 +266,9 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
                 await db.execute(delete(SolveStep).where(SolveStep.attempt_id.in_(attempt_ids)))
                 await db.execute(delete(SolveErrorItem).where(SolveErrorItem.user_id == user.id))
                 await db.execute(delete(SolveAttempt).where(SolveAttempt.user_id == user.id))
+                await db.execute(delete(PblEvent).where(PblEvent.user_id == user.id))
+                await db.execute(delete(PblSession).where(PblSession.user_id == user.id))
+                await db.execute(delete(PblMastery).where(PblMastery.user_id == user.id))
         if purged_accounts:
             await db.commit()
     logger.info("trial data purge done: accounts=%s rows=%s", purged_accounts, purged_rows)

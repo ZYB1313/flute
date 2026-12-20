@@ -135,6 +135,13 @@ beat_schedule = {
         "schedule": crontab(minute="*/30"),
         "options": {"queue": "maintenance"},
     },
+    # V2.3.0 微项目复习提醒：每日 10:00 扫到期卡片，每人 7 天至多一封；
+    # 总开关 pbl_review_mail_enabled 默认关，关着时这一跳只读一次配置。
+    "pbl-review-reminder": {
+        "task": "app.tasks.pbl_tasks.send_review_reminders",
+        "schedule": crontab(hour=10, minute=0),
+        "options": {"queue": "maintenance"},
+    },
 }
 
 # Register the schedule on the app so `celery -A app.tasks.celery_app beat`

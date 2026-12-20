@@ -42,6 +42,44 @@ export interface QuizQuestion {
   difficulty: "easy" | "medium" | "hard";
   /** v1.7 需求6：综合测试时题目归属章节；单章模式缺省。 */
   chapter?: string;
+  /** V2.3.0：考察层次（概念辨析 / 知识应用 / 综合运用）。 */
+  level?: QuizLevel;
+  /** V2.3.0：组卷时本题分值，整卷 100 分。 */
+  score?: number;
+}
+
+/** 考察层次。 */
+export type QuizLevel = "understand" | "apply" | "integrate";
+
+/** 考察层次的展示名（与后端 `quiz_paper.LEVEL_LABELS` 一致）。 */
+export const QUIZ_LEVEL_LABELS: Record<QuizLevel, string> = {
+  understand: "概念辨析",
+  apply: "知识应用",
+  integrate: "综合运用",
+};
+
+/** 试卷的一个分区。 */
+export interface QuizSection {
+  level: QuizLevel;
+  label: string;
+  count: number;
+  score: number;
+}
+
+/** 组卷说明：选定笔记 → 重点知识点 → 题量（零模型调用，可随勾选实时重算）。 */
+export interface QuizBlueprint {
+  /** 本卷题数。 */
+  count: number;
+  /** 正文里一共识别到的重点数。 */
+  found: number;
+  /** 实际进入本卷的重点数。 */
+  used: number;
+  min: number;
+  max: number;
+  /** 题量规则原文。 */
+  rule: string;
+  sections: QuizSection[];
+  chapters: { title: string; points: string[]; questions: number; missing: boolean }[];
 }
 
 /** 一条作答（提交落库；`is_correct` 不在契约里——服务端重算）。 */
@@ -101,6 +139,8 @@ export interface MasterySummary {
 export type QuizStreamEvent =
   | { type: "queued"; position: number | null }
   | { type: "question"; index: number; question: QuizQuestion }
+  | { type: "plan"; total: number; sections: QuizSection[] }
+  | { type: "notice"; text: string }
   | { type: "reset" }
   | { type: "questions"; questions: QuizQuestion[] }
   | { type: "degraded"; text: string }
@@ -119,6 +159,10 @@ export interface StreamQuizParams {
   mode?: QuizMode;
   /** v1.7 需求6：综合测试多选章节（>=2）。 */
   chapters?: string[];
+  /** V2.3.0：单章速测题量（1-12）；综合组卷的题量由重点数决定，不传。 */
+  count?: number;
+  /** V2.3.0：笔记路径，同名笔记时用它认准是哪一篇。 */
+  chapterPath?: string;
   /** 取消信号：关闭浮窗即中断本次会话（E5）。 */
   signal?: AbortSignal;
 }
@@ -163,6 +207,8 @@ export async function* streamQuiz(
         chapter: params.chapter,
         mode: params.mode ?? "single",
         chapters: params.chapters ?? [],
+        ...(params.count ? { count: params.count } : {}),
+        ...(params.chapterPath ? { chapter_path: params.chapterPath } : {}),
       }),
     },
   );
@@ -256,6 +302,14 @@ function parseFrame(frame: string): QuizStreamEvent | null {
         index: typeof obj.index === "number" ? obj.index : 0,
         question: obj.question as QuizQuestion,
       };
+    case "plan":
+      return {
+        type: "plan",
+        total: typeof obj.total === "number" ? obj.total : 0,
+        sections: Array.isArray(obj.sections) ? (obj.sections as QuizSection[]) : [],
+      };
+    case "notice":
+      return { type: "notice", text: typeof obj.text === "string" ? obj.text : "" };
     case "reset":
       return { type: "reset" };
     case "questions":
@@ -274,6 +328,23 @@ function parseFrame(frame: string): QuizStreamEvent | null {
     default:
       return null;
   }
+}
+
+/**
+ * 取组卷说明：选定笔记会出几题、为什么。不调模型、不计 AI 次数。
+ *
+ * Args:
+ *   slug: 书的 slug。
+ *   body: 选定笔记、会话类型与可选的路径（单篇消歧）。
+ *
+ * Returns:
+ *   Promise<QuizBlueprint>: 题量、重点清单、分区与规则。
+ */
+export function fetchQuizBlueprint(
+  slug: string,
+  body: { chapters: string[]; session_type?: QuizSessionType; chapter_path?: string },
+): Promise<QuizBlueprint> {
+  return apiPost<QuizBlueprint>(`/ai/spaces/${encodeURIComponent(slug)}/quiz/blueprint`, body);
 }
 
 /**
@@ -297,7 +368,7 @@ export function newSubmissionId(): string {
  *
  * Args:
  *   slug: 书的 slug。
- *   body: 章节、会话类型与四条作答；`submission_id` 由 {@link newSubmissionId} 生成，
+ *   body: 章节、会话类型与本轮全部作答；`submission_id` 由 {@link newSubmissionId} 生成，
  *     **重试时必须原样复用**，后端据此去重，不会把同一轮写两遍。
  *
  * Returns:

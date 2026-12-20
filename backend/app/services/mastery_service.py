@@ -88,7 +88,7 @@ async def record_quiz_submission(
     answers: Sequence[Mapping[str, Any]],
     submission_id: str | None = None,
 ) -> list[uuid.UUID]:
-    """Persist one quiz round as four append-only ``quiz`` entries (E4 / C1).
+    """Persist one quiz round as append-only ``quiz`` entries, one per question (E4 / C1).
 
     Args:
         session: database session（调用方负责 commit/rollback）。
@@ -96,15 +96,15 @@ async def record_quiz_submission(
         space_id: 书（服务端从 slug 注入，C3 双键第二半 / H1）。
         chapter: 会话章节（服务端固化的阅读上下文，对照表 T31）。
         session_type: 本轮会话类型（进 payload，供后续分析）。
-        answers: 四条作答，字段契约见 API 层的 ``QuizAnswer``。
+        answers: 每题一条作答，字段契约见 API 层的 ``QuizAnswer``。
         submission_id: 客户端本轮标识；同一个值重复提交时返回**已有**的 id，
             不再新增。``None`` 表示不做去重（老客户端）。
 
     Returns:
-        list[uuid.UUID]: 四条记录的 id（按题号顺序）——新建的，或此前已落库的。
+        list[uuid.UUID]: 各条记录的 id（按题号顺序）——新建的，或此前已落库的。
 
     Raises:
-        ValueError: 题号重复或不在 1-4（契约层已挡大多数，这里是双保险）。
+        ValueError: 题号重复或不连续（契约层已挡大多数，这里是双保险）。
 
     幂等为什么必要：提交走的是普通 POST，网络抖动后前端会重试，而 C1 规定
     learning_entries **只追加**。没有这个键，一次重试就把同一轮作答再写四条，
@@ -114,8 +114,8 @@ async def record_quiz_submission(
     而 ``payload`` 本就是 JSONB。查得到就复用，查不到才插入。
     """
     indices = [int(answer["question_index"]) for answer in answers]
-    if sorted(indices) != [1, 2, 3, 4]:
-        raise ValueError("作答记录必须恰好覆盖第 1-4 题各一次")
+    if not indices or sorted(indices) != list(range(1, len(indices) + 1)):
+        raise ValueError("作答记录必须每题一条、题号从 1 起连续")
 
     repo = UserScopedRepository(session, LearningEntry, user_id=user_id)
 

@@ -112,6 +112,9 @@ class ErrorCode:
     #: V2.0.0 刷题试用额度：大题陪写/改错题各 5 道（终身总量），用完前端
     #: 弹与自建库同款购买激活码弹窗（SOLVE_TRIAL_LIMIT 语义）。
     SOLVE_TRIAL_LIMIT: Final[int] = 40313
+    #: V2.3.0 Micro PBL：免费「相似题示范」次数用完且 Credits 不足。前端弹
+    #: 补充 Credits / 激活的引导，闭环环节本身永不受此限制。
+    PBL_TRIAL_LIMIT: Final[int] = 40314
 
     # 404xx
     NOT_FOUND: Final[int] = 40400
@@ -276,6 +279,17 @@ class SolveTrialLimit(Forbidden):
 
     code = ErrorCode.SOLVE_TRIAL_LIMIT
     default_msg = "试用额度已用完（每个模式各 5 道题），购买激活码后不限次"
+
+
+class PblTrialLimit(Forbidden):
+    """Free worked-example quota used up and the wallet cannot pay (403).
+
+    V2.3.0：每账号赠若干次免费的「相似题完整示范」。用完后走 Credits；余额
+    不足时返回本错误。理思路、落子、提示、交付都不经过这里，永远免费。
+    """
+
+    code = ErrorCode.PBL_TRIAL_LIMIT
+    default_msg = "免费示范次数已用完，补充 Credits 后可继续解锁；学习闭环本身始终免费"
 
 
 class NotFound(AppError):

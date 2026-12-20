@@ -27,6 +27,7 @@ from app.api.v1 import (
     learning,
     me,
     payments,
+    pbl,
     public,
     quiz,
     results,
@@ -107,6 +108,10 @@ api_router.include_router(feynman.router)
 # V2.0.0 大题刷题与改错题（V-A1）：判定是确定性符号检查（V-D4 零模型调用），
 # 只有改错第二步的解释走 SSE 小模型。与问答/命题/费曼是第四套独立状态机（D8）。
 api_router.include_router(solve.router)
+
+# V2.3.0 Micro PBL：从真实问题里学一两个知识点的三幕微项目。判定以确定性为主，
+# 教练是唯一的自由问答入口（SSE）；内容不归属任何一本书，故不走 H1 按书隔离。
+api_router.include_router(pbl.router)
 
 # 学习数据面（E4/E5/C8）：作答落库、复习队列、掌握度看板。不是 AI 入口，
 # 不走 SSE；H1 依赖与 ai.py 共享同一对象。

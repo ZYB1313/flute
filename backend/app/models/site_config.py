@@ -268,6 +268,22 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "apk_current_version",
         # 已镜像的 APK 文件名（公开，供官网拼下载直链）。
         "apk_local_filename",
+        # ---------- V2.3.0 Micro PBL（数学建模 PBL 试点） ----------
+        # 总开关：false 时学生端 /pbl 端点全部 404、入口隐藏，后台仍可备内容。
+        "pbl_enabled",
+        # 定价表 JSON：l4_demo / path_review / card_draft，缺键按代码默认。
+        "pbl_credit_prices",
+        # 每账号免费解锁「相似题示范」的微项目个数。
+        "pbl_free_demos",
+        # 教练自由提问：开关与每个微项目的次数上限（分级提示不受影响）。
+        "pbl_coach_enabled",
+        "pbl_coach_limit",
+        # 当前生效的提示词版本 JSON：{提示词名: 版本号}。
+        "pbl_prompt_active",
+        # 复习提醒邮件（默认关，每人每周最多一封）。
+        "pbl_review_mail_enabled",
+        # 版权投诉联系方式，微项目页脚公开展示。
+        "copyright_contact",
     }
 )
 

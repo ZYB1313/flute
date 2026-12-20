@@ -47,7 +47,7 @@ router = APIRouter(tags=["admin-ai-content"])
 #: 导出行数上限（与审计导出同口径）。
 _EXPORT_ROW_LIMIT = 50_000
 
-_MODE_LABELS = {"chat": "AI 问答", "feynman": "费曼讲解", "quiz": "命题测验"}
+_MODE_LABELS = {"chat": "AI 问答", "feynman": "费曼讲解", "quiz": "命题测验", "pbl": "微项目教练"}
 
 
 def _parse_ts(value: str | None) -> datetime | None:

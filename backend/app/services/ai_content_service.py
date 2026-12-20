@@ -4,7 +4,7 @@
 读取/导出在管理端端点（admin/ai_content.py）。三个挂点都在 SSE 开流之前
 （与 bump_ai_usage 同位置），落库失败不阻断对话——台账是观测面，不是业务闸。
 
-存用户原话：chat 的当前轮提问、feynman 的 user_text、quiz 的四条作答。
+存用户原话：chat 的当前轮提问、feynman 的 user_text、quiz 的全部作答。
 v1.2.4 站主再次改约：AI 回复也落库（``record_ai_reply``），由流式端点在
 流结束后用独立会话补写——请求会话那时已被 FastAPI 关闭。
 """
@@ -114,7 +114,7 @@ async def record_quiz_answers(
 ) -> None:
     """Append one quiz submission as a readable text block.
 
-    命题模式用户「发给 AI 的内容」是作答：把四条作答整理成「第N题：题干 →
+    命题模式用户「发给 AI 的内容」是作答：把全部作答整理成「第N题：题干 →
     用户选择」的文本。判分结果（is_correct）也带上，便于运营看错因。
 
     Args:
@@ -122,7 +122,7 @@ async def record_quiz_answers(
         user_id: author.
         space_id: the book.
         chapter: session chapter.
-        answers: the four answer dicts (stem/selected_index/correct_index/...).
+        answers: the answer dicts (stem/selected_index/correct_index/...).
         submission_id: idempotency id, used as round_id.
     """
     lines: list[str] = []
@@ -130,7 +130,8 @@ async def record_quiz_answers(
         stem = str(a.get("stem") or "").strip()
         selected = a.get("selected_index")
         correct = a.get("correct_index")
-        verdict = "答对" if a.get("is_correct") else "答错"
+        # 契约里没有 is_correct（客户端自称的不算数），对错由两个下标比出来。
+        verdict = "答对" if selected is not None and selected == correct else "答错"
         lines.append(f"第{i}题（{verdict}）：{stem}｜用户选第{selected}项，正确第{correct}项")
     await record_user_input(
         session,

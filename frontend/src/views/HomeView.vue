@@ -12,6 +12,7 @@ import { computed, nextTick, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { deleteManagedSpaces } from "@/api/content";
+import { fetchMyPbl, type MyPbl } from "@/api/pbl";
 import { toApiError } from "@/api/client";
 import EmptyState from "@/components/common/EmptyState.vue";
 import NicknameDialog from "@/components/NicknameDialog.vue";
@@ -46,11 +47,27 @@ const homeBlocker = computed(
   () => homeProject.value?.blockers.find((b) => b.status !== "resolved") ?? null,
 );
 
-/** 点项目条：带 project 参数直达工作台。 */
+/** 点项目条：本机课题直达它的工作台；没有课题就去问题库挑一个。 */
 function openHomeProject(): void {
   const p = homeProject.value;
-  void router.push(p ? { name: "project", query: { project: p.id } } : { name: "project" });
+  void router.push(
+    p ? { name: "project-workbench", query: { project: p.id } } : { name: "project" },
+  );
 }
+
+/** V2.3.0：微项目进度。取不到（未开放、断网）就当没有，首页其余部分照常。 */
+const pbl = ref<MyPbl | null>(null);
+const pblActive = computed(() => pbl.value?.active?.[0] ?? null);
+const pblReviews = computed(() => (pbl.value?.due_count ?? 0) + (pbl.value?.retry_count ?? 0));
+
+async function loadPbl(): Promise<void> {
+  try {
+    pbl.value = await fetchMyPbl();
+  } catch {
+    pbl.value = null;
+  }
+}
+onMounted(loadPbl);
 
 /* ------------------------------------------------------------------ */
 /* V2.1.2（需求1/2/4）：大字称呼昵称＋虚线快捷修改＋首进自动弹            */
@@ -443,7 +460,33 @@ function openSelfBuild(): void {
       <!-- V2.1.2（需求6）：第三屏进行中项目条。青绿强调（--c-project），
            显示当前卡点与下一步；无项目时是轻量入口。数据在本机。 -->
       <section
-        v-if="homeProject"
+        v-if="pblActive || pblReviews"
+        class="home__project-strip"
+        aria-label="进行中的微项目"
+        data-test="home-pbl-strip"
+      >
+        <span class="home__project-tag">做 · 项目</span>
+        <div class="home__project-body">
+          <span v-if="pblActive" class="home__project-title">{{ pblActive.question }}</span>
+          <span v-else class="home__project-title">{{ pblReviews }} 项等你复习</span>
+          <span v-if="pblActive && pblReviews" class="home__project-next">
+            另有 {{ pblReviews }} 项等你复习
+          </span>
+        </div>
+        <router-link
+          class="home__project-open home__project-link"
+          :to="
+            pblActive
+              ? { name: 'pbl-micro', params: { code: pblActive.code } }
+              : { name: 'pbl-review' }
+          "
+          data-test="home-pbl-open"
+        >
+          {{ pblActive ? "接着做" : "去复习" }}
+        </router-link>
+      </section>
+      <section
+        v-else-if="homeProject"
         class="home__project-strip"
         aria-label="进行中的项目"
         data-test="home-project-strip"
@@ -475,7 +518,7 @@ function openSelfBuild(): void {
       >
         <span class="home__project-tag">做 · 项目</span>
         <span class="home__project-empty-text">
-          还没有进行中的项目。围绕一个真实问题开工，把卡点逐个推进。
+          挑一个真实世界的问题，二十来分钟解决它，顺便把用到的知识学透。
         </span>
         <button
           class="home__project-open"
@@ -483,7 +526,7 @@ function openSelfBuild(): void {
           data-test="home-project-entry"
           @click="openHomeProject"
         >
-          建一个项目
+          挑一个问题
         </button>
       </section>
 
@@ -894,6 +937,12 @@ function openSelfBuild(): void {
   font-family: inherit;
   cursor: pointer;
   transition: background-color 200ms ease, color 200ms ease;
+}
+
+.home__project-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
 
 .home__project-open:hover {

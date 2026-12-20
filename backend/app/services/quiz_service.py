@@ -53,7 +53,8 @@ __all__ = [
 #: 压缩出题提示的版本（D1：版本可追溯）。改提示内容必须同步 +1 并更新对照表。
 #: 1.2 换版（T42–T47）：重点概念按 🔴>🟡 优先级注入、🟡 题干要求讲全。
 #: 1.6 换版（v1.6 需求2）：只针对选定章节正文的知识点命题，禁止书籍结构类水问题。
-QUIZ_PROMPT_VERSION: Final[int] = 4
+#: 5 换版（V2.3.0）：题量以【本批题量】为准（缺省仍 4 题）；六成以上考应用，禁止背诵式题。
+QUIZ_PROMPT_VERSION: Final[int] = 5
 
 #: 合法的会话类型（D3：前端控件注入的参数，模型不得向用户追问）。
 SESSION_TYPES: Final[tuple[str, ...]] = ("diagnostic", "specialized", "review")
@@ -73,33 +74,32 @@ _SYSTEM_PROMPT_QUIZ: Final[str] = (
     "任何选项不得出现「（推荐）」之类的标记；题干只问行为、用途、结果，不得暗示答案；"
     "干扰项必须是本领域真实存在、代表一种常见误解的概念；"
     "正确答案的位置必须随机分布，不得全部落在同一位置。"
-    "2. 恰好出 4 道题，每题恰好 4 个选项，单选；"
-    "4 题尽量覆盖不同题型（事实回忆、概念理解、行为预测、辨析对比、排错场景）。"
-    "3. 难度配比按【会话类型】选取：诊断测验=容易 2 题、中等 1 题、困难 1 题"
-    "（40%/40%/20% 取整）；专项训练=中等 1 题、困难 3 题（30%/70% 取整）；"
-    "复习回顾=各难度均匀（2/1/1）。每题的 difficulty 字段取 easy/medium/hard。"
+    "2. 默认恰好出 4 道题（另给题量时以其为准），每题恰好 4 个选项，单选；"
+    "注重应用：至少六成的题给出具体情境、数据或推理，让人用知识点去判断、推算或排错；"
+    "不出背诵定义的题；同一轮不得有同题换数字、同情境换问法的重复题。"
+    "3. 难度配比按【会话类型】选取：诊断测验=容易 2、中等 1、困难 1；"
+    "专项训练=中等 1、困难 3；复习回顾=2/1/1。difficulty 取 easy/medium/hard。"
     "4. 薄弱概念重考：给出【重点概念】时必须围绕它们出题，每个概念换一个新情境、"
     "换一个角度重新表述，不得照搬【最近原题】里的任何一道。"
     "重点概念按优先级排序：标🔴（未掌握）的优先换情境重考；标🟡（半掌握，核心对但讲不全）的次之，"
     "其题干与干扰项须围绕「把此前漏掉的条件、步骤或边界补完整」设计，逼用户讲全而非再猜一次。"
     "给【量化权重】时按权重分配题量：高权重多考换情境，已过关降权少考，擅长偶尔巩固最多一题。"
     "5. 资料不足以支撑某道题时，改用资料内其他知识点，不得编造书外内容。"
-    "6. 只针对【书内资料】所载章节正文的知识点命题：考定义、定理、公式、方法、"
-    "性质、计算与概念辨析；严禁考书籍本身的结构或元信息（如资料范围、正文共几章、"
+    "6. 只针对【书内资料】所载章节正文的知识点命题；严禁考书籍本身的结构或元信息（如资料范围、正文共几章、"
     "目录编排、习题答案位置、本书结构），也不得考与正文知识无关的前言或说明文字。"
     "【输出契约】只输出一个 JSON 对象，不输出任何其他文字："
     '{"questions":[{"stem":"题干","options":["选项1","选项2","选项3","选项4"],'
     '"correct_index":0,"explain":"正确项为何对、其余选项错在哪","concept_name":"考察的概念名",'
     '"difficulty":"easy|medium|hard"}]}；'
-    "questions 恰好 4 项；correct_index 是 0 到 3 的整数。"
+    "questions 默认恰好 4 项；correct_index 是 0 到 3 的整数。"
     "全程使用用户消息的语言。"
 )
 
 #: v1.7 需求6：综合测试附加规则（仅 comprehensive 模式追加到 system 提示）。
 #: 单章模式不追加，旧提示词逐字不变（零回归）。
 COMPREHENSIVE_RULES: Final[str] = (
-    "【综合测试模式】本轮跨多个章节命题：每题必须带 chapter 字段，取值限于【综合章节】列表；"
-    "4 题须覆盖至少 min(4, 章节数) 个不同章节；优先跨章联系概念（前置/后继/对比），"
+    "【综合测试模式】本轮跨多个章节组卷：每题必须带 chapter 字段，取值限于【综合章节】列表，"
+    "并与【命题清单】里该题的笔记一致；优先跨章联系概念（前置/后继/对比），"
     "不得全部集中同一章。"
 )
 
@@ -427,27 +427,37 @@ def is_exercise_page(title: str, path: str) -> bool:
     return bool(_EXERCISE_RE.search(title) or _EXERCISE_RE.search(path))
 
 
+#: 模型在 JSON 里写 LaTeX 常漏掉一层反斜杠：``\\sin`` 会让整题解析失败，
+#: ``\\frac`` / ``\\theta`` 更糟——``\\f``、``\\t`` 是合法转义，会悄悄变成控制字符。
+#: 只补「后面跟着 LaTeX 命令或定界符」的单个反斜杠，正常的 ``\\n`` 换行不动。
+_LATEX_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<!\\)\\(?=[^\\\"/bfnrtu]"
+    r"|(?:beta|bar|binom|big|because|boldsymbol|bmod|begin|bot|frac|forall|flat|"
+    r"neq|ne(?![a-z])|nabla|nu(?![a-z])|not|ni(?![a-z])|notin|rho|right|rangle|rceil|rfloor|"
+    r"theta|times|tan|text|to(?![a-z])|tau|tfrac|top(?![a-z])|triangle|therefore|"
+    r"underline|uparrow|upsilon|cup)(?![a-z]))"
+)
+
+
 class _QuizStreamValidator:
     """Incremental per-question validator over the growing ``questions`` array.
 
     上游 DELTA 累积过程中，每当数组里多出一个**完整**题目对象就立即校验并产出，
     让端点能逐题发帧（v1.6 需求1 的「正在命制第 xx 题」进度）。坏题只产出失败、
-    不产出题；跨题分布检查在 :meth:`finish` 收口。
+    不产出题；题量、查重与答案位置由端点按命题清单收口（V2.3.0）。
     """
 
     def __init__(self, chapters: Sequence[str] | None = None) -> None:
         """Start with an empty buffer.
 
         Args:
-            chapters: 综合测试章节白名单；非 None 时收口检查章节覆盖数。
+            chapters: 综合测试章节白名单；非 None 时每题必须带合法 chapter。
         """
         self._buffer = ""
         self._array_start: int | None = None
         self._pos = 0
         self._emitted = 0
-        self._correct: list[int] = []
         self._chapters = chapters
-        self._covered: set[str] = set()
 
     def feed(self, text: str) -> list[QuizQuestion | QuizParseFailure]:
         """Append delta text and yield outcomes for newly completed questions.
@@ -472,10 +482,6 @@ class _QuizStreamValidator:
                 break
             self._pos = next_pos
             self._emitted += 1
-            if isinstance(outcome, QuizQuestion):
-                self._correct.append(outcome.correct_index)
-                if outcome.chapter:
-                    self._covered.add(outcome.chapter)
             outcomes.append(outcome)
         return outcomes
 
@@ -518,34 +524,10 @@ class _QuizStreamValidator:
             return None, self._pos
         raw = buf[i : end + 1]
         try:
-            item: object = json.loads(raw)
+            item: object = json.loads(_LATEX_ESCAPE_RE.sub(r"\\\\", raw))
         except ValueError:
             return QuizParseFailure(reason=f"第 {self._emitted + 1} 题不是合法 JSON"), end + 1
         return _validate_question(item, self._emitted + 1, self._chapters), end + 1
-
-    def finish(self) -> str | None:
-        """Final whole-payload checks once the upstream stream ended.
-
-        Returns:
-            str | None: 失败原因；全部通过时 ``None``。
-        """
-        payload = _extract_json(self._buffer)
-        if not isinstance(payload, dict):
-            return "输出不是合法 JSON"
-        raw_questions = payload.get("questions")
-        if not isinstance(raw_questions, list):
-            return "缺少 questions 数组"
-        if len(raw_questions) != 4:
-            return f"题目数不是恰好 4（实际 {len(raw_questions)}）"
-        if self._emitted != 4:
-            return f"题目数不是恰好 4（实际 {self._emitted}）"
-        if len(self._correct) == 4 and len(set(self._correct)) == 1:
-            return "correct_index 全部相同，未随机化"
-        if self._chapters is not None:
-            need = min(4, len(self._chapters))
-            if len(self._covered) < need:
-                return f"综合测试须覆盖至少 {need} 个章节（实际 {len(self._covered)}）"
-        return None
 
 
 def assemble_quiz_messages(

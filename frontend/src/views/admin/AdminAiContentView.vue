@@ -40,6 +40,7 @@ const modeOptions = [
   { label: "AI 问答", value: "chat" },
   { label: "费曼讲解", value: "feynman" },
   { label: "命题测验", value: "quiz" },
+  { label: "微项目教练", value: "pbl" },
 ];
 
 function activeFilters(): AiContentFilters {
@@ -120,7 +121,7 @@ onMounted(refresh);
       <div>
         <h1 class="aic__title">用户发给 AI 的内容</h1>
         <p class="aic__sub">
-          三种模式（AI 问答 / 费曼讲解 / 命题测验）下用户发送的原话与 AI 回复，
+          各种模式（AI 问答 / 费曼讲解 / 命题测验 / 微项目教练）下用户发送的原话与 AI 回复，
           同屏可查、可导出。每次查看与导出都会记录审计。
         </p>
       </div>

@@ -80,10 +80,16 @@ async def db(
 
 
 def _comp_json(chapters: list[str], *, missing_chapter: bool = False) -> str:
+    stems = (
+        "水位上涨的瞬时速度怎么从平均速度得到？",
+        "函数在断点处能否求导？",
+        "用切线近似平方根，误差来自哪里？",
+        "两侧逼近的值不同，说明什么？",
+    )
     questions = []
     for index in range(4):
         item: dict[str, Any] = {
-            "stem": f"第 {index} 个跨章要素是什么？",
+            "stem": stems[index],
             "options": [f"甲{index}", f"乙{index}", f"丙{index}", f"丁{index}"],
             "correct_index": index % 4,
             "explain": "跨章联系概念。",

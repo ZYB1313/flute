@@ -153,12 +153,40 @@ const routes = [
         meta: { title: "改错题" },
       },
       {
-        // V2.1.2（需求6「做」/PBL）：项目工作台。数据本期全在本机
-        // （stores/project），后端项目模型后续接入；登录＋许可证守卫自动覆盖。
+        // V2.3.0「做」：微项目问题库。登录＋许可证守卫自动覆盖；pbl_enabled
+        // 总开关由后端端点把关。
         path: "/app/project",
         name: "project",
+        component: () => import("@/views/PblLibraryView.vue"),
+        meta: { title: "项目" },
+      },
+      {
+        path: "/app/project/m/:code",
+        name: "pbl-micro",
+        component: () => import("@/views/PblMicroView.vue"),
+        meta: { title: "微项目" },
+        props: true,
+      },
+      {
+        path: "/app/project/path/:code",
+        name: "pbl-path",
+        component: () => import("@/views/PblPathView.vue"),
+        meta: { title: "学习路径" },
+        props: true,
+      },
+      {
+        // 复习提醒邮件里的链接指到这里，改路径要同步 tasks/pbl_tasks.py。
+        path: "/app/project/review",
+        name: "pbl-review",
+        component: () => import("@/views/PblReviewView.vue"),
+        meta: { title: "复习" },
+      },
+      {
+        // V2.1.2 的项目工作台：学生自己的课题，数据只在本机（stores/project）。
+        path: "/app/project/workbench",
+        name: "project-workbench",
         component: () => import("@/views/ProjectView.vue"),
-        meta: { title: "项目工作台" },
+        meta: { title: "我的项目本" },
       },
     ],
   },

@@ -567,7 +567,12 @@ async def rate_table(session: AsyncSession) -> list[dict[str, Any]]:
         plain-language unit. This is the "页数与积分对照关系" the operator asked
         to be written out explicitly.
     """
+    from app.services.pbl.billing import free_demo_quota
+    from app.services.pbl.billing import prices as pbl_prices
+
     rate = await credits_per_page(session)
+    pbl = await pbl_prices(session)
+    free_demos = await free_demo_quota(session)
     return [
         {
             "feature": FEATURE_PARSE_PAGE,
@@ -589,6 +594,27 @@ async def rate_table(session: AsyncSession) -> list[dict[str, Any]]:
             "unit": "不限次",
             "credits": 0,
             "note": "永久授权包含，永不消耗 Credits。",
+        },
+        {
+            "feature": "pbl_loop",
+            "label": "微项目学习",
+            "unit": "不限次",
+            "credits": 0,
+            "note": "三幕学习、分级提示、教练提问、重做与复习永远免费。",
+        },
+        {
+            "feature": "pbl_l4_demo",
+            "label": "微项目 · 相似题完整示范",
+            "unit": "每个微项目解锁 1 次",
+            "credits": pbl["l4_demo"],
+            "note": f"前 {free_demos} 个微项目免费；解锁后永久可看，重做不再收。",
+        },
+        {
+            "feature": "pbl_path_review",
+            "label": "学习路径 · 结项评审",
+            "unit": "每次",
+            "credits": pbl["path_review"],
+            "note": "按四项标准点评整条路径；生成失败自动退回。",
         },
     ]
 

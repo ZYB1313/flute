@@ -587,6 +587,39 @@ async def send_trial_mail_with_db_settings(
     await sender._backend.send(to, subject, text, html)
 
 
+async def send_plain_with_db_settings(
+    session: AsyncSession, to: str, *, subject: str, text: str, html: str
+) -> None:
+    """Send one ready-made message with the admin's saved mail configuration.
+
+    Args:
+        session: database session.
+        to: recipient address.
+        subject: mail subject.
+        text: plain-text body.
+        html: HTML body.
+
+    Raises:
+        MailDeliveryError: when configuration is incomplete or delivery fails.
+    """
+    from app.services.config_service import mail_settings
+
+    resolved = await mail_settings(session)
+    cfg = get_settings().model_copy(
+        update={
+            "mail_backend": resolved.backend,
+            "smtp_host": resolved.host,
+            "smtp_port": resolved.port,
+            "smtp_user": resolved.user,
+            "smtp_password": resolved.password,
+            "smtp_from": resolved.sender,
+            "smtp_use_tls": resolved.use_tls,
+            "smtp_starttls": resolved.starttls,
+        }
+    )
+    await EmailSender(cfg)._backend.send(to, subject, text, html)
+
+
 _sender: EmailSender | None = None
 
 

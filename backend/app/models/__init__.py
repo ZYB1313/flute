@@ -23,6 +23,18 @@ from app.models.link import Link
 from app.models.log import AccessLog, AuditLog
 from app.models.node import Frontmatter, Node, NodeContent, NodeVersion
 from app.models.payment import PaymentCallback, PaymentOrder
+from app.models.pbl import (
+    ContentSource,
+    PblEvent,
+    PblL4Unlock,
+    PblMastery,
+    PblMicro,
+    PblMicroKnowledge,
+    PblPath,
+    PblPathReview,
+    PblSession,
+    PblTakedown,
+)
 from app.models.prompt_template import PromptTemplate
 from app.models.property_index import PropertyIndex, PropertyValue
 from app.models.self_build import MinerUToken, ParseJob, ParseQuota
@@ -110,4 +122,15 @@ __all__ = [
     "SolveStep",
     "SolveEvent",
     "SolveErrorItem",
+    # V2.3.0 Micro PBL -- 内容态四表 + 用户态五表 + 投诉单（纪律见模块 docstring）
+    "ContentSource",
+    "PblMicro",
+    "PblMicroKnowledge",
+    "PblPath",
+    "PblSession",
+    "PblEvent",
+    "PblMastery",
+    "PblL4Unlock",
+    "PblPathReview",
+    "PblTakedown",
 ]

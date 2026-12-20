@@ -9,6 +9,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/api/quiz", () => ({
+  QUIZ_LEVEL_LABELS: { understand: "概念辨析", apply: "知识应用", integrate: "综合运用" },
+  fetchQuizBlueprint: vi.fn(() => Promise.resolve(null)),
   SESSION_TYPE_LABELS: { diagnostic: "诊断测验", specialized: "专项训练", review: "复习回顾" },
   streamQuiz: vi.fn(),
   submitQuizAttempt: vi.fn(),

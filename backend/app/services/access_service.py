@@ -588,8 +588,20 @@ async def restore_trial_data(session: AsyncSession, user_id: uuid.UUID) -> int:
         .where(SolveErrorItem.user_id == user_id, SolveErrorItem.deleted_at.is_not(None))
         .values(deleted_at=None)
     )
+    # V2.3.0：微项目学习记录同口径恢复。
+    from app.models.pbl import PblMastery, PblSession
+
+    pbl_restored = 0
+    for model in (PblSession, PblMastery):
+        back = await session.execute(
+            update(model)
+            .where(model.user_id == user_id, model.deleted_at.is_not(None))
+            .values(deleted_at=None)
+        )
+        pbl_restored += int(getattr(back, "rowcount", 0) or 0)
     restored = (
-        int(getattr(hl, "rowcount", 0) or 0)
+        pbl_restored
+        + int(getattr(hl, "rowcount", 0) or 0)
         + int(getattr(le, "rowcount", 0) or 0)
         + int(getattr(sa, "rowcount", 0) or 0)
         + int(getattr(sei, "rowcount", 0) or 0)

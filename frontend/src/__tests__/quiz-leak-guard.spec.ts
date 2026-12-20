@@ -28,6 +28,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
 
 vi.mock("@/api/quiz", () => ({
+  QUIZ_LEVEL_LABELS: { understand: "概念辨析", apply: "知识应用", integrate: "综合运用" },
+  fetchQuizBlueprint: vi.fn(() => Promise.resolve(null)),
   SESSION_TYPE_LABELS: {
     diagnostic: "诊断测验",
     specialized: "专项训练",

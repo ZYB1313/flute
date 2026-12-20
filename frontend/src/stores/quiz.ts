@@ -39,10 +39,12 @@ import { computed, ref } from "vue";
 import { ApiError } from "@/api/client";
 import {
   addToReviewQueue,
+  fetchQuizBlueprint,
   newSubmissionId,
   streamQuiz,
   submitQuizAttempt,
   type MasterySummary,
+  type QuizBlueprint,
   type QuizMode,
   type QuizQuestion,
   type QuizSessionType,
@@ -66,8 +68,17 @@ export interface JudgedAnswer {
   correct: boolean;
 }
 
-/** 每轮固定 4 题（E1/E2）。 */
+/** 单章速测的默认题量。 */
 export const QUIZ_QUESTION_COUNT = 4;
+
+/** 单章速测的题量上限（V2.3.0）。 */
+export const QUIZ_MAX_COUNT = 12;
+
+/** 单章速测选定的笔记；路径用来分清同名的两篇。 */
+export interface QuizNote {
+  title: string;
+  path: string;
+}
 
 /**
  * 流式消费循环可写入的会话字段（v2.0.1 需求7a）。
@@ -84,6 +95,8 @@ interface SessionFields {
   results: JudgedAnswer[] | null;
   reviewAdded: number[];
   generatedCount: number;
+  /** 本轮总题数：先按请求的题量，收到 plan 帧后以服务端为准。 */
+  total: number;
   isGenerating: boolean;
   queuePosition: number | null;
   notice: string | null;
@@ -98,6 +111,8 @@ interface CachedQuizSession extends SessionFields {
   type: QuizSessionType;
   mode: QuizMode;
   chapters: string[];
+  note: QuizNote | null;
+  count: number;
   submissionId: string | null;
   mastery: MasterySummary | null;
   /** 活会话的在途控制器：随会话保存，restore 不重建流（需求7a）。 */
@@ -132,10 +147,13 @@ function cacheKey(
   type: QuizSessionType,
   mode: QuizMode = "single",
   chapters: string[] = [],
+  note: QuizNote | null = null,
 ): string {
   // v1.7 需求6：综合模式键含排序章节——乱序多选命中同一会话。
   const comp = mode === "comprehensive" ? `::comp::${[...chapters].sort().join("|")}` : "";
-  return `${slug}::${chapter}::${type}${comp}`;
+  // V2.3.0：在 A 章打开却选了 B 篇命题，是另一轮，不能覆盖 A 的会话。
+  const picked = mode === "single" && note ? `::note::${note.path || note.title}` : "";
+  return `${slug}::${chapter}::${type}${comp}${picked}`;
 }
 
 export const useQuizStore = defineStore("quiz", () => {
@@ -149,6 +167,14 @@ export const useQuizStore = defineStore("quiz", () => {
   const mode = ref<QuizMode>("single");
   /** v1.7 需求6：综合测试多选章节（仅限正文）。 */
   const chapters = ref<string[]>([]);
+  /** V2.3.0：单章速测选定的笔记；null = 正在读的这一篇。 */
+  const note = ref<QuizNote | null>(null);
+  /** V2.3.0：单章速测的题量（1-12）。 */
+  const count = ref(QUIZ_QUESTION_COUNT);
+  /** 组卷说明（题量从哪来）；null = 还没选好或正在算。 */
+  const blueprint = ref<QuizBlueprint | null>(null);
+  const blueprintLoading = ref(false);
+  const blueprintError = ref<string | null>(null);
   /** 题目（含 correct_index/explain——只存内存，绝不进提交前的 DOM）。 */
   const questions = ref<QuizQuestion[]>([]);
   /** 每题的选择（null=未答）。 */
@@ -188,24 +214,41 @@ export const useQuizStore = defineStore("quiz", () => {
 
   let activeController: AbortController | null = null;
 
-  /** 本轮总题数（v2.0.1 需求7b：导航上限按常量而不是已收题数）。 */
-  const total = QUIZ_QUESTION_COUNT;
+  /** 本轮总题数（v2.0.1 需求7b：导航上限按总题数而不是已收题数）。 */
+  const total = ref(QUIZ_QUESTION_COUNT);
 
   /** 尚未命制到的题数（占位题数量；提交按钮的禁用原因文案用）。 */
-  const pendingCount = computed(() => QUIZ_QUESTION_COUNT - questions.value.length);
+  const pendingCount = computed(() => Math.max(0, total.value - questions.value.length));
 
-  /** 全部 4 题都已收齐且作答（提交按钮的开关，E1 + v2.0.1 需求7b）。 */
+  /** 全部题目都已收齐且作答（提交按钮的开关，E1 + v2.0.1 需求7b）。 */
   const allAnswered = computed(
     () =>
-      questions.value.length === QUIZ_QUESTION_COUNT &&
-      answers.value.length === QUIZ_QUESTION_COUNT &&
+      questions.value.length > 0 &&
+      questions.value.length === total.value &&
+      answers.value.length === total.value &&
       answers.value.every((a) => a !== null),
   );
 
-  /** E5 的「第 N/4 题」展示文案（1 起）。 */
+  /** E5 的「第 N/总数 题」展示文案（1 起）。 */
   const progressLabel = computed(
-    () => `第 ${Math.min(currentIndex.value + 1, QUIZ_QUESTION_COUNT)}/${QUIZ_QUESTION_COUNT} 题`,
+    () => `第 ${Math.min(currentIndex.value + 1, total.value)}/${total.value} 题`,
   );
+
+  /** 本次实际命题的笔记名（单章速测）。 */
+  const noteTitle = computed(() => note.value?.title ?? chapter.value ?? "");
+
+  /** 本轮得分：组卷按分值折百分制，速测按答对题数折算。 */
+  const roundScore = computed(() => {
+    const list = results.value ?? [];
+    const worth = (item: JudgedAnswer): number => item.question.score ?? 1;
+    const all = list.reduce((sum, item) => sum + worth(item), 0);
+    const got = list.reduce((sum, item) => sum + (item.correct ? worth(item) : 0), 0);
+    return {
+      right: list.filter((item) => item.correct).length,
+      count: list.length,
+      score: all > 0 ? Math.round((got / all) * 100) : 0,
+    };
+  });
 
   /** 全局 refs 的会话字段视图：当前会话（流拥有 refs 时）写这里。 */
   const refSink: SessionFields = {
@@ -223,6 +266,8 @@ export const useQuizStore = defineStore("quiz", () => {
     set reviewAdded(v) { reviewAdded.value = v; },
     get generatedCount() { return generatedCount.value; },
     set generatedCount(v) { generatedCount.value = v; },
+    get total() { return total.value; },
+    set total(v) { total.value = v; },
     get isGenerating() { return isGenerating.value; },
     set isGenerating(v) { isGenerating.value = v; },
     get queuePosition() { return queuePosition.value; },
@@ -243,12 +288,15 @@ export const useQuizStore = defineStore("quiz", () => {
     if (!slug || !chap || !type || !RESTORABLE_STATUSES.includes(status.value)) {
       return;
     }
-    sessionCache.set(cacheKey(slug, chap, type, mode.value, chapters.value), {
+    sessionCache.set(cacheKey(slug, chap, type, mode.value, chapters.value, note.value), {
       slug,
       chapter: chap,
       type,
       mode: mode.value,
       chapters: chapters.value,
+      note: note.value,
+      count: count.value,
+      total: total.value,
       status: status.value,
       questions: questions.value,
       answers: answers.value,
@@ -274,8 +322,9 @@ export const useQuizStore = defineStore("quiz", () => {
     type: QuizSessionType,
     m: QuizMode = "single",
     chs: string[] = [],
+    picked: QuizNote | null = null,
   ): boolean {
-    const cached = sessionCache.get(cacheKey(slug, chap, type, m, chs));
+    const cached = sessionCache.get(cacheKey(slug, chap, type, m, chs, picked));
     if (!cached) {
       return false;
     }
@@ -292,6 +341,9 @@ export const useQuizStore = defineStore("quiz", () => {
     sessionType.value = cached.type;
     mode.value = cached.mode;
     chapters.value = cached.chapters;
+    note.value = cached.note;
+    count.value = cached.count;
+    total.value = cached.total;
     questions.value = cached.questions;
     answers.value = cached.answers;
     currentIndex.value = cached.currentIndex;
@@ -371,7 +423,14 @@ export const useQuizStore = defineStore("quiz", () => {
       // 无指定模式时，恢复该章节最近一次会话的模式与进度。
       for (const cached of sessionCache.values()) {
         if (cached.slug === slug && cached.chapter === currentChapter) {
-          restoreFromCache(slug, currentChapter, cached.type, cached.mode, cached.chapters);
+          restoreFromCache(
+            slug,
+            currentChapter,
+            cached.type,
+            cached.mode,
+            cached.chapters,
+            cached.note,
+          );
           return;
         }
       }
@@ -404,6 +463,51 @@ export const useQuizStore = defineStore("quiz", () => {
     chapters.value = chs;
   }
 
+  /** V2.3.0：单章速测换一篇笔记（传 null 回到正在读的这一篇）。 */
+  function setNote(next: QuizNote | null): void {
+    note.value = next;
+    error.value = null;
+  }
+
+  /** V2.3.0：单章速测的题量，越界收回 1-12。 */
+  function setCount(next: number): void {
+    const n = Number.isFinite(next) ? Math.round(next) : QUIZ_QUESTION_COUNT;
+    count.value = Math.min(QUIZ_MAX_COUNT, Math.max(1, n));
+  }
+
+  let blueprintSeq = 0;
+
+  /**
+   * 重算组卷说明。连续勾选时只认最后一次的结果；算不出来不拦着出题。
+   */
+  async function loadBlueprint(): Promise<void> {
+    const seq = ++blueprintSeq;
+    blueprint.value = null;
+    blueprintError.value = null;
+    const slug = spaceSlug.value;
+    const comp = mode.value === "comprehensive";
+    const picked = comp ? chapters.value : noteTitle.value ? [noteTitle.value] : [];
+    if (!slug || picked.length < (comp ? 2 : 1) || (!comp && isExercisePage(picked[0], ""))) {
+      blueprintLoading.value = false;
+      return;
+    }
+    blueprintLoading.value = true;
+    try {
+      const data = await fetchQuizBlueprint(slug, {
+        chapters: picked,
+        ...(sessionType.value ? { session_type: sessionType.value } : {}),
+        ...(!comp && note.value?.path ? { chapter_path: note.value.path } : {}),
+      });
+      if (seq === blueprintSeq) blueprint.value = data;
+    } catch (err) {
+      if (seq === blueprintSeq) {
+        blueprintError.value = err instanceof ApiError ? err.message : "暂时算不出题量";
+      }
+    } finally {
+      if (seq === blueprintSeq) blueprintLoading.value = false;
+    }
+  }
+
   /** 清掉某章节的全部缓存会话；活会话的 controller 一并叫停（需求9）。 */
   function dropChapterCache(slug: string, chap: string): void {
     for (const key of [...sessionCache.keys()]) {
@@ -426,9 +530,13 @@ export const useQuizStore = defineStore("quiz", () => {
     activeController = null;
     const keepMode = mode.value;
     const keepChapters = chapters.value;
+    const keepNote = note.value;
+    const keepCount = count.value;
     clearSession();
     mode.value = keepMode;
     chapters.value = keepChapters;
+    note.value = keepNote;
+    count.value = keepCount;
     generatedCount.value = 0;
     status.value = "choosing";
     visible.value = true;
@@ -466,7 +574,9 @@ export const useQuizStore = defineStore("quiz", () => {
       return;
     }
     // 1.2.1 任务二：习题章节不可命题（当前阅读章恰为习题时的前置拦截）。
-    const targets = mode.value === "comprehensive" ? chapters.value : [currentChapter];
+    const comprehensive = mode.value === "comprehensive";
+    const target = note.value?.title ?? currentChapter;
+    const targets = comprehensive ? chapters.value : [target];
     const exercise = targets.find((t) => isExercisePage(t, ""));
     if (exercise) {
       error.value = `「${exercise}」是习题章节，不能用于命题；请选择正文笔记章节`;
@@ -475,11 +585,22 @@ export const useQuizStore = defineStore("quiz", () => {
 
     status.value = "generating";
     error.value = null;
+    notice.value = null;
+    total.value = comprehensive ? (blueprint.value?.count ?? QUIZ_QUESTION_COUNT) : count.value;
     queuePosition.value = null;
     generatedCount.value = 0;
     isGenerating.value = false;
 
-    const key = cacheKey(slug, currentChapter, type, mode.value, chapters.value);
+    const key = cacheKey(slug, currentChapter, type, mode.value, chapters.value, note.value);
+    const request = {
+      slug,
+      sessionType: type,
+      chapter: target,
+      mode: mode.value,
+      chapters: chapters.value,
+      ...(comprehensive ? {} : { count: count.value }),
+      ...(!comprehensive && note.value?.path ? { chapterPath: note.value.path } : {}),
+    };
     let attempt = 0;
     let terminalError: string | null = null;
     // 终态用**局部旗标**跟踪而不用 `status.value === "active"` 比较：TS 的控制流
@@ -500,14 +621,7 @@ export const useQuizStore = defineStore("quiz", () => {
       let streamError: unknown = null;
       let sawErrorFrame = false;
       try {
-        for await (const event of streamQuiz({
-          slug,
-          sessionType: type,
-          chapter: currentChapter,
-          mode: mode.value,
-          chapters: chapters.value,
-          signal: controller.signal,
-        })) {
+        for await (const event of streamQuiz({ ...request, signal: controller.signal })) {
           if (controller.signal.aborted) {
             break;
           }
@@ -519,7 +633,15 @@ export const useQuizStore = defineStore("quiz", () => {
             // 逐题展示：每校验通过一题立即上屏（第 1 题即进入 active），
             // 不等收齐全部题目；进度计数保留（「正在命制第 xx 题」）。
             appendQuestion(sink, event.question);
-            sink.generatedCount = Math.min(event.index, QUIZ_QUESTION_COUNT);
+            sink.generatedCount = Math.min(event.index, sink.total);
+            continue;
+          }
+          if (event.type === "plan") {
+            if (event.total > 0) sink.total = event.total;
+            continue;
+          }
+          if (event.type === "notice") {
+            sink.notice = event.text;
             continue;
           }
           if (event.type === "reset") {
@@ -537,6 +659,10 @@ export const useQuizStore = defineStore("quiz", () => {
               // 已逐题上屏：终帧只补齐答案数组并宣告命制结束，
               // 绝不重置 currentIndex / 已作答（用户可能已经答到第 3 题）。
               sink.answers = sink.questions.map((_, i) => sink.answers[i] ?? null);
+              // 个别题没过查重/质量检查时，实际题数会少于原定：以收到的为准，
+              // 否则用户永远等不到那几题，也就永远交不了卷。
+              sink.total = sink.questions.length;
+              sink.currentIndex = Math.min(sink.currentIndex, sink.total - 1);
               sink.isGenerating = false;
             } else {
               acceptQuestions(sink, event.questions);
@@ -673,10 +799,11 @@ export const useQuizStore = defineStore("quiz", () => {
    *
    * Args:
    *   sink: 写入目标（当前会话 refs 或脱离后的缓存快照）。
-   *   payload: 后端校验后的题目（恰好 4 题；防御性裁剪到 4）。
+   *   payload: 后端校验后的题目。
    */
   function acceptQuestions(sink: SessionFields, payload: QuizQuestion[]): void {
-    sink.questions = payload.slice(0, QUIZ_QUESTION_COUNT);
+    sink.questions = [...payload];
+    sink.total = payload.length;
     sink.answers = sink.questions.map(() => null);
     sink.currentIndex = 0;
     sink.results = null;
@@ -689,14 +816,14 @@ export const useQuizStore = defineStore("quiz", () => {
    * 逐题追加（边收边答）：question 帧到达即上屏。
    *
    * 第 1 题就把状态机切到 active，后续帧只追加题目与未答槽位，不动
-   * currentIndex 与已作答——用户可能正在答前面的题。超出 4 题的帧防御性忽略。
+   * currentIndex 与已作答——用户可能正在答前面的题。超出总题数的帧防御性忽略。
    *
    * Args:
    *   sink: 写入目标（当前会话 refs 或脱离后的缓存快照）。
    *   question: 后端校验通过的单个题目。
    */
   function appendQuestion(sink: SessionFields, question: QuizQuestion): void {
-    if (sink.questions.length >= QUIZ_QUESTION_COUNT) {
+    if (sink.questions.length >= sink.total) {
       return;
     }
     sink.questions = [...sink.questions, question];
@@ -726,8 +853,15 @@ export const useQuizStore = defineStore("quiz", () => {
 
   /** 下一题（E5 的题号进度推进；上限按总题数常量，未命制到的题位是占位）。 */
   function next(): void {
-    if (currentIndex.value < QUIZ_QUESTION_COUNT - 1) {
+    if (currentIndex.value < total.value - 1) {
       currentIndex.value += 1;
+    }
+  }
+
+  /** 直接跳到某一题（题号条）。 */
+  function goTo(index: number): void {
+    if (index >= 0 && index < total.value) {
+      currentIndex.value = index;
     }
   }
 
@@ -762,7 +896,7 @@ export const useQuizStore = defineStore("quiz", () => {
 
     try {
       const response = await submitQuizAttempt(slug, {
-        chapter: chapter.value ?? "",
+        chapter: noteTitle.value,
         session_type: type,
         submission_id: submissionId.value,
         answers: judged.map((item, index) => ({
@@ -802,7 +936,7 @@ export const useQuizStore = defineStore("quiz", () => {
     try {
       const response = await addToReviewQueue(slug, {
         concept_name: judged.question.concept_name,
-        chapter: chapter.value,
+        chapter: judged.question.chapter ?? noteTitle.value,
       });
       reviewAdded.value = [...reviewAdded.value, questionIndex];
       mastery.value = response.mastery;
@@ -839,6 +973,11 @@ export const useQuizStore = defineStore("quiz", () => {
     sessionType.value = null;
     mode.value = "single";
     chapters.value = [];
+    note.value = null;
+    count.value = QUIZ_QUESTION_COUNT;
+    total.value = QUIZ_QUESTION_COUNT;
+    blueprint.value = null;
+    blueprintError.value = null;
     // 换轮才换标识。留在 clearSession 而不是 submit 里，是为了让「同一轮重试」
     // 与「开新一轮」走两条不同的路径——前者不经过这里，标识得以保留。
     submissionId.value = null;
@@ -880,6 +1019,17 @@ export const useQuizStore = defineStore("quiz", () => {
     mode,
     chapters,
     setMode,
+    note,
+    noteTitle,
+    setNote,
+    count,
+    setCount,
+    blueprint,
+    blueprintLoading,
+    blueprintError,
+    loadBlueprint,
+    roundScore,
+    goTo,
     questions,
     answers,
     currentIndex,

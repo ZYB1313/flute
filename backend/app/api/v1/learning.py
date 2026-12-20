@@ -31,7 +31,7 @@ from app.api.isolation import ResolvedSpace
 from app.api.v1.ai import resolve_space_from_slug
 from app.api.v1.highlights import _export_principal, _query_without_signature
 from app.core.deps import DbSession
-from app.core.errors import BadRequest, ErrorCode, NotFound
+from app.core.errors import BadRequest, ErrorCode, FieldValidationError, NotFound
 from app.models.enums import EntryType
 from app.models.learning import LearningEntry
 from app.models.space import Space
@@ -48,6 +48,7 @@ from app.services.mastery_service import (
     purge_learning_data,
     record_quiz_submission,
 )
+from app.services.quiz_paper import MAX_PAPER
 from app.services.scope import scope_from_context
 
 __all__ = ["router"]
@@ -64,7 +65,7 @@ class QuizAnswer(BaseModel):
     """一条作答（前端本地判分的结果 + 服务端重算所需的最小字段集）。
 
     Attributes:
-        question_index: 题号（1-4）。
+        question_index: 题号（1 起，连续）。
         stem: 题干原文。落进 payload 供两处使用：复习队列重考时的「不得照搬」
             （最近原题注入），与用户回看错题。
         concept_name: 考察的概念名（C8 聚合键）。
@@ -78,7 +79,7 @@ class QuizAnswer(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    question_index: int = Field(ge=1, le=4)
+    question_index: int = Field(ge=1, le=MAX_PAPER)
     stem: str = Field(min_length=1, max_length=1000)
     concept_name: str = Field(min_length=1, max_length=200)
     difficulty: Literal["easy", "medium", "hard"]
@@ -94,7 +95,7 @@ class QuizSubmissionRequest(BaseModel):
     Attributes:
         chapter: 会话章节（展示用回显；落库的章节以服务端解析的为准）。
         session_type: 会话类型（进 payload，供后续分析重考效果）。
-        answers: 恰好 4 条（E1：全部作答后才可提交；少于 4 条直接 422）。
+        answers: 每题一条，题号从 1 起连续（E1：全部作答后才可提交；有缺号即拒绝）。
         submission_id: 客户端为**这一轮**生成的标识，重试时必须复用同一个值。
             带上它，网络重试就不会重复落库；不带则退化为原行为（每次都新增），
             因此老客户端不会被这个字段挡在门外。
@@ -104,7 +105,7 @@ class QuizSubmissionRequest(BaseModel):
 
     chapter: str = Field(min_length=1, max_length=300)
     session_type: Literal["diagnostic", "specialized", "review"] = "diagnostic"
-    answers: list[QuizAnswer] = Field(min_length=4, max_length=4)
+    answers: list[QuizAnswer] = Field(min_length=1, max_length=MAX_PAPER)
     submission_id: str | None = Field(default=None, min_length=8, max_length=64)
 
 
@@ -133,7 +134,7 @@ async def submit_quiz(
 
     Args:
         current: 已登录读者。
-        body: 四条作答。
+        body: 本轮全部作答。
         session: 请求作用域会话。
         space: 已通过 H1 校验的书（space_id 服务端注入）。
 
@@ -141,6 +142,9 @@ async def submit_quiz(
         dict[str, Any]: ``{"entry_ids": [...], "mastery": {...}}``——看板在同一个
         响应里拿到刷新后的聚合，前端不用再发第二轮请求。
     """
+    numbers = sorted(answer.question_index for answer in body.answers)
+    if numbers != list(range(1, len(numbers) + 1)):
+        raise FieldValidationError("作答必须每题一条、题号从 1 起连续")
     entry_ids = await record_quiz_submission(
         session,
         user_id=current.user.id,

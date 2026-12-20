@@ -44,7 +44,7 @@ from typing import Annotated, Any, Final, Literal
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import or_, select
+from sqlalchemy import case, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
@@ -58,12 +58,29 @@ from app.core.deps import DbSession
 from app.core.errors import FieldValidationError
 from app.models.enums import NodeKind, PublishStatus
 from app.models.node import Node, NodeContent
+from app.schemas.common import ok
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
 from app.services.config_service import get_config
 from app.services.mastery_weights import build_concept_weights, format_weight_block
+from app.services.quiz_paper import (
+    BATCH_SIZE,
+    MAX_PAPER,
+    MAX_SINGLE,
+    MIN_PAPER,
+    PAPER_RULE,
+    DuplicateGuard,
+    Plan,
+    Slot,
+    build_plan,
+    excerpt_for,
+    round_rules,
+    shuffle_options,
+    slot_block,
+)
 from app.services.quiz_service import (
     _SYSTEM_PROMPT_QUIZ,
+    COMPREHENSIVE_RULES,
     QUIZ_CONTRACT_GUARD,
     QuizParseFailure,
     QuizQuestion,
@@ -76,6 +93,7 @@ from app.services.rag_context import (
     REFUSAL_TEMPLATE,
     Passage,
     assemble_messages,
+    estimate_tokens,
     truncate_to_tokens,
 )
 from app.services.rag_retrieval import build_learning_profile, retrieve_passages
@@ -114,8 +132,14 @@ _REGEN_INSTRUCTION: Final[str] = (
     "只输出一个 JSON 对象。"
 )
 
-#: E6 写死：首发 + 一次重生成，不是可配项。
-_MAX_GENERATION_ATTEMPTS: Final[int] = 2
+#: E6 写死：一批题连续两次一道都没产出就停，不是可配项。
+_MAX_EMPTY_ATTEMPTS: Final[int] = 2
+
+#: 单章速测不带 count 时的题量（老客户端的契约）。
+_DEFAULT_COUNT: Final[int] = 4
+
+#: 查重时回看最近多少道做过的题。
+_HISTORY_STEMS: Final[int] = 60
 
 #: frontmatter 剥离（F4 的精神：元数据不进正文）。只剥开头的 ``---`` 块。
 _FRONTMATTER_RE: Final[re.Pattern[str]] = re.compile(r"\A---\s*\n.*?\n---\s*\n?", re.DOTALL)
@@ -147,6 +171,11 @@ class QuizStartRequest(BaseModel):
     #: v1.7 需求6：综合测试模式（多选章节，仅限正文）。默认 single 保持旧契约。
     mode: Literal["single", "comprehensive"] = "single"
     chapters: list[str] = Field(default_factory=list, max_length=20)
+    #: V2.3.0：单章速测的题量（1-12）。综合组卷不收这个字段——题量由重点知识点
+    #: 数量决定，客户端给了也不采用。
+    count: int | None = Field(default=None, ge=1, le=MAX_SINGLE)
+    #: V2.3.0：同名笔记时用路径点名到底是哪一篇（可空，空则按标题）。
+    chapter_path: str = Field(default="", max_length=500)
 
     @model_validator(mode="after")
     def _check_mode(self) -> QuizStartRequest:
@@ -161,6 +190,29 @@ class QuizStartRequest(BaseModel):
             self.chapters = uniq
             if not self.chapter.strip():
                 self.chapter = uniq[0]
+        return self
+
+
+class BlueprintRequest(BaseModel):
+    """Ask how a round over these notes would be composed, before generating it.
+
+    Attributes:
+        chapters: 选定的笔记（1 篇也可以：单章速测用它展示识别到的重点）。
+        session_type: 影响难度配比。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    chapters: list[str] = Field(min_length=1, max_length=20)
+    session_type: Literal["diagnostic", "specialized", "review"] = "diagnostic"
+    chapter_path: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def _distinct(self) -> BlueprintRequest:
+        """Drop blanks and repeats, keep the learner's order."""
+        self.chapters = list(dict.fromkeys(c.strip() for c in self.chapters if c.strip()))
+        if not self.chapters:
+            raise ValueError("至少选择一篇笔记")
         return self
 
 
@@ -188,6 +240,51 @@ def _strip_frontmatter(body: str) -> str:
     return _FRONTMATTER_RE.sub("", body, count=1)
 
 
+async def _find_note(
+    session: AsyncSession, scope: RequestScope, *, space_id: Any, chapter: str
+) -> tuple[str, str] | None:
+    """Look a note up by path or title; ``None`` when absent or not body text.
+
+    Args:
+        session: database session。
+        scope: 调用者读作用域。
+        space_id: 只能取这本书的资料（H1）。
+        chapter: 章节路径或标题。
+
+    Returns:
+        tuple | None: ``(标题, 含属性块的原文)``。
+    """
+    from app.services.scope import apply_node_scope
+
+    stmt = (
+        select(Node, NodeContent.body)
+        .join(NodeContent, NodeContent.node_id == Node.id)
+        .where(
+            Node.space_id == space_id,
+            Node.kind == NodeKind.MD,
+            Node.published_status == PublishStatus.PUBLISHED,
+            or_(
+                Node.path == chapter,
+                Node.path == f"{chapter}.md",
+                Node.title == chapter,
+            ),
+        )
+        # 路径是唯一的、标题不是：同名笔记时优先认路径命中的那一篇。
+        .order_by(case((Node.path == chapter, 0), else_=1), Node.path)
+        .limit(1)
+    )
+    row = (await session.execute(apply_node_scope(stmt, scope))).first()
+    if row is None:
+        return None
+    node, body = row
+    title, path = str(node.title), str(node.path or "")
+    # v1.6 需求2：学习地图/看板/错因/组卷等非正文页不得作为命题素材。
+    # 1.2.1 任务二：习题章节同样不得作为命题素材。
+    if is_meta_page(title, path) or is_exercise_page(title, path):
+        return None
+    return title, str(body)
+
+
 async def _resolve_material(
     session: AsyncSession,
     scope: RequestScope,
@@ -212,37 +309,13 @@ async def _resolve_material(
     Returns:
         list[Passage]: 资料片段，可能为空——空即 C4/T09 的拒答触发条件。
     """
-    from app.services.scope import apply_node_scope
-
     passages: list[Passage] = []
-
-    node_stmt = (
-        select(Node, NodeContent.body)
-        .join(NodeContent, NodeContent.node_id == Node.id)
-        .where(
-            Node.space_id == space_id,
-            Node.kind == NodeKind.MD,
-            Node.published_status == PublishStatus.PUBLISHED,
-            or_(
-                Node.path == chapter,
-                Node.path == f"{chapter}.md",
-                Node.title == chapter,
-            ),
-        )
-        .limit(1)
-    )
-    node_stmt = apply_node_scope(node_stmt, scope)
-    row = (await session.execute(node_stmt)).first()
+    row = await _find_note(session, scope, space_id=space_id, chapter=chapter)
     if row is not None:
-        node, body = row
-        # v1.6 需求2：学习地图/看板/错因/组卷等非正文页不得作为命题素材。
-        # 1.2.1 任务二：习题章节同样不得作为命题素材。
-        if not is_meta_page(str(node.title), str(node.path or "")) and not is_exercise_page(
-            str(node.title), str(node.path or "")
-        ):
-            text = _strip_frontmatter(str(body)).strip()
-            if text:
-                passages.append(Passage(title=str(node.title), text=text, score=1e9))
+        title, body = row
+        text = _strip_frontmatter(body).strip()
+        if text:
+            passages.append(Passage(title=title, text=text, score=1e9))
 
     if not passages:
         # 直查不中（前端传的是标题片段、或章节名与路径不一致）→ 检索兜底。
@@ -272,61 +345,76 @@ async def _resolve_material(
     return passages
 
 
-#: v1.7 需求6：综合测试每章资料保底 token；低于它视为该章资料不足。
-_CHAPTER_FLOOR: Final[int] = 120
-
-
-async def _resolve_comprehensive(
+async def _resolve_bodies(
     session: AsyncSession,
     scope: RequestScope,
     *,
     space_id: Any,
     chapters: Sequence[str],
-) -> list[Passage] | None:
-    """Resolve material per chapter for comprehensive mode (v1.7 需求6).
+    path: str = "",
+) -> tuple[dict[str, str], list[str]]:
+    """Read every selected note in full, for planning and for excerpts.
 
-    逐章直查正文（复用单章解析），每章截到均分预算；任一章不足保底即返回
-    None（调用方走拒答模板，不凭空出题）。
+    组卷预览与实际出题都从这里取正文，所以界面上说的题量就是实际题量。
 
     Args:
         session: database session。
         scope: 调用者读作用域。
         space_id: 只取这本书（H1）。
-        chapters: 多选章节（>=2，schema 已校验）。
+        chapters: 选定的笔记。
+        path: 单篇时的节点路径（同名笔记消歧）。
 
     Returns:
-        list[Passage] | None: 逐章资料；资料不足时 None。
+        tuple: ``({笔记名: 正文}, [没有可用正文的笔记])``。
     """
-    per_room = max(_CHAPTER_FLOOR, get_settings().ai_quiz_context_budget_tokens // len(chapters))
-    out: list[Passage] = []
+    bodies: dict[str, str] = {}
+    missing: list[str] = []
     for chapter in chapters:
+        # 属性块留着：``keywords`` 是作者自己标的重点，组卷先认它。
+        note = None
+        if path and len(chapters) == 1:
+            note = await _find_note(session, scope, space_id=space_id, chapter=path)
+        note = note or await _find_note(session, scope, space_id=space_id, chapter=chapter)
+        if note is not None and _strip_frontmatter(note[1]).strip():
+            bodies[chapter] = note[1]
+            continue
         passages = await _resolve_material(session, scope, space_id=space_id, chapter=chapter)
-        if not passages:
-            return None
-        text = "\n".join(p.text for p in passages).strip()
-        # 保底语义：该章必须有正文（空即拒答）；token 下限由均分截断保证。
-        if not text:
-            return None
-        out.append(Passage(title=passages[0].title, text=_clip_text(text, per_room), score=1e9))
-    return out
-
-
-def _clip_text(text: str, max_tokens: int) -> str:
-    """Trim to token budget (bisection, same algorithm as quiz_service._clip)."""
-    from app.services.rag_context import estimate_tokens
-
-    if max_tokens <= 0 or not text:
-        return ""
-    if estimate_tokens(text) <= max_tokens:
-        return text
-    low, high = 0, len(text)
-    while low < high:
-        mid = (low + high + 1) // 2
-        if estimate_tokens(text[:mid] + "…") <= max_tokens:
-            low = mid
+        text = "\n\n".join(p.text for p in passages).strip()
+        if text:
+            bodies[chapter] = text
         else:
-            high = mid - 1
-    return text[:low] + "…"
+            missing.append(chapter)
+    return bodies, missing
+
+
+def _reject_exercises(chapters: Sequence[str], path: str = "") -> None:
+    """1.2.1 任务二：习题章节不得作为命题对象（前端已不可选，这里是第二道闸）."""
+    for target in chapters:
+        if is_exercise_page(target, path if len(chapters) == 1 else ""):
+            raise FieldValidationError(
+                f"「{target}」是习题章节，不能用于命题；请选择正文笔记章节"
+            )
+
+
+async def _answered_stems(session: AsyncSession, *, user_id: Any, space_id: Any) -> list[str]:
+    """Stems this learner answered recently in this book, newest first."""
+    from app.models.enums import EntryType
+    from app.models.learning import LearningEntry
+    from app.services.isolation import UserScopedRepository
+
+    repo = UserScopedRepository(session, LearningEntry, user_id=user_id)
+    rows = (
+        await session.execute(
+            repo.scope_select(
+                select(LearningEntry.payload)
+                .where(LearningEntry.space_id == space_id)
+                .where(LearningEntry.entry_type == EntryType.QUIZ)
+                .order_by(LearningEntry.created_at.desc(), LearningEntry.id.desc())
+                .limit(_HISTORY_STEMS)
+            )
+        )
+    ).scalars()
+    return [str(p["stem"]) for p in rows if isinstance(p, dict) and p.get("stem")]
 
 
 async def _focus_and_stems(
@@ -446,6 +534,59 @@ async def _focus_and_stems(
     return concepts, stems
 
 
+@router.post("/spaces/{slug}/quiz/blueprint")
+async def quiz_blueprint(
+    current: CurrentUser,
+    body: BlueprintRequest,
+    session: DbSession,
+    scope: RequestScope,
+    space: ResolvedSpaceDep,
+) -> dict[str, Any]:
+    """Explain how many questions these notes lead to, and why (V2.3.0).
+
+    纯词面提取，零模型调用、不计 AI 次数，界面可以在勾选变化时随时重算。
+
+    Args:
+        current: 已登录读者。
+        body: 选定的笔记。
+        session: 请求作用域会话。
+        scope: 调用者读作用域。
+        space: 已通过 H1 校验的书。
+
+    Returns:
+        dict[str, Any]: 题量、知识点清单（按笔记分组）、分区与分值、规则原文。
+    """
+    _reject_exercises(body.chapters, body.chapter_path)
+    bodies, missing = await _resolve_bodies(
+        session,
+        scope,
+        space_id=space.space_id,
+        chapters=body.chapters,
+        path=body.chapter_path,
+    )
+    plan = build_plan(bodies, session_type=body.session_type) if bodies else Plan(slots=[])
+    return ok(
+        {
+            "count": len(plan.slots),
+            "found": plan.found,
+            "used": len(plan.points),
+            "min": MIN_PAPER,
+            "max": MAX_PAPER,
+            "rule": PAPER_RULE,
+            "sections": plan.sections,
+            "chapters": [
+                {
+                    "title": chapter,
+                    "points": [p.name for p in plan.points if p.chapter == chapter],
+                    "questions": sum(1 for s in plan.slots if s.chapter == chapter),
+                    "missing": chapter in missing,
+                }
+                for chapter in body.chapters
+            ],
+        }
+    )
+
+
 @router.post("/spaces/{slug}/quiz")
 async def start_quiz(
     current: CurrentUser,
@@ -455,7 +596,10 @@ async def start_quiz(
     scope: RequestScope,
     space: ResolvedSpaceDep,
 ) -> StreamingResponse:
-    """Generate one 4-question quiz round over the current chapter (E1/E2/E6).
+    """Generate one quiz round: a quick test over one note, or a composed paper.
+
+    先排命题清单（:mod:`app.services.quiz_paper`），再分批生成、逐题校验与查重，
+    没通过的题位下一批补。单章默认 4 题、可选 1-12；综合的题量由重点知识点数决定。
 
     Args:
         current: 已登录读者（画像与落库的归属）。
@@ -473,14 +617,8 @@ async def start_quiz(
     """
     request_id = uuid.uuid4().hex
 
-    # 1.2.1 任务二：习题章节不得作为命题对象。前端已不可选，这里是强触发的
-    # 第二道闸（直接打接口也拦），在任何检索/通道动作之前抛 400。
-    targets = body.chapters if body.mode == "comprehensive" else [body.chapter]
-    for target in targets:
-        if is_exercise_page(target, ""):
-            raise FieldValidationError(
-                f"「{target}」是习题章节，不能用于命题；请选择正文笔记章节"
-            )
+    comprehensive = body.mode == "comprehensive"
+    _reject_exercises(body.chapters if comprehensive else [body.chapter], body.chapter_path)
 
     # 画像按双键查（C3）。T07：掌握度画像注入出题上下文（薄弱概念影响选题方向，
     # 最近错因影响干扰项设计——都是原文「薄弱概念重考」的数据底座）。
@@ -503,18 +641,36 @@ async def start_quiz(
         # 【重点概念】/【最近原题】保持专项训练专属（旧门禁语义不变）。
         focus_concepts, recent_stems = [], []
 
-    if body.mode == "comprehensive":
-        material = await _resolve_comprehensive(
+    # 同一篇笔记既用来排题位也用来取片段；专项训练的薄弱概念可能在别的笔记里，
+    # 另取佐证片段一起带上。
+    extras: list[Passage] = []
+    if comprehensive:
+        bodies, missing = await _resolve_bodies(
             session, scope, space_id=space.space_id, chapters=body.chapters
         )
+        if missing:
+            bodies = {}
     else:
-        material = await _resolve_material(
+        bodies, _missing = await _resolve_bodies(
             session,
             scope,
             space_id=space.space_id,
-            chapter=body.chapter,
-            focus_concepts=focus_concepts,
+            chapters=[body.chapter],
+            path=body.chapter_path,
         )
+        if focus_concepts:
+            found = await _resolve_material(
+                session,
+                scope,
+                space_id=space.space_id,
+                chapter=body.chapter_path or body.chapter,
+                focus_concepts=focus_concepts,
+            )
+            own = bodies.get(body.chapter, "")
+            extras = [p for p in found if p.text.strip() and p.text.strip() not in own]
+    material = [
+        Passage(title=t, text=_strip_frontmatter(b), score=1e9) for t, b in bodies.items()
+    ] or extras
 
     headers = {
         "X-Accel-Buffering": "no",
@@ -566,22 +722,61 @@ async def start_quiz(
     quiz_system = (
         quiz_base if "correct_index" in quiz_base else quiz_base + "\n" + QUIZ_CONTRACT_GUARD
     )
-    messages = assemble_quiz_messages(
+    plan = build_plan(
+        bodies or {p.title: p.text for p in extras},
         session_type=body.session_type,
-        material=[(p.title, p.text) for p in material],
-        focus_concepts=focus_concepts,
-        recent_stems=recent_stems,
-        profile=profile,
-        weight_block=weight_block,
-        budget=get_settings().ai_quiz_context_budget_tokens,
-        system_prompt=quiz_system,
-        comprehensive=body.mode == "comprehensive",
-        chapters=body.chapters,
+        count=None if comprehensive else (body.count or _DEFAULT_COUNT),
+        focus=[c.strip("🔴🟡 ") for c in focus_concepts],
     )
+    #: 老客户端（单章、不带 count）只认得六个字段与原来的帧；其余请求多给题位信息。
+    rich = comprehensive or body.count is not None
+    guard = DuplicateGuard(
+        await _answered_stems(session, user_id=current.user.id, space_id=space.space_id)
+    )
+    settings = get_settings()
 
-    def _question_payload(q: QuizQuestion) -> dict[str, Any]:
-        """Serialize one validated question (wire 契约六字段)."""
-        return {
+    def _batch_messages(batch: Sequence[Slot], asked: Sequence[str]) -> list[dict[str, str]]:
+        """Build one batch: only the passages that its questions are about."""
+        wanted: dict[str, list[str]] = {}
+        for slot in batch:
+            wanted.setdefault(slot.chapter, []).append(slot.point)
+            if slot.partner:
+                wanted.setdefault(slot.partner_chapter, []).append(slot.partner)
+        texts = {t: b for t, b in bodies.items() if t in wanted} or bodies
+        room = settings.ai_quiz_material_budget_tokens
+        side = [(p.title, p.text) for p in extras[:_FOCUS_SEARCH_LIMIT]]
+        share = max(200, (room - 240 * len(side)) // max(1, len(texts)))
+        picked = [(t, excerpt_for(b, wanted.get(t, []), share)) for t, b in texts.items()]
+        picked += [(t, excerpt_for(b, [s.point for s in batch], 240)) for t, b in side]
+        system = quiz_system.replace("恰好 4 项", f"恰好 {len(batch)} 项") + round_rules(len(batch))
+        messages = assemble_quiz_messages(
+            session_type=body.session_type,
+            material=picked,
+            focus_concepts=focus_concepts,
+            recent_stems=recent_stems,
+            profile=profile,
+            weight_block=weight_block,
+            # 提示词与纪律不占资料的额度：总预算 = 固定部分 + 资料额度。
+            budget=estimate_tokens(system)
+            + (estimate_tokens(COMPREHENSIVE_RULES) if comprehensive else 0)
+            + settings.ai_quiz_context_budget_tokens
+            + room,
+            system_prompt=system,
+            comprehensive=comprehensive,
+            chapters=body.chapters,
+        )
+        tail = "\n\n" + slot_block(batch)
+        if asked:
+            # 只带题干前段：够模型避开，又不让 20 题的后几批把预算撑爆。
+            tail += "\n\n【已出题目】（不得相同或近似）\n" + "\n".join(
+                f"- {stem[:60]}" for stem in asked
+            )
+        messages[-1]["content"] += tail
+        return messages
+
+    def _question_payload(q: QuizQuestion, slot: Slot) -> dict[str, Any]:
+        """Serialize one validated question (wire 契约六字段 + 题位信息)."""
+        payload: dict[str, Any] = {
             "stem": q.stem,
             "options": list(q.options),
             "correct_index": q.correct_index,
@@ -589,26 +784,50 @@ async def start_quiz(
             "concept_name": q.concept_name,
             "difficulty": q.difficulty,
         }
+        if rich:
+            payload["level"] = slot.level
+        if comprehensive:
+            payload["chapter"] = slot.chapter
+            payload["score"] = slot.score
+        return payload
 
     async def _body() -> AsyncIterator[str]:
-        """Generate → validate per question → (regenerate once) → emit, else degrade.
+        """Generate batch by batch, refill rejected slots, degrade when nothing works.
 
-        v1.6 需求1：每校验通过一题立即发 ``question`` 帧（index 1 起），前端据此
-        显示「正在命制第 xx 题」；整轮收口后再发 ``questions`` 全量帧保持旧契约。
-        重生成时先发 ``reset`` 帧让前端清空已收到的半轮题目。
+        每校验通过一题立即发 ``question`` 帧（index 1 起）；整轮收口再发 ``questions``
+        全量帧。一批里先出的好题保留，坏题与重复题的题位排到下一批补出——只有**一题都
+        还没产出**时才发 ``reset``（前端据此显示「正在重新命题」）。
         """
-        questions: list[QuizQuestion] | None = None
-        attempt_messages = messages
-        for attempt in range(_MAX_GENERATION_ATTEMPTS):
-            validator = _QuizStreamValidator(
-                chapters=body.chapters if body.mode == "comprehensive" else None
+        accepted: list[dict[str, Any]] = []
+        asked: list[str] = []
+        pending: list[Slot] = list(plan.slots)
+        tries: dict[int, int] = {}
+        empty = 0
+        calls = 0
+        # 每个题位平均给两次机会，足够补齐个别坏题，又不会没完没了。
+        max_calls = 2 * -(-len(pending) // BATCH_SIZE)
+        reason = ""
+        if rich:
+            yield _frame(
+                {"type": "plan", "total": len(plan.slots), "sections": plan.sections}
             )
-            emitted: list[QuizQuestion] = []
-            failure_reason = ""
-            stream_failed = False
+        while pending and calls < max_calls and empty < _MAX_EMPTY_ATTEMPTS:
+            batch = pending[:BATCH_SIZE]
+            messages = _batch_messages(batch, asked)
+            if reason:
+                messages = [
+                    *messages,
+                    {"role": "user", "content": _REGEN_INSTRUCTION.format(reason=reason)},
+                ]
+            calls += 1
+            reason = ""
+            done: set[int] = set()
+            broken = False
+            validator = _QuizStreamValidator()
+            position = 0
             try:
                 async for event in gateway.stream(
-                    mode=RoutingMode.QUIZ, messages=attempt_messages, request_id=request_id,
+                    mode=RoutingMode.QUIZ, messages=messages, request_id=request_id,
                     # v2.0.1 需求7a：命题是结构化 JSON 输出，思考模式只烧
                     # reasoning tokens 拖慢首字（先例 self_build_service）。
                     enable_thinking=False,
@@ -617,26 +836,36 @@ async def start_quiz(
                         yield _frame({"type": "queued", "position": event.position})
                     elif event.kind is GatewayEventKind.DELTA:
                         for outcome in validator.feed(event.text):
-                            if isinstance(outcome, QuizParseFailure):
-                                failure_reason = outcome.reason
-                                stream_failed = True
+                            if position >= len(batch):
                                 break
-                            emitted.append(outcome)
-                            payload = _question_payload(outcome)
-                            if outcome.chapter:
-                                payload["chapter"] = outcome.chapter
+                            slot = batch[position]
+                            position += 1
+                            if isinstance(outcome, QuizParseFailure):
+                                # 契约或泄题问题：后面的题多半同样不可信，停下重来。
+                                reason = outcome.reason
+                                broken = True
+                                break
+                            clash = guard.clashes(outcome)
+                            if clash == "round" or (clash and not tries.get(slot.number)):
+                                reason = f"「{outcome.stem[:30]}」与已出过的题重复，请换情境重出"
+                                continue
+                            question = shuffle_options(outcome)
+                            guard.add(question)
+                            asked.append(question.stem)
+                            done.add(slot.number)
+                            payload = _question_payload(question, slot)
+                            accepted.append(payload)
                             yield _frame(
                                 {
                                     "type": "question",
-                                    "index": len(emitted),
+                                    "index": len(accepted),
                                     "question": payload,
                                 }
                             )
-                        if stream_failed:
+                        if broken:
                             break
                     elif event.kind is GatewayEventKind.ERROR:
-                        stream_failed = True
-                        failure_reason = "上游中断"
+                        reason = reason or "上游中断"
                         break
                     elif event.kind is GatewayEventKind.DONE:
                         break
@@ -645,53 +874,54 @@ async def start_quiz(
                 # 显式记日志后 re-raise（禁 request.is_disconnected 轮询：它在
                 # StreamingResponse 下恒 False）。网关侧会清排队残留并归还槽。
                 logger.info(
-                    "命题流被取消（客户端断开/叫停） user=%s request=%s attempt=%s",
+                    "命题流被取消（客户端断开/叫停） user=%s request=%s call=%s",
                     current.user.id,
                     request_id,
-                    attempt,
+                    calls,
                 )
                 raise
             except Exception:
                 logger.exception(
-                    "命题出题流异常 user=%s request=%s attempt=%s",
+                    "命题出题流异常 user=%s request=%s call=%s",
                     current.user.id,
                     request_id,
-                    attempt,
+                    calls,
                 )
-                stream_failed = True
-                failure_reason = "上游中断"
+                reason = reason or "上游中断"
 
-            if not stream_failed:
-                final_failure = validator.finish()
-                if final_failure is not None:
-                    failure_reason = final_failure
-                    stream_failed = True
+            pending = [s for s in pending if s.number not in done]
+            for slot in batch:
+                tries[slot.number] = tries.get(slot.number, 0) + 1
+            if done:
+                empty = 0
+            else:
+                empty += 1
+                reason = reason or "没有输出合法的题目 JSON"
+            if len(done) < len(batch):
+                logger.warning(
+                    "命题批次未出满 user=%s request=%s call=%s got=%s/%s reason=%s",
+                    current.user.id,
+                    request_id,
+                    calls,
+                    len(done),
+                    len(batch),
+                    reason,
+                )
+                if not accepted and pending and empty < _MAX_EMPTY_ATTEMPTS:
+                    yield _frame({"type": "reset"})
 
-            if not stream_failed and len(emitted) == 4:
-                questions = emitted
-                break
-
-            logger.warning(
-                "命题输出校验失败 user=%s request=%s attempt=%s reason=%s",
-                current.user.id,
-                request_id,
-                attempt,
-                failure_reason,
-            )
-            if attempt + 1 < _MAX_GENERATION_ATTEMPTS:
-                yield _frame({"type": "reset"})
-                attempt_messages = [
-                    *messages,
-                    {"role": "user", "content": _REGEN_INSTRUCTION.format(reason=failure_reason)},
-                ]
-
-        if questions is not None:
-            yield _frame(
-                {
-                    "type": "questions",
-                    "questions": [_question_payload(q) for q in questions],
-                }
-            )
+        if accepted:
+            if pending:
+                yield _frame(
+                    {
+                        "type": "notice",
+                        "text": (
+                            f"原定 {len(plan.slots)} 题，其中 {len(pending)} 题没有通过"
+                            f"查重或质量检查，已去掉，本轮共 {len(accepted)} 题。"
+                        ),
+                    }
+                )
+            yield _frame({"type": "questions", "questions": accepted})
             yield _frame({"type": "done"})
             return
 

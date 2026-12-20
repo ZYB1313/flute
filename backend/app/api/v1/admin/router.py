@@ -32,6 +32,7 @@ from app.api.v1.admin import (
     imports,
     nodes,
     payments,
+    pbl,
     security,
     self_build,
     solve,
@@ -116,3 +117,7 @@ admin_router.include_router(ai_content.router)
 # V2.0.0 抽取题目审核（V-A1）：待审优先列表 + 发布/驳回，每次决定写
 # solve_review 审计。答案全文只在这里可见，学生端投影绝不下发（V-F3）。
 admin_router.include_router(solve.router)
+
+# V2.3.0「PBL 与内容源」：内容源注册与审核、微项目编辑/导入/发布、路径、提示词
+# 版本、投诉下架、试点看板。未经人工发布的内容学生端一律不可见。
+admin_router.include_router(pbl.router)

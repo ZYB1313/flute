@@ -44,7 +44,7 @@ def upgrade() -> None:
     from app.api.v1.ai import _SYSTEM_PROMPT_CHAT
     from app.models.prompt_template import prompt_fingerprint
     from app.services.feynman_prompt_v1_7 import FEYNMAN_SYSTEM_PROMPT_V1_7 as FEYNMAN_SYSTEM_PROMPT
-    from app.services.quiz_service import _SYSTEM_PROMPT_QUIZ
+    from app.services.quiz_prompt_v4 import QUIZ_SYSTEM_PROMPT_V4 as _SYSTEM_PROMPT_QUIZ
 
     seeds = {
         "ai_feynman_system_prompt": FEYNMAN_SYSTEM_PROMPT,

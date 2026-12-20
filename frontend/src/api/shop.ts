@@ -111,6 +111,8 @@ export const TX_LABELS: Record<string, string> = {
   admin_grant: "平台赠额",
   migration_seed: "额度换算",
   refund: "退款",
+  pbl_l4_demo: "微项目相似题示范",
+  pbl_path_review: "学习路径结项评审",
 };
 
 export function fetchShopOverview(): Promise<ShopOverview> {

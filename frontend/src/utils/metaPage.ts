@@ -42,6 +42,24 @@ export function isExercisePage(title: string, path: string): boolean {
 }
 
 /**
+ * 可命题的正文笔记（V2.3.0 单章速测任选一篇）。与 {@link bodyChapters} 同口径，
+ * 但保留路径：同名笔记要各列一条，选中后按路径认准是哪一篇。
+ *
+ * @param nodes 扁平节点列表（reader.flatNodes 形状）。
+ * @returns 标题与路径，保持目录顺序。
+ */
+export function bodyNotes(
+  nodes: Array<{ kind: string; title: string; path?: string | null }>,
+): Array<{ title: string; path: string }> {
+  return nodes
+    .filter(
+      (n) =>
+        n.kind === "md" && !isMetaPage(n.title, n.path ?? "") && !isExercisePage(n.title, n.path ?? ""),
+    )
+    .map((n) => ({ title: n.title, path: n.path ?? "" }));
+}
+
+/**
  * 从扁平节点里筛出可选正文章节（kind=md、非元信息页且非习题章节）。
  *
  * @param nodes 扁平节点列表（reader.flatNodes 形状）。

@@ -66,6 +66,9 @@ const solveNavItems = computed(() =>
 /** 改错题页属于「刷题」大模式：顶栏高亮仍落在刷题按钮上。 */
 function navActive(routeName: string): boolean {
   if (route.name === routeName) return true;
+  if (routeName === "project") {
+    return ["pbl-micro", "pbl-path", "pbl-review", "project-workbench"].includes(String(route.name));
+  }
   return routeName === "solve" && route.name === "correct";
 }
 

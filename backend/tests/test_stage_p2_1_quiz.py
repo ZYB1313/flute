@@ -268,11 +268,18 @@ def _quiz_json(correct: tuple[int, ...] = (0, 1, 2, 3), *, concept: str = "数�
     Returns:
         str: JSON 文本。
     """
+    # V2.3.0：轮内查重上线后，只换数字的四道题会被判重复；样例改成四道真不同的题。
+    stems = (
+        "数列极限的定义里，先给定的是哪个量？",
+        "改变有限多项之后，收敛性会怎样？",
+        "摆动序列不收敛，根源在哪里？",
+        "用夹逼法估计复利增长时，上下界要满足什么？",
+    )
     questions = []
     for index in range(4):
         questions.append(
             {
-                "stem": f"数列极限的定义中第 {index} 个关键要素是什么？",
+                "stem": stems[index],
                 "options": [f"任意性{index}", f"存在性{index}", f"有界性{index}", f"单调性{index}"],
                 "correct_index": correct[index],
                 "explain": f"定义要求任意性，其余要素不属于定义的第 {index} 要素。",
@@ -862,15 +869,29 @@ async def test_submit_without_submission_id_keeps_old_append_behaviour(
 
 
 @pytest.mark.asyncio
-async def test_gate_5_submit_requires_exactly_four_answers(
+async def test_gate_5_submit_requires_consecutive_numbers(
     db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
-    """少于 4 条作答 → 400（E1：全部作答后才可提交；统一异常处理器的校验形状）。"""
+    """缺号 / 重号 / 空卷 / 超过 20 题 → 400（E1：全部作答后才可提交）。
+
+    V2.3.0 需求变更：题量可选 1-12、组卷最多 20，契约由「恰好 4 条」放宽为
+    「每题一条、题号从 1 起连续」。
+    """
     client, _gateway, _space_a, _space_b, _user = await _setup(db, session_factory)
-    body = _submission_payload()
-    body["answers"] = body["answers"][:3]
-    response = await client.post(_SUBMIT.format(slug="book-a"), json=body)
-    assert response.status_code == 400
+    answers = _submission_payload()["answers"]
+    many = [{**answers[0], "question_index": n} for n in range(1, 22)]
+    for bad in (answers[1:], [answers[0], answers[0]], [], many):
+        response = await client.post(
+            _SUBMIT.format(slug="book-a"), json={**_submission_payload(), "answers": bad}
+        )
+        assert response.status_code == 400, len(bad)
+    for size in (1, 12, 20):
+        response = await client.post(
+            _SUBMIT.format(slug="book-a"),
+            json={**_submission_payload(), "answers": many[:size]},
+        )
+        assert response.status_code == 200
+        assert len(response.json()["data"]["entry_ids"]) == size
 
 
 @pytest.mark.asyncio

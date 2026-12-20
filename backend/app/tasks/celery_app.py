@@ -122,6 +122,8 @@ app.conf.update(
         "app.tasks.trial_tasks.*": {"queue": "maintenance"},
         # V2.0.3 APK 镜像巡检：低频网络任务，同走 maintenance 池。
         "app.tasks.apk_tasks.*": {"queue": "maintenance"},
+        # V2.3.0 微项目复习提醒：每日一扫、每人每周至多一封，默认关。
+        "app.tasks.pbl_tasks.*": {"queue": "maintenance"},
     },
     # Default queue for anything unrouted.
     task_default_queue="default",
@@ -180,6 +182,7 @@ app.conf.imports = (
     "app.tasks.solve_tasks",
     "app.tasks.trial_tasks",
     "app.tasks.apk_tasks",
+    "app.tasks.pbl_tasks",
     # v2.0.5 修复：resource_tasks 一直缺席这份清单——beat 每分钟调度
     # check_resource_watermarks，worker 却从未 import 它，日志每分钟报
     # unregistered task（线上实锤）。任务定义、调度条目都在，唯独漏了注册。

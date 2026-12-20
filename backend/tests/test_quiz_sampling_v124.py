@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 import app.models  # noqa: F401  - registers every mapper on Base.metadata
+from app.core.config import get_settings
 from app.services.quiz_service import _SYSTEM_PROMPT_QUIZ, _clip, assemble_quiz_messages
 from app.services.rag_context import estimate_tokens
 from tests._migrated_db import build_migrated_url, create_database, drop_database, migrate_blocking
@@ -229,7 +230,7 @@ async def db(
 async def test_quiz_endpoint_context_covers_chapter_tail(
     db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
-    """长章出题：网关收到的 messages 总 token <= 900，且章末段标记在内。
+    """长章出题：网关收到的资料在预算内，且章末段标记在内。
 
     这是站主反馈的端到端复现：旧实现下「能斯特方程」类章末内容永远被前缀裁剪
     丢弃；新采样策略必须让它进入出题上下文。网关是记录型假网关，零真实调用。
@@ -261,7 +262,12 @@ async def test_quiz_endpoint_context_covers_chapter_tail(
     # 出题预算约束 system + user 两条（assemble_quiz_messages 的契约）；
     # 若首轮输出违约触发重生成，第三条纠正消息不在该预算内（既有行为）。
     assert messages[0]["role"] == "system" and messages[1]["role"] == "user"
-    assert estimate_tokens(messages[0]["content"]) + estimate_tokens(messages[1]["content"]) <= 900
+    # V2.3.0：正文片段改用独立额度（原 900 被提示词占掉 770，正文几乎带不进去），
+    # 因此上界变为「提示词 + 上下文预算 + 正文额度」。
+    settings = get_settings()
+    assert estimate_tokens(messages[1]["content"]) <= (
+        settings.ai_quiz_context_budget_tokens + settings.ai_quiz_material_budget_tokens
+    )
     joined = "\n".join(m["content"] for m in messages[:2])
     assert "段00主题句" in joined
     assert "能斯特方程" in joined, "章末的能斯特方程内容仍被裁剪丢弃"

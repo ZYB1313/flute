@@ -64,7 +64,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 <template>
   <div class="chapter-multi" data-test="chapter-multi">
     <div class="chapter-multi__head">
-      <span class="chapter-multi__badge">综合测试</span>
+      <span class="chapter-multi__badge">综合组卷</span>
       <span class="chapter-multi__count">已选 {{ selected.length }} 章（≥2，≤{{ MAX_CHAPTERS }}）</span>
     </div>
     <div class="chapter-multi__actions">
@@ -95,7 +95,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
           aria-label="选择正文章节"
         >
           <div class="chapter-dialog__head">
-            <span class="chapter-multi__badge">综合测试</span>
+            <span class="chapter-multi__badge">综合组卷</span>
             <span class="chapter-multi__count">已选 {{ selected.length }} 章（≥2，≤{{ MAX_CHAPTERS }}）</span>
             <button type="button" class="chapter-dialog__close" aria-label="关闭章节选择" @click="close">
               ✕

@@ -156,6 +156,7 @@ function makeViewRouter() {
       { path: "/app/solve", name: "solve", component: { template: "<div/>" } },
       { path: "/app/correct", name: "correct", component: { template: "<div/>" } },
       { path: "/app/project", name: "project", component: { template: "<div/>" } },
+      { path: "/app/project/workbench", name: "project-workbench", component: { template: "<div/>" } },
       { path: "/space/:slug", name: "space", component: { template: "<div/>" } },
     ],
   });
@@ -833,14 +834,15 @@ describe("HomeView：V2.1.2 第三屏进行中项目条（需求6）", () => {
     return { wrapper: mount(HomeView, { global: { plugins: [router] } }), router };
   }
 
-  it("无项目：轻量入口「建一个项目」，点击去项目工作台", async () => {
+  // V2.3.0 需求变更：入口改成「挑一个问题」，去微项目问题库。
+  it("无项目：轻量入口「挑一个问题」，点击去问题库", async () => {
     const { wrapper, router } = mountHomeWithProjects();
     await flushPromises();
     const strip = wrapper.find('[data-test="home-project-strip"]');
     expect(strip.exists()).toBe(true);
-    expect(strip.text()).toContain("还没有进行中的项目");
+    expect(strip.text()).toContain("挑一个真实世界的问题");
     const entry = wrapper.find('[data-test="home-project-entry"]');
-    expect(entry.text()).toContain("建一个项目");
+    expect(entry.text()).toContain("挑一个问题");
     await entry.trigger("click");
     await flushPromises();
     expect(router.currentRoute.value.name).toBe("project");
@@ -861,7 +863,8 @@ describe("HomeView：V2.1.2 第三屏进行中项目条（需求6）", () => {
     expect(strip.text()).toContain("加大输出滤波电容再测");
     await wrapper.find('[data-test="home-project-open"]').trigger("click");
     await flushPromises();
-    expect(router.currentRoute.value.name).toBe("project");
+    // V2.3.0：学生自己的课题搬到 project-workbench，/app/project 是问题库。
+    expect(router.currentRoute.value.name).toBe("project-workbench");
     expect(router.currentRoute.value.query.project).toBe(pid);
     // 青绿强调走令牌，不造新色。
     const home = src("../views/HomeView.vue");
