@@ -51,19 +51,28 @@ _DRAFT_TIMEOUT: Final[float] = 150.0
 _MAX_REPLY: Final[int] = 4000
 
 
-async def _collect(gateway: Any, messages: list[dict[str, str]], *, timeout: float) -> str:
-    """Buffer one CHAT reply; empty string on any failure."""
+async def _collect(
+    gateway: Any,
+    messages: list[dict[str, str]],
+    *,
+    timeout: float,
+    mode: RoutingMode = RoutingMode.CHAT,
+    channel_id: str | None = None,
+) -> str:
+    """Buffer one reply through the configured PBL channel; empty on failure."""
     request_id = uuid.uuid4().hex
+    prefs: dict[str, Any] = {"preferred_channel_id": channel_id} if channel_id else {}
 
     async def _run() -> str:
-        await gateway.ensure_available(RoutingMode.CHAT)
+        await gateway.ensure_available(mode, **prefs)
         parts: list[str] = []
         size = 0
         async for event in gateway.stream(
-            mode=RoutingMode.CHAT,
+            mode=mode,
             messages=messages,
             request_id=request_id,
             enable_thinking=False,
+            **prefs,
         ):
             if event.kind is GatewayEventKind.DELTA:
                 parts.append(event.text)
@@ -131,6 +140,9 @@ async def judge_text(
     if len("".join(text.split())) < 6:
         return {"tier": judge.TIER_VAGUE, "ask": generic, "by": "rule"}
     if use_model:
+        from app.services.pbl import settings as pbl_settings
+
+        channel_id = await pbl_settings.ai_channel_id(session)
         system, _version = await load_prompt(session, "pbl_judge_text")
         points = "；".join("/".join(group[:3]) for group in keywords) or "（无）"
         user = (
@@ -142,6 +154,7 @@ async def judge_text(
                 gateway,
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 timeout=_JUDGE_TIMEOUT,
+                channel_id=channel_id,
             )
         )
         tier = reply.get("tier")
@@ -188,6 +201,9 @@ async def judge_formula(
         ask = "挑一个简单的数代进去试试：你写的式子和题目描述的情形对得上吗？"
         return {"verdict": judge.INCORRECT, "ask": ask, "by": "symbolic"}
     if use_model:
+        from app.services.pbl import settings as pbl_settings
+
+        channel_id = await pbl_settings.ai_channel_id(session)
         system, _version = await load_prompt(session, "pbl_judge_formula")
         user = (
             f"【这一步要求】{step['prompt_md'][:500]}\n"
@@ -198,6 +214,7 @@ async def judge_formula(
                 gateway,
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 timeout=_JUDGE_TIMEOUT,
+                channel_id=channel_id,
             )
         )
         verdict = reply.get("verdict")
@@ -266,28 +283,26 @@ async def build_coach_messages(
 
 async def write_path_review(session: AsyncSession, gateway: Any, *, material: str) -> str:
     """Long-form path review through the paid pool; empty string on failure."""
-    from app.services.solve.ai_problem import _pooled_call
+    from app.services.pbl import settings as pbl_settings
 
+    channel_id = await pbl_settings.ai_channel_id(session)
     system, _version = await load_prompt(session, "pbl_path_review")
     try:
-        raw, failed = await asyncio.wait_for(
-            _pooled_call(
-                session,
-                gateway,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": material[:9000]},
-                ],
-                request_id=uuid.uuid4().hex,
-                timeout=_REVIEW_TIMEOUT,
-            ),
-            timeout=_REVIEW_TIMEOUT + 5,
+        raw = await _collect(
+            gateway,
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": material[:9000]},
+            ],
+            timeout=_REVIEW_TIMEOUT,
+            mode=RoutingMode.SOLVE,
+            channel_id=channel_id,
         )
     except Exception:
         logger.warning("pbl 路径评审生成失败", exc_info=True)
         return ""
     text = raw.strip()
-    return "" if failed or len(text) < 80 else text[:8000]
+    return "" if len(text) < 80 else text[:8000]
 
 
 async def draft_micros(
@@ -305,8 +320,9 @@ async def draft_micros(
     Returns:
         tuple[list[dict], str]: raw packs (unvalidated) and a failure reason.
     """
-    from app.services.solve.ai_problem import _pooled_call
+    from app.services.pbl import settings as pbl_settings
 
+    channel_id = await pbl_settings.ai_channel_id(session)
     system, _version = await load_prompt(session, "pbl_card_draft")
     user = (
         f"【要拆解的真实问题】\n{brief[:6000]}\n\n【数量】{count} 个\n\n"
@@ -314,23 +330,20 @@ async def draft_micros(
         f"{json.dumps(example, ensure_ascii=False)}"
     )
     try:
-        raw, failed = await asyncio.wait_for(
-            _pooled_call(
-                session,
-                gateway,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                request_id=uuid.uuid4().hex,
-                timeout=_DRAFT_TIMEOUT,
-            ),
-            timeout=_DRAFT_TIMEOUT + 5,
+        raw = await _collect(
+            gateway,
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            timeout=_DRAFT_TIMEOUT,
+            mode=RoutingMode.SOLVE,
+            channel_id=channel_id,
         )
     except Exception:
         logger.warning("pbl 草稿生成失败", exc_info=True)
         return [], "模型暂时不可用，请稍后再试"
-    if failed:
+    if not raw.strip():
         return [], "模型中途断开，请稍后再试"
     items = _json(raw).get("items")
     packs = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []

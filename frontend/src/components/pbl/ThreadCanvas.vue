@@ -8,7 +8,7 @@
  * 画布不提示哪张是干扰项——服务端也没有告诉前端。标出来的卡（glow）来自判定结果
  * 或学生主动求助。
  */
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import type { ThreadCard, ThreadView } from "@/api/pbl";
 
@@ -25,6 +25,73 @@ const emit = defineEmits<{ change: [placed: string[], excluded: string[]] }>();
 
 const held = ref<string | null>(null);
 const over = ref<string | null>(null);
+const canvasRef = ref<HTMLElement | null>(null);
+
+/** 拖动卡片时，靠近滚动容器上下边缘就按距离加速滚动。 */
+let dragY: number | null = null;
+let scrollFrame = 0;
+
+function scrollParent(el: HTMLElement | null): HTMLElement | null {
+  let node = el?.parentElement ?? null;
+  while (node) {
+    const style = getComputedStyle(node);
+    const overflowY = style.overflowY;
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      node.scrollHeight > node.clientHeight + 1
+    ) {
+      return node;
+    }
+    node = node.parentElement;
+  }
+  return (document.scrollingElement as HTMLElement | null) ?? null;
+}
+
+function edgeTick(): void {
+  scrollFrame = 0;
+  if (dragY === null) return;
+  const scroller = scrollParent(canvasRef.value);
+  if (scroller) {
+    if (scroller.scrollHeight <= scroller.clientHeight + 1) {
+      dragY = null;
+      return;
+    }
+    const rect = scroller.getBoundingClientRect();
+    const edge = Math.min(112, Math.max(52, rect.height * 0.2));
+    let dy = 0;
+    if (dragY < rect.top + edge) {
+      const strength = 1 - Math.max(0, dragY - rect.top) / edge;
+      dy = -Math.max(4, Math.round(strength * 24));
+    } else if (dragY > rect.bottom - edge) {
+      const strength = 1 - Math.max(0, rect.bottom - dragY) / edge;
+      dy = Math.max(4, Math.round(strength * 24));
+    }
+    if (dy) scroller.scrollTop += dy;
+  }
+  if (typeof window.requestAnimationFrame === "function") {
+    scrollFrame = window.requestAnimationFrame(edgeTick);
+  }
+}
+
+function startEdgeScroll(y: number): void {
+  dragY = y;
+  if (!scrollFrame && typeof window.requestAnimationFrame === "function") {
+    scrollFrame = window.requestAnimationFrame(edgeTick);
+  }
+}
+
+function endEdgeScroll(): void {
+  dragY = null;
+  if (scrollFrame && typeof window.cancelAnimationFrame === "function") {
+    window.cancelAnimationFrame(scrollFrame);
+  }
+  scrollFrame = 0;
+}
+
+function onWindowDragOver(event: DragEvent): void {
+  if (dragY === null) return;
+  dragY = event.clientY;
+}
 
 const byId = computed(() => new Map(props.thread.cards.map((c) => [c.id, c])));
 function cardsOf(ids: string[]): ThreadCard[] {
@@ -84,6 +151,7 @@ function move(id: string, step: -1 | 1): void {
 
 function onDragStart(event: DragEvent, id: string): void {
   held.value = id;
+  startEdgeScroll(Number.isFinite(event.clientY) ? event.clientY : 0);
   event.dataTransfer?.setData("text/plain", id);
   if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
 }
@@ -91,15 +159,31 @@ function onDragStart(event: DragEvent, id: string): void {
 function onDrop(target: number | "aside" | "tray"): void {
   const id = held.value;
   over.value = null;
+  endEdgeScroll();
   if (!id) return;
   if (target === "aside") setAside(id);
   else if (target === "tray") putBack(id);
   else place(id, target);
 }
+
+function onDragEnd(): void {
+  held.value = null;
+  endEdgeScroll();
+}
+
+onMounted(() => window.addEventListener("dragover", onWindowDragOver));
+onBeforeUnmount(() => {
+  endEdgeScroll();
+  window.removeEventListener("dragover", onWindowDragOver);
+});
 </script>
 
 <template>
-  <div class="canvas" :class="{ 'canvas--holding': held, 'canvas--single': readonly && !aside.length }">
+  <div
+    ref="canvasRef"
+    class="canvas"
+    :class="{ 'canvas--holding': held, 'canvas--single': readonly && !aside.length }"
+  >
     <p v-if="held" class="canvas__status" role="status">
       拿着「{{ heldTitle }}」，点一个落点放下，或再点它一次取消。
     </p>
@@ -137,7 +221,7 @@ function onDrop(target: number | "aside" | "tray"): void {
             :draggable="!readonly"
             :data-test="`pbl-placed-${card.id}`"
             @dragstart="onDragStart($event, card.id)"
-            @dragend="held = null"
+            @dragend="onDragEnd"
           >
             <component
               :is="readonly ? 'div' : 'button'"
@@ -225,7 +309,7 @@ function onDrop(target: number | "aside" | "tray"): void {
           draggable="true"
           :data-test="`pbl-tray-${card.id}`"
           @dragstart="onDragStart($event, card.id)"
-          @dragend="held = null"
+          @dragend="onDragEnd"
         >
           <button type="button" class="canvas__face" @click="pick(card.id)">
             <span class="canvas__text">

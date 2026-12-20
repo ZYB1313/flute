@@ -284,9 +284,9 @@ function backToSite(): void {
     gap: var(--sp-1);
     min-width: 0;
     padding: 0 var(--sp-3) var(--sp-2);
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: thin;
+    flex-wrap: wrap;
+    overflow-x: visible;
+    row-gap: 2px;
   }
   .admin__mobile-nav button {
     flex: none;

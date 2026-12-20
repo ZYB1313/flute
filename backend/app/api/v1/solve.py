@@ -71,6 +71,7 @@ from app.services.isolation import UserScopedRepository
 from app.services.solve import ai_problem
 from app.services.solve.symbolic import check_expressions
 from app.services.solve_service import (
+    OPENING_FALLBACK,
     SOLVE_TRIAL_LIMIT,
     attempt_is_active,
     create_auto_correction,
@@ -80,11 +81,10 @@ from app.services.solve_service import (
     error_steps_student_view,
     load_owned_attempt,
     load_owned_error_item,
+    opening_lead_for_steps,
     problem_student_projection,
     require_solve_enabled,
     solve_trial_usage,
-    OPENING_FALLBACK,
-    opening_lead_from_md,
     step_latex_from_md,
     visible_published_problems,
 )
@@ -740,7 +740,7 @@ async def generate_problem(
         # V2.2.1（需求①）：开头引导保留公式与 Markdown（旧口径剥光数学段，
         # 学生看到的引导全是空洞）；只取解答开头 ≤400、截在完整片段边界，
         # 不写出完整解答。无散文时给静态审题引导。完整解答仍只存服务端（V-F3）。
-        opening = opening_lead_from_md(problem.answer_md or "")
+        opening = opening_lead_for_steps(problem.answer_md or "", steps)
         payload: dict[str, Any] = {
             "problem_id": str(problem.id),
             "title": problem.title,

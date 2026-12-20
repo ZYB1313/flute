@@ -21,7 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequest, Conflict, PblTrialLimit
-from app.models.credit import CreditAccount
+from app.models.credit import CreditAccount, CreditTransaction
 from app.models.pbl import PblL4Unlock, PblMicro, PblPath, PblPathReview
 from app.models.user import User
 from app.services import credit_service
@@ -30,7 +30,9 @@ from app.services.config_service import get_config
 __all__ = [
     "DEFAULT_PRICES",
     "REVIEW_CAP",
+    "charge_feature",
     "demo_offer",
+    "feature_price",
     "finish_review",
     "free_demo_quota",
     "open_review",
@@ -40,7 +42,20 @@ __all__ = [
 
 logger = logging.getLogger("kbsite.pbl.billing")
 
-DEFAULT_PRICES: Final[dict[str, int]] = {"l4_demo": 3, "path_review": 12, "card_draft": 8}
+DEFAULT_PRICES: Final[dict[str, int]] = {
+    "start": 0,
+    "predict": 0,
+    "thread_check": 0,
+    "step_check": 0,
+    "hint": 0,
+    "coach": 0,
+    "step_answer": 0,
+    "delivery": 0,
+    "retry": 0,
+    "l4_demo": 3,
+    "path_review": 12,
+    "card_draft": 8,
+}
 DEFAULT_FREE_DEMOS: Final[int] = 2
 #: 同一路径最多评审几次（防滥用硬顶）。
 REVIEW_CAP: Final[int] = 3
@@ -58,6 +73,11 @@ async def prices(session: AsyncSession) -> dict[str, int]:
             if isinstance(value, int | float) and not isinstance(value, bool) and value >= 0:
                 table[key] = min(int(value), 10_000)
     return table
+
+
+async def feature_price(session: AsyncSession, feature: str) -> int:
+    """Effective price for one PBL feature; unknown features are free."""
+    return int((await prices(session)).get(feature, 0))
 
 
 async def free_demo_quota(session: AsyncSession) -> int:
@@ -135,7 +155,8 @@ async def _charge(
         monthly = info.get("reason") == "monthly_exhausted"
         why = "本月 Credits 用量已达上限" if monthly else f"余额 {info.get('balance', 0)}"
         raise PblTrialLimit(
-            f"{what}需要 {amount} Credits，{why}。学习闭环本身始终免费，可以先用提示继续。",
+            f"{what}需要 {amount} Credits，{why}。"
+            "补充 Credits 后可继续，已提交的学习进度不会丢失。",
             detail=info,
         ) from exc
     moved = await credit_service.spend(
@@ -144,6 +165,45 @@ async def _charge(
     if not moved:
         # 同一 ref_key 已经扣过却没有对应的解锁/评审行：只可能是并发竞态，重试即可。
         raise Conflict("刚才的请求还在处理，请再点一次")
+
+
+async def charge_feature(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    feature: str,
+    ref_key: str,
+    detail: dict[str, Any] | None = None,
+    what: str | None = None,
+) -> int:
+    """Charge one PBL action at the operator-configured price.
+
+    Zero-priced actions are a no-op. A stable ``ref_key`` makes repeat calls
+    idempotent, so a double click or reload never charges twice for the same
+    step/reveal.
+    """
+    amount = await feature_price(session, feature)
+    if amount <= 0:
+        return 0
+    await _lock_wallet(session, user_id)
+    existing = await session.scalar(
+        select(CreditTransaction.id).where(
+            CreditTransaction.user_id == user_id,
+            CreditTransaction.ref_key == ref_key,
+        )
+    )
+    if existing is not None:
+        return 0
+    await _charge(
+        session,
+        user_id=user_id,
+        amount=amount,
+        reason=f"pbl_{feature}",
+        ref_key=ref_key,
+        detail={"feature": feature, **(detail or {})},
+        what=what or f"这一步（{feature}）",
+    )
+    return amount
 
 
 async def unlock_demo(session: AsyncSession, *, user: User, micro: PblMicro) -> PblL4Unlock:

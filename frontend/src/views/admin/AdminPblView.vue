@@ -15,6 +15,7 @@ import PblMicroPanel from "@/components/admin/pbl/PblMicroPanel.vue";
 import PblOverview from "@/components/admin/pbl/PblOverview.vue";
 import PblPathPanel from "@/components/admin/pbl/PblPathPanel.vue";
 import PblPromptPanel from "@/components/admin/pbl/PblPromptPanel.vue";
+import PblSettingsPanel from "@/components/admin/pbl/PblSettingsPanel.vue";
 import PblSourcePanel from "@/components/admin/pbl/PblSourcePanel.vue";
 import PblTakedownPanel from "@/components/admin/pbl/PblTakedownPanel.vue";
 import "@/styles/pbl-admin.css";
@@ -26,6 +27,7 @@ type TabKey =
   | "drafts"
   | "paths"
   | "prompts"
+  | "settings"
   | "transfer"
   | "takedowns";
 
@@ -36,6 +38,7 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: "drafts", label: "AI 拆解草稿" },
   { key: "paths", label: "学习路径" },
   { key: "prompts", label: "教练提示词" },
+  { key: "settings", label: "模型与权限" },
   { key: "transfer", label: "导入与导出" },
   { key: "takedowns", label: "版权投诉" },
 ];
@@ -190,6 +193,7 @@ onMounted(refreshMeta);
         />
         <PblPathPanel v-else-if="active === 'paths'" @changed="refreshMeta" />
         <PblPromptPanel v-else-if="active === 'prompts'" @changed="refreshMeta" />
+        <PblSettingsPanel v-else-if="active === 'settings'" />
         <PblImportPanel
           v-else-if="active === 'transfer'"
           :meta="meta"

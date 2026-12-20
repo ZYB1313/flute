@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
   saveThread: vi.fn(),
   checkThread: vi.fn(),
   checkStep: vi.fn(),
+  revealStepAnswer: vi.fn(),
   deferStep: vi.fn(),
   askHelp: vi.fn(),
   openDemo: vi.fn(),
@@ -44,6 +45,7 @@ import { ApiError } from "@/api/client";
 import type { MicroCard, MicroDetail, OpenStep, Run, StepFace } from "@/api/pbl";
 import CoachRail from "@/components/pbl/CoachRail.vue";
 import PlotBoard from "@/components/pbl/PlotBoard.vue";
+import StepAnswerPanel from "@/components/pbl/StepAnswer.vue";
 import StepInput from "@/components/pbl/StepInput.vue";
 import ThreadCanvas from "@/components/pbl/ThreadCanvas.vue";
 import PblLibraryView from "@/views/PblLibraryView.vue";
@@ -170,7 +172,10 @@ async function makeRouter(at = "/app/project"): Promise<Router> {
 
 async function openMicro(): Promise<VueWrapper> {
   const router = await makeRouter("/app/project/m/demo");
-  const wrapper = mount(PblMicroView, { props: { code: "demo" }, global: { plugins: [router] } });
+  const wrapper = mount(PblMicroView, {
+    props: { code: "demo" },
+    global: { plugins: [router], stubs: { Teleport: true } },
+  });
   await flushPromises();
   return wrapper;
 }
@@ -315,6 +320,8 @@ describe("三幕走通", () => {
     });
     const w = await openMicro();
     await w.find(T("pbl-aside-cc")).trigger("click");
+    await w.find(T("pbl-open-coach")).trigger("click");
+    await flushPromises();
     await w.find(T("pbl-help")).trigger("click");
     await flushPromises();
     expect(api.saveThread).toHaveBeenCalledWith("run-1", { placed: [], excluded: ["cc"] });
@@ -322,6 +329,68 @@ describe("三幕走通", () => {
     expect(w.find(T("pbl-placed-aa")).text()).toContain("提示帮你落定的");
     expect(w.find(T("pbl-hints")).text()).toContain("落定了一张");
     w.unmount();
+  });
+
+  it("第二幕是单栏全屏工作区，题目概况与问教练为可折叠悬浮面板", async () => {
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 2 } });
+    api.fetchRun.mockResolvedValue(makeRun());
+    const w = await openMicro();
+    expect(w.find(".micro__rail").exists()).toBe(false);
+    expect(w.find(".micro__layout").exists()).toBe(true);
+    expect(w.find(T("pbl-floating-scenario")).exists()).toBe(false);
+
+    await w.find(T("pbl-open-scenario")).trigger("click");
+    expect(w.find(T("pbl-floating-scenario")).text()).toContain("200");
+    await w.find(T("pbl-floating-scenario-collapse")).trigger("click");
+    expect(w.find(T("pbl-floating-scenario")).classes()).toContain("pbl-float--collapsed");
+    await w.find(T("pbl-floating-scenario-collapse")).trigger("click");
+    expect(w.find(T("pbl-floating-scenario")).classes()).not.toContain("pbl-float--collapsed");
+    await w.find(T("pbl-floating-scenario-close")).trigger("click");
+    expect(w.find(T("pbl-floating-scenario")).exists()).toBe(false);
+
+    await w.find(T("pbl-open-coach")).trigger("click");
+    expect(w.find(T("pbl-floating-coach")).exists()).toBe(true);
+    expect(w.find(T("pbl-help")).exists()).toBe(true);
+    await w.find(T("pbl-floating-coach-close")).trigger("click");
+    expect(w.find(T("pbl-floating-coach")).exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("提交通过后把下一个可作答输入框滚到视口中间", async () => {
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 3 } });
+    const first = step();
+    const next = step({ id: "s2", title: "下一步", prompt_md: "下一步怎么算？" });
+    api.fetchRun.mockResolvedValue(
+      makeRun({ act: 3, steps: [first, { id: "s2", title: "下一步", block_title: "", locked: true }] }),
+    );
+    api.checkStep.mockResolvedValue({
+      verdict: "correct",
+      passed: true,
+      ask: "",
+      wrong: [],
+      tier: "",
+      session: makeRun({
+        act: 3,
+        steps: [step({ status: "done", answer: { e: "1.6" }, success_md: "对了" }), next],
+      }),
+    });
+    const spy = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = spy;
+    try {
+      const w = await openMicro();
+      await w.find(T("pbl-field-e")).setValue("1.6");
+      await w.find(T("pbl-check-step")).trigger("click");
+      await flushPromises();
+      expect(spy).toHaveBeenCalled();
+      const target = spy.mock.contexts.at(-1) as HTMLElement | undefined;
+      expect(target?.tagName).toBe("INPUT");
+      expect(target?.closest('[data-step="s2"]')).not.toBeNull();
+      expect(spy.mock.calls.at(-1)?.[0]).toMatchObject({ block: "center" });
+      w.unmount();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
   });
 
   it("微项目下线时给出去处，不白屏", async () => {
@@ -375,6 +444,105 @@ describe("ThreadCanvas", () => {
     const w = canvas(["aa"], [], ["aa"]);
     expect(w.find(T("pbl-placed-aa")).text()).not.toContain("取下");
     expect(w.html()).not.toMatch(/decoy|干扰/);
+  });
+
+  it("拖到滚动容器下边缘时自动向下滚动，结束拖动后停止", async () => {
+    const scroller = document.createElement("div");
+    scroller.style.height = "200px";
+    scroller.style.overflowY = "auto";
+    document.body.appendChild(scroller);
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+    scroller.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 200, left: 0, right: 500, width: 500, height: 200, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    const w = mount(ThreadCanvas, {
+      props: { thread: thread, placed: [], excluded: [] },
+      attachTo: scroller,
+    });
+    try {
+      await w.find(T("pbl-tray-cc")).trigger("dragstart", { clientY: 196 });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(scroller.scrollTop).toBeGreaterThan(0);
+      const afterDrag = scroller.scrollTop;
+      await w.find(T("pbl-tray-cc")).trigger("dragend");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(scroller.scrollTop).toBe(afterDrag);
+    } finally {
+      w.unmount();
+      scroller.remove();
+    }
+  });
+});
+
+describe("步骤看答案", () => {
+  it("先点看答案只出现二次确认；取消不请求，确认后才请求并展开", async () => {
+    const w = mount(StepAnswerPanel, {
+      props: { runId: "run-1", step: step(), price: 2 },
+    });
+    api.revealStepAnswer.mockResolvedValue({
+      answer_md: "**参考答案**\n\n- 弹性是 -1.6",
+      credits: 2,
+      session: makeRun(),
+    });
+    await w.find(T("pbl-answer-s1")).trigger("click");
+    expect(api.revealStepAnswer).not.toHaveBeenCalled();
+    expect(w.find(T("pbl-answer-confirm-s1")).text()).toContain("2 Credits");
+    expect(w.find(T("pbl-answer-confirm-s1")).text()).toContain("不会替你提交作答");
+    await w.find(T("pbl-answer-cancel-s1")).trigger("click");
+    expect(w.find(T("pbl-answer-confirm-s1")).exists()).toBe(false);
+
+    await w.find(T("pbl-answer-s1")).trigger("click");
+    await w.find(T("pbl-answer-confirm-btn-s1")).trigger("click");
+    await flushPromises();
+    expect(api.revealStepAnswer).toHaveBeenCalledWith("run-1", "s1");
+    expect(w.emitted("revealed")).toBeTruthy();
+    await w.setProps({
+      step: step({ answer_viewed: true, answer_md: "**参考答案**\n\n- 弹性是 -1.6" }),
+    });
+    expect(w.find(T("pbl-answer-md-s1")).text()).toContain("弹性是 -1.6");
+    await w.find(T("pbl-answer-s1")).trigger("click");
+    expect(w.find(T("pbl-answer-md-s1")).exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("确认后请求失败就在确认框内说明，不展开空答案", async () => {
+    api.revealStepAnswer.mockRejectedValue(
+      new ApiError("查看这一步的答案需要 2 Credits，余额不足", 40314, null, 403),
+    );
+    const w = mount(StepAnswerPanel, {
+      props: { runId: "run-1", step: step(), price: 2 },
+    });
+    await w.find(T("pbl-answer-s1")).trigger("click");
+    await w.find(T("pbl-answer-confirm-btn-s1")).trigger("click");
+    await flushPromises();
+    expect(w.find(".step-answer__error").text()).toContain("余额不足");
+    expect(w.emitted("error")?.[0]?.[0]).toContain("余额不足");
+    expect(w.find(T("pbl-answer-md-s1")).exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("微项目当前步骤：首次确认后展示答案，未来步骤没有看答案按钮", async () => {
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 3 } });
+    const current = step();
+    const locked = { id: "s2", title: "未来的步骤", block_title: "", locked: true as const };
+    api.fetchRun.mockResolvedValue(makeRun({ act: 3, steps: [current, locked] }));
+    const revealed = step({
+      answer_viewed: true,
+      answer_md: "**参考答案**\n\n- 弹性是 -1.6",
+    });
+    api.revealStepAnswer.mockResolvedValue({
+      answer_md: revealed.answer_md,
+      credits: 0,
+      session: makeRun({ act: 3, steps: [revealed, locked] }),
+    });
+    const w = await openMicro();
+    expect(w.find(T("pbl-answer-s2")).exists()).toBe(false);
+    await w.find(T("pbl-answer-s1")).trigger("click");
+    expect(api.revealStepAnswer).not.toHaveBeenCalled();
+    await w.find(T("pbl-answer-confirm-btn-s1")).trigger("click");
+    await flushPromises();
+    expect(w.find(T("pbl-answer-md-s1")).text()).toContain("弹性是 -1.6");
+    w.unmount();
   });
 });
 

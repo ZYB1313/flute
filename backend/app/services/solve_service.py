@@ -13,6 +13,7 @@ projection rules. Two disciplines are load-bearing here:
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any, Final, cast
 
@@ -49,6 +50,7 @@ __all__ = [
     "error_item_student_projection",
     "load_owned_attempt",
     "load_owned_error_item",
+    "opening_lead_for_steps",
     "problem_student_projection",
     "require_solve_enabled",
     "solve_trial_usage",
@@ -191,6 +193,54 @@ def opening_lead_from_md(answer_md: str, limit: int = _OPENING_MAX) -> str:
     return "".join(out).strip()
 
 
+def _normalised_with_positions(text: str) -> tuple[str, list[int]]:
+    """Strip markdown/math noise while keeping each kept char's source index."""
+    chars: list[str] = []
+    positions: list[int] = []
+    for index, char in enumerate(text):
+        if char.isspace() or char in "$*`>#":
+            continue
+        chars.append(char)
+        positions.append(index)
+    return "".join(chars), positions
+
+
+def opening_lead_for_steps(
+    answer_md: str, steps: list[dict[str, Any]], *, limit: int = 240
+) -> str:
+    """Opening of the answer up to (not including) the first key step.
+
+    Generated problems carry the key step's markdown in ``steps``. Locating it
+    in the full solution lets the lead stop exactly where the learner must take
+    over, instead of arbitrarily cutting the answer at a character budget.
+    When no key step can be located, the bounded opening remains the fallback.
+    """
+    text = answer_md.strip()
+    if not text:
+        return ""
+    first_key = next(
+        (
+            str(step.get("step_md") or "")
+            for step in steps
+            if step.get("kind") == "key" and str(step.get("step_md") or "").strip()
+        ),
+        "",
+    )
+    prefix = text
+    if first_key:
+        haystack, positions = _normalised_with_positions(text)
+        needle, _ = _normalised_with_positions(first_key)
+        found = haystack.find(needle) if len(needle) >= 4 else -1
+        if found < 0 and len(needle) >= 12:
+            found = haystack.find(needle[:12])
+        if found >= 0:
+            prefix = text[: positions[found]]
+            prefix = re.sub(r"\n\s*(?:\d+[.、)]|[-*])\s*$", "", prefix.rstrip()).strip()
+    if not prefix:
+        return ""
+    return opening_lead_from_md(prefix, limit=limit)
+
+
 def error_steps_student_view(wrong_steps: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """V2.2.0 / V-F3: student-visible step rows WITHOUT verdict.
 
@@ -271,18 +321,19 @@ async def problem_student_projection(
         .scalars()
         .all()
     )
+    step_rows = [
+        {"ordinal": step.ordinal, "step_md": step.step_md, "kind": step.kind} for step in steps
+    ]
     return {
         "id": str(problem.id),
         "ordinal": problem.ordinal,
         "title": problem.title,
         "statement_md": problem.statement_md,
-        "ref_steps": [
-            {"ordinal": step.ordinal, "step_md": step.step_md, "kind": step.kind} for step in steps
-        ],
-        # V2.2.1（需求⑤）：开头引导随题目投影下发——重进（列表/最近/深链）
-        # 能恢复引导，不再只有首次生成可见。仍只是解答开头（≤400），
-        # 完整 answer_md 绝不外泄（V-F3）。
-        "opening_md": opening_lead_from_md(problem.answer_md or "") or OPENING_FALLBACK,
+        "ref_steps": step_rows,
+        # 只取解答开头到第一个关键步之前；完整 answer_md 绝不外泄（V-F3）。
+        "opening_md": (
+            opening_lead_for_steps(problem.answer_md or "", step_rows) or OPENING_FALLBACK
+        ),
     }
 
 

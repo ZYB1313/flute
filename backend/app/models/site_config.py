@@ -273,6 +273,13 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "pbl_enabled",
         # 定价表 JSON：l4_demo / path_review / card_draft，缺键按代码默认。
         "pbl_credit_prices",
+        # PBL 专属模型通道 id；空串跟随默认路由。
+        "pbl_ai_channel_id",
+        # 试用账号能否进入 PBL；false 时仅激活账号可用。
+        "pbl_trial_enabled",
+        # 各功能试用访问规则 JSON：{feature: {trial_allowed, trial_limit}}，
+        # trial_limit=-1 表示不限次数，>=0 为试用期内累计可用次数。
+        "pbl_access_rules",
         # 每账号免费解锁「相似题示范」的微项目个数。
         "pbl_free_demos",
         # 教练自由提问：开关与每个微项目的次数上限（分级提示不受影响）。

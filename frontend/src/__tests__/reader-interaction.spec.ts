@@ -194,6 +194,8 @@ function makeRouter(): Router {
       { path: "/tags/detail", name: "tag-detail", component: blank },
       { path: "/starred", name: "starred", component: blank },
       { path: "/graph", name: "graph", component: blank },
+      { path: "/learning", name: "learning", component: blank },
+      { path: "/highlights", name: "highlights", component: blank },
       { path: "/s/:slug", name: "space", component: blank },
       { path: "/s/:slug/n/:nodeId", name: "doc", component: blank },
     ],
@@ -502,7 +504,7 @@ describe("收藏夹（Bug 8）", () => {
     expect(names).toContain("graph");
   });
 
-  it("顶部导航含收藏夹入口", async () => {
+  it("「学习」折叠按钮展开后含收藏夹入口", async () => {
     const { useAuthStore } = await import("@/stores/auth");
     const auth = useAuthStore();
     auth.user = {
@@ -520,13 +522,70 @@ describe("收藏夹（Bug 8）", () => {
     });
     await nextTick();
 
-    const labels = wrapper.findAll(".app-header__nav-item").map((n) => n.text());
-    expect(labels.join(" ")).toContain("收藏");
+    const folded = wrapper.findAll(".app-header__nav-item").map((n) => n.text());
+    expect(folded).toContain("阅读");
+    expect(folded).toContain("学习");
+    expect(folded).toContain("图谱和标签");
+    expect(folded).not.toContain("收藏");
 
-    await wrapper.findAll(".app-header__nav-item")[2]!.trigger("click");
+    await wrapper.find('[data-test="header-nav-learn"]').trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe("learning");
+    const labels = wrapper.findAll(".app-header__nav-item").map((n) => n.text());
+    expect(labels).toContain("阅读");
+    expect(labels).toEqual(expect.arrayContaining(["我的学习", "收藏", "划线"]));
+    await wrapper.find('[data-test="header-nav-starred"]').trigger("click");
     await vi.waitFor(() => {
       expect(router.currentRoute.value.name).toBe("starred");
     });
+    wrapper.unmount();
+  });
+
+  it("学组随路由在折叠、学习子项、图谱标签三套按钮间切换", async () => {
+    const router = makeRouter();
+    await router.push("/");
+    await router.isReady();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const AppHeader = (await import("@/components/layout/AppHeader.vue")).default;
+    const wrapper: VueWrapper = mount(AppHeader, {
+      global: { plugins: [pinia, router] },
+      stubs: { NAvatar: true, NTag: true, NDropdown: true },
+    });
+    const labels = () => wrapper.findAll(".app-header__nav-item").map((n) => n.text());
+    await nextTick();
+    expect(labels()).toEqual(expect.arrayContaining(["学习", "图谱和标签"]));
+    expect(labels()).toContain("阅读");
+    expect(labels()).not.toContain("我的学习");
+
+    await wrapper.find('[data-test="header-nav-graph-tags"]').trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe("graph");
+    expect(labels()).toEqual(expect.arrayContaining(["图谱", "标签"]));
+    expect(labels()).toContain("阅读");
+    await router.push("/");
+    await flushPromises();
+
+    await router.push({ name: "learning" });
+    await flushPromises();
+    expect(labels()).toEqual(expect.arrayContaining(["我的学习", "收藏", "划线"]));
+    expect(labels()).toContain("阅读");
+    expect(labels()).not.toContain("图谱和标签");
+
+    await router.push({ name: "graph" });
+    await flushPromises();
+    expect(labels()).toEqual(expect.arrayContaining(["图谱", "标签"]));
+    expect(labels()).not.toContain("图谱和标签");
+
+    await router.push({ name: "tag-detail", query: { tag: "数学" } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="header-nav-tags"]').attributes("data-active")).toBe("true");
+
+    await router.push({ name: "doc", params: { slug: "math", nodeId: "n1" } });
+    await flushPromises();
+    expect(labels()).toEqual(expect.arrayContaining(["学习", "图谱和标签"]));
+    expect(labels()).not.toContain("我的学习");
+    expect(wrapper.find('[data-test="header-nav-read"]').attributes("data-active")).toBe("true");
     wrapper.unmount();
   });
 

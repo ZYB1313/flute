@@ -178,6 +178,10 @@ export interface OpenStep extends StepFace {
   hints: string[];
   can_defer: boolean;
   success_md: string;
+  /** 是否已在本轮查看过这一步的参考答案。 */
+  answer_viewed?: boolean;
+  /** 只有查看过答案后才由服务端下发。 */
+  answer_md?: string;
 }
 
 export interface LockedStep {
@@ -244,6 +248,8 @@ export interface Run {
   completed_at: string | null;
   micro: MicroHead;
   demo: { unlocked: boolean; price: number; free_left: number } | null;
+  /** 当前生效的 PBL 功能价格，用于查看答案等二次确认前明示费用。 */
+  prices?: Record<string, number>;
   summary?: RunSummary;
 }
 
@@ -265,6 +271,12 @@ export interface StepResult {
   success_md?: string;
   can_defer?: boolean;
   session?: Run;
+}
+
+export interface RevealAnswerResult {
+  answer_md: string;
+  credits: number;
+  session: Run;
 }
 
 export interface HelpResult {
@@ -402,6 +414,8 @@ export const checkThread = (
 ): Promise<ThreadResult> => apiPost(`/pbl/sessions/${enc(id)}/thread/check`, body);
 export const checkStep = (id: string, step: string, answer: StepAnswer): Promise<StepResult> =>
   apiPost(`/pbl/sessions/${enc(id)}/steps/${enc(step)}/check`, { answer }, JUDGE);
+export const revealStepAnswer = (id: string, step: string): Promise<RevealAnswerResult> =>
+  apiPost(`/pbl/sessions/${enc(id)}/steps/${enc(step)}/answer`, {}, JUDGE);
 export const deferStep = (id: string, step: string): Promise<Run> =>
   apiPost(`/pbl/sessions/${enc(id)}/steps/${enc(step)}/defer`);
 export const askHelp = (id: string): Promise<HelpResult> => apiPost(`/pbl/sessions/${enc(id)}/help`);

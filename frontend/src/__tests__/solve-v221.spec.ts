@@ -300,6 +300,31 @@ describe("SolveView：V2.2.1 引导公式完整渲染（需求①）", () => {
   });
 });
 
+describe("SolveView：开头引导位于题干之后，并说明关键步粒度", () => {
+  it("列表题：题干 → 开头引导 → 作答步骤", async () => {
+    const wrapper = await mountListProblem();
+    const statement = wrapper.find(".solve__statement").element;
+    const opening = wrapper.find('[data-test="solve-opening"]').element;
+    const steps = wrapper.find('[data-test="solve-steps"]').element;
+    expect(statement.compareDocumentPosition(opening) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(opening.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    wrapper.unmount();
+  });
+
+  it("陪写：题干 → 开头引导 → 关键步；玩法卡写明一个关键步只写一个式子或一句话", async () => {
+    const wrapper = await mountAndGenerate();
+    const statement = wrapper.find('[data-test="solve-statement"]').element;
+    const opening = wrapper.find('[data-test="solve-opening"]').element;
+    const steps = wrapper.find('[data-test="solve-steps"]').element;
+    expect(statement.compareDocumentPosition(opening) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(opening.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const card = wrapper.find('[data-test="solve-mode-card"]').text();
+    expect(card).toContain("每个关键步骤只写一个式子或一句话");
+    expect(card).toContain("常规变形由 AI 补写");
+    wrapper.unmount();
+  });
+});
+
 describe("SolveView：V2.2.1 参考栏统一默认展开（需求⑤）", () => {
   it("陪写模式参考栏默认展开，参考步直接可见", async () => {
     const wrapper = await mountAndGenerate();

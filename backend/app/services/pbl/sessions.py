@@ -36,13 +36,14 @@ from app.models.pbl import (
     PblSession,
 )
 from app.services.pbl import coach, judge
-from app.services.pbl.projection import private_ids, public_id, step_view, thread_view
+from app.services.pbl.projection import answer_view, private_ids, public_id, step_view, thread_view
 
 __all__ = [
     "DEMO_MIN_HELPS",
     "INTERVAL_DAYS",
     "Bundle",
     "add_event",
+    "answer_view",
     "check_thread",
     "current_step",
     "defer_step",
@@ -372,6 +373,7 @@ def _step_state(run: PblSession, step_id: str) -> dict[str, Any]:
         "answer": raw.get("answer"),
         "tier": raw.get("tier", ""),
         "retried": bool(raw.get("retried", False)),
+        "answer_viewed": bool(raw.get("answer_viewed", False)),
     }
 
 
@@ -770,6 +772,8 @@ def session_view(run: PblSession, bundle: Bundle) -> dict[str, Any]:
                 "hints": step["hints"][: own["hint"]],
                 "can_defer": _can_defer(own),
                 "success_md": step["success_md"] if finished else "",
+                "answer_viewed": own["answer_viewed"],
+                "answer_md": answer_view(code, step) if own["answer_viewed"] else "",
             }
         )
     delivery = bundle.delivery

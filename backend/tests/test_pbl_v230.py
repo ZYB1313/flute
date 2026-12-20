@@ -75,7 +75,7 @@ async def factory(migrated_url: str) -> AsyncIterator[async_sessionmaker[AsyncSe
             )
         )
         await session.execute(
-            text("DELETE FROM site_config WHERE key LIKE 'pbl%' AND key <> 'pbl_credit_prices'")
+            text("DELETE FROM site_config WHERE key LIKE 'pbl%'")
         )
         await session.commit()
     try:
@@ -856,3 +856,154 @@ async def test_review_mail_is_off_by_default_and_weekly(
         assert await pbl_tasks._send_review_reminders_async(session) == {"queued": 1}
         assert await pbl_tasks._send_review_reminders_async(session) == {"queued": 0}
     assert queued[0][0] == ready.email and "贝叶斯公式" in queued[0][2]
+
+
+# ---------------------------------------------------------------------------
+# 步骤看答案、计费、试用权限与 PBL 模型通道
+# ---------------------------------------------------------------------------
+
+
+async def test_step_answer_needs_unlocked_step_and_reopens_without_extra_charge(
+    factory: Any, ready: Any
+) -> None:
+    """Reveal is explicit, persisted, never advances, and is idempotent."""
+    from app.services.config_service import set_config
+
+    code = "price-elasticity"
+    async with factory() as session:
+        await set_config(session, "pbl_credit_prices", {"step_answer": 2})
+        await session.commit()
+    await _topup(factory, ready, 20)
+    before = await _balance(factory, ready)
+    async with client_for(factory, ready) as client:
+        run = await open_run(client, code)
+        base = f"/api/v1/pbl/sessions/{run['id']}/steps"
+        # Act two isn't finished: no step answer may be requested yet.
+        early = await client.post(f"{base}/s1/answer")
+        assert early.status_code == 409, early.text
+        await pass_thread(client, run["id"], code)
+        # A later locked step is still unavailable.
+        locked = await client.post(f"{base}/s2/answer")
+        assert locked.status_code == 409, locked.text
+        first = await client.post(f"{base}/s1/answer")
+        assert first.status_code == 200, first.text
+        data = first.json()["data"]
+        assert data["credits"] == 2 and "答案" in data["answer_md"]
+        step = next(item for item in data["session"]["steps"] if item["id"] == "s1")
+        assert step["answer_viewed"] and step["status"] == "open" and step["answer_md"]
+        # The next step remains locked because viewing an answer never advances.
+        assert data["session"]["steps"][1]["locked"] is True
+        again = await client.post(f"{base}/s1/answer")
+        assert again.status_code == 200 and again.json()["data"]["credits"] == 0
+        reloaded = (await client.get(f"/api/v1/pbl/sessions/{run['id']}")).json()["data"]
+        step_after = next(item for item in reloaded["steps"] if item["id"] == "s1")
+        assert step_after["answer_viewed"] and step_after["answer_md"] == data["answer_md"]
+    assert await _balance(factory, ready) == before - 2
+    async with factory() as session:
+        charged = (
+            await session.execute(
+                select(CreditTransaction).where(CreditTransaction.reason == "pbl_step_answer")
+            )
+        ).scalars().all()
+        assert len(charged) == 1
+        viewed = await session.scalar(
+            select(func.count())
+            .select_from(PblEvent)
+            .where(PblEvent.kind == "step_answer_viewed")
+        )
+        assert viewed == 1
+
+
+async def test_trial_permissions_limits_and_credit_prices(factory: Any, ready: Any) -> None:
+    """Operator switches block/allows by feature and each paid check moves Credits."""
+    from app.services.config_service import set_config
+
+    trial = await new_user(factory)
+    async with factory() as session:
+        trial = await session.get(type(trial), trial.id)
+        assert trial is not None
+        trial.trial_started_at = datetime.now(UTC) - timedelta(hours=1)
+        trial.trial_end = datetime.now(UTC) + timedelta(days=3)
+        await session.execute(
+            text(
+                "DELETE FROM licenses WHERE user_id = :uid"
+            ),
+            {"uid": trial.id},
+        )
+        await set_config(session, "pbl_trial_enabled", False)
+        await session.commit()
+    async with client_for(factory, trial) as client:
+        denied = await client.get("/api/v1/pbl/micros")
+        assert denied.status_code == 403 and denied.json()["code"] == 40314, denied.text
+        async with factory() as session:
+            await set_config(session, "pbl_trial_enabled", True)
+            await set_config(
+                session,
+                "pbl_access_rules",
+                {
+                    "start": {"trial_allowed": True, "trial_limit": 1},
+                    "step_answer": {"trial_allowed": True, "trial_limit": 1},
+                    "hint": {"trial_allowed": False, "trial_limit": -1},
+                },
+            )
+            await set_config(session, "pbl_credit_prices", {"step_answer": 1, "step_check": 2})
+            await session.commit()
+        await _topup(factory, trial, 20)
+        before = await _balance(factory, trial)
+        first = await client.post("/api/v1/pbl/micros/price-elasticity/sessions", json={})
+        assert first.status_code == 200, first.text
+        same = await client.post("/api/v1/pbl/micros/price-elasticity/sessions", json={})
+        assert same.status_code == 200 and same.json()["data"]["id"] == first.json()["data"]["id"]
+        second = await client.post("/api/v1/pbl/micros/risk-flag/sessions", json={})
+        assert second.status_code == 403 and "可用 1 次" in second.json()["msg"], second.text
+        run = first.json()["data"]
+        names = [k["name"] for k in run["micro"]["knowledge"]]
+        await client.post(
+            f"/api/v1/pbl/sessions/{run['id']}/prediction",
+            json={"text": "我猜会下降", "ratings": {names[0]: "new"}},
+        )
+        await pass_thread(client, run["id"], "price-elasticity")
+        hint = await client.post(f"/api/v1/pbl/sessions/{run['id']}/help")
+        assert hint.status_code == 403 and "试用期内暂不可用" in hint.json()["msg"], hint.text
+        reveal = await client.post(f"/api/v1/pbl/sessions/{run['id']}/steps/s1/answer")
+        assert reveal.status_code == 200, reveal.text
+        assert await _balance(factory, trial) == before - 1
+        # A second reveal of the same step stays available after the trial cap is spent.
+        reopened = await client.post(f"/api/v1/pbl/sessions/{run['id']}/steps/s1/answer")
+        assert reopened.status_code == 200, reopened.text
+        step = normal("price-elasticity")["steps"][0]
+        checked = await client.post(
+            f"/api/v1/pbl/sessions/{run['id']}/steps/s1/check",
+            json={"answer": answer_of("price-elasticity", step)},
+        )
+        assert checked.status_code == 200, checked.text
+        assert await _balance(factory, trial) == before - 3
+
+
+async def test_pbl_channel_is_passed_to_model_calls(factory: Any, ready: Any) -> None:
+    """The selected PBL channel is used for both preflight and stream."""
+    from app.services.config_service import set_config
+
+    seen: list[tuple[str, str | None]] = []
+
+    class ChannelGateway(Gateway):
+        async def ensure_available(self, mode: RoutingMode, **kwargs: Any) -> None:
+            seen.append(("ensure", kwargs.get("preferred_channel_id")))
+            await super().ensure_available(mode)
+
+        async def stream(self, *, messages: Any, **kwargs: Any) -> AsyncIterator[GatewayEvent]:
+            seen.append(("stream", kwargs.get("preferred_channel_id")))
+            async for event in super().stream(messages=messages, **kwargs):
+                yield event
+
+    async with factory() as session:
+        await set_config(session, "pbl_ai_channel_id", "pbl-channel-123")
+        await session.commit()
+    gateway = ChannelGateway("先说说你卡在哪里？")
+    async with client_for(factory, ready, gateway) as client:
+        run = await open_run(client, "risk-flag")
+        reply = await client.post(
+            f"/api/v1/pbl/sessions/{run['id']}/coach", json={"question": "我不知道怎么开始"}
+        )
+        assert reply.status_code == 200, reply.text
+    assert seen == [("ensure", "pbl-channel-123"), ("stream", "pbl-channel-123")]

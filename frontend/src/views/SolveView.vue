@@ -676,18 +676,6 @@ onMounted(async () => {
               </button>
             </div>
 
-      <!-- V2.2.1（需求①⑤）：开头引导——两模式共用（陪写 generate 与列表题
-           开答/重进/最近续答/深链都恢复）。服务端保留数学段，AiMarkdown
-           本地 KaTeX 渲染公式与 Markdown，不再是剥掉公式的空洞散文。 -->
-      <div
-        v-if="store.attemptId && store.openingMd"
-        class="solve__opening"
-        data-test="solve-opening"
-      >
-        <span class="solve__opening-badge">开头引导</span>
-        <AiMarkdown :text="store.openingMd" />
-      </div>
-
       <!-- 陪写做题区（generate 进入） -->
       <template v-if="store.solvingProblem">
         <h2 class="solve__attempt-title">{{ store.solvingProblem.title }}</h2>
@@ -697,6 +685,7 @@ onMounted(async () => {
           <h3 class="solve__mode-card-title">大题陪写怎么玩</h3>
           <ul class="solve__mode-card-list">
             <li>你只写 <strong>{{ store.solvingSteps.length }} 个关键步骤</strong>（定理/方程的应用与重要变形）。</li>
+            <li><strong>每个关键步骤只写一个式子或一句话。</strong>较长的推导会拆成多个步骤，常规变形由 AI 补写。</li>
             <li>关键步写对后，AI 自动补写中间的常规计算与变形。</li>
             <li>写错会指出问题，改到写对或等价为止；卡住点「提示」，提示会越来越直白。</li>
             <li>不会写公式？直接在输入框里用中文写下思路，提交本步时 AI 会理解并判定。</li>
@@ -709,6 +698,16 @@ onMounted(async () => {
           :text="store.solvingProblem.statement_md"
           data-test="solve-statement"
         />
+
+        <!-- 开头引导只给到第一个关键步之前，放在题干之后。 -->
+        <div
+          v-if="store.attemptId && store.openingMd"
+          class="solve__opening"
+          data-test="solve-opening"
+        >
+          <span class="solve__opening-badge">开头引导</span>
+          <AiMarkdown :text="store.openingMd" />
+        </div>
 
         <p v-if="store.attemptError" class="solve__error" role="alert">
           {{ store.attemptError }}
@@ -997,6 +996,15 @@ onMounted(async () => {
           class="solve__statement"
           v-html="statementHtml(store.currentProblem.statement_md)"
         />
+
+        <div
+          v-if="store.attemptId && store.openingMd"
+          class="solve__opening"
+          data-test="solve-opening"
+        >
+          <span class="solve__opening-badge">开头引导</span>
+          <AiMarkdown :text="store.openingMd" />
+        </div>
 
         <p v-if="store.attemptError" class="solve__error" role="alert">
           {{ store.attemptError }}

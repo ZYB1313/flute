@@ -42,6 +42,8 @@ async function login(page: Page, mocksInstalled = false): Promise<void> {
   await expect(page.getByPlaceholder("6 位数字")).toHaveValue("123456");
   await page.getByRole("button", { name: "登录" }).click();
   await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible({ timeout: 30_000 });
+  const skipNickname = page.locator('[data-test="nickname-skip"]');
+  if (await skipNickname.isVisible().catch(() => false)) await skipNickname.click();
 }
 
 for (const { name, viewport } of TABLETS) {

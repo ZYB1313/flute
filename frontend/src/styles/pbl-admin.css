@@ -318,6 +318,57 @@ html[data-theme="dark"] .pblx-btn--primary {
   font-size: var(--fs-sm);
 }
 
+.pblx-settings-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.pblx-settings-table {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+
+.pblx-settings-table th,
+.pblx-settings-table td {
+  padding: 10px 8px;
+  border-top: 1px solid var(--c-border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.pblx-settings-table thead th {
+  border-top: 0;
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.pblx-settings-table tbody th {
+  min-width: 220px;
+  font-weight: 500;
+}
+
+.pblx-settings-table tbody th strong,
+.pblx-settings-table tbody th span {
+  display: block;
+}
+
+.pblx-settings-table tbody th span {
+  margin-top: 2px;
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.pblx-settings-number {
+  width: 96px;
+  min-height: 40px;
+}
+
 .pblx-input,
 .pblx-select,
 .pblx-textarea {

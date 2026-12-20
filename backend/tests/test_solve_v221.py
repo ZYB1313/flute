@@ -37,7 +37,11 @@ from app.api.v1 import solve as solve_api
 from app.core.deps import get_db
 from app.models.enums import SolveProblemStatus
 from app.models.solve import SolveProblem, SolveRefStep
-from app.services.solve_service import opening_lead_from_md, step_prose_from_md
+from app.services.solve_service import (
+    opening_lead_for_steps,
+    opening_lead_from_md,
+    step_prose_from_md,
+)
 from tests._migrated_db import build_migrated_url, create_database, drop_database, migrate_blocking
 from tests.test_stage_p1_4_rag import (
     _auth_context,
@@ -199,12 +203,65 @@ def test_opening_lead_empty_and_unclosed() -> None:
     assert opening_lead_from_md("开头 $x+1") == "开头 $x+1"
 
 
+def test_opening_lead_stops_before_first_key_step() -> None:
+    """题干下的引导只保留第一个关键步之前的答案开头。"""
+    answer = (
+        "先把定义域写清楚：$t\\in[0,3]$，$\\cos t$ 单调递减。\n\n"
+        "由半角公式得 $\\cos\\frac t2=\\sqrt{\\frac{1+\\cos t}{2}}$，"
+        "代入得到目标式。" + "后续推导。" * 80
+    )
+    steps = [
+        {"ordinal": 1, "kind": "routine", "step_md": "先把定义域写清楚"},
+        {
+            "ordinal": 2,
+            "kind": "key",
+            "step_md": "由半角公式得 $\\cos\\frac t2=\\sqrt{\\frac{1+\\cos t}{2}}$",
+        },
+        {"ordinal": 3, "kind": "key", "step_md": "最后取极限"},
+    ]
+    lead = opening_lead_for_steps(answer, steps)
+    assert "先把定义域写清楚" in lead
+    assert "半角公式" not in lead
+    assert len(lead) <= 240
+    assert lead.count("$") % 2 == 0
+    # 没有可定位的关键步时，仍按长度上限截在完整片段边界。
+    assert len(opening_lead_for_steps(answer, [])) <= 240
+
+
+def test_key_steps_must_be_one_formula_or_one_sentence() -> None:
+    """生成校验拦住把整段推导塞进一个关键步的输出。"""
+    from app.services.solve import ai_problem
+
+    base = {
+        "title": "题",
+        "statement_md": "题干",
+        "steps": [
+            {"ordinal": 1, "kind": "key", "step_md": "$x=1$"},
+            {"ordinal": 2, "kind": "routine", "step_md": "代入并整理"},
+        ],
+        "solution_md": "由条件可得 $x=1$。",
+        "alternative_hints": [],
+    }
+    ok = ai_problem._validate_payload(base)
+    assert ok.steps[0]["kind"] == "key"
+    for bad, needle in (
+        ("先算第一项。再算第二项。", "一个式子或一句话"),
+        ("第一步：移项\n第二步：合并", "一个式子或一句话"),
+        ("很长的关键步" * 40, "180"),
+    ):
+        payload = {**base, "steps": [{**base["steps"][0], "step_md": bad}, base["steps"][1]]}
+        with pytest.raises(ValueError, match=needle):
+            ai_problem._validate_payload(payload)
+
+
 # ---------------------------------------------------------------------------
 # 集成：题目投影带引导（缺陷⑤重进恢复），V-F3 不回归
 # ---------------------------------------------------------------------------
 
 
-async def _seed_problem_with_answer(db: AsyncSession, *, space: Any, answer_md: str) -> SolveProblem:
+async def _seed_problem_with_answer(
+    db: AsyncSession, *, space: Any, answer_md: str
+) -> SolveProblem:
     node = await _make_node(
         db, space=space, path="练习/引导.md", title="引导练习", body="# 练习\n"
     )
@@ -546,6 +603,7 @@ def test_problem_role_steers_hard_input_away_from_key_steps() -> None:
     # 正对照：既有学科纪律仍在，不是整段重写。
     assert "命题助教" in role
     assert "key 步必须恰好 1 到 3 个" in role
+    assert "每一个 key 步只是一个式子或一句话" in role
     # 替身分支关键词避让：出题角色不得混入判分/提示通路的标记词。
     assert "阅卷助教" not in role
     assert "学习助教" not in role

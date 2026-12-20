@@ -45,6 +45,7 @@ from app.services.ai_gateway.routing import NoChannelAvailable, RoutingMode
 from app.services.config_service import get_config
 from app.services.mastery_service import add_to_review_queue
 from app.services.pbl import billing, coach, library, links, sessions
+from app.services.pbl import settings as pbl_settings
 from app.services.pbl.schema import DIFFICULTIES, DIMENSIONS
 from app.services.scope import scope_from_context
 
@@ -136,6 +137,16 @@ async def _require_enabled(session: AsyncSession) -> None:
         raise NotFound("功能未开放")
 
 
+async def _require_access(session: AsyncSession, current: CurrentUser) -> None:
+    """Apply the operator's trial allow switch to every PBL route."""
+    await pbl_settings.ensure_module_access(session, current.user)
+
+
+async def _require_feature(session: AsyncSession, current: CurrentUser, feature: str) -> None:
+    """Apply the per-feature trial permission and usage cap."""
+    await pbl_settings.ensure_feature_access(session, current.user, feature)
+
+
 def _sse(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -211,6 +222,7 @@ async def _run_payload(
             "next": library.related(cards, bundle.micro.id),
             "path": library.suggest_path(await library.published_paths(session), cards),
         }
+    view["prices"] = await billing.prices(session)
     return view
 
 
@@ -237,6 +249,7 @@ async def list_micros(
 ) -> dict[str, Any]:
     """Search the published library, ranked for this learner."""
     await _require_enabled(session)
+    await _require_access(session, current)
     cards = await library.load_cards(session, current.user.id)
     hits = library.search(
         cards,
@@ -270,6 +283,7 @@ async def list_micros(
 async def get_facets(current: CurrentUser, session: DbSession) -> dict[str, Any]:
     """Filter counts over the whole library."""
     await _require_enabled(session)
+    await _require_access(session, current)
     return ok(library.facets(await library.load_cards(session, current.user.id)))
 
 
@@ -277,6 +291,7 @@ async def get_facets(current: CurrentUser, session: DbSession) -> dict[str, Any]
 async def get_micro(code: str, current: CurrentUser, session: DbSession) -> dict[str, Any]:
     """One micro before starting it, with this learner's history."""
     await _require_enabled(session)
+    await _require_access(session, current)
     bundle = await sessions.load_bundle(session, code=code)
     runs = (
         await session.execute(
@@ -310,6 +325,7 @@ async def report_micro(
 ) -> dict[str, Any]:
     """File a copyright complaint against one micro."""
     await _require_enabled(session)
+    await _require_access(session, current)
     await check_rate("pbl_report", request, "rate_limit_send_code", identifier=str(current.user.id))
     bundle = await sessions.load_bundle(session, code=code)
     case = PblTakedown(
@@ -336,10 +352,33 @@ async def start(
 ) -> dict[str, Any]:
     """Resume the active run or open a new one."""
     await _require_enabled(session)
+    await _require_access(session, current)
     bundle = await sessions.load_bundle(session, code=code)
+    active_id = None
+    if not body.restart:
+        active_id = await session.scalar(
+            select(PblSession.id).where(
+                PblSession.user_id == current.user.id,
+                PblSession.micro_id == bundle.micro.id,
+                PblSession.status == PblSessionStatus.ACTIVE,
+                PblSession.deleted_at.is_(None),
+            )
+        )
+    fresh = active_id is None
+    if fresh:
+        await _require_feature(session, current, "start")
     run = await sessions.start_session(
         session, user_id=current.user.id, bundle=bundle, restart=body.restart
     )
+    if fresh:
+        await billing.charge_feature(
+            session,
+            user_id=current.user.id,
+            feature="start",
+            ref_key=f"pbl:{current.user.id}:start:{run.id}",
+            detail={"micro": bundle.micro.code, "title": bundle.micro.title},
+            what="开始这个微项目",
+        )
     await session.commit()
     return ok(await _run_payload(session, current, run, bundle))
 
@@ -349,6 +388,7 @@ async def _open(
 ) -> tuple[PblSession, sessions.Bundle]:
     """Resolve ``(run, micro)``; a taken-down micro becomes 404 mid-run."""
     await _require_enabled(session)
+    await _require_access(session, current)
     run = await sessions.load_session(
         session, current.user.id, parse_uuid_param(session_id, what="session_id"), lock=lock
     )
@@ -368,7 +408,16 @@ async def predict(
 ) -> dict[str, Any]:
     """Close act one."""
     run, bundle = await _open(session, current, session_id, lock=True)
+    await _require_feature(session, current, "predict")
     await sessions.set_prediction(session, run, bundle, text=body.text, ratings=dict(body.ratings))
+    await billing.charge_feature(
+        session,
+        user_id=current.user.id,
+        feature="predict",
+        ref_key=f"pbl:{current.user.id}:{run.id}:predict",
+        detail={"step": "predict"},
+        what="提交预判",
+    )
     await session.commit()
     return ok(await _run_payload(session, current, run, bundle))
 
@@ -390,7 +439,17 @@ async def check_thread(
 ) -> dict[str, Any]:
     """Judge the line of reasoning; returns the refreshed run when it passes."""
     run, bundle = await _open(session, current, session_id, lock=True)
+    await _require_feature(session, current, "thread_check")
     result = sessions.check_thread(session, run, bundle, placed=body.placed, excluded=body.excluded)
+    checks = int((run.thread_state or {}).get("checks", 0))
+    await billing.charge_feature(
+        session,
+        user_id=current.user.id,
+        feature="thread_check",
+        ref_key=f"pbl:{current.user.id}:{run.id}:thread_check:{checks}",
+        detail={"code": result.get("code", "")},
+        what="检查思路",
+    )
     await session.commit()
     if result["passed"]:
         result["session"] = await _run_payload(session, current, run, bundle)
@@ -411,12 +470,23 @@ async def check_step(
     step = sessions.current_step(run, bundle)
     if run.act < 3 or step is None or step["id"] != step_id:
         raise Conflict("这一步已经完成，进度已更新")
+    await _require_feature(session, current, "step_check")
     use_model = sessions.judge_allowed(run)
     await session.commit()
     outcome = await sessions.evaluate_step(
         session, gateway, bundle=bundle, step=step, answer=body.answer, use_model=use_model
     )
     run = await sessions.load_session(session, current.user.id, run.id, lock=True)
+    if outcome["verdict"] != "unreadable":
+        attempts = int(((run.steps_state or {}).get(step_id) or {}).get("attempts", 0)) + 1
+        await billing.charge_feature(
+            session,
+            user_id=current.user.id,
+            feature="step_check",
+            ref_key=f"pbl:{current.user.id}:{run.id}:step_check:{step_id}:{attempts}",
+            detail={"step": step_id, "attempt": attempts},
+            what="检查这一步",
+        )
     result = sessions.submit_step(
         session, run, bundle, step=step, answer=body.answer, outcome=outcome
     )
@@ -437,11 +507,69 @@ async def defer_step(
     return ok(await _run_payload(session, current, run, bundle))
 
 
+@router.post("/sessions/{session_id}/steps/{step_id}/answer")
+async def reveal_step_answer(
+    session_id: str,
+    step_id: str,
+    current: CurrentUser,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Reveal one unlocked step's reference answer; never advances the run."""
+    run, bundle = await _open(session, current, session_id, lock=True)
+    step = next((item for item in bundle.steps if item["id"] == step_id), None)
+    if step is None:
+        raise NotFound("这一步不存在")
+    visible = False
+    for prior in bundle.steps:
+        if prior["id"] == step_id:
+            visible = True
+            break
+        state = (run.steps_state or {}).get(prior["id"]) or {}
+        if state.get("status", "open") == "open":
+            break
+    if run.act < 3 or not visible:
+        raise Conflict("这一步还没有解锁")
+    state = dict((run.steps_state or {}).get(step_id) or {})
+    already_viewed = bool(state.get("answer_viewed"))
+    if not already_viewed:
+        await _require_feature(session, current, "step_answer")
+    state["answer_viewed"] = True
+    run.steps_state = {**(run.steps_state or {}), step_id: state}
+    if not already_viewed:
+        sessions.add_event(session, current.user.id, "step_answer_viewed", run=run, step=step_id)
+    charged = await billing.charge_feature(
+        session,
+        user_id=current.user.id,
+        feature="step_answer",
+        ref_key=f"pbl:{current.user.id}:{run.id}:step_answer:{step_id}",
+        detail={"step": step_id, "title": step["title"]},
+        what="查看这一步的答案",
+    )
+    view = await _run_payload(session, current, run, bundle)
+    await session.commit()
+    return ok(
+        {
+            "answer_md": sessions.answer_view(bundle.micro.code, step),
+            "credits": charged,
+            "session": view,
+        }
+    )
+
+
 @router.post("/sessions/{session_id}/help")
 async def ask_hint(session_id: str, current: CurrentUser, session: DbSession) -> dict[str, Any]:
     """Next rung of the authored hint ladder; free, works without any model."""
     run, bundle = await _open(session, current, session_id, lock=True)
+    await _require_feature(session, current, "hint")
     result = sessions.give_help(session, run, bundle)
+    await billing.charge_feature(
+        session,
+        user_id=current.user.id,
+        feature="hint",
+        ref_key=f"pbl:{current.user.id}:{run.id}:help:{run.help_count}",
+        detail={"step": result.get("step"), "level": result.get("level")},
+        what="查看提示",
+    )
     result["demo_ready"] = bool(bundle.micro.demo_md) and run.help_count >= sessions.DEMO_MIN_HELPS
     await session.commit()
     return ok(result)
@@ -451,6 +579,7 @@ async def ask_hint(session_id: str, current: CurrentUser, session: DbSession) ->
 async def open_demo(session_id: str, current: CurrentUser, session: DbSession) -> dict[str, Any]:
     """Unlock (or reopen) the walkthrough of a similar problem."""
     run, bundle = await _open(session, current, session_id, lock=True)
+    await _require_feature(session, current, "l4_demo")
     if not bundle.micro.demo_md:
         raise NotFound("这个微项目没有配相似题示范")
     owned = await session.scalar(
@@ -485,6 +614,7 @@ async def deliver(
         raise Conflict("这一轮已经交付过了")
     if run.act < 3 or sessions.current_step(run, bundle) is not None:
         raise Conflict("还有步骤没走完，走完再来写这句话")
+    await _require_feature(session, current, "delivery")
     use_model = sessions.judge_allowed(run)
     spec = bundle.delivery
     question = f"{bundle.micro.question}\n{spec['prompt']}"
@@ -497,6 +627,14 @@ async def deliver(
         keywords=spec["keywords"],
         sample=spec["sample"],
         use_model=use_model,
+    )
+    await billing.charge_feature(
+        session,
+        user_id=current.user.id,
+        feature="delivery",
+        ref_key=f"pbl:{current.user.id}:{run.id}:delivery:{uuid.uuid4().hex}",
+        detail={"text_length": len(body.text)},
+        what="提交交付",
     )
     run = await sessions.load_session(session, current.user.id, run.id, lock=True)
     result = await sessions.deliver(session, run, bundle, text=body.text, outcome=outcome)
@@ -581,6 +719,7 @@ async def ask_coach(
 ) -> StreamingResponse:
     """Free-form question, streamed (SSE). Degrades to honest fixed text."""
     run, bundle = await _open(session, current, session_id, lock=True)
+    await _require_feature(session, current, "coach")
     if not _truthy(await get_config(session, "pbl_coach_enabled", default=True), True):
         raise ServiceUnavailable("教练提问暂时关闭，可以继续使用分级提示")
     limit = await _coach_limit(session)
@@ -589,9 +728,11 @@ async def ask_coach(
     persona = coach.pick_persona(run.act, body.persona)
     question = body.question.strip()
     run_id, user_id = run.id, current.user.id
+    channel_id = await pbl_settings.ai_channel_id(session)
+    prefs: dict[str, Any] = {"preferred_channel_id": channel_id} if channel_id else {}
 
     try:
-        await gateway.ensure_available(RoutingMode.CHAT)
+        await gateway.ensure_available(RoutingMode.CHAT, **prefs)
     except NoChannelAvailable:
         await session.rollback()
         return StreamingResponse(
@@ -604,6 +745,14 @@ async def ask_coach(
     from app.services.ai_content_service import record_user_input
 
     await bump_ai_usage(session, current.user)
+    await billing.charge_feature(
+        session,
+        user_id=user_id,
+        feature="coach",
+        ref_key=f"pbl:{user_id}:{run_id}:coach:{run.coach_count + 1}",
+        detail={"act": run.act, "persona": persona},
+        what="问教练",
+    )
     messages = await coach.build_coach_messages(
         session,
         persona=persona,
@@ -633,6 +782,7 @@ async def ask_coach(
                 messages=messages,
                 request_id=uuid.uuid4().hex,
                 enable_thinking=False,
+                **prefs,
             ):
                 if event.kind is GatewayEventKind.DELTA:
                     parts.append(event.text)
@@ -693,6 +843,7 @@ async def _store_reply(
 async def my_progress(current: CurrentUser, session: DbSession) -> dict[str, Any]:
     """Everything the personal corner needs in one call."""
     await _require_enabled(session)
+    await _require_access(session, current)
     uid = current.user.id
     active = (
         await session.execute(
@@ -771,6 +922,7 @@ async def my_progress(current: CurrentUser, session: DbSession) -> dict[str, Any
 async def list_reviews(current: CurrentUser, session: DbSession) -> dict[str, Any]:
     """Due recall cards and the steps worth doing again."""
     await _require_enabled(session)
+    await _require_access(session, current)
     upcoming = (
         await session.execute(
             select(PblMastery.knowledge, PblMastery.due_at, PblMastery.state)
@@ -801,6 +953,7 @@ async def rate_review(
 ) -> dict[str, Any]:
     """Reschedule one card."""
     await _require_enabled(session)
+    await _require_access(session, current)
     result = await sessions.rate_card(
         session, current.user.id, parse_uuid_param(card_id, what="card_id"), body.rating
     )
@@ -822,12 +975,22 @@ async def retry_step(
     step = next((s for s in bundle.steps if s["id"] == step_id), None)
     if step is None or run.status != PblSessionStatus.COMPLETED:
         raise NotFound("没有找到这道回练")
+    await _require_feature(session, current, "retry")
     use_model = sessions.judge_allowed(run)
     await session.commit()
     outcome = await sessions.evaluate_step(
         session, gateway, bundle=bundle, step=step, answer=body.answer, use_model=use_model
     )
     run = await sessions.load_session(session, current.user.id, run.id, lock=True)
+    if outcome["verdict"] != "unreadable":
+        await billing.charge_feature(
+            session,
+            user_id=current.user.id,
+            feature="retry",
+            ref_key=f"pbl:{current.user.id}:{run.id}:retry:{step_id}:{uuid.uuid4().hex}",
+            detail={"step": step_id},
+            what="错步回练",
+        )
     result = sessions.submit_retry(session, run, step=step, outcome=outcome)
     await session.commit()
     return ok(result)
@@ -853,6 +1016,7 @@ async def _load_path(session: AsyncSession, code: str) -> PblPath:
 async def list_paths(current: CurrentUser, session: DbSession) -> dict[str, Any]:
     """Published paths with this learner's progress."""
     await _require_enabled(session)
+    await _require_access(session, current)
     cards = await library.load_cards(session, current.user.id)
     views = [library.path_view(p, cards) for p in await library.published_paths(session)]
     return ok({"items": [v for v in views if v["total"] >= 2]})
@@ -862,6 +1026,7 @@ async def list_paths(current: CurrentUser, session: DbSession) -> dict[str, Any]
 async def get_path(code: str, current: CurrentUser, session: DbSession) -> dict[str, Any]:
     """One path; a finished one also maps its knowledge back to the reader's books."""
     await _require_enabled(session)
+    await _require_access(session, current)
     path = await _load_path(session, code)
     view = library.path_view(path, await library.load_cards(session, current.user.id))
     reviews = (
@@ -952,6 +1117,8 @@ async def review_path(
 ) -> dict[str, Any]:
     """Paid long-form review of a finished path: charge, write, refund on failure."""
     await _require_enabled(session)
+    await _require_access(session, current)
+    await _require_feature(session, current, "path_review")
     path = await _load_path(session, code)
     view = library.path_view(path, await library.load_cards(session, current.user.id))
     if not view["completed"]:

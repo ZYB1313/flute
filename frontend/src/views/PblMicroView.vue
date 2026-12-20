@@ -35,16 +35,15 @@ import {
 } from "@/api/pbl";
 import { ApiError, toApiError } from "@/api/client";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
-import BottomSheet from "@/components/common/BottomSheet.vue";
 import CoachRail from "@/components/pbl/CoachRail.vue";
+import FloatingPanel from "@/components/pbl/FloatingPanel.vue";
 import MicroCard from "@/components/pbl/MicroCard.vue";
+import StepAnswerPanel from "@/components/pbl/StepAnswer.vue";
 import StepInput from "@/components/pbl/StepInput.vue";
 import ThreadCanvas from "@/components/pbl/ThreadCanvas.vue";
-import { useViewport } from "@/composables/useViewport";
 
 const props = defineProps<{ code: string }>();
 const router = useRouter();
-const { isCompact } = useViewport();
 
 const micro = ref<MicroDetail | null>(null);
 const run = ref<Run | null>(null);
@@ -53,7 +52,8 @@ const loadError = ref("");
 const busy = ref(false);
 const actionError = ref("");
 const root = ref<HTMLElement | null>(null);
-const sheet = ref<"" | "scenario" | "coach">("");
+const scenarioOpen = ref(false);
+const coachOpen = ref(false);
 
 const act = computed(() => (run.value ? run.value.act : 1));
 const done = computed(() => run.value?.status === "completed");
@@ -117,6 +117,21 @@ async function toTop(selector?: string): Promise<void> {
   else root.value?.scrollTo?.({ top: 0 });
 }
 
+/** 提交完当前自测，把下一个可作答的输入框滚到视口中间。 */
+async function scrollToCurrentInput(): Promise<void> {
+  await nextTick();
+  const item = root.value?.querySelector<HTMLElement>(".steps__item--now");
+  const target =
+    item?.querySelector<HTMLElement>("textarea:not([disabled]), input:not([disabled]), .solve-editor__input") ??
+    item?.querySelector<HTMLElement>(".step-input") ??
+    item;
+  if (target && typeof target.scrollIntoView === "function") {
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+  } else {
+    await toTop();
+  }
+}
+
 /* ---------------- 第一幕 ---------------- */
 
 const guess = ref("");
@@ -177,7 +192,7 @@ function submitThread(): Promise<void> {
       at.value = null;
       glow.value = null;
       adopt(result.session);
-      await toTop();
+      await scrollToCurrentInput();
       return;
     }
     ask.value = result.ask;
@@ -261,7 +276,7 @@ function submitStep(): Promise<void> {
     if (result.passed && result.session) {
       clearDraft();
       adopt(result.session);
-      await toTop(`[data-step="${step.id}"]`);
+      await scrollToCurrentInput();
       return;
     }
     feedback.value = result;
@@ -352,6 +367,10 @@ function again(): Promise<void> {
   });
 }
 
+function onAnswerRevealed(next: Run): void {
+  adopt(next);
+}
+
 function reviewLast(): Promise<void> {
   return act$(async () => {
     if (micro.value?.last_completed) adopt(await fetchRun(micro.value.last_completed));
@@ -386,6 +405,8 @@ function resetInputs(): void {
   closing.value = "";
   closingAsk.value = "";
   actionError.value = "";
+  scenarioOpen.value = false;
+  coachOpen.value = false;
 }
 
 const FAMILIARITY = Object.entries(FAMILIARITY_LABELS) as [Familiarity, string][];
@@ -400,6 +421,12 @@ function day(iso: string | null): string {
 }
 
 watch(() => props.code, load, { immediate: true });
+watch([act, done], ([currentAct, finished]) => {
+  if (currentAct < 2 || finished) {
+    scenarioOpen.value = false;
+    coachOpen.value = false;
+  }
+});
 onBeforeUnmount(() => {
   if (saveTimer) {
     clearTimeout(saveTimer);
@@ -439,8 +466,16 @@ onBeforeUnmount(() => {
         </ol>
       </header>
 
-      <div class="micro__layout" :class="{ 'micro__layout--solo': act === 1 || done || isCompact }">
-        <main class="micro__main">
+      <div class="micro__layout">
+        <div v-if="run && act >= 2 && !done" class="micro__tools" aria-label="学习辅助面板">
+          <button type="button" data-test="pbl-open-scenario" @click="scenarioOpen = true">
+            题目概况
+          </button>
+          <button type="button" data-test="pbl-open-coach" @click="coachOpen = true">
+            问教练 · 提示
+          </button>
+        </div>
+        <main class="micro__main" :class="{ 'micro__main--reading': act === 1 || done }">
           <!-- 第一幕 -->
           <template v-if="act === 1">
             <section v-if="micro.completed_count && !run" class="micro__again">
@@ -568,12 +603,24 @@ onBeforeUnmount(() => {
                       先带着走
                     </button>
                   </div>
+                  <StepAnswerPanel
+                    :run-id="run.id"
+                    :step="step"
+                    :price="run.prices?.step_answer ?? 0"
+                    @revealed="onAnswerRevealed"
+                  />
                   <p v-if="canDefer" class="micro__note">
                     先往下走不算失败。这一步会记下来，过几天再请你回来试一次。
                   </p>
                 </template>
                 <template v-else-if="!step.locked">
                   <AiMarkdown v-if="step.success_md" class="steps__success" :text="step.success_md" />
+                  <StepAnswerPanel
+                    :run-id="run.id"
+                    :step="step"
+                    :price="run.prices?.step_answer ?? 0"
+                    @revealed="onAnswerRevealed"
+                  />
                   <details>
                     <summary>看题目和我的作答</summary>
                     <AiMarkdown class="steps__prompt" :text="step.prompt_md" />
@@ -713,34 +760,22 @@ onBeforeUnmount(() => {
           </footer>
         </main>
 
-        <aside v-if="run && act >= 2 && !done && !isCompact" class="micro__rail">
-          <details class="micro__scenario" open>
-            <summary>题目情境</summary>
-            <AiMarkdown :text="micro.scenario_md" />
-          </details>
-          <CoachRail
-            :run="run"
-            :hints="hints"
-            :exhausted="hintsOver"
-            :helping="helping"
-            @help="help"
-          />
-        </aside>
       </div>
-
-      <nav v-if="run && act >= 2 && !done && isCompact" class="micro__dock" aria-label="辅助">
-        <button type="button" data-test="pbl-dock-scenario" @click="sheet = 'scenario'">看情境</button>
-        <button type="button" data-test="pbl-dock-coach" @click="sheet = 'coach'">求助</button>
-      </nav>
-      <BottomSheet
-        v-if="isCompact"
-        :open="sheet !== ''"
-        :title="sheet === 'scenario' ? '题目情境' : '求助'"
-        test-id="pbl-sheet"
-        @update:open="sheet = ''"
-      >
-        <AiMarkdown v-if="sheet === 'scenario'" class="micro__sheet" :text="micro.scenario_md" />
-        <div v-else-if="run" class="micro__sheet">
+      <template v-if="run && act >= 2 && !done">
+        <FloatingPanel
+          v-model:open="scenarioOpen"
+          title="题目概况"
+          :width="400"
+          test-id="pbl-floating-scenario"
+        >
+          <AiMarkdown :text="micro.scenario_md" />
+        </FloatingPanel>
+        <FloatingPanel
+          v-model:open="coachOpen"
+          title="问教练 · 提示与对话"
+          :width="440"
+          test-id="pbl-floating-coach"
+        >
           <CoachRail
             :run="run"
             :hints="hints"
@@ -748,8 +783,8 @@ onBeforeUnmount(() => {
             :helping="helping"
             @help="help"
           />
-        </div>
-      </BottomSheet>
+        </FloatingPanel>
+      </template>
     </template>
     <button v-if="!loading && loadError" type="button" class="btn-ghost" @click="router.back()">
       返回上一页
@@ -772,7 +807,7 @@ onBeforeUnmount(() => {
   min-height: 40vh;
 }
 .micro__head {
-  max-width: 1180px;
+  max-width: 1520px;
   margin: 0 auto var(--sp-5);
 }
 .micro__back {
@@ -826,14 +861,36 @@ onBeforeUnmount(() => {
   color: var(--c-text-muted);
 }
 .micro__layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--w-project-rail);
-  gap: var(--sp-6);
-  max-width: 1180px;
+  max-width: 1520px;
   margin: 0 auto;
 }
-.micro__layout--solo {
-  grid-template-columns: minmax(0, 1fr);
+.micro__tools {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-2) 0;
+  background: color-mix(in srgb, var(--c-bg) 88%, transparent);
+  backdrop-filter: blur(10px);
+}
+.micro__tools button {
+  min-height: 44px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--c-project);
+  border-radius: 999px;
+  background: var(--c-bg-elev);
+  color: var(--c-project);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow-1);
+}
+.micro__tools button:hover {
+  background: var(--c-project-soft);
 }
 .micro__main {
   display: flex;
@@ -849,12 +906,12 @@ onBeforeUnmount(() => {
 .micro__main > .btn-ghost {
   width: auto;
 }
-.micro__layout--solo .micro__paper,
-.micro__layout--solo .micro__guess,
-.micro__layout--solo .compare,
-.micro__layout--solo .gain,
-.micro__layout--solo .micro__recap,
-.micro__layout--solo .micro__again {
+.micro__main--reading > .micro__paper,
+.micro__main--reading > .micro__guess,
+.micro__main--reading > .compare,
+.micro__main--reading > .gain,
+.micro__main--reading > .micro__recap,
+.micro__main--reading > .micro__again {
   max-width: var(--prose-max);
 }
 .micro__paper {
@@ -1145,20 +1202,6 @@ onBeforeUnmount(() => {
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: var(--sp-4);
 }
-.micro__rail {
-  position: sticky;
-  top: 0;
-  align-self: start;
-  max-height: calc(100vh - var(--h-header) - var(--sp-5));
-  padding-left: var(--sp-5);
-  border-left: 1px solid var(--c-border);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.micro__scenario {
-  margin-bottom: var(--sp-5);
-  font-size: var(--fs-sm);
-}
 .micro__foot {
   margin-top: var(--sp-5);
   padding-top: var(--sp-4);
@@ -1180,30 +1223,6 @@ onBeforeUnmount(() => {
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
-}
-.micro__dock {
-  position: sticky;
-  bottom: calc(-1 * var(--sp-4));
-  z-index: 5;
-  display: flex;
-  gap: var(--sp-3);
-  margin: var(--sp-4) calc(-1 * var(--sp-4)) 0;
-  padding: var(--sp-2) var(--sp-4) calc(var(--sp-2) + env(safe-area-inset-bottom, 0px));
-  border-top: 1px solid var(--c-border);
-  background: var(--c-bg-elev);
-}
-.micro__dock button {
-  flex: 1;
-  min-height: 44px;
-  border: 1px solid var(--c-project);
-  border-radius: var(--r-md);
-  background: none;
-  color: var(--c-project);
-  font: inherit;
-  font-weight: 650;
-}
-.micro__sheet {
-  padding: var(--sp-4);
 }
 @media (max-width: 900px) {
   .micro {

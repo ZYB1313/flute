@@ -21,6 +21,7 @@ import AppHeader from "@/components/layout/AppHeader.vue";
 import AppSidebar from "@/components/layout/AppSidebar.vue";
 import WatermarkLayer from "@/components/layout/WatermarkLayer.vue";
 import CommandPalette from "@/components/search/CommandPalette.vue";
+import ScientificCalculator from "@/components/common/ScientificCalculator.vue";
 import { useAuthStore } from "@/stores/auth";
 import { useReaderStore } from "@/stores/reader";
 import { FONT_FAMILY_STACKS, useUiStore } from "@/stores/ui";
@@ -204,6 +205,7 @@ watch(
     <AiCapsule :slug="capsuleSlug" />
 
     <CommandPalette />
+    <ScientificCalculator />
     <WatermarkLayer />
   </div>
 </template>
@@ -302,6 +304,8 @@ watch(
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  /* 平板/电脑右侧留出 44px 边缘槽给计算器把手，正文永远不会被它盖住。 */
+  margin-right: 44px;
   background: var(--c-bg);
   /* 1.2.1 任务七：AI 右栏开合时主区宽度连续过渡（与右栏滑入同节奏）。
      v1.2.4：过渡对象从 padding-right 改为 margin-right（见下）。 */
@@ -314,6 +318,13 @@ watch(
    被右栏遮住的部分横向可滚。≤900px 走底部抽屉，此旗标恒 false。 */
 .reader-layout__main--ai-open {
   margin-right: var(--w-ai-rail);
+  margin-right: calc(var(--w-ai-rail) + 44px);
+}
+
+@media (max-width: 640px) {
+  .reader-layout__main {
+    margin-right: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

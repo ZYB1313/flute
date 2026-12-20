@@ -36,20 +36,31 @@ const router = useRouter();
  * beside the space switcher; the avatar menu keeps them too, as a shortcut once
  * you know they exist.
  */
-const navItems = [
-  { route: "home", label: "首页" },
-  { route: "tags", label: "标签" },
-  // The collection is a browsing mode like tags and the graph, so it belongs
-  // beside them rather than buried in the avatar menu. Unlike the sidebar's
-  // starred section -- which lists only the OPEN library -- this entry shows
-  // every starred note across all libraries.
-  { route: "starred", label: "收藏" },
-  { route: "graph", label: "图谱" },
-  // 「我的学习」（C8）与浏览类入口并列：它是读者自己的数据面（看板/复习队列/
-  // 导出/清空），不该藏进头像菜单 —— 用户想清空自己的数据时得找得到。
+type LearnMode = "learn" | "graph" | null;
+
+const LEARN_ROUTES = new Set(["learning", "starred", "highlights"]);
+const GRAPH_ROUTES = new Set(["graph", "tags", "tag-detail"]);
+
+/** 「学」组依据当前路由在折叠态和两个展开态之间切换。 */
+const learnMode = computed<LearnMode>(() => {
+  const name = String(route.name ?? "");
+  if (LEARN_ROUTES.has(name)) return "learn";
+  if (GRAPH_ROUTES.has(name)) return "graph";
+  return null;
+});
+
+const foldedLearnItems = [
+  { route: "learning", label: "学习" },
+  { route: "graph", label: "图谱和标签" },
+] as const;
+const expandedLearnItems = [
   { route: "learning", label: "我的学习" },
-  // 画线栏（I4）：与「我的学习」并列，同属读者自己的数据面。
-  { route: "highlights", label: "我的画线" },
+  { route: "starred", label: "收藏" },
+  { route: "highlights", label: "划线" },
+] as const;
+const expandedGraphItems = [
+  { route: "graph", label: "图谱" },
+  { route: "tags", label: "标签" },
 ] as const;
 
 /**
@@ -66,14 +77,23 @@ const solveNavItems = computed(() =>
 /** 改错题页属于「刷题」大模式：顶栏高亮仍落在刷题按钮上。 */
 function navActive(routeName: string): boolean {
   if (route.name === routeName) return true;
+  if (routeName === "home") {
+    return ["home", "space", "doc"].includes(String(route.name ?? ""));
+  }
   if (routeName === "project") {
     return ["pbl-micro", "pbl-path", "pbl-review", "project-workbench"].includes(String(route.name));
   }
   return routeName === "solve" && route.name === "correct";
 }
 
-/** 导航渲染清单：既有项 + solve 两项（开关关闭时为空）。 */
-const allNavItems = computed(() => [...navItems, ...solveNavItems.value]);
+/** 方向计算使用的路由顺序（学组折叠/展开都覆盖）。 */
+const allNavItems = computed(() => [
+  { route: "home", label: "首页" },
+  ...expandedLearnItems,
+  ...expandedGraphItems,
+  ...solveNavItems.value,
+  { route: "project", label: "项目" },
+]);
 
 /**
  * 导航条上滑动的高亮块位置。
@@ -115,6 +135,53 @@ function goRoute(name: string): void {
   // 非导航页（文档页等）找不到索引时按「往右」处理，保证方向始终有定义。
   ui.setNavDirection(from >= 0 && to >= 0 && to < from ? "back" : "forward");
   void router.push({ name });
+}
+
+/** 折叠态的一级「学习 / 图谱和标签」入口：进入后展开对应子按钮。 */
+function goParent(kind: "learn" | "graph"): void {
+  const name = kind === "learn" ? "learning" : "graph";
+  if (route.name === name) return;
+  ui.setNavDirection("forward");
+  void router.push({ name });
+}
+
+function isGroupItemActive(name: string): boolean {
+  if (name === "tags" && route.name === "tag-detail") return true;
+  return route.name === name;
+}
+
+/** 「学」组三套内容的自然宽度：折叠内容变化时只动宽度、不挤压其它导航。 */
+const learnGroupRef = ref<HTMLElement | null>(null);
+const graphGroupRef = ref<HTMLElement | null>(null);
+const learnContentRef = ref<HTMLElement | null>(null);
+const graphContentRef = ref<HTMLElement | null>(null);
+const groupWidths = ref<{ learn: number | null; graph: number | null }>({
+  learn: null,
+  graph: null,
+});
+
+function measureGroup(key: "learn" | "graph"): void {
+  const el = key === "learn" ? learnContentRef.value : graphContentRef.value;
+  if (!el) return;
+  const raw = el.getBoundingClientRect().width;
+  if (raw > 0) groupWidths.value[key] = Math.ceil(raw + 2);
+}
+
+function captureGroupWidth(key: "learn" | "graph"): void {
+  const el = key === "learn" ? learnGroupRef.value : graphGroupRef.value;
+  if (!el) return;
+  const raw = el.getBoundingClientRect().width;
+  if (raw > 0) groupWidths.value[key] = Math.ceil(raw);
+}
+
+function measureGroupsAndIndicator(): void {
+  measureGroup("learn");
+  measureGroup("graph");
+  syncIndicator();
+}
+
+function onResize(): void {
+  measureGroupsAndIndicator();
 }
 
 /**
@@ -308,12 +375,14 @@ onMounted(() => {
   // V2.0.0：solve 入口显隐依据公共配置。store.load 内部吞错降级，
   // 配置拉不到时按开启处理（后端端点仍是真闸），不阻塞顶栏渲染。
   void site.load();
-  void nextTick(syncIndicator);
+  void nextTick(measureGroupsAndIndicator);
+  requestAnimationFrame(measureGroupsAndIndicator);
   if (typeof ResizeObserver !== "undefined" && navRef.value) {
-    navObserver = new ResizeObserver(() => syncIndicator());
+    navObserver = new ResizeObserver(() => measureGroupsAndIndicator());
     navObserver.observe(navRef.value);
+    if (learnContentRef.value) navObserver.observe(learnContentRef.value);
   }
-  window.addEventListener("resize", syncIndicator);
+  window.addEventListener("resize", onResize);
   document.addEventListener("pointerdown", onDocPointer);
   document.addEventListener("keydown", onMenuKey);
   window.addEventListener("flute:credits-changed", onCreditsChanged);
@@ -329,7 +398,7 @@ function onMenuKey(e: KeyboardEvent): void {
 onBeforeUnmount(() => {
   navObserver?.disconnect();
   navObserver = null;
-  window.removeEventListener("resize", syncIndicator);
+  window.removeEventListener("resize", onResize);
   document.removeEventListener("pointerdown", onDocPointer);
   document.removeEventListener("keydown", onMenuKey);
   window.removeEventListener("flute:credits-changed", onCreditsChanged);
@@ -342,13 +411,25 @@ onBeforeUnmount(() => {
 // 路由变了要等 DOM 上的 data-active 更新完再量，否则量到的是上一个按钮。
 watch(
   () => route.name,
-  () => void nextTick(syncIndicator),
+  async () => {
+    // 先钉住旧宽度，Vue 换上另一套按钮后量出新内容宽度，CSS 再从旧值过渡到新值。
+    captureGroupWidth("learn");
+    captureGroupWidth("graph");
+    await nextTick();
+    requestAnimationFrame(measureGroupsAndIndicator);
+    await nextTick(syncIndicator);
+  },
 );
 
 // solve 开关异步到达后导航项数量会变，高亮块要重新量。
 watch(
   () => site.config?.solve_enabled,
   () => void nextTick(syncIndicator),
+);
+
+watch(
+  () => ui.fontScale,
+  () => void nextTick(measureGroupsAndIndicator),
 );
 </script>
 
@@ -398,23 +479,74 @@ watch(
         :style="{ transform: `translateX(${indicator.x}px)`, width: `${indicator.width}px` }"
         aria-hidden="true"
       />
-      <!-- V2.1.1（契约14）：导航按行为分「学」「练」两组小标；路由与顺序不变。
-           组容器是静态 flex（非定位元素），按钮 offsetParent 仍是 nav，
-           滑动高亮块的 offsetLeft 测量不受影响。 -->
-      <span class="app-header__nav-group">
-        <span class="app-header__nav-group-label" aria-hidden="true">学</span>
-        <button
-          v-for="item in navItems"
-          :key="item.route"
-          class="app-header__nav-item"
-          :class="{ 'app-header__nav-item--active': navActive(item.route) }"
-          :data-active="navActive(item.route) ? 'true' : 'false'"
-          :aria-current="navActive(item.route) ? 'page' : undefined"
-          type="button"
-          @click="goRoute(item.route)"
-        >
-          <span class="app-header__nav-label">{{ item.label }}</span>
-        </button>
+      <!-- 「学」组：折叠为 学习 / 图谱和标签；进入后交叉渐隐为原子按钮，
+           宽度由实测自然宽度驱动过渡，返回上一级时反向恢复。 -->
+      <span
+        ref="learnGroupRef"
+        class="app-header__nav-group app-header__nav-group--learn"
+        :style="groupWidths.learn !== null ? { width: `${groupWidths.learn}px` } : undefined"
+        @transitionend="syncIndicator"
+      >
+        <span ref="learnContentRef" class="app-header__nav-group-content">
+          <span class="app-header__nav-group-label" aria-hidden="true">学</span>
+          <button
+            class="app-header__nav-item"
+            :class="{ 'app-header__nav-item--active': navActive('home') }"
+            :data-active="navActive('home') ? 'true' : 'false'"
+            :aria-current="navActive('home') ? 'page' : undefined"
+            type="button"
+            data-test="header-nav-read"
+            aria-label="阅读：首页与知识库阅读界面"
+            title="首页与知识库阅读"
+            @click="goRoute('home')"
+          >
+            <span class="app-header__nav-label">阅读</span>
+          </button>
+          <Transition name="nav-swap">
+            <span v-if="learnMode === null" key="learn-folded" class="app-header__nav-cluster">
+              <button
+                v-for="item in foldedLearnItems"
+                :key="item.route"
+                class="app-header__nav-item"
+                :data-test="item.route === 'learning' ? 'header-nav-learn' : 'header-nav-graph-tags'"
+                type="button"
+                @click="item.route === 'learning' ? goParent('learn') : goParent('graph')"
+              >
+                <span class="app-header__nav-label">{{ item.label }}</span>
+              </button>
+            </span>
+            <span v-else-if="learnMode === 'learn'" key="learn-expanded" class="app-header__nav-cluster">
+              <button
+                v-for="item in expandedLearnItems"
+                :key="item.route"
+                class="app-header__nav-item"
+                :class="{ 'app-header__nav-item--active': isGroupItemActive(item.route) }"
+                :data-active="isGroupItemActive(item.route) ? 'true' : 'false'"
+                :data-test="`header-nav-${item.route}`"
+                :aria-current="isGroupItemActive(item.route) ? 'page' : undefined"
+                type="button"
+                @click="goRoute(item.route)"
+              >
+                <span class="app-header__nav-label">{{ item.label }}</span>
+              </button>
+            </span>
+            <span v-else key="graph-expanded" class="app-header__nav-cluster">
+              <button
+                v-for="item in expandedGraphItems"
+                :key="item.route"
+                class="app-header__nav-item"
+                :class="{ 'app-header__nav-item--active': isGroupItemActive(item.route) }"
+                :data-active="isGroupItemActive(item.route) ? 'true' : 'false'"
+                :data-test="`header-nav-${item.route}`"
+                :aria-current="isGroupItemActive(item.route) ? 'page' : undefined"
+                type="button"
+                @click="goRoute(item.route)"
+              >
+                <span class="app-header__nav-label">{{ item.label }}</span>
+              </button>
+            </span>
+          </Transition>
+        </span>
       </span>
       <span v-if="solveNavItems.length" class="app-header__nav-group">
         <span class="app-header__nav-group-label" aria-hidden="true">练</span>
@@ -753,6 +885,56 @@ watch(
   padding: 3px var(--sp-1);
   border: 1px solid var(--c-border);
   border-radius: var(--r-md);
+  flex: none;
+}
+
+.app-header__nav-group--learn {
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: width;
+}
+
+.app-header__nav-group-content {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 3px var(--sp-1);
+}
+
+.app-header__nav-cluster {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-1);
+  white-space: nowrap;
+}
+
+.nav-swap-enter-active,
+.nav-swap-leave-active {
+  transition:
+    opacity 170ms ease,
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-swap-leave-active {
+  position: absolute;
+  top: 0;
+  left: var(--sp-1);
+  pointer-events: none;
+}
+
+.nav-swap-enter-from {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.nav-swap-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .app-header__nav-group-label {
@@ -964,21 +1146,43 @@ watch(
   line-height: 0;
 }
 
-/* Narrow screens: drop the secondary labels before dropping the controls.
-   导航文字**不再隐藏** —— 去掉 emoji 后文字就是唯一的可辨识信息，
-   隐藏它会让窄屏只剩一排空按钮。改为收窄内边距（v2.1.2 起口号已整体删除）。 */
-@media (max-width: 900px) {
+/* 平板横屏：搜索收成图标，把宽度留给完整导航与右侧控制。 */
+@media (max-width: 1180px) {
   .app-header__search-text,
   .app-header__expire,
   .app-header__kbd {
     display: none;
   }
 
-  /* V2.0.0 新增两个导航项后，平板窄窗口可能放不下整排按钮：
-     导航条横向可滚（隐藏滚动条），而不是把搜索/头像挤出视口。 */
+  .app-header__search {
+    flex: 0 0 2.75rem;
+    width: 2.75rem;
+    min-width: 2.75rem;
+    max-width: 2.75rem;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .app-header__nav-item {
+    padding: 0 var(--sp-2);
+  }
+}
+
+/* 平板竖屏与窄窗口：导航独占第二行，绝不再把右侧按钮挤出视口。 */
+@media (max-width: 980px) {
+  .app-header {
+    height: auto;
+    min-height: var(--h-header);
+    flex-wrap: wrap;
+    gap: 6px var(--sp-2);
+    padding: 6px var(--sp-3);
+  }
+
   .app-header__nav {
-    flex: 0 1 auto;
+    order: 5;
+    flex: 1 0 100%;
     min-width: 0;
+    justify-content: flex-start;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -987,32 +1191,31 @@ watch(
     display: none;
   }
 
-  .app-header__nav-item {
-    padding: 0 var(--sp-2);
-    flex: none;
-  }
-
   .app-header__search {
-    max-width: 3rem;
-    padding: 0;
-    justify-content: center;
+    margin-left: auto;
   }
 
   .app-header__icon-btn {
-    width: auto;
     padding: 0 var(--sp-2);
     font-size: var(--fs-xs);
   }
 }
 
 @media (max-width: 680px) {
-  .app-header__title {
+  .app-header__title,
+  .app-header__more,
+  .app-header__credits-label {
     display: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .app-header__nav-glide {
+    transition-duration: 1ms;
+  }
+  .app-header__nav-group--learn,
+  .nav-swap-enter-active,
+  .nav-swap-leave-active {
     transition-duration: 1ms;
   }
   .app-header__nav-item:active {

@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-__all__ = ["private_ids", "public_id", "step_view", "thread_view"]
+__all__ = ["answer_view", "private_ids", "public_id", "step_view", "thread_view"]
 
 
 def public_id(code: str, scope: str, raw_id: str) -> str:
@@ -92,3 +92,60 @@ def step_view(code: str, step: dict[str, Any], *, block_title: str) -> dict[str,
     else:
         base["placeholder"] = step["placeholder"]
     return base
+
+
+def _number(value: Any) -> str:
+    """Render a numeric reference without noisy trailing zeroes."""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def answer_view(code: str, step: dict[str, Any]) -> str:
+    """Human-readable reference answer for one unlocked step.
+
+    Only called after the learner confirms the reveal. The output is limited to
+    authored answers and never includes internal traps or judging state.
+    """
+    kind = step["kind"]
+    if kind == "choice":
+        right = [str(o["text"]) for o in step["options"] if o.get("correct")]
+        return "**正确答案**\n\n" + "\n".join(f"- {text}" for text in right)
+    if kind == "numeric":
+        rows = []
+        for field in step["fields"]:
+            label = field.get("label") or field["id"]
+            unit = field.get("unit") or ""
+            rows.append(f"- {label}：{_number(field['answer'])}{unit}")
+        return "**参考答案**\n\n" + "\n".join(rows)
+    if kind == "formula":
+        value = str(step["answer"]).strip()
+        rendered = value if "$" in value else f"${value}$"
+        return f"**参考式**\n\n{rendered}"
+    if kind == "table":
+        columns = " | ".join(str(col) for col in step["columns"])
+        divider = "| --- | " + " | ".join("---" for _ in step["columns"]) + " |"
+        lines = [f"| {step['corner']} | {columns} |", divider]
+        for row in step["rows"]:
+            cells = []
+            for cell in row["cells"]:
+                if "answer" in cell:
+                    cells.append(_number(cell["answer"]))
+                else:
+                    cells.append(str(cell.get("given", "")))
+            lines.append(f"| {row['label']} | " + " | ".join(cells) + " |")
+        return "**参考答案**\n\n" + "\n".join(lines)
+    if kind == "plot":
+        rows = []
+        for handle in step["handles"]:
+            point = handle["answer"]
+            rows.append(
+                f"- {handle['label']}：({_number(point[0])}, {_number(point[1])})"
+            )
+        return "**参考答案**\n\n" + "\n".join(rows)
+    sample = str(step.get("sample") or "").strip()
+    if sample:
+        return f"**参考说法**\n\n{sample}"
+    groups = [" / ".join(str(word) for word in group[:4]) for group in step.get("keywords", [])]
+    fallback = "按题目要求说清方法与依据。"
+    return "**参考要点**\n\n" + ("\n".join(f"- {group}" for group in groups) or fallback)

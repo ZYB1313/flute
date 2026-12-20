@@ -150,6 +150,9 @@ _AI_PROBLEM_ROLE: Final[str] = (
     "极限式（\\lim 及其上下标）、半角/倍角公式的变形、多层嵌套分式等，"
     "一律放进 routine 步由 AI 补写；key 步只留学生能用口述或简单式子"
     "写出的公式应用与定理引用（如写出公式名称或一步简单变形）。"
+    "拆分时保证每一个 key 步只是一个式子或一句话（至多一个句末标点、"
+    "不得换行或塞入整段推导）；需要多步才能讲完的推导，拆成多个步骤，"
+    "常规变形放进 routine 步。"
     "同时给出标准解答全文，并考虑多解法：若有其他等价解法，"
     "在 alternative_hints 里逐条写清思路要点与关键公式。"
 )
@@ -559,6 +562,19 @@ def _validate_payload(payload: Any) -> AiProblemPayload:
         if not isinstance(step_md, str) or not step_md.strip():
             raise ValueError(f"第 {index} 步缺少内容")
         if kind == "key":
+            stripped = step_md.strip()
+            if len(stripped) > 180:
+                raise ValueError(
+                    f"第 {index} 步是 key 步，只能是一个式子或一句话（不要超过 180 字）"
+                )
+            if len([line for line in stripped.splitlines() if line.strip()]) > 1:
+                raise ValueError(
+                    f"第 {index} 步是 key 步，只能是一个式子或一句话，请拆成多个步骤"
+                )
+            if len(re.findall(r"[。！？!?]+", stripped)) > 1:
+                raise ValueError(
+                    f"第 {index} 步是 key 步，只能是一个式子或一句话，请拆成多个步骤"
+                )
             key_count += 1
         steps.append({"ordinal": index, "kind": kind, "step_md": step_md.strip()})
     if not 1 <= key_count <= 3:

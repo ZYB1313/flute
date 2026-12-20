@@ -36,7 +36,7 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"] },
       // 平板/iOS 专项在各自设备上下文跑（tablet.spec / ios.spec --project），
       // 默认桌面基线不纳入，避免设备断言在桌面视口误红。
-      testIgnore: /(?:tablet|ios)\.spec\.ts/,
+      testIgnore: /(?:tablet(?:-fixes)?|ios)\.spec\.ts/,
     },
     // v1.6 平板专项（Chromium 触摸模拟）：显式 PW_TABLET=1 时启用。
     ...(process.env.PW_TABLET
@@ -44,7 +44,7 @@ export default defineConfig({
           {
             name: "chromium-tablet",
             use: { ...devices["Desktop Chrome"] },
-            testMatch: /tablet\.spec\.ts/,
+            testMatch: /tablet(?:-fixes)?\.spec\.ts/,
           },
         ]
       : []),
