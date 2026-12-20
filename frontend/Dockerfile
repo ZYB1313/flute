@@ -48,6 +48,14 @@ ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
 # fails the image build rather than shipping a broken bundle. That is the point
 # of doing the typecheck here rather than trusting a local run: CI and a
 # developer's machine cannot disagree about what is type-correct.
+#
+# The heap cap is for the 2GB production server: Node sizes its default old
+# space at roughly half of host memory (~890MB observed), and vue-tsc over the
+# whole SPA exceeds that -- the build died with "JavaScript heap out of
+# memory" (exit 134). 1536MB lets the process spill into the 2G swapfile
+# instead of aborting; the server's running stack should be stopped during the
+# build so physical RAM is free.
+ENV NODE_OPTIONS=--max-old-space-size=1536
 RUN npm run build
 
 # ---------- stage 2: serve with nginx ----------
