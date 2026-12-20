@@ -16,6 +16,7 @@ import { NButton, NMenu, useMessage, type MenuOption } from "naive-ui";
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
+import { useViewport } from "@/composables/useViewport";
 import { useAdminAuthStore } from "@/stores/adminAuth";
 import { useUiStore } from "@/stores/ui";
 
@@ -24,11 +25,13 @@ const router = useRouter();
 const message = useMessage();
 const adminAuth = useAdminAuthStore();
 const ui = useUiStore();
+const { isCompact } = useViewport();
 
 const menuOptions: MenuOption[] = [
   // 内容治理排在最前：运营每天先看书与文件，配置类是偶尔才动的。
   { label: "书籍", key: "admin-books" },
   { label: "标签管理", key: "admin-tags" },
+  { label: "PBL 与内容源", key: "admin-pbl" },
   { label: "模型通道", key: "admin-channels" },
   // 大题陪写紧跟模型通道：陪写通道/模型池直接引用通道列表，运营通常一起配。
   { label: "大题陪写", key: "admin-solve" },
@@ -50,6 +53,10 @@ const menuOptions: MenuOption[] = [
   // v1.2.4：爱发电售卖恢复启用口径；订单页横幅按实际配置显示状态并可一键开启。
   { label: "爱发电订单", key: "admin-orders" },
 ];
+const navItems = menuOptions.map((option) => ({
+  key: String(option.key),
+  label: String(option.label),
+}));
 
 /** The highlighted menu item, derived from the live route so it can't drift. */
 const activeKey = computed<string>(() => String(route.name ?? ""));
@@ -96,7 +103,20 @@ function backToSite(): void {
         <span class="admin__brand-text">Flute 管理后台</span>
       </div>
 
+      <nav v-if="isCompact" class="admin__mobile-nav" aria-label="管理后台导航">
+        <button
+          v-for="item in navItems"
+          :key="item.key"
+          type="button"
+          :aria-current="activeKey === item.key ? 'page' : undefined"
+          :class="{ 'is-active': activeKey === item.key }"
+          @click="onMenuSelect(item.key)"
+        >
+          {{ item.label }}
+        </button>
+      </nav>
       <n-menu
+        v-else
         class="admin__menu"
         :value="activeKey"
         :options="menuOptions"
@@ -233,21 +253,91 @@ function backToSite(): void {
   overflow-y: auto;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 900px) {
   .admin {
     flex-direction: column;
   }
   .admin__sider {
+    flex: none;
     width: 100%;
-    max-height: 45vh;
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas:
+      "brand spacer foot"
+      "nav nav nav";
+    align-items: center;
+    overflow: visible;
     border-right: 0;
     border-bottom: 1px solid var(--c-border);
   }
-  .admin__menu {
-    padding: var(--sp-2);
+  .admin__brand {
+    grid-area: brand;
+    padding: var(--sp-3) var(--sp-4);
+    border-bottom: 0;
+  }
+  .admin__brand-text {
+    display: none;
+  }
+  .admin__mobile-nav {
+    grid-area: nav;
+    display: flex;
+    gap: var(--sp-1);
+    min-width: 0;
+    padding: 0 var(--sp-3) var(--sp-2);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+  }
+  .admin__mobile-nav button {
+    flex: none;
+    min-height: 42px;
+    padding: 0 var(--sp-3);
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: var(--r-sm) var(--r-sm) 0 0;
+    background: transparent;
+    color: var(--c-text-muted);
+    font: inherit;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .admin__mobile-nav button:hover {
+    background: var(--c-bg-hover);
+    color: var(--c-text);
+  }
+  .admin__mobile-nav button.is-active {
+    border-bottom-color: var(--c-accent);
+    background: var(--c-accent-soft);
+    color: var(--c-accent);
+  }
+  .admin__sider-foot {
+    grid-area: foot;
+    justify-self: end;
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 0;
+  }
+  .admin__header {
+    padding: var(--sp-3) var(--sp-4);
+  }
+  .admin__title {
+    white-space: nowrap;
+  }
+  .admin__email {
+    display: none;
   }
   .admin__content {
     padding: var(--sp-4);
+  }
+}
+
+@media (max-width: 480px) {
+  .admin__brand {
+    padding-right: var(--sp-2);
+  }
+  .admin__sider-foot {
+    padding-right: var(--sp-3);
+    padding-left: var(--sp-1);
   }
 }
 </style>

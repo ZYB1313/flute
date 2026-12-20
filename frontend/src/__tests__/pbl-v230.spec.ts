@@ -213,7 +213,7 @@ describe("三幕走通", () => {
         session: makeRun({
           status: "completed", act: 4, delivery: "弹性大于 1，所以不该涨", prediction: "会更少",
           summary: {
-            knowledge: [{ name: "弹性", brief: "…", before: "new", after: "green", next_review: "2026-12-20T00:00:00Z", chapters: [{ space: "微积分", slug: "calc", path: "a.md", title: "弹性分析", node_id: "n1" }] }],
+            knowledge: [{ name: "弹性", brief: "弹性 $E=-\\frac{dQ}{dP}\\frac{P}{Q}$ 衡量敏感程度。", before: "new", after: "green", next_review: "2026-12-20T00:00:00Z", chapters: [{ space: "微积分", slug: "calc", path: "a.md", title: "弹性分析", node_id: "n1" }] }],
             sample: "参考说法", next: [card("next", { reason: "换个场景再用一次" })], path: null,
           },
         }),
@@ -263,6 +263,12 @@ describe("三幕走通", () => {
     expect(summary).toContain("会更少");
     expect(summary).toContain("弹性大于 1");
     expect(w.text()).toContain("弹性分析");
+    expect(w.find(".gain__brief .katex").exists()).toBe(true);
+    expect(w.find(".gain__brief").text()).not.toContain("\\frac");
+    const chapterLink = w.find(".gain__links a");
+    expect(chapterLink.exists()).toBe(true);
+    expect(chapterLink.attributes("href")).toBe("/s/calc/n/n1");
+    expect(chapterLink.text()).toContain("弹性分析");
     expect(w.find(T("pbl-card-next")).exists()).toBe(true);
     w.unmount();
   });

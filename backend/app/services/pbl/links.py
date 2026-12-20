@@ -47,8 +47,8 @@ async def find_chapters(
         names: knowledge point names.
 
     Returns:
-        dict[str, list[dict[str, Any]]]: ``{name: [{space_id, space, slug, path,
-        title}]}``; names without a match are absent.
+        dict[str, list[dict[str, Any]]]: ``{name: [{space_id, node_id, space, slug,
+        path, title}]}``; names without a match are absent.
     """
     out: dict[str, list[dict[str, Any]]] = {}
     if not scope.can_read_content:
@@ -67,6 +67,7 @@ async def find_chapters(
         hits = [
             {
                 "space_id": node.space_id,
+                "node_id": node.id,
                 "space": space_name,
                 "slug": slug,
                 "path": node.path,
@@ -86,7 +87,7 @@ async def find_chapters(
 
 
 def public_chapters(chapters: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop the internal id before sending chapters to a client."""
+    """Expose the reader route id, but never the internal library id."""
     return [
         {k: (str(v) if isinstance(v, uuid.UUID) else v) for k, v in c.items() if k != "space_id"}
         for c in chapters

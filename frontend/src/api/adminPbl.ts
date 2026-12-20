@@ -1,0 +1,350 @@
+/**
+ * 「PBL 与内容源」管理后台接口。
+ *
+ * 这份文件只做传输与类型：路径、请求体和返回字段都对应
+ * `backend/app/api/v1/admin/pbl.py`。内容校验与发布闸门在服务端，界面不另造规则。
+ */
+
+import { adminDelete, adminGet, adminPost, adminPut } from "./adminClient";
+
+export type PblMicroStatus = "draft" | "pending" | "published" | "archived";
+export type PblSourceStatus = "pending" | "approved" | "rejected";
+export type PblTakedownStatus = "received" | "suspended" | "reviewing" | "restored" | "removed";
+
+export const PBL_MICRO_STATUS_LABELS: Record<PblMicroStatus, string> = {
+  draft: "草稿",
+  pending: "待审核",
+  published: "已发布",
+  archived: "已下架",
+};
+
+export const PBL_SOURCE_STATUS_LABELS: Record<PblSourceStatus, string> = {
+  pending: "待审核",
+  approved: "已通过",
+  rejected: "已驳回",
+};
+
+export const PBL_TAKEDOWN_STATUS_LABELS: Record<PblTakedownStatus, string> = {
+  received: "已收到",
+  suspended: "已下架",
+  reviewing: "复核中",
+  restored: "已恢复",
+  removed: "已移除",
+};
+
+export interface PblOption {
+  value: string;
+  label: string;
+}
+
+export interface PblMeta {
+  format: string;
+  subjects: string[];
+  dimensions: PblOption[];
+  difficulties: PblOption[];
+  langs: PblOption[];
+  step_kinds: PblOption[];
+  source_kinds: PblOption[];
+  counts: Record<PblMicroStatus, number>;
+  sources_pending: number;
+  cases_open: number;
+}
+
+export interface PblMetric {
+  key: string;
+  label: string;
+  value: number | null;
+  target: number;
+  better: "high" | "low";
+  hint: string;
+}
+
+export interface PblStats {
+  days: number;
+  learners: number;
+  funnel: { key: string; label: string; value: number }[];
+  metrics: PblMetric[];
+  thread: { first_pass: number | null; avg_checks: number | null };
+  helps: { level: string; count: number }[];
+  credits: { demo: number; demo_free: number; review: number };
+  micros: {
+    title: string;
+    starts: number;
+    completed: number;
+    helps_per_run: number;
+    median_minutes: number | null;
+    completion: number | null;
+  }[];
+  cases: { title: string; prediction: string; delivery: string; at: string | null }[];
+}
+
+export interface PblMicroRow {
+  id: string;
+  code: string;
+  title: string;
+  subject: string;
+  dimension: string;
+  difficulty: string;
+  minutes: number;
+  knowledge: string[];
+  tags: string[];
+  source: string;
+  source_status: string | null;
+  status: PblMicroStatus;
+  review_note: string;
+  origin: string;
+  version: number;
+  starts: number;
+  completed: number;
+  updated_at: string;
+}
+
+export interface PblPage<T> {
+  items: T[];
+  meta: { page: number; size: number; total: number; pages: number };
+}
+
+export interface PblKnowledgeDraft {
+  name: string;
+  brief: string;
+  recall_q: string;
+  recall_a: string;
+}
+
+/** Authoring JSON. Complex act definitions stay open so validation remains server-owned. */
+export interface PblMicroPack {
+  code: string;
+  title: string;
+  hook: string;
+  question: string;
+  scenario_md: string;
+  subject: string;
+  dimension: string;
+  difficulty: string;
+  lang: string;
+  minutes: number;
+  tags: string[];
+  source: { code: string; ref: string };
+  knowledge: PblKnowledgeDraft[];
+  thread: Record<string, unknown>;
+  steps: Record<string, unknown>[];
+  delivery: Record<string, unknown>;
+  demo_md: string;
+  [key: string]: unknown;
+}
+
+export interface PblCheckReport {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface PblMutationResult {
+  ok: boolean;
+  id?: string;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface PblMicroDetail {
+  id: string;
+  status: PblMicroStatus;
+  version: number;
+  origin: string;
+  review_note: string;
+  pack: PblMicroPack;
+  warnings: string[];
+  blockers: string[];
+}
+
+export interface PblMicroReviewResult {
+  id: string;
+  title: string;
+  ok: boolean;
+  reasons: string[];
+  status: PblMicroStatus;
+}
+
+export interface PblImportItem {
+  kind: "source" | "micro" | "path";
+  code: string;
+  title: string;
+  result: "created" | "updated" | "unchanged" | "skipped" | "invalid";
+  errors: string[];
+  warnings: string[];
+}
+
+export interface PblImportReport {
+  dry_run: boolean;
+  summary: Record<PblImportItem["result"], number>;
+  items: PblImportItem[];
+}
+
+export interface PblSourceSpec {
+  code: string;
+  kind: string;
+  title: string;
+  url: string;
+  license_spdx: string;
+  license_tier: string;
+  attribution: string;
+  notes: string;
+  fetch_spec: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface PblSourceRow extends PblSourceSpec {
+  id: string;
+  kind_label: string;
+  review_status: PblSourceStatus;
+  micros: number;
+}
+
+export interface PblPathSpec {
+  code: string;
+  title: string;
+  intro: string;
+  items: string[];
+  ordinal: number;
+  published: boolean;
+  [key: string]: unknown;
+}
+
+export interface PblPathRow extends PblPathSpec {
+  id: string;
+  micros: { code: string; title: string; status: string }[];
+}
+
+export interface PblPack {
+  format?: string;
+  sources: PblSourceSpec[];
+  micros: PblMicroPack[];
+  paths: PblPathSpec[];
+}
+
+export interface PblDraftItem {
+  pack: PblMicroPack;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface PblPromptVersion {
+  version: string;
+  content: string;
+  created_at: string | null;
+  builtin: boolean;
+}
+
+export interface PblPromptRow {
+  name: string;
+  label: string;
+  active: string;
+  guard: string;
+  versions: PblPromptVersion[];
+}
+
+export interface PblTakedownHistory {
+  from: string;
+  to: string;
+  note: string;
+  by: string;
+  at: string;
+}
+
+export interface PblTakedownRow {
+  id: string;
+  micro_title: string;
+  contact: string;
+  reason: string;
+  status: PblTakedownStatus;
+  history: PblTakedownHistory[];
+  created_at: string;
+}
+
+const enc = encodeURIComponent;
+
+export const getPblMeta = (): Promise<PblMeta> => adminGet<PblMeta>("/admin/pbl/meta");
+export const getPblStats = (days = 30): Promise<PblStats> =>
+  adminGet<PblStats>("/admin/pbl/stats", { days });
+
+export function listPblMicros(
+  query: { status?: string; q?: string; page?: number; size?: number } = {},
+): Promise<PblPage<PblMicroRow>> {
+  return adminGet<PblPage<PblMicroRow>>("/admin/pbl/micros", query);
+}
+
+export const getPblMicro = (id: string): Promise<PblMicroDetail> =>
+  adminGet<PblMicroDetail>(`/admin/pbl/micros/${enc(id)}`);
+export const validatePblMicro = (pack: PblMicroPack): Promise<PblCheckReport> =>
+  adminPost<PblCheckReport>("/admin/pbl/validate", { pack });
+export const createPblMicro = (pack: PblMicroPack): Promise<PblMutationResult> =>
+  adminPost<PblMutationResult>("/admin/pbl/micros", { pack });
+export const updatePblMicro = (id: string, pack: PblMicroPack): Promise<PblMutationResult> =>
+  adminPut<PblMutationResult>(`/admin/pbl/micros/${enc(id)}`, { pack });
+export const deletePblMicro = (id: string): Promise<{ deleted: boolean }> =>
+  adminDelete<{ deleted: boolean }>(`/admin/pbl/micros/${enc(id)}`);
+export const reviewPblMicros = (body: {
+  ids: string[];
+  action: "publish" | "submit" | "reject" | "archive";
+  note?: string;
+}): Promise<{ results: PblMicroReviewResult[]; done: number; blocked: number }> =>
+  adminPost("/admin/pbl/micros/review", body);
+
+export const importPblPack = (body: {
+  payload: unknown;
+  dry_run?: boolean;
+  update?: boolean;
+}): Promise<PblImportReport> => adminPost<PblImportReport>("/admin/pbl/import", body);
+export const installPblStarter = (): Promise<PblImportReport> =>
+  adminPost<PblImportReport>("/admin/pbl/starter-pack");
+export const exportPblPack = (codes?: string[]): Promise<PblPack> =>
+  adminGet<PblPack>("/admin/pbl/export", codes?.length ? { codes: codes.join(",") } : undefined);
+export const getPblTemplate = (): Promise<PblPack> => adminGet<PblPack>("/admin/pbl/template");
+export const generatePblDrafts = (body: {
+  brief: string;
+  count: number;
+  source_code?: string;
+  source_ref?: string;
+}): Promise<{ items: PblDraftItem[]; reason: string }> => adminPost("/admin/pbl/drafts", body);
+
+export const listPblSources = (): Promise<{ items: PblSourceRow[] }> =>
+  adminGet<{ items: PblSourceRow[] }>("/admin/pbl/sources");
+export const createPblSource = (spec: PblSourceSpec): Promise<PblMutationResult> =>
+  adminPost<PblMutationResult>("/admin/pbl/sources", { spec });
+export const updatePblSource = (id: string, spec: PblSourceSpec): Promise<PblMutationResult> =>
+  adminPut<PblMutationResult>(`/admin/pbl/sources/${enc(id)}`, { spec });
+export const reviewPblSource = (
+  id: string,
+  body: { action: "approve" | "reject"; note?: string },
+): Promise<{ id: string; review_status: PblSourceStatus }> =>
+  adminPost(`/admin/pbl/sources/${enc(id)}/review`, body);
+export const deletePblSource = (id: string): Promise<{ deleted: boolean }> =>
+  adminDelete<{ deleted: boolean }>(`/admin/pbl/sources/${enc(id)}`);
+
+export const listPblPaths = (): Promise<{ items: PblPathRow[] }> =>
+  adminGet<{ items: PblPathRow[] }>("/admin/pbl/paths");
+export const savePblPath = (spec: PblPathSpec): Promise<PblMutationResult> =>
+  adminPost<PblMutationResult>("/admin/pbl/paths", { spec });
+export const deletePblPath = (id: string): Promise<{ deleted: boolean }> =>
+  adminDelete<{ deleted: boolean }>(`/admin/pbl/paths/${enc(id)}`);
+
+export const listPblPrompts = (): Promise<{ items: PblPromptRow[] }> =>
+  adminGet<{ items: PblPromptRow[] }>("/admin/pbl/prompts");
+export const addPblPrompt = (
+  name: string,
+  body: { version: string; content: string; activate: boolean },
+): Promise<{ name: string; version: string; active: boolean }> =>
+  adminPost(`/admin/pbl/prompts/${enc(name)}`, body);
+export const activatePblPrompt = (
+  name: string,
+  version: string,
+): Promise<{ name: string; active: string }> =>
+  adminPost(`/admin/pbl/prompts/${enc(name)}/activate`, { version });
+
+export const listPblTakedowns = (): Promise<{ items: PblTakedownRow[] }> =>
+  adminGet<{ items: PblTakedownRow[] }>("/admin/pbl/takedowns");
+export const movePblTakedown = (
+  id: string,
+  body: { status: Exclude<PblTakedownStatus, "received">; note?: string },
+): Promise<{ id: string; status: PblTakedownStatus }> =>
+  adminPost(`/admin/pbl/takedowns/${enc(id)}`, body);

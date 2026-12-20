@@ -623,7 +623,7 @@ onBeforeUnmount(() => {
             </section>
             <details class="micro__recap">
               <summary>看一种参考说法</summary>
-              <p>{{ run.summary.sample }}</p>
+              <AiMarkdown class="micro__sample" :text="run.summary.sample" />
             </details>
 
             <section class="gain">
@@ -637,7 +637,7 @@ onBeforeUnmount(() => {
                     </span>
                     <small v-if="k.before">开始前：{{ FAMILIARITY_LABELS[k.before] }}</small>
                   </p>
-                  <p>{{ k.brief }}</p>
+                  <AiMarkdown class="gain__brief" :text="k.brief" />
                   <p v-if="k.next_review" class="micro__note">
                     {{ day(k.next_review) }}请你回想一次，趁还没忘。
                   </p>
@@ -1104,6 +1104,13 @@ onBeforeUnmount(() => {
 .gain p {
   margin: 0 0 var(--sp-1);
   line-height: 1.7;
+}
+.gain__brief {
+  margin: 0 0 var(--sp-1);
+  line-height: 1.7;
+}
+.micro__sample {
+  margin-top: var(--sp-2);
 }
 .gain__name {
   display: flex;

@@ -321,6 +321,13 @@ const routes = [
         component: () => import("@/views/admin/AdminAiContentView.vue"),
         meta: { admin: true, title: "用户 AI 内容" },
       },
+      {
+        // V2.3.0：PBL 内容运营工作台。所有端点挂 /admin/pbl，鉴权由管理员分支统一把关。
+        path: "pbl",
+        name: "admin-pbl",
+        component: () => import("@/views/admin/AdminPblView.vue"),
+        meta: { admin: true, title: "PBL 与内容源" },
+      },
     ],
   },
   {

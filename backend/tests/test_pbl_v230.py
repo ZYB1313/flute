@@ -646,7 +646,7 @@ async def test_weak_knowledge_enters_the_book_review_queue(factory: Any, ready: 
     code = "risk-flag"
     async with factory() as session:
         space = await _make_space(session, slug="prob", name="概率论")
-        await _make_node(
+        chapter = await _make_node(
             session, space=space, path="1/贝叶斯公式.md", title="贝叶斯公式", body="贝叶斯公式正文"
         )
         await session.commit()
@@ -662,6 +662,9 @@ async def test_weak_knowledge_enters_the_book_review_queue(factory: Any, ready: 
         assert data["grade"] == "yellow"
         chapters = data["session"]["summary"]["knowledge"][0]["chapters"]
         assert chapters and chapters[0]["title"] == "贝叶斯公式"
+        assert chapters[0]["node_id"] == str(chapter.id)
+        assert chapters[0]["slug"] == "prob"
+        assert "space_id" not in chapters[0]
     async with factory() as session:
         count = await session.scalar(
             select(func.count()).select_from(LearningEntry).where(LearningEntry.user_id == ready.id)

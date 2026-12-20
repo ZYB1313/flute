@@ -80,3 +80,5 @@ docker-compose.override.yml
 # 本地工作笔记/日志与公式调试临时物，只留本机，不入库。
 /backend/backups-local/
 /frontend/.tmp-formula/
+# Browser automation profile from local verification; not project source (may contain session data).
+/.claude-profile-chrome/
