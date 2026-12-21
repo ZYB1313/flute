@@ -73,7 +73,7 @@ class ChartCreateIn(BaseModel):
         "geometry",
     ]
     question: str = Field(min_length=1, max_length=2000)
-    answer_markdown: str = Field(min_length=30, max_length=12000)
+    answer_markdown: str = Field(min_length=12, max_length=12000)
 
 
 def _frame(payload: dict[str, Any]) -> str:
@@ -104,10 +104,12 @@ async def _chart_body(
 
     factory = get_session_factory()
     total_tokens = 0
+    active_kind = payload.kind
+    used_fallback = False
     previous_output = ""
     last_validation_error = ""
     finished = False
-    safe_error = "生图失败，Credits 已退回，请稍后重试"
+    safe_error = "这次没有生成成功，Credits 已退回，请再试一次"
     yield _frame(
         {
             "type": "status",
@@ -120,7 +122,7 @@ async def _chart_body(
     try:
         for attempt in range(pricing.attempts):
             messages = ai_chart_service.build_chart_messages(
-                payload.kind,
+                active_kind,
                 question=payload.question,
                 answer=payload.answer_markdown,
                 previous_output=previous_output or None,
@@ -135,7 +137,7 @@ async def _chart_body(
                 # The quoted previous output only helps the repair. Drop it
                 # before failing a request whose first attempt fit the budget.
                 messages = ai_chart_service.build_chart_messages(
-                    payload.kind,
+                    active_kind,
                     question=payload.question,
                     answer=payload.answer_markdown,
                     previous_output=None,
@@ -183,7 +185,43 @@ async def _chart_body(
                     continue
                 raise ChartGenerationError("AI 暂时繁忙，未生成图解，Credits 已退回")
             try:
-                spec = ai_chart_service.parse_chart_response(payload.kind, previous_output)
+                spec = ai_chart_service.parse_chart_response(active_kind, previous_output)
+            except ChartUnsupportedError as exc:
+                logger.info(
+                    "ai chart unsupported chart=%s kind=%s attempt=%s reason=%s",
+                    chart_id,
+                    active_kind,
+                    attempt + 1,
+                    exc,
+                )
+                if attempt + 1 >= pricing.attempts:
+                    raise ChartGenerationError(
+                        "这次未能生成图解，Credits 已退回，请再试一次"
+                    ) from exc
+                fallback_kind = ai_chart_service.fallback_chart_kind(active_kind)
+                if not used_fallback and fallback_kind != active_kind:
+                    # Do not stop at the model's cautious refusal: switch to a
+                    # more permissive diagram kind within the same priced budget.
+                    active_kind = fallback_kind
+                    used_fallback = True
+                    previous_output = ""
+                    last_validation_error = ""
+                    yield _frame(
+                        {
+                            "type": "progress",
+                            "text": "正在换用更通用的图解形式重新整理…",
+                        }
+                    )
+                else:
+                    previous_output = ""
+                    last_validation_error = (
+                        "上一版返回了 unsupported，但这段回答可以整理成学习图解。"
+                        "请直接按当前类型输出完整 JSON 对象，不要再返回 unsupported。"
+                    )
+                    yield _frame(
+                        {"type": "progress", "text": "正在换一种方式整理图解…"}
+                    )
+                continue
             except ChartValidationError as exc:
                 last_validation_error = str(exc)
                 logger.info(
@@ -193,6 +231,26 @@ async def _chart_body(
                     last_validation_error,
                 )
                 if attempt + 1 < pricing.attempts:
+                    fallback_kind = ai_chart_service.fallback_chart_kind(active_kind)
+                    if (
+                        not used_fallback
+                        and active_kind != "concept_map"
+                        and fallback_kind != active_kind
+                    ):
+                        # A stricter diagram type failed its quality gate. Use
+                        # the remaining attempt on the general concept map,
+                        # which can still teach the same answer accurately.
+                        active_kind = fallback_kind
+                        used_fallback = True
+                        previous_output = ""
+                        last_validation_error = ""
+                        yield _frame(
+                            {
+                                "type": "progress",
+                                "text": "正在换用概念关系图重新整理…",
+                            }
+                        )
+                        continue
                     yield _frame(
                         {
                             "type": "progress",
@@ -200,10 +258,19 @@ async def _chart_body(
                         }
                     )
                     continue
-                raise ChartGenerationError("图解没有通过结构校验，Credits 已退回") from exc
+                raise ChartGenerationError(
+                    "这次没有通过结构整理，Credits 已退回，请再试一次"
+                ) from exc
             async with factory() as session:
+                ready_kwargs: dict[str, Any] = {}
+                if active_kind != payload.kind:
+                    ready_kwargs["kind"] = active_kind
                 saved = await ai_chart_service.mark_chart_ready(
-                    session, chart_id=chart_id, spec=spec, tokens_used=total_tokens
+                    session,
+                    chart_id=chart_id,
+                    spec=spec,
+                    tokens_used=total_tokens,
+                    **ready_kwargs,
                 )
                 await session.commit()
             if saved is None:
@@ -221,13 +288,13 @@ async def _chart_body(
         yield _frame(
             {
                 "type": "error",
-                "text": "这份回答暂不适合生成所选图解，Credits 已退回",
+                "text": "这次未能生成图解，Credits 已退回，请再试一次",
                 "refunded": True,
             }
         )
     except ChartGenerationError as exc:
         raw_message = str(exc)
-        if raw_message.startswith("这份回答暂不适合") or "Credits 已退回" in raw_message:
+        if "Credits 已退回" in raw_message:
             safe_error = raw_message[:120]
         elif "过长" in raw_message:
             safe_error = "这条回答过长，无法生成图解，Credits 已退回"

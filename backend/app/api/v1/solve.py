@@ -68,7 +68,7 @@ from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import NoChannelAvailable, RoutingMode
 from app.services.config_service import get_config
 from app.services.isolation import UserScopedRepository
-from app.services.solve import ai_problem
+from app.services.solve import ai_problem, billing
 from app.services.solve.symbolic import check_expressions
 from app.services.solve_service import (
     OPENING_FALLBACK,
@@ -374,15 +374,17 @@ async def _quota_payload(session: DbSession, user: Any) -> dict[str, Any]:
     from app.services.access_service import STATE_TRIAL, get_access
 
     info = await get_access(session, user)
+    pricing = await billing.generation_prices(session)
     if info.state != STATE_TRIAL:
         return {
             "trial": False,
             "limit": SOLVE_TRIAL_LIMIT,
             "practice_used": 0,
             "correction_used": 0,
+            "pricing": pricing,
         }
     usage = await solve_trial_usage(session, user.id)
-    return {"trial": True, "limit": SOLVE_TRIAL_LIMIT, **usage}
+    return {"trial": True, "limit": SOLVE_TRIAL_LIMIT, **usage, "pricing": pricing}
 
 
 async def _latest_attempt_problem(session: DbSession, user_id: uuid.UUID) -> SolveProblem | None:
@@ -690,7 +692,7 @@ async def create_attempt(
     """Start (or reuse) an in-progress attempt on one published problem."""
     await require_solve_enabled(session)
     problem_id = parse_uuid_param(body.problem_id, what="problem_id")
-    await _load_published_problem(
+    problem = await _load_published_problem(
         session, problem_id=problem_id, space_id=space.space_id, user_id=current.user.id
     )
     repo = UserScopedRepository(session, SolveAttempt, user_id=current.user.id)
@@ -699,8 +701,15 @@ async def create_attempt(
     )
     if existing:
         return ok({"attempt_id": str(existing[0].id), "resumed": True})
-    # 试用额度闸口：只在新建作答时计数（续用不扣额），终身总量各 5 道。
-    await enforce_solve_trial_quota(session, current.user, mode="practice")
+    # 试用额度：练习模式 AI 生成时已计入；开始作答同一题不重复消耗名额。
+    meta = problem.meta if isinstance(problem.meta, dict) else {}
+    counted_at_generation = (
+        problem.source == "ai"
+        and problem.created_by == current.user.id
+        and meta.get("quota_mode") == "practice"
+    )
+    if not counted_at_generation:
+        await enforce_solve_trial_quota(session, current.user, mode="practice")
     attempt_id = await repo.insert(space_id=space.space_id, problem_id=problem_id)
     await _append_event(
         session,
@@ -735,6 +744,10 @@ async def generate_problem(
     试用第 6 道 40313（额度闸口与陪写/改错同口径）。
     """
     await require_solve_enabled(session)
+    charge_mode = "practice" if body.mode == "solve" else "correction"
+    charged = await billing.charge_generation(
+        session, user=current.user, mode=charge_mode
+    )
     gen_timeout, _hint_timeout = await _solve_timeouts(session)
     if body.mode == "solve":
         try:
@@ -802,6 +815,7 @@ async def generate_problem(
             "error_item_id": str(item.id),
         }
     payload["quota"] = await _quota_payload(session, current.user)
+    payload["credits_charged"] = charged
     await session.commit()
     return ok(payload)
 
@@ -1688,6 +1702,7 @@ async def trial_quota(current: CurrentUser, session: DbSession) -> dict[str, Any
     from app.services.access_service import STATE_TRIAL, get_access
 
     info = await get_access(session, current.user)
+    pricing = await billing.generation_prices(session)
     if info.state != STATE_TRIAL:
         return ok(
             {
@@ -1695,10 +1710,11 @@ async def trial_quota(current: CurrentUser, session: DbSession) -> dict[str, Any
                 "limit": SOLVE_TRIAL_LIMIT,
                 "practice_used": 0,
                 "correction_used": 0,
+                "pricing": pricing,
             }
         )
     usage = await solve_trial_usage(session, current.user.id)
-    return ok({"trial": True, "limit": SOLVE_TRIAL_LIMIT, **usage})
+    return ok({"trial": True, "limit": SOLVE_TRIAL_LIMIT, **usage, "pricing": pricing})
 
 
 @router.post("/spaces/{slug}/corrections/generate")
@@ -1744,6 +1760,9 @@ async def generate_correction(
     if chosen is None:
         # V2.0.1：无可用抽取题 → AI 命制一道再注入错步（correction 额度闸口）。
         # V2.0.6：与陪写生成同口径包总预算墙钟（后台 solve_gen_timeout_seconds）。
+        charged = await billing.charge_generation(
+            session, user=current.user, mode="correction"
+        )
         gen_timeout, _hint_timeout = await _solve_timeouts(session)
         try:
             ai_generated = await asyncio.wait_for(
@@ -1777,12 +1796,20 @@ async def generate_correction(
                     ai_item,
                     title=ai_generated.title,
                     statement_md=ai_generated.statement_md,
-                )
+                ),
+                "credits_charged": charged,
             }
         )
     problem, refs = chosen
+    charged = 0
     if problem.id not in used_problem_ids:
         await enforce_solve_trial_quota(session, current.user, mode="correction")
+        charged = await billing.charge_generation(
+            session,
+            user=current.user,
+            mode="correction",
+            ref_key=f"solve_generate:correction:problem:{problem.id}:spend",
+        )
     item = await create_auto_correction(
         session,
         user_id=current.user.id,
@@ -1797,7 +1824,8 @@ async def generate_correction(
         {
             "item": error_item_student_projection(
                 item, title=problem.title, statement_md=problem.statement_md
-            )
+            ),
+            "credits_charged": charged,
         }
     )
 

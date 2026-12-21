@@ -2,7 +2,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 
 import { DOC_ID, installApiMocks } from "./mocks";
 
-/** v3.1.3：顶栏双端全屏/退出全屏、问答气泡收起/展开不切模式。 */
+/** v3.2.0：顶栏单全屏按钮（搜索左侧）、平板单行、问答气泡收起/展开。 */
 test.describe.configure({ timeout: 120_000 });
 
 async function signInReader(page: Page): Promise<void> {
@@ -18,11 +18,14 @@ async function signInReader(page: Page): Promise<void> {
   if (await skip.isVisible().catch(() => false)) await skip.click();
 }
 
-test("顶栏两端全屏按钮：桌面/平板横竖屏进入后都显示退出全屏，再点可退出", async ({ page }) => {
+test("顶栏只留搜索左侧的一个全屏按钮，进入后退出图标正常，再点可退出", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await signInReader(page);
   const left = page.locator('[data-test="header-fullscreen-left"]');
-  const right = page.locator('[data-test="header-fullscreen-right"]');
+  const button = page.locator('[data-test="header-fullscreen-right"]');
+  const search = page.locator(".app-header__search");
+  await expect(left).toHaveCount(0);
+  await expect(button).toHaveCount(1);
 
   for (const viewport of [
     { width: 1440, height: 900 },
@@ -31,29 +34,75 @@ test("顶栏两端全屏按钮：桌面/平板横竖屏进入后都显示退出�
   ]) {
     const label = `@${viewport.width}x${viewport.height}`;
     await page.setViewportSize(viewport);
-    await expect(left, label).toBeVisible();
-    await expect(right, label).toBeVisible();
-    await expect(left, label).toHaveText("全屏");
-    await expect(right, label).toHaveText("全屏");
-    for (const button of [left, right]) {
-      const box = await button.boundingBox();
-      expect(box, label).not.toBeNull();
-      expect(box!.x, label).toBeGreaterThanOrEqual(0);
-      expect(box!.x + box!.width, label).toBeLessThanOrEqual(viewport.width + 1);
-    }
+    await expect(button, label).toBeVisible();
+    await expect(button, label).toHaveText("全屏");
+    const buttonBox = (await button.boundingBox())!;
+    const searchBox = (await search.boundingBox())!;
+    expect(buttonBox.x, label).toBeGreaterThanOrEqual(0);
+    expect(buttonBox.x + buttonBox.width, label).toBeLessThanOrEqual(searchBox.x + 1);
+    expect(searchBox.x - (buttonBox.x + buttonBox.width), label).toBeLessThanOrEqual(16);
 
-    await left.click();
+    const enterIcon = await button.locator("path").getAttribute("d");
+    await button.click();
     await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
-    await expect(left).toHaveText("退出全屏");
-    await expect(right).toHaveText("退出全屏");
-    await expect(left).toHaveAttribute("aria-pressed", "true");
-    await expect(right).toHaveAttribute("aria-pressed", "true");
+    await expect(button).toHaveText("退出全屏");
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expect(button.locator("svg")).toHaveAttribute("viewBox", "0 0 24 24");
+    const exitIcon = await button.locator("path").getAttribute("d");
+    expect(exitIcon, label).toBe("M14 10l7-7M20 10h-6V4M3 21l7-7M4 14h6v6");
+    expect(exitIcon, label).not.toBe(enterIcon);
 
-    await right.click();
+    await button.click();
     await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false);
-    await expect(left).toHaveText("全屏");
-    await expect(right).toHaveText("全屏");
-    await expect(left).toHaveAttribute("aria-pressed", "false");
+    await expect(button).toHaveText("全屏");
+    await expect(button).toHaveAttribute("aria-pressed", "false");
+    expect(await button.locator("path").getAttribute("d")).toBe(enterIcon);
+  }
+});
+
+test("平板横屏与竖屏：顶栏压缩为单行且不横向溢出", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await signInReader(page);
+  for (const viewport of [
+    { width: 1366, height: 1024 },
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+    { width: 768, height: 1024 },
+  ]) {
+    const label = `@${viewport.width}x${viewport.height}`;
+    await page.setViewportSize(viewport);
+    await page.waitForTimeout(80);
+    const metrics = await page.evaluate(() => {
+      const header = document.querySelector<HTMLElement>(".app-header")!;
+      const rect = (selector: string) => {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (!el || getComputedStyle(el).display === "none") return null;
+        const r = el.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+      };
+      return {
+        height: header.getBoundingClientRect().height,
+        scrollWidth: header.scrollWidth,
+        clientWidth: header.clientWidth,
+        docScrollWidth: document.documentElement.scrollWidth,
+        vw: window.innerWidth,
+        brand: rect(".app-header__brand"),
+        fullscreen: rect('[data-test="header-fullscreen-right"]'),
+        search: rect(".app-header__search"),
+        actions: rect(".app-header__actions"),
+      };
+    });
+    expect(metrics.scrollWidth, label).toBeLessThanOrEqual(metrics.clientWidth + 1);
+    expect(metrics.docScrollWidth, label).toBeLessThanOrEqual(metrics.vw + 1);
+    expect(metrics.height, label).toBeLessThanOrEqual(58);
+    for (const key of ["brand", "fullscreen", "search", "actions"] as const) {
+      const box = metrics[key];
+      expect(box, `${label} ${key}`).not.toBeNull();
+      expect(box!.top, `${label} ${key}`).toBeGreaterThanOrEqual(0);
+      expect(box!.bottom, `${label} ${key}`).toBeLessThanOrEqual(metrics.height + 1);
+      expect(box!.left, `${label} ${key}`).toBeGreaterThanOrEqual(-1);
+      expect(box!.right, `${label} ${key}`).toBeLessThanOrEqual(metrics.vw + 1);
+    }
   }
 });
 

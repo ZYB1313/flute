@@ -414,6 +414,35 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     expect(store.solvingGenerating).toBe(false);
   });
 
+  it("真实扣费后派发顶栏余额刷新事件；试用免费生成不派发", async () => {
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    let fired = 0;
+    const listener = () => {
+      fired += 1;
+    };
+    window.addEventListener("flute:credits-changed", listener);
+    try {
+      mockedGenSolve.mockResolvedValueOnce({
+        ...structuredClone(GEN),
+        credits_charged: 420,
+      });
+      await store.generateSolving();
+      expect(fired).toBe(1);
+      await store.leaveProblem();
+      fired = 0;
+      mockedGenSolve.mockResolvedValueOnce({
+        ...structuredClone(GEN),
+        problem_id: "gp-free",
+        credits_charged: 0,
+      });
+      await store.generateSolving();
+      expect(fired).toBe(0);
+    } finally {
+      window.removeEventListener("flute:credits-changed", listener);
+    }
+  });
+
   it("写对关键步：鼓励胶囊 + 独立流式补写面板 + 推进下一 key 槽（V2.1.3）", async () => {
     const store = useSolveStore();
     await store.loadProblems("book-a");

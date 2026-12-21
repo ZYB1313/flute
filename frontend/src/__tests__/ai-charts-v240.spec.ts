@@ -292,6 +292,18 @@ describe("推图解类型（v2.4.0）", () => {
     expect(proposeChart("不会", "本书未收录相关内容，无法回答。".repeat(8))).toBeNull();
     expect(proposeChart("函数图像", `${ANSWER} 生图失败，请稍后重试。`)).toBeNull();
   });
+
+  it("v3.2.0：降低 70 字门槛；无关键词的实质回答回退到概念关系图", () => {
+    const shortAnswer = "导数是瞬时变化率，描述函数值变化的快慢。";
+    expect(shortAnswer.length).toBeLessThan(70);
+    expect(shortAnswer.length).toBeGreaterThanOrEqual(12);
+    expect(recommendChartKinds("导数是什么？", shortAnswer)).toContain("function_plot");
+    expect(proposeChart("导数是什么？", shortAnswer)).not.toBeNull();
+
+    const noCue = "水受热后会变成水蒸气，遇冷又会凝结成小水滴。";
+    expect(recommendChartKinds("水发生了什么变化", noCue)).toEqual(["concept_map"]);
+    expect(proposeChart("水发生了什么变化", noCue)?.kind).toBe("concept_map");
+  });
 });
 
 describe("回答旁的「生图演示」入口（v2.4.0 issues 6 & 8）", () => {

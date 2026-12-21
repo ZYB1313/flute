@@ -31,6 +31,15 @@ const route = useRoute();
 
 const slug = ref<string | null>(null);
 
+/** v3.2.0：改错题成功命制一道新题的 Credits 定价（与后端扣费同源）。 */
+const correctPriceText = computed(() => {
+  const pricing = store.quota?.pricing;
+  if (!pricing) return "";
+  return store.quota?.trial
+    ? `试用额度内免费 · 激活后 ${pricing.correction} Credits / 道`
+    : `AI 命制 1 道：${pricing.correction} Credits · 生成失败不扣`;
+});
+
 const spaceOptions = computed(() =>
   reader.spaces.map((space) => ({ value: space.slug, label: space.name })),
 );
@@ -267,6 +276,13 @@ onMounted(async () => {
           >
             {{ store.generating ? "命制中…" : "自动命制一道改错题" }}
           </NButton>
+          <span
+            v-if="correctPriceText"
+            class="correct__queue-price"
+            data-test="correct-generate-price"
+          >
+            {{ correctPriceText }}
+          </span>
           <span class="correct__queue-hint">
             点击后在弹窗里选一本书，系统把关键步骤改成概念性错误，等你来指出。
           </span>
@@ -704,6 +720,13 @@ onMounted(async () => {
 .correct__queue-hint {
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
+}
+
+.correct__queue-price {
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  color: var(--c-accent);
+  white-space: nowrap;
 }
 
 .correct__generate-error {

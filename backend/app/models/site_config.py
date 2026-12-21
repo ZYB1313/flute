@@ -272,6 +272,15 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # 自定义出题系统提示词（空=内置默认）；JSON 输出契约由代码强制拼接，
         # 运营无法通过该键破坏解析。
         "solve_system_prompt",
+        # ---------- V3.2.0 大题生成 Credits 计费 ----------
+        # 每次成功新建一道 AI 题/错题计费；两个模式分别定价，失败随事务回滚不扣。
+        "solve_practice_price_credits",
+        "solve_correction_price_credits",
+        # 最坏成本护栏：输入/输出每百万 tokens 单价、目标毛利率（下限 40%）。
+        # 调用次数与输入/输出上限是代码常量，和实际生成/计费路径共用。
+        "solve_input_cost_per_m",
+        "solve_output_cost_per_m",
+        "solve_target_margin",
         # ---------- V2.0.3 APK 本站镜像 ----------
         # 巡检总开关：false 时定时任务与手动检查都只读不下载。
         "apk_mirror_enabled",

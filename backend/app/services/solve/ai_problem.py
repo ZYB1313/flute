@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -48,6 +49,12 @@ from app.services.ai_gateway.routing import RoutingMode
 from app.services.isolation import UserScopedRepository
 from app.services.rag_context import estimate_tokens
 from app.services.scope import ContentScope, apply_node_scope, node_visible_to_user
+from app.services.solve.billing import (
+    GENERATE_MAX_ATTEMPTS,
+    GENERATE_MAX_INPUT_TOKENS,
+    GENERATE_MAX_OUTPUT_TOKENS,
+    GENERATE_MAX_POOL_ATTEMPTS,
+)
 from app.services.solve.concept_perturb import perturb_step
 from app.services.solve_service import step_latex_from_md, step_prose_from_md
 
@@ -78,15 +85,15 @@ _MATERIAL_BUDGET: Final[int] = 1600
 #: 采样的正文页数上限（每页全章分段采样，见 _clip）。
 _MAX_MATERIAL_PAGES: Final[int] = 4
 
-#: 解析失败重试次数：首发 + 一次带原因重试（与费曼收尾同口径）。
-_MAX_ATTEMPTS: Final[int] = 2
+#: 解析失败重试次数：首发 + 一次带原因重试（与费曼收尾同口径，与计费护栏同源）。
+_MAX_ATTEMPTS: Final[int] = GENERATE_MAX_ATTEMPTS
 
 #: 一次短生成（hint/多解法判定）的墙钟上限：超时按失败回退，不阻塞主流程。
 _SHORT_GEN_TIMEOUT: Final[float] = 25.0
 
 #: v2.0.6（需求⑧）：一次池调用内最多尝试的不同条目数。瞬态失败立即换下一个
 #: 健康条目并冷却故障条目；试满仍失败才回退默认网关，学生请求不中断。
-_MAX_POOL_ATTEMPTS: Final[int] = 3
+_MAX_POOL_ATTEMPTS: Final[int] = GENERATE_MAX_POOL_ATTEMPTS
 
 #: hint 三级的层级语义（越来越直白：方向 → 公式名 → 公式本体）。
 HINT_MAX_LEVEL: Final[int] = 3
@@ -640,6 +647,7 @@ async def _collect_stream(
     preferred_channel_id: str | None = None,
     preferred_models: tuple[str, ...] | None = None,
     enable_thinking: bool = False,
+    max_tokens: int | None = None,
 ) -> tuple[str, bool]:
     """Buffer one gateway stream into a whole reply.
 
@@ -652,6 +660,7 @@ async def _collect_stream(
             （仿 enable_search 的「非默认才传参」纪律，保护严格签名替身）。
         preferred_models: 后台模型池（权重降序），同上。
         enable_thinking: V2.0.4 池条目深度思考开关（默认关，与旧行为一致）。
+        max_tokens: 单次输出 token 上限；支持该参数的网关才透传。
 
     Returns:
         tuple[str, bool]: ``(整段回复, 是否流内失败)``。
@@ -663,13 +672,28 @@ async def _collect_stream(
         extra["preferred_models"] = preferred_models
     chunks: list[str] = []
     failed = False
-    async for event in gateway.stream(
-        mode=mode,
-        messages=messages,
-        request_id=request_id,
-        enable_thinking=enable_thinking,
+    stream_kwargs: dict[str, Any] = {
+        "mode": mode,
+        "messages": messages,
+        "request_id": request_id,
+        "enable_thinking": enable_thinking,
         **extra,
-    ):
+    }
+    if max_tokens is not None:
+        # Production gateways accept the output cap; smaller test doubles with
+        # strict signatures predate it and keep their original call shape.
+        try:
+            parameters = inspect.signature(gateway.stream).parameters.values()
+            accepts_max_tokens = any(
+                parameter.name == "max_tokens"
+                or parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters
+            )
+        except (TypeError, ValueError):  # pragma: no cover - exotic callables
+            accepts_max_tokens = False
+        if accepts_max_tokens:
+            stream_kwargs["max_tokens"] = max_tokens
+    async for event in gateway.stream(**stream_kwargs):
         if event.kind is GatewayEventKind.DELTA:
             chunks.append(event.text)
         elif event.kind is GatewayEventKind.ERROR:
@@ -689,6 +713,7 @@ async def _pooled_call(
     timeout: float | None = None,
     preferred_channel_id: str | None = None,
     preferred_models: tuple[str, ...] | None = None,
+    max_tokens: int | None = None,
 ) -> tuple[str, bool]:
     """One SOLVE call through the dedicated pool (v2.0.4), least-busy first.
 
@@ -711,6 +736,7 @@ async def _pooled_call(
             (the caller's own budget wraps it, e.g. generate's gen_timeout).
         preferred_channel_id: 后台专属通道 id（回退路径透传）。
         preferred_models: 后台模型池旧语义（回退路径透传）。
+        max_tokens: 单次输出 token 上限；直接 HTTP 路径已固定同量级上限。
 
     Returns:
         tuple[str, bool]: ``(整段回复, 是否失败)``。
@@ -760,6 +786,7 @@ async def _pooled_call(
                     preferred_channel_id=preferred_channel_id,
                     preferred_models=(str(entry["model"]),),
                     enable_thinking=bool(entry.get("enable_thinking", False)),
+                    max_tokens=max_tokens,
                 )
                 if timeout is not None:
                     raw, failed = await asyncio.wait_for(call, timeout=timeout)
@@ -788,6 +815,7 @@ async def _pooled_call(
                 request_id=f"{request_id}-fb",
                 preferred_channel_id=preferred_channel_id,
                 preferred_models=preferred_models,
+                max_tokens=max_tokens,
             )
             if timeout is not None:
                 return await asyncio.wait_for(fallback, timeout=timeout)
@@ -859,6 +887,11 @@ async def generate_ai_problem(
     payload: AiProblemPayload | None = None
     attempt_messages = messages
     for attempt in range(_MAX_ATTEMPTS):
+        prompt_tokens = sum(
+            estimate_tokens(str(message.get("content") or "")) for message in attempt_messages
+        )
+        if prompt_tokens > GENERATE_MAX_INPUT_TOKENS:
+            raise ServiceUnavailable("出题上下文超出输入上限，请稍后重试")
         try:
             raw, failed = await _pooled_call(
                 session,
@@ -867,6 +900,7 @@ async def generate_ai_problem(
                 request_id=f"{request_id}-{attempt}",
                 preferred_channel_id=channel_id,
                 preferred_models=models,
+                max_tokens=GENERATE_MAX_OUTPUT_TOKENS,
             )
         except Exception:
             logger.exception(
@@ -896,7 +930,11 @@ async def generate_ai_problem(
         raise ServiceUnavailable("本次生成没有成功，请稍后重试")
 
     problem = await _persist_ai_problem(
-        session, space_id=space_id, user_id=user.id, payload=payload
+        session,
+        space_id=space_id,
+        user_id=user.id,
+        payload=payload,
+        quota_mode=quota_mode,
     )
     # 台账（观测面，best-effort）：用户请求 + 模型产物全文（含服务端解答）。
     from app.services.ai_content_service import record_ai_reply, record_user_input
@@ -918,6 +956,7 @@ async def _persist_ai_problem(
     space_id: uuid.UUID,
     user_id: uuid.UUID,
     payload: AiProblemPayload,
+    quota_mode: str = "practice",
 ) -> SolveProblem:
     """Insert the AI problem + reference steps with a space-wide ai ordinal.
 
@@ -933,6 +972,7 @@ async def _persist_ai_problem(
         space_id: the book.
         user_id: the composer (account isolation).
         payload: the validated problem.
+        quota_mode: which trial quota this generated problem belongs to.
 
     Returns:
         SolveProblem: the persisted problem (steps flushed).
@@ -963,6 +1003,7 @@ async def _persist_ai_problem(
                     status=SolveProblemStatus.PUBLISHED,
                     meta={
                         "ai": True,
+                        "quota_mode": quota_mode,
                         "solution_md": payload.solution_md,
                         "alternative_hints": payload.alternative_hints,
                     },

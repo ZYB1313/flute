@@ -888,7 +888,7 @@ describe("AppHeader / UserSettingsDialog：V2.1.1 设置入口与分组（契约
     expect(reduced).toContain(".app-header__nav-item:active");
   });
 
-  it("v3.1.3：顶栏两端全屏按钮随浏览器全屏状态切换为退出全屏，再点可退出", async () => {
+  it("v3.2.0：顶栏只保留搜索框左侧一个全屏按钮，退出图标正确且可再点退出", async () => {
     const { useSiteStore } = await import("@/stores/site");
     const router = makeViewRouter();
     await router.push("/");
@@ -926,30 +926,35 @@ describe("AppHeader / UserSettingsDialog：V2.1.1 设置入口与分组（契约
       const { default: AppHeader } = await import("@/components/layout/AppHeader.vue");
       const wrapper = mount(AppHeader, { global: { plugins: [pinia, router] } });
       await flushPromises();
-      const left = wrapper.find('[data-test="header-fullscreen-left"]');
-      const right = wrapper.find('[data-test="header-fullscreen-right"]');
-      expect(left.exists()).toBe(true);
-      expect(right.exists()).toBe(true);
-      expect(left.text()).toBe("全屏");
-      expect(right.text()).toBe("全屏");
-      const brand = wrapper.find(".app-header__brand").element;
-      const actions = wrapper.find(".app-header__actions").element;
-      expect(left.element.compareDocumentPosition(brand) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(actions.compareDocumentPosition(right.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(wrapper.find('[data-test="header-fullscreen-left"]').exists()).toBe(false);
+      const fullscreen = wrapper.findAll('[data-test="header-fullscreen-right"]');
+      expect(fullscreen).toHaveLength(1);
+      const button = fullscreen[0]!;
+      expect(button.text()).toBe("全屏");
+      const search = wrapper.find(".app-header__search").element;
+      expect(
+        button.element.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      const enterIcon = button.find("path").attributes("d");
+      expect(enterIcon).toBe("M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7");
+      expect(button.find("svg").attributes("viewBox")).toBe("0 0 24 24");
 
-      await left.trigger("click");
+      await button.trigger("click");
       await flushPromises();
       expect(request).toHaveBeenCalledTimes(1);
-      expect(left.text()).toBe("退出全屏");
-      expect(right.text()).toBe("退出全屏");
-      expect(left.attributes("aria-pressed")).toBe("true");
+      expect(button.text()).toBe("退出全屏");
+      expect(button.attributes("aria-pressed")).toBe("true");
+      expect(button.find("path").attributes("d")).toBe(
+        "M14 10l7-7M20 10h-6V4M3 21l7-7M4 14h6v6",
+      );
+      expect(button.find("path").attributes("d")).not.toBe(enterIcon);
 
-      await right.trigger("click");
+      await button.trigger("click");
       await flushPromises();
       expect(exit).toHaveBeenCalledTimes(1);
-      expect(left.text()).toBe("全屏");
-      expect(right.text()).toBe("全屏");
-      expect(right.attributes("aria-pressed")).toBe("false");
+      expect(button.text()).toBe("全屏");
+      expect(button.attributes("aria-pressed")).toBe("false");
+      expect(button.find("path").attributes("d")).toBe(enterIcon);
       wrapper.unmount();
     } finally {
       restore("requestFullscreen", root, oldRoot);

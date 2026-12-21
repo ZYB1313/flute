@@ -284,7 +284,7 @@ async function lookupAfdianCode(): Promise<void> {
             </p>
             <p>
               激活码授予的是<strong>永久授权</strong>：阅读、全文搜索、知识图谱、命题测验、费曼讲解、「我的学习」看板，永久不限次、不再收费。
-              「上传 PDF / PPT 自动建库」需要真实 AI 算力，按 <strong>Credits</strong> 计量：注册即赠送一笔 Credits，用完可在「订阅」页自愿购买加量包补充。
+              「上传 PDF / PPT 自动建库」、AI 生图与刷题 AI 出题需要真实 AI 算力，按 <strong>Credits</strong> 计量：注册即赠送一笔 Credits，用完可在「订阅」页自愿购买加量包补充。
               <strong>Credits 用尽不影响上述任何永久功能</strong>，已建好的书永久可读可练。页数与 Credits 的对照见「订阅」页。
             </p>
             <p>

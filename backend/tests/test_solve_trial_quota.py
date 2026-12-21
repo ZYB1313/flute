@@ -232,10 +232,12 @@ async def test_quota_view_trial_vs_activated(
         "limit": SOLVE_TRIAL_LIMIT,
         "practice_used": 0,
         "correction_used": 0,
+        "pricing": {"practice": 420, "correction": 400},
     }
     async with _client(_app(session_factory, _auth_context(activated))) as client:
         body = (await client.get("/api/v1/solve/trial-quota")).json()["data"]
     assert body["trial"] is False
+    assert body["pricing"] == {"practice": 420, "correction": 400}
 
 
 @pytest.mark.asyncio

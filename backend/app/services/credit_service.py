@@ -47,8 +47,12 @@ from app.services.config_service import get_config
 
 __all__ = [
     "DEFAULT_AI_CHART_PRICE",
+    "DEFAULT_SOLVE_CORRECTION_PRICE",
+    "DEFAULT_SOLVE_PRACTICE_PRICE",
     "FEATURE_AI_CHART",
     "FEATURE_PARSE_PAGE",
+    "FEATURE_SOLVE_CORRECTION",
+    "FEATURE_SOLVE_PRACTICE",
     "CreditView",
     "can_afford",
     "credit_view",
@@ -69,6 +73,13 @@ FEATURE_PARSE_PAGE: Final[str] = "parse_page"
 #: two capped structured-output attempts; failures are refunded in full.
 FEATURE_AI_CHART: Final[str] = "ai_chart"
 DEFAULT_AI_CHART_PRICE: Final[int] = 70
+#: One newly generated solve problem (v3.2.0). Prices cover the complete
+#: generation pipeline (sampling, composition, validation, repair and pool
+#: failover); the conservative cost guardrail is in ``solve.billing``.
+FEATURE_SOLVE_PRACTICE: Final[str] = "solve_practice_generate"
+FEATURE_SOLVE_CORRECTION: Final[str] = "solve_correction_generate"
+DEFAULT_SOLVE_PRACTICE_PRICE: Final[int] = 420
+DEFAULT_SOLVE_CORRECTION_PRICE: Final[int] = 400
 
 #: Default monthly ceiling in Credits: 500 pages x 10 = the v1.3 monthly cap.
 DEFAULT_MONTHLY_CREDITS: Final[int] = 5000
@@ -564,6 +575,11 @@ async def price_for(session: AsyncSession, *, feature: str, units: int = 1) -> i
             return max(1, min(10_000, int(raw))) * units
         except (TypeError, ValueError):
             return DEFAULT_AI_CHART_PRICE * units
+    if feature in (FEATURE_SOLVE_PRACTICE, FEATURE_SOLVE_CORRECTION):
+        from app.services.solve import billing
+
+        mode = "practice" if feature == FEATURE_SOLVE_PRACTICE else "correction"
+        return (await billing.configured_price(session, mode)) * units
     return 0
 
 
@@ -636,6 +652,26 @@ async def rate_table(session: AsyncSession) -> list[dict[str, Any]]:
             "unit": "每张图",
             "credits": await price_for(session, feature=FEATURE_AI_CHART),
             "note": "生成后可反复交互查看；生成失败自动退回，再次查看不重复收费。",
+        },
+        {
+            "feature": FEATURE_SOLVE_PRACTICE,
+            "label": "大题陪写 · AI 生成一道大题",
+            "unit": "每道（成功生成）",
+            "credits": await price_for(session, feature=FEATURE_SOLVE_PRACTICE),
+            "note": (
+                "含书内资料采样、整题命制、校验与失败重试的完整模型调用；"
+                "仅新建题目时按次扣费，生成失败不扣。试用额度内免费。"
+            ),
+        },
+        {
+            "feature": FEATURE_SOLVE_CORRECTION,
+            "label": "改错题 · AI 命制一道错题",
+            "unit": "每道（成功命制）",
+            "credits": await price_for(session, feature=FEATURE_SOLVE_CORRECTION),
+            "note": (
+                "含自动命制与 AI 兜底整题命制的完整流程；复用已有错题不重复扣，"
+                "生成失败不扣。试用额度内免费。"
+            ),
         },
     ]
 

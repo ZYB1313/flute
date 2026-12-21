@@ -125,7 +125,6 @@ async function headerMetrics(page: Page): Promise<HeaderMetrics> {
       return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
     };
     const controls = [
-      '[data-test="header-fullscreen-left"]',
       ".app-header__brand",
       ".app-header__back",
       ".app-header__nav",

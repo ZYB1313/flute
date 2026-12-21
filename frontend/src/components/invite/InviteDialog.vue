@@ -111,7 +111,7 @@ async function copy(kind: "code" | "link"): Promise<void> {
               <li>好友完成首次成功解析后，你再得 {{ data?.inviter_credits_per_invite ?? 2000 }} Credits；空注册不发奖。</li>
               <li>你的累计奖励上限 {{ data?.cap_credits ?? 20000 }} Credits。</li>
               <li>邀请码可反复使用；复制带码链接发给好友，打开自动填入。</li>
-              <li>Credits 仅用于自建库解析；阅读 / 测验 / 费曼 / 图谱永久免费。</li>
+              <li>Credits 可用于自建库解析、AI 生图与刷题 AI 出题；阅读 / 测验 / 费曼 / 图谱永久免费。</li>
             </ul>
             <NButton size="small" block secondary @click="infoOpen = false">知道了</NButton>
           </div>

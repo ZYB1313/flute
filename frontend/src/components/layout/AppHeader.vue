@@ -45,8 +45,8 @@ const fullscreenSupported = ref(true);
 const fullscreenActionLabel = computed(() => (isFullscreen.value ? "退出全屏" : "全屏"));
 const fullscreenIconPath = computed(() =>
   isFullscreen.value
-    ? "M6 2v4H2M10 6V2h4M14 10h-4v4M6 14v-4H2"
-    : "M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4",
+    ? "M14 10l7-7M20 10h-6V4M3 21l7-7M4 14h6v6"
+    : "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7",
 );
 
 function fullscreenElement(): Element | null {
@@ -65,7 +65,7 @@ function detectFullscreenSupport(): boolean {
   return enabled && typeof (root.requestFullscreen ?? root.webkitRequestFullscreen) === "function";
 }
 
-/** 顶栏两端的全屏按钮共用同一浏览器状态；Esc 退出也由 fullscreenchange 同步。 */
+/** 顶栏全屏按钮随浏览器状态切换；Esc 退出也由 fullscreenchange 同步。 */
 async function toggleFullscreen(): Promise<void> {
   if (!fullscreenSupported.value) return;
   const doc = document as WebkitFullscreenDocument;
@@ -507,27 +507,6 @@ watch(
 <template>
   <header class="app-header">
     <button
-      class="app-header__fullscreen app-header__fullscreen--start"
-      type="button"
-      data-test="header-fullscreen-left"
-      :disabled="!fullscreenSupported"
-      :aria-label="fullscreenActionLabel"
-      :aria-pressed="isFullscreen"
-      :title="fullscreenSupported ? fullscreenActionLabel : '当前浏览器不支持全屏'"
-      @click="toggleFullscreen"
-    >
-      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-        <path
-          :d="fullscreenIconPath"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
-      <span>{{ fullscreenActionLabel }}</span>
-    </button>
-    <button
       class="app-header__brand"
       type="button"
       :title="APP_TITLE"
@@ -686,6 +665,29 @@ watch(
       </span>
     </nav>
 
+    <!-- v3.2.0：只保留一个全屏按钮，并紧挨搜索框左侧。 -->
+    <button
+      class="app-header__fullscreen"
+      type="button"
+      data-test="header-fullscreen-right"
+      :disabled="!fullscreenSupported"
+      :aria-label="fullscreenActionLabel"
+      :aria-pressed="isFullscreen"
+      :title="fullscreenSupported ? fullscreenActionLabel : '当前浏览器不支持全屏'"
+      @click="toggleFullscreen"
+    >
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+        <path
+          :d="fullscreenIconPath"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+      <span>{{ fullscreenActionLabel }}</span>
+    </button>
+
     <button class="app-header__search" type="button" data-search-trigger @click="openSearch">
       <svg class="app-header__search-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
         <circle cx="7" cy="7" r="4.2" stroke="currentColor" stroke-width="1.5" />
@@ -788,28 +790,6 @@ watch(
       </div>
     </div>
 
-    <button
-      class="app-header__fullscreen app-header__fullscreen--end"
-      type="button"
-      data-test="header-fullscreen-right"
-      :disabled="!fullscreenSupported"
-      :aria-label="fullscreenActionLabel"
-      :aria-pressed="isFullscreen"
-      :title="fullscreenSupported ? fullscreenActionLabel : '当前浏览器不支持全屏'"
-      @click="toggleFullscreen"
-    >
-      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-        <path
-          :d="fullscreenIconPath"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
-      <span>{{ fullscreenActionLabel }}</span>
-    </button>
-
     <FeedbackDialog v-model="feedbackOpen" />
     <InviteDialog v-model:open="inviteOpen" />
     <UserSettingsDialog v-model:open="settingsOpen" />
@@ -820,6 +800,7 @@ watch(
 <style scoped>
 .app-header__fullscreen {
   flex: none;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1218,7 +1199,6 @@ watch(
   cursor: pointer;
   font-family: inherit;
   font-size: var(--fs-sm);
-  margin-left: auto;
 }
 
 .app-header__search:hover {
@@ -1346,9 +1326,48 @@ watch(
   }
 }
 
-/* 平板横竖屏与窄笔记本：按钮加搜题/余额/试用徽标后一行放不下，导航独占第二行。
-   1360 覆盖 1024–1280 的平板横屏与 1280 笔记本；1366 以上单行仍有余量（品牌名可省略）。 */
+/* 平板横竖屏与窄笔记本：v3.2.0 起压缩为单行，导航在剩余宽度内横向滚动，
+   次级文字让位（官网入口、Credits 单词、全屏文字）。手机 ≤680 仍保留两行。 */
 @media (max-width: 1360px) {
+  .app-header {
+    flex-wrap: nowrap;
+    gap: var(--sp-2);
+    padding: 0 var(--sp-3);
+  }
+
+  .app-header__nav {
+    flex: 1 1 0;
+    min-width: 0;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .app-header__nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .app-header__icon-btn {
+    padding: 0 var(--sp-2);
+    font-size: var(--fs-xs);
+  }
+
+  .app-header__fullscreen {
+    padding: 0 6px;
+    gap: 3px;
+  }
+
+  .app-header__fullscreen > span {
+    display: none;
+  }
+
+  .app-header__more,
+  .app-header__credits-label {
+    display: none;
+  }
+}
+
+@media (max-width: 680px) {
   .app-header {
     height: auto;
     min-height: var(--h-header);
@@ -1374,18 +1393,6 @@ watch(
     margin-left: auto;
   }
 
-  .app-header__icon-btn {
-    padding: 0 var(--sp-2);
-    font-size: var(--fs-xs);
-  }
-
-  .app-header__fullscreen {
-    padding: 0 6px;
-    gap: 3px;
-  }
-}
-
-@media (max-width: 680px) {
   .app-header__title,
   .app-header__more,
   .app-header__credits-label {

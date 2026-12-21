@@ -276,7 +276,7 @@ onMounted(() => {
           <p>
             激活码是<strong>永久授权</strong>：阅读、全文搜索、知识图谱、命题测验、
             费曼讲解、「我的学习」看板，<strong>永久不限次、不再收费、不消耗 Credits</strong>。
-            Credits 只用于「上传 PDF / PPT 自动建库」这类需要真实 AI 算力的功能。
+            Credits 用于「上传 PDF / PPT 自动建库」、AI 生图演示、刷题 AI 出题等需要真实 AI 算力的功能。
             <strong>Credits 用尽也不影响任何已有功能</strong>，已建好的书永久可读可练。
           </p>
         </div>
@@ -463,7 +463,7 @@ onMounted(() => {
               <li>好友完成<strong>首次成功解析</strong>后，你再得 {{ invite.inviter_credits_per_invite }} Credits；空注册不发奖。</li>
               <li>你的累计奖励上限 {{ invite.cap_credits }} Credits。</li>
               <li>邀请码可反复使用；复制下方链接发给好友，打开自动填入。</li>
-              <li>Credits 仅用于自建库解析；阅读 / 测验 / 费曼 / 图谱永久免费。</li>
+              <li>Credits 可用于自建库解析、AI 生图与刷题 AI 出题；阅读 / 测验 / 费曼 / 图谱永久免费。</li>
             </ul>
           </div>
           <div class="sub__invite">

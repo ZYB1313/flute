@@ -229,6 +229,18 @@ def test_function_plot_downsamples_natural_parameter_grid() -> None:
     assert downsized["frames"][-1]["value"] == 1
 
 
+def test_semantic_expression_and_parameter_symbol_are_never_truncated() -> None:
+    too_long = _plot("x" + "+x" * 60)
+    assert len(too_long["expression"]) > 100
+    with pytest.raises(ChartValidationError, match="超过 100 字"):
+        validate_chart_spec("function_plot", too_long)
+
+    bad_symbol = _plot()
+    bad_symbol["parameter"]["symbol"] = "ab"
+    with pytest.raises(ChartValidationError, match="参数名 超过 1 字"):
+        validate_chart_spec("function_plot", bad_symbol)
+
+
 class _FakeGateway:
     def __init__(self, answers: list[str | None]) -> None:
         self.answers = answers
@@ -286,8 +298,15 @@ def test_chart_stream_retries_invalid_output_then_saves(
     chart_id = uuid.uuid4()
     captured: dict[str, Any] = {}
 
-    async def fake_ready(session: Any, *, chart_id: Any, spec: dict, tokens_used: int) -> Any:
-        captured["ready"] = {"spec": spec, "tokens": tokens_used}
+    async def fake_ready(
+        session: Any,
+        *,
+        chart_id: Any,
+        spec: dict,
+        tokens_used: int,
+        kind: str | None = None,
+    ) -> Any:
+        captured["ready"] = {"spec": spec, "tokens": tokens_used, "kind": kind}
         return type(
             "Row",
             (),
@@ -403,11 +422,18 @@ def _chart_pricing(attempts: int = 2) -> ai_chart_service.ChartPricing:
 def _ready_stub(monkeypatch: pytest.MonkeyPatch, chart_id: uuid.UUID) -> dict[str, Any]:
     captured: dict[str, Any] = {}
 
-    async def fake_ready(session: Any, *, chart_id: Any, spec: dict, tokens_used: int) -> Any:
-        captured["ready"] = {"spec": spec, "tokens": tokens_used}
+    async def fake_ready(
+        session: Any,
+        *,
+        chart_id: Any,
+        spec: dict,
+        tokens_used: int,
+        kind: str | None = None,
+    ) -> Any:
+        captured["ready"] = {"spec": spec, "tokens": tokens_used, "kind": kind}
         return SimpleNamespace(
             id=chart_id,
-            kind="concept_map",
+            kind=kind or "concept_map",
             title=spec["title"],
             status="ready",
             credits_cost=50,
@@ -492,6 +518,112 @@ def test_chart_stream_transport_error_exhausts_attempts_and_refunds(
     assert "AI 暂时繁忙" in events[-1]["text"]
     assert len(gateway.calls) == 2
     assert failed and failed[0][0] == chart_id
+
+
+def test_chart_stream_unsupported_reply_retries_as_general_concept_map(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chart_id = uuid.uuid4()
+    captured = _ready_stub(monkeypatch, chart_id)
+    gateway = _FakeGateway(
+        [
+            json.dumps({"unsupported": True, "reason": "模型过于谨慎"}, ensure_ascii=False),
+            json.dumps(_concept(), ensure_ascii=False),
+        ]
+    )
+
+    async def run() -> list[dict[str, Any]]:
+        return await _frames(
+            charts_api._chart_body(
+                chart_id=chart_id,
+                payload=charts_api.ChartCreateIn(
+                    kind="comparison_table",
+                    question="导数与平均变化率",
+                    answer_markdown="导数是平均变化率取极限得到的瞬时变化率。" * 3,
+                ),
+                gateway=gateway,
+                pricing=_chart_pricing(),
+            )
+        )
+
+    events = asyncio.run(run())
+    assert events[-1]["type"] == "done"
+    assert any(
+        item.get("type") == "progress" and "更通用" in item.get("text", "")
+        for item in events
+    )
+    assert len(gateway.calls) == 2
+    assert captured["ready"]["kind"] == "concept_map"
+    assert captured["ready"]["spec"]["nodes"][0]["id"] == "n1"
+
+
+def test_chart_stream_strict_kind_validation_retries_with_concept_map(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chart_id = uuid.uuid4()
+    captured = _ready_stub(monkeypatch, chart_id)
+    gateway = _FakeGateway(
+        [
+            json.dumps(_plot("__import__('os').system('echo hacked')"), ensure_ascii=False),
+            json.dumps(_concept(), ensure_ascii=False),
+        ]
+    )
+
+    async def run() -> list[dict[str, Any]]:
+        return await _frames(
+            charts_api._chart_body(
+                chart_id=chart_id,
+                payload=charts_api.ChartCreateIn(
+                    kind="function_plot",
+                    question="导数的图像",
+                    answer_markdown="导数是平均变化率取极限得到的瞬时变化率。" * 3,
+                ),
+                gateway=gateway,
+                pricing=_chart_pricing(),
+            )
+        )
+
+    events = asyncio.run(run())
+    assert events[-1]["type"] == "done"
+    assert len(gateway.calls) == 2
+    assert captured["ready"]["kind"] == "concept_map"
+    # Switching kind starts a fresh prompt instead of quoting the rejected
+    # function-plot output into the concept-map repair turn.
+    assert all(message["role"] != "assistant" for message in gateway.calls[1]["messages"])
+
+
+def test_long_labels_and_extra_reference_defects_do_not_reject_valid_charts() -> None:
+    flow = _flow()
+    flow["steps"][0]["title"] = "非常长的步骤标题" * 20
+    cleaned = validate_chart_spec("flowchart", flow)
+    assert len(cleaned["steps"][0]["title"]) == 30
+
+    concept = _concept()
+    concept["edges"].append({"from": "n1", "to": "missing", "label": "悬空关系"})
+    concept["nodes"].append({"id": "ghost", "label": "孤立节点", "detail": "应被丢弃"})
+    cleaned_map = validate_chart_spec("concept_map", concept)
+    assert [node["id"] for node in cleaned_map["nodes"]] == ["n1", "n2", "n3"]
+    assert len(cleaned_map["edges"]) == 3
+
+    comparison = {
+        "title": "导数与平均变化率",
+        "columns": ["导数", "平均变化率"],
+        "rows": [
+            {"label": "范围", "cells": ["一点"]},
+            {"label": "工具", "cells": ["极限", "差商"]},
+        ],
+    }
+    cleaned_table = validate_chart_spec("comparison_table", comparison)
+    assert cleaned_table["rows"][0]["cells"] == ["一点", "—"]
+
+
+def test_short_but_substantive_answer_is_accepted_by_chart_input() -> None:
+    payload = charts_api.ChartCreateIn(
+        kind="flowchart",
+        question="导数是什么？",
+        answer_markdown="导数是瞬时变化率，描述函数变化的快慢。",
+    )
+    assert len(payload.answer_markdown) >= 12
 
 
 def test_chart_create_preflight_prefers_deepseek(monkeypatch: pytest.MonkeyPatch) -> None:

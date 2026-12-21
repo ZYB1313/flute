@@ -148,6 +148,8 @@ export const TX_LABELS: Record<string, string> = {
   pbl_l4_demo: "微项目相似题示范",
   pbl_path_review: "学习路径结项评审",
   ai_chart_spend: "AI 生图演示",
+  solve_practice_spend: "大题陪写 · AI 出题",
+  solve_correction_spend: "改错题 · AI 命制",
 };
 
 export function fetchShopOverview(): Promise<ShopOverview> {

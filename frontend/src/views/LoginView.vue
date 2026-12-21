@@ -746,7 +746,7 @@ async function submit(): Promise<void> {
               <li>你完成首次成功解析后，邀请人再得 {{ inviteRules.inviter }} Credits（约 {{ inviteRules.inviterPages }} 页）。</li>
               <li>邀请人累计上限 {{ inviteRules.cap }} Credits（约 {{ inviteRules.capPages }} 页），防刷量。</li>
               <li>邀请码可反复使用；也可把带码链接发给好友，打开自动填入。</li>
-              <li>Credits 用于自建库解析；阅读 / 测验 / 费曼 / 图谱永久免费，不受影响。</li>
+              <li>Credits 可用于自建库解析、AI 生图与刷题 AI 出题；阅读 / 测验 / 费曼 / 图谱永久免费，不受影响。</li>
             </ul>
             <button type="button" class="login__invite-close" @click="toggleInviteInfo">
               知道了

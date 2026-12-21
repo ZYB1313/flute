@@ -53,18 +53,22 @@ from app.api.v1 import ai as ai_api
 from app.api.v1 import solve as solve_api
 from app.core.deps import get_db
 from app.core.errors import ErrorCode
+from app.models.credit import CreditAccount, CreditTransaction
 from app.models.enums import SolveProblemStatus, UserRole, UserStatus
 from app.models.solve import (
     SolveAttempt,
     SolveErrorItem,
     SolveEvent,
     SolveProblem,
+    SolveRefStep,
     SolveStep,
 )
 from app.models.user import User
+from app.services import credit_service
 from app.services.ai_gateway.gateway import GatewayEvent, GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
-from app.services.solve import ai_problem
+from app.services.solve import ai_problem, billing
+from app.services.solve_service import solve_trial_usage
 from tests._migrated_db import build_migrated_url, create_database, drop_database, migrate_blocking
 from tests.test_stage_p1_4_rag import _auth_context, _grant_licence, _make_node, _make_space
 
@@ -264,6 +268,58 @@ async def _seed_book(db: AsyncSession, *, slug: str) -> Any:
     return space
 
 
+async def _seed_mutable_problem(db: AsyncSession, *, space: Any, ordinal: int = 1) -> Any:
+    """A published problem whose key step admits one deterministic misconception."""
+    node = await _make_node(
+        db,
+        space=space,
+        path=f"练习/第{ordinal}章练习.md",
+        title=f"第{ordinal}章练习",
+        body="# 练习\n",
+    )
+    problem = SolveProblem(
+        space_id=space.id,
+        node_id=node.id,
+        ordinal=ordinal,
+        title=f"概念大题{ordinal}",
+        statement_md="判断 $a \\leq b$ 的关系。",
+        answer_md="关键：由公式得 $a \\leq b$",
+        status=SolveProblemStatus.PUBLISHED,
+    )
+    db.add(problem)
+    await db.flush()
+    db.add(
+        SolveRefStep(
+            problem_id=problem.id,
+            ordinal=1,
+            step_md="关键：由公式得 $a \\leq b$",
+            kind="key",
+        )
+    )
+    db.add(
+        SolveRefStep(
+            problem_id=problem.id,
+            ordinal=2,
+            step_md="整理结论",
+            kind="routine",
+        )
+    )
+    await db.commit()
+    return problem
+
+
+async def _credit_balance(
+    session_factory: async_sessionmaker[AsyncSession], user_id: uuid.UUID
+) -> int:
+    async with session_factory() as check:
+        return int(
+            await check.scalar(
+                select(CreditAccount.balance).where(CreditAccount.user_id == user_id)
+            )
+            or 0
+        )
+
+
 # ---------------------------------------------------------------------------
 # Parity: 0044 schema shape (positive + negative controls)
 # ---------------------------------------------------------------------------
@@ -389,7 +445,16 @@ async def test_generate_solve_shape_and_persistence(
         )
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
-    assert set(data) == {"problem_id", "title", "statement_md", "steps", "quota", "opening_md"}
+    assert set(data) == {
+        "problem_id",
+        "title",
+        "statement_md",
+        "steps",
+        "quota",
+        "opening_md",
+        "credits_charged",
+    }
+    assert data["credits_charged"] == 0
     assert data["title"] == _PROBLEM_JSON["title"]
     # V2.2.1 需求①：开头引导保留公式与 Markdown（旧口径剥光数学段是缺陷），
     # 非空、上限 400；样本解答里的公式必须原样可见。
@@ -439,6 +504,78 @@ async def test_generate_sixth_is_40313(
         )
     assert sixth.status_code == 403
     assert sixth.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_trial_generation_counts_even_before_starting_an_attempt(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user = await _trial_user(db, email="gen-no-attempt@example.com")
+    space = await _seed_book(db, slug="gen-no-attempt")
+    gateway = _FakeGateway()
+    async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
+        for used in range(1, 6):
+            resp = await client.post(
+                f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
+            )
+            assert resp.status_code == 200, resp.text
+            data = resp.json()["data"]
+            assert data["credits_charged"] == 0
+            assert data["quota"]["practice_used"] == used
+        calls_before_sixth = len(gateway.calls)
+        sixth = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
+        )
+    assert sixth.status_code == 403
+    assert sixth.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
+    assert len(gateway.calls) == calls_before_sixth
+    assert (
+        await db.scalar(
+            select(func.count())
+            .select_from(SolveProblem)
+            .where(SolveProblem.space_id == space.id, SolveProblem.source == "ai")
+        )
+        == 5
+    )
+    assert (
+        await db.scalar(
+            select(func.count())
+            .select_from(SolveAttempt)
+            .where(SolveAttempt.user_id == user.id)
+        )
+        == 0
+    )
+
+
+@pytest.mark.asyncio
+async def test_legacy_ai_problem_without_quota_mode_is_not_precounted(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user = await _trial_user(db, email="legacy-ai-quota@example.com")
+    space = await _seed_book(db, slug="legacy-ai-quota")
+    legacy = SolveProblem(
+        space_id=space.id,
+        node_id=None,
+        source="ai",
+        created_by=user.id,
+        ordinal=1,
+        title="升级前的 AI 题",
+        statement_md="题面",
+        answer_md="答案",
+        status=SolveProblemStatus.PUBLISHED,
+        meta={"ai": True},
+    )
+    db.add(legacy)
+    await db.commit()
+    assert (await solve_trial_usage(db, user.id))["practice_used"] == 0
+    gateway = _FakeGateway()
+    async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
+        resp = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/attempts",
+            json={"problem_id": str(legacy.id)},
+        )
+    assert resp.status_code == 200, resp.text
+    assert (await solve_trial_usage(db, user.id))["practice_used"] == 1
 
 
 @pytest.mark.asyncio
@@ -712,7 +849,10 @@ async def test_corrections_generate_falls_back_to_ai(
     gateway = _FakeGateway()
     async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
         resp = await client.post(f"/api/v1/solve/spaces/{space.slug}/corrections/generate")
+        quota = (await client.get("/api/v1/solve/trial-quota")).json()["data"]
     assert resp.status_code == 200, resp.text
+    assert quota["practice_used"] == 0
+    assert quota["correction_used"] == 1
     item = resp.json()["data"]["item"]
     assert item["source"] == "auto"
     assert all("verdict" not in s for s in item["steps"])
@@ -724,6 +864,185 @@ async def test_corrections_generate_falls_back_to_ai(
     assert problem is not None and problem.source == "ai"
     # 走了统一网关（V2.0.3 起 SOLVE 出题 + 可能的短判定），不是零模型规则。
     assert any(mode == RoutingMode.SOLVE for mode, _ in gateway.calls)
+
+
+# ---------------------------------------------------------------------------
+# V3.2.0: real Credits billing for newly generated solve problems
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_solve_generation_pricing_has_40_percent_margin_and_rate_rows(
+    db: AsyncSession,
+) -> None:
+    for mode, expected_price in (("practice", 420), ("correction", 400)):
+        pricing = await billing.generation_pricing(db, mode)
+        assert pricing.price == expected_price
+        assert pricing.below_cost is False
+        assert pricing.margin >= 0.40
+        assert pricing.break_even_credits <= pricing.price
+    table = await credit_service.rate_table(db)
+    rows = {row["feature"]: row for row in table}
+    assert rows[credit_service.FEATURE_SOLVE_PRACTICE]["credits"] == 420
+    assert rows[credit_service.FEATURE_SOLVE_CORRECTION]["credits"] == 400
+    assert (
+        await credit_service.price_for(
+            db, feature=credit_service.FEATURE_SOLVE_PRACTICE
+        )
+        == 420
+    )
+    assert (
+        await credit_service.price_for(
+            db, feature=credit_service.FEATURE_SOLVE_CORRECTION
+        )
+        == 400
+    )
+
+
+@pytest.mark.asyncio
+async def test_activated_generate_really_deducts_credits_for_both_modes(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user = await _trial_user(db, email="bill-both@example.com")
+    await _grant_licence(db, user)
+    await credit_service.get_or_create_account(db, user_id=user.id)
+    await db.commit()
+    space = await _seed_book(db, slug="bill-both")
+    before = await _credit_balance(session_factory, user.id)
+    assert before > 820
+    gateway = _FakeGateway()
+    async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
+        practice = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
+        )
+        assert practice.status_code == 200, practice.text
+        assert practice.json()["data"]["credits_charged"] == 420
+        correction = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "correct"}
+        )
+        assert correction.status_code == 200, correction.text
+        assert correction.json()["data"]["credits_charged"] == 400
+    assert await _credit_balance(session_factory, user.id) == before - 820
+    async with session_factory() as check:
+        txs = (
+            await check.execute(
+                select(CreditTransaction)
+                .where(CreditTransaction.user_id == user.id)
+                .order_by(CreditTransaction.created_at, CreditTransaction.id)
+            )
+        ).scalars().all()
+    spends = [tx for tx in txs if tx.reason in {"solve_practice_spend", "solve_correction_spend"}]
+    assert [(tx.reason, tx.delta) for tx in spends] == [
+        ("solve_practice_spend", -420),
+        ("solve_correction_spend", -400),
+    ]
+    assert all(tx.detail.get("credits") == -tx.delta for tx in spends)
+
+
+@pytest.mark.asyncio
+async def test_failed_generation_rolls_back_charge_and_problem(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user = await _trial_user(db, email="bill-fail@example.com")
+    await _grant_licence(db, user)
+    await credit_service.get_or_create_account(db, user_id=user.id)
+    await db.commit()
+    space = await _seed_book(db, slug="bill-fail")
+    before = await _credit_balance(session_factory, user.id)
+    gateway = _FakeGateway(fail=True)
+    async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
+        failed = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
+        )
+    assert failed.status_code == 503
+    assert await _credit_balance(session_factory, user.id) == before
+    async with session_factory() as check:
+        problems = await check.scalar(
+            select(func.count())
+            .select_from(SolveProblem)
+            .where(SolveProblem.space_id == space.id)
+        )
+        spend_rows = await check.scalar(
+            select(func.count())
+            .select_from(CreditTransaction)
+            .where(
+                CreditTransaction.user_id == user.id,
+                CreditTransaction.reason == "solve_practice_spend",
+            )
+        )
+    assert problems == 0
+    assert spend_rows == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_correction_charges_once_and_reuses_existing_for_free(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user = await _trial_user(db, email="bill-auto-correct@example.com")
+    await _grant_licence(db, user)
+    await credit_service.get_or_create_account(db, user_id=user.id)
+    await db.commit()
+    space = await _make_space(db, slug="bill-auto-correct", name="书")
+    await _seed_mutable_problem(db, space=space)
+    before = await _credit_balance(session_factory, user.id)
+    gateway = _FakeGateway()
+    async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
+        first = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/corrections/generate"
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["data"]["credits_charged"] == 400
+        mid = await _credit_balance(session_factory, user.id)
+        assert mid == before - 400
+        second = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/corrections/generate"
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["data"]["credits_charged"] == 0
+        assert second.json()["data"]["item"]["id"] == first.json()["data"]["item"]["id"]
+    assert await _credit_balance(session_factory, user.id) == mid
+
+
+@pytest.mark.asyncio
+async def test_activated_correction_ai_fallback_also_charges(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user = await _trial_user(db, email="bill-ai-correct@example.com")
+    await _grant_licence(db, user)
+    await credit_service.get_or_create_account(db, user_id=user.id)
+    await db.commit()
+    space = await _seed_book(db, slug="bill-ai-correct")
+    before = await _credit_balance(session_factory, user.id)
+    gateway = _FakeGateway()
+    async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
+        resp = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/corrections/generate"
+        )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["credits_charged"] == 400
+    assert await _credit_balance(session_factory, user.id) == before - 400
+    assert any(mode == RoutingMode.SOLVE for mode, _ in gateway.calls)
+
+
+@pytest.mark.asyncio
+async def test_insufficient_credits_is_rejected_before_any_ai_call(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user = await _trial_user(db, email="bill-poor@example.com")
+    await _grant_licence(db, user)
+    account = await credit_service.get_or_create_account(db, user_id=user.id)
+    account.balance = 10
+    await db.commit()
+    space = await _seed_book(db, slug="bill-poor")
+    gateway = _FakeGateway()
+    async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
+        resp = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
+        )
+    assert resp.status_code == 400
+    assert "Credits 不足" in resp.json()["msg"]
+    assert gateway.calls == []
+    assert await _credit_balance(session_factory, user.id) == 10
 
 
 # ---------------------------------------------------------------------------

@@ -63,7 +63,7 @@ function usedOf(mode: "solve" | "correct"): number {
     <p v-if="showQuota" class="smt__quota" data-test="solve-quota-bar">
       试用额度：大题陪写 {{ usedOf("solve") }}/{{ store.quota?.limit ?? 5 }} ·
       改错题 {{ usedOf("correct") }}/{{ store.quota?.limit ?? 5 }}
-      <span class="smt__quota-note">（各 5 道，用完可购买激活码解锁）</span>
+      <span class="smt__quota-note">（各 5 道；激活后按页面定价使用 Credits）</span>
     </p>
   </div>
 </template>

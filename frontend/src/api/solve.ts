@@ -107,6 +107,8 @@ export interface SolveTrialQuota {
   limit: number;
   practice_used: number;
   correction_used: number;
+  /** v3.2.0：两个模式每成功生成一道新题的 Credits 定价（与后端扣费同源）。 */
+  pricing?: { practice: number; correction: number };
 }
 
 /** 一次作答的收尾汇总（后端只写一条 learning_entries，V-C2）。 */
@@ -149,6 +151,8 @@ export interface SolveGenerateResult {
   statement_md: string;
   steps: SolveGenStep[];
   quota: SolveTrialQuota;
+  /** v3.2.0：本次实际扣除的 Credits；试用免费额度内为 0。 */
+  credits_charged?: number;
   /** V2.2.0：第一个关键步之前的答案开头引导（不含关键步本身）。旧后端可缺省。 */
   opening_md?: string;
 }
@@ -361,11 +365,11 @@ export function fetchSolveTrialQuota(): Promise<SolveTrialQuota> {
  */
 export function generateSolveCorrection(
   slug: string,
-): Promise<{ item: SolveErrorItem }> {
+): Promise<{ item: SolveErrorItem; credits_charged?: number }> {
   // V2.0.6：改错命制走 AI 兜底时与陪写同预算（服务端最长 180s）。
   // 全局 30s 会把慢而正常的生成误报成「请求超时」，而后台仍会落库
   // ——这正是「报超时但刷新后题目出现」的根因。190s > 180s 且 < nginx 200s。
-  return apiPost<{ item: SolveErrorItem }>(
+  return apiPost<{ item: SolveErrorItem; credits_charged?: number }>(
     `/solve/spaces/${encodeURIComponent(slug)}/corrections/generate`,
     undefined,
     { timeout: 190_000 },

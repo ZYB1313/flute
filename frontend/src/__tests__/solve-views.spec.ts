@@ -186,6 +186,7 @@ beforeEach(() => {
     limit: 5,
     practice_used: 0,
     correction_used: 0,
+    pricing: { practice: 420, correction: 400 },
   });
   // V2.1.1：两视图挂载即拉最近聚合；默认空三区，既有用例仍见引导空态。
   mockedRecent.mockResolvedValue({ problems: [], attempts: [], error_items: [] });
@@ -512,6 +513,24 @@ describe("刷题大模式：小模式切换、试用额度与自动命制（补�
     await flushPromises();
     expect(wrapper2.find('[data-test="solve-quota-bar"]').exists()).toBe(false);
     wrapper2.unmount();
+  });
+
+  it("刷题两页都展示与后端同源的 Credits 定价", async () => {
+    const solveWrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    const solvePrice = solveWrapper.find('[data-test="solve-generate-price"]');
+    expect(solvePrice.exists()).toBe(true);
+    expect(solvePrice.text()).toContain("420 Credits");
+    expect(solvePrice.text()).toContain("生成失败不扣");
+    solveWrapper.unmount();
+
+    const correctWrapper = mount(CorrectView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    const correctPrice = correctWrapper.find('[data-test="correct-generate-price"]');
+    expect(correctPrice.exists()).toBe(true);
+    expect(correctPrice.text()).toContain("400 Credits");
+    expect(correctPrice.text()).toContain("生成失败不扣");
+    correctWrapper.unmount();
   });
 
   it("开答遇 40313：弹与自建库一致的购买弹窗；稍后再说收起", async () => {

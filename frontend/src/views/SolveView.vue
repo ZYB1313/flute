@@ -55,6 +55,15 @@ function togglePanelTheme(): void {
 
 const slug = ref<string | null>(null);
 
+/** v3.2.0：页面与后端同源的 Credits 定价说明（试用额度内仍免费）。 */
+const solvePriceText = computed(() => {
+  const pricing = store.quota?.pricing;
+  if (!pricing) return "";
+  return store.quota?.trial
+    ? `试用额度内免费 · 激活后 ${pricing.practice} Credits / 道`
+    : `AI 命制 1 道：${pricing.practice} Credits · 生成失败不扣`;
+});
+
 const spaceOptions = computed(() =>
   reader.spaces.map((space) => ({ value: space.slug, label: space.name })),
 );
@@ -496,6 +505,13 @@ onMounted(async () => {
         >
           {{ store.solvingGenerating ? "AI 出题中…" : "生成一道大题" }}
         </NButton>
+        <span
+          v-if="solvePriceText"
+          class="solve__generate-price"
+          data-test="solve-generate-price"
+        >
+          {{ solvePriceText }}
+        </span>
         <span class="solve__generate-hint">
           点击后在弹窗里选一本书，AI 结合该书知识出题；你只写关键步骤，其余 AI 补写。
         </span>
@@ -1862,6 +1878,13 @@ onMounted(async () => {
 .solve__generate-hint {
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
+}
+
+.solve__generate-price {
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  color: var(--c-accent);
+  white-space: nowrap;
 }
 
 .solve__generate-bar .solve__error {

@@ -17,7 +17,9 @@ import re
 import uuid
 from typing import Any, Final, cast
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import cast as sql_cast
+from sqlalchemy import func, or_, select, union
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -488,9 +490,9 @@ async def solve_trial_usage(session: AsyncSession, user_id: uuid.UUID) -> dict[s
     """Lifetime solve usage of one account, counted from owned rows.
 
     Soft-deleted rows still count: deleting data must not refund quota.
-    Practice counts DISTINCT problems ever attempted (resuming an attempt
-    never consumes a second slot); correction counts auto-generated items
-    only (items born from real attempts are a by-product of practice).
+    Practice counts DISTINCT problems ever attempted or generated in practice
+    mode (resuming or starting a problem already generated never consumes a
+    second slot); correction counts auto-generated items only.
 
     Args:
         session: database session.
@@ -499,13 +501,18 @@ async def solve_trial_usage(session: AsyncSession, user_id: uuid.UUID) -> dict[s
     Returns:
         dict[str, Any]: ``{"practice_used", "correction_used"}``.
     """
+    attempted_ids = select(SolveAttempt.problem_id.label("problem_id")).where(
+        SolveAttempt.user_id == user_id
+    )
+    generated_ids = select(SolveProblem.id.label("problem_id")).where(
+        SolveProblem.created_by == user_id,
+        SolveProblem.source == "ai",
+        func.jsonb_extract_path_text(sql_cast(SolveProblem.meta, JSONB), "quota_mode")
+        == "practice",
+    )
+    practice_ids = union(attempted_ids, generated_ids).subquery()
     practice_used = int(
-        await session.scalar(
-            select(func.count(func.distinct(SolveAttempt.problem_id))).where(
-                SolveAttempt.user_id == user_id
-            )
-        )
-        or 0
+        await session.scalar(select(func.count()).select_from(practice_ids)) or 0
     )
     correction_used = int(
         await session.scalar(

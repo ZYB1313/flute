@@ -46,6 +46,7 @@ __all__ = [
     "chart_trial_quota",
     "create_chart",
     "expire_stale_charts",
+    "fallback_chart_kind",
     "get_chart",
     "list_charts",
     "mark_chart_failed",
@@ -64,6 +65,23 @@ CHART_KINDS: Final[dict[str, str]] = {
     "function_plot": "参数 / 函数图像",
     "geometry": "几何探索",
 }
+
+#: When the model declines the proposed kind (or cannot satisfy its stricter
+#: validator), the last attempt retries with a more general diagram instead
+#: of refunding immediately. Concept maps are the most permissive; a failed
+#: concept map gets a flowchart as its second chance.
+CHART_FALLBACK_KINDS: Final[dict[str, str]] = {
+    "concept_map": "flowchart",
+    "comparison_table": "concept_map",
+    "flowchart": "concept_map",
+    "function_plot": "concept_map",
+    "geometry": "concept_map",
+}
+
+
+def fallback_chart_kind(kind: str) -> str:
+    """Return the most general fallback diagram kind for ``kind``."""
+    return CHART_FALLBACK_KINDS.get(kind, "concept_map")
 
 DEFAULT_CHART_PRICE: Final[int] = 70
 DEFAULT_INPUT_COST_PER_M: Final[float] = 2.0
@@ -297,14 +315,21 @@ async def chart_trial_quota(
 # ---------------------------------------------------------------------------
 
 
-def _clean_text(value: Any, name: str, *, max_len: int, min_len: int = 1) -> str:
+def _clean_text(
+    value: Any, name: str, *, max_len: int, min_len: int = 1, truncate: bool = True
+) -> str:
     if not isinstance(value, str):
         raise ChartValidationError(f"{name} 必须是文字")
     text = " ".join(value.strip().split())
     if len(text) < min_len:
         raise ChartValidationError(f"{name} 不能为空")
     if len(text) > max_len:
-        raise ChartValidationError(f"{name} 超过 {max_len} 字（实际 {len(text)} 字）")
+        if not truncate:
+            raise ChartValidationError(f"{name} 超过 {max_len} 字（实际 {len(text)} 字）")
+        # A verbose model label is a presentation issue, not a reason to throw
+        # away an otherwise valid diagram and refund the user. Keep the full
+        # safe payload and clip the single overflowing string.
+        text = text[: max_len - 1].rstrip() + "…" if max_len > 1 else text[:max_len]
     return text
 
 
@@ -378,12 +403,16 @@ def _validate_concept_map(raw: dict[str, Any]) -> dict[str, Any]:
         )
     edges: list[dict[str, str]] = []
     touched: set[str] = set()
-    for item in _list(raw.get("edges"), "关系", low=2, high=14):
+    raw_edges = raw.get("edges")
+    if not isinstance(raw_edges, list):
+        raise ChartValidationError("关系 必须是数组，数量在 2 到 14 之间")
+    for item in raw_edges[:14]:
         edge = _object(item, "关系")
         source = _identifier(edge.get("from"), "关系起点")
         target = _identifier(edge.get("to"), "关系终点")
         if source not in ids or target not in ids or source == target:
-            raise ChartValidationError("关系连接了无效节点")
+            # Drop one dangling model-drawn edge instead of rejecting the map.
+            continue
         touched.update((source, target))
         edges.append(
             {
@@ -392,8 +421,12 @@ def _validate_concept_map(raw: dict[str, Any]) -> dict[str, Any]:
                 "label": _clean_text(edge.get("label"), "关系词", max_len=24),
             }
         )
+    if len(edges) < 2:
+        raise ChartValidationError("有效关系不足 2 条")
     if touched != ids:
-        raise ChartValidationError("存在没有关系连接的孤立节点")
+        nodes = [node for node in nodes if node["id"] in touched]
+    if len(nodes) < 3:
+        raise ChartValidationError("有关系的节点不足 3 个")
     return {"title": title, "summary": summary, "nodes": nodes, "edges": edges}
 
 
@@ -406,11 +439,16 @@ def _validate_comparison(raw: dict[str, Any]) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     for item in _list(raw.get("rows"), "比较行", low=2, high=7):
         row = _object(item, "比较行")
-        cells = _list(row.get("cells"), "比较单元格", low=len(columns), high=len(columns))
+        raw_cells = row.get("cells")
+        if not isinstance(raw_cells, list) or not raw_cells:
+            raise ChartValidationError("比较单元格 必须是数组")
+        cells = raw_cells[: len(columns)]
+        clean_cells = [_clean_text(cell, "比较内容", max_len=90) for cell in cells]
+        clean_cells.extend(["—"] * (len(columns) - len(clean_cells)))
         rows.append(
             {
                 "label": _clean_text(row.get("label"), "比较维度", max_len=18),
-                "cells": [_clean_text(cell, "比较内容", max_len=90) for cell in cells],
+                "cells": clean_cells,
             }
         )
     return {"title": title, "summary": summary, "columns": columns, "rows": rows}
@@ -635,14 +673,14 @@ def _parameter_values(
 
 def _validate_function_plot(raw: dict[str, Any]) -> dict[str, Any]:
     title, summary = _base(raw)
-    expression = _clean_text(raw.get("expression"), "函数表达式", max_len=100)
+    expression = _clean_text(raw.get("expression"), "函数表达式", max_len=100, truncate=False)
     parameter_raw = raw.get("parameter")
     symbol: str | None = None
     config: dict[str, Any] | None = None
     values: list[float]
     if parameter_raw is not None:
         param = _object(parameter_raw, "参数")
-        symbol = _clean_text(param.get("symbol"), "参数名", max_len=1)
+        symbol = _clean_text(param.get("symbol"), "参数名", max_len=1, truncate=False)
         if not re.fullmatch(r"[A-Za-z]", symbol) or symbol in {"x", "e"}:
             raise ChartValidationError("参数名只能是一个字母，且不能是 x 或 e")
         low = _number(param.get("min"), "参数下界", low=-100, high=100)
@@ -923,12 +961,14 @@ def parse_chart_response(kind: str, text: str) -> dict[str, Any]:
 _GENERAL_RULES: Final[str] = (
     "你是 Flute 的学习图解设计师。把给定的 AI 回答转换成一张可交互的学习图解。"
     "只能使用回答里已有的知识、公式、数字和结论；不得添加回答没有的数据、出处或新事实。"
-    "如果回答不足以支持指定类型，只输出 "
+    "默认应当直接产出图解：从回答中选取最核心的 3-5 个要点，省略不确定或次要的细节。"
+    "只有回答是拒答、报错，或与知识学习完全无关且没有任何可讲内容时，才输出 "
     '{"unsupported":true,"reason":"一句不超过40字的原因"}。'
+    "拿不准类型是否完美适配时，也要按当前类型的规则尽量生成，不要轻易返回 unsupported。"
     "只输出一个 JSON 对象，不要 Markdown 代码围栏，不要解释文字，不要 HTML、CSS、JavaScript、"
     "SVG 代码、链接或图片地址。所有文字用简体中文，公式只用给定语法。"
     "所有文字按字符计数：标题不超过40字，图注不超过160字；本类型另有更严格上限的，"
-    "按本类型说明执行。超过任何字数或数量上限都会被校验拒绝。"
+    "按本类型说明执行。超长文字会被自动截断，数量、引用和数值约束仍需遵守。"
 )
 
 _KIND_RULES: Final[dict[str, str]] = {
@@ -970,7 +1010,7 @@ _KIND_RULES: Final[dict[str, str]] = {
         "不要自己输出采样点或曲线坐标，系统会计算。"
         'marks 可为空或最多3个 {"x":数字,"label":"标记"}；'
         "x 必须在 x_min 到 x_max 之间，label 不超过20字。"
-        "如回答没有明确的函数或参数关系，返回 unsupported。"
+        "如回答没有明确的函数或参数关系，可返回 unsupported，系统会换用更通用的概念图继续生成。"
     ),
     "geometry": (
         '输出形状：{"title":"标题","summary":"一句图注","elements":['
@@ -986,8 +1026,8 @@ _KIND_RULES: Final[dict[str, str]] = {
         "不要靠不断新增元素来补图。"
         "id 可用字母、数字、下划线、短横线或撇号（最长24字符），"
         "且所有引用必须与某个点的 id 完全一致。"
-        "字数硬上限（按字符计）：title 不超过40字、summary 不超过160字、元素 label 不超过18字、"
-        "元素 detail 不超过120字、步骤 title 不超过28字、步骤 text 不超过180字；超限会被校验拒绝。"
+        "字数上限（按字符计）：title 不超过40字、summary 不超过160字、元素 label 不超过18字、"
+        "元素 detail 不超过120字、步骤 title 不超过28字、步骤 text 不超过180字；超长会被自动截断。"
         "没有弧线工具，禁止用 segment 冒充弧线；需要正方形或矩形时必须用 polygon 的真实顶点表示，"
         "不能用一条线段配文字冒充。输出前逐个检查：每个图形都要忠于回答中的几何关系，"
         "画不准确的关系宁可只在步骤文字中说明或省略该元素，也不要画错图。"
@@ -995,7 +1035,8 @@ _KIND_RULES: Final[dict[str, str]] = {
         "另两点可写 A'=(x1-dy,y1+dx)、B'=(x2-dy,y2+dx)，并核对四条边等长、四角为直角；"
         "若这些点超出画布或不能确定，宁可不画该正方形，只保留准确的原图并在步骤文字中解释。"
         "遇到需要拼接多个正方形或辅助线才能完成的面积证明，若无法逐个核准顶点坐标，就省略拼接图，"
-        "只画能确定的基础图形；仍无法准确表达时返回 unsupported，不要编造。"
+        "只画能确定的基础图形；仍无法准确表达时返回 unsupported，不要编造，"
+        "系统会换用概念关系图继续生成。"
         "steps 2到5步，element_ids 每次引用1到8个存在的元素（必须已定义），逐步引导学生观察或推导。"
         "步骤文字只用于解说，不要在其中把普通图形称作正方形、矩形或菱形；"
         "polygon 自身的 label/detail "
@@ -1104,8 +1145,8 @@ async def create_chart(
         raise BadRequest("问题不能为空")
     if len(question_clean) > 2000:
         raise BadRequest("问题过长，无法生成图解")
-    if len(answer_clean) < 30 or len(answer_clean) > 12000:
-        raise BadRequest("这条回答不适合生成图解")
+    if len(answer_clean) < 12 or len(answer_clean) > 12000:
+        raise BadRequest("这条回答内容太少，暂时无法生成图解")
     pricing = await chart_pricing(session)
     if pricing.below_cost:
         raise ServiceUnavailable("AI 生图暂不可用：当前定价低于成本，请稍后再试")
@@ -1176,6 +1217,7 @@ async def mark_chart_ready(
     chart_id: uuid.UUID,
     spec: dict[str, Any],
     tokens_used: int,
+    kind: str | None = None,
 ) -> AiChart | None:
     """Store the validated result if the chart is still generating."""
     chart = await session.get(AiChart, chart_id, with_for_update=True)
@@ -1183,6 +1225,8 @@ async def mark_chart_ready(
         return None
     chart.spec = spec
     chart.title = str(spec["title"])[:80]
+    if kind is not None and kind in CHART_KINDS:
+        chart.kind = kind
     chart.status = "ready"
     chart.tokens_used = max(0, int(tokens_used))
     chart.error_text = None

@@ -70,6 +70,13 @@ export function isComplexStepMd(md: string): boolean {
   return false;
 }
 
+/** 扣费成功后通知顶栏余额徽标即时刷新（30s 轮询之外的同页反馈）。 */
+function notifyCreditsChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("flute:credits-changed"));
+  }
+}
+
 /** 一步作答的本地记录（ordinal 1-based，与后端契约一致）。 */
 export interface SolveStepState {
   ordinal: number;
@@ -491,6 +498,7 @@ export const useSolveStore = defineStore("solve", () => {
       // generate 直接带回最新额度；失败静默兜底。
       if (out.quota) quota.value = out.quota;
       else void loadQuota();
+      if ((out.credits_charged ?? 0) > 0) notifyCreditsChanged();
     } catch (err) {
       const api = toApiError(err);
       if (!handleQuotaBlock(api)) {
@@ -928,6 +936,7 @@ export const useSolveStore = defineStore("solve", () => {
       const out = await generateSolveCorrection(slug.value);
       await loadErrorItems(slug.value);
       void loadQuota();
+      if ((out.credits_charged ?? 0) > 0) notifyCreditsChanged();
       const item = out.item;
       if (item && errorItems.value.some((i) => i.id === item.id)) {
         openErrorItem(item.id);
@@ -1237,4 +1246,3 @@ export const useSolveStore = defineStore("solve", () => {
     reset,
   };
 });
-

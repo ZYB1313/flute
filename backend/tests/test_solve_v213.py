@@ -164,7 +164,7 @@ async def _seed_attempt(db: AsyncSession, *, slug: str, email: str) -> tuple[Any
     user = await _trial_user(db, email=email)
     await _grant_licence(db, user)
     space = await _make_space(db, slug=slug, name="书")
-    problem = await _seed_problem(db, space=space, title="补写面板题")
+    problem = await _seed_problem(db, space=space, title="补写面板题", created_by=user.id)
     attempt = SolveAttempt(
         user_id=user.id,
         space_id=space.id,

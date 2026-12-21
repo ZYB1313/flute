@@ -145,7 +145,7 @@ onBeforeUnmount(() => {
           暂时无法读取价格与剩余次数，请稍后再试。
         </p>
         <p v-else-if="store.meta" class="chart-open__policy">
-          生成失败自动退回 Credits，且不占体验次数
+          会自动换用更通用的图解形式重试；生成失败自动退回 Credits，且不占体验次数
         </p>
         <div class="chart-open__actions">
           <button

@@ -82,23 +82,27 @@ function hasCue(text: string, pattern: RegExp): boolean {
 }
 
 function hasUsableAnswer(answer: string): boolean {
-  if (answer.trim().length < 70) return false;
-  return !/本书未收录|无法回答|回答中断|生图失败/.test(answer);
+  // 70 字曾把大多数正常短答挡在入口外；12 字起即可交给模型判断，
+  // 只有极短碎片、拒答和错误文本才不显示生图入口。
+  if (answer.trim().length < 12) return false;
+  return !/本书未收录|无法回答|暂时无法回答|回答中断|生图失败/.test(answer);
 }
 
-/** Suggest chart kinds only when the question/reply gives them a real hook. */
+/** Suggest chart kinds; a substantive answer with no cue still gets a concept map. */
 export function recommendChartKinds(question: string, answer: string): ChartKind[] {
   const text = `${question}\n${answer}`.slice(0, 12000);
   if (!hasUsableAnswer(answer)) return [];
   const selected = RULES.filter((item) => item.pattern.test(text)).map((item) => item.kind);
+  if (selected.length === 0) return ["concept_map"];
   return selected.slice(0, 4);
 }
 
 /**
  * Pick one deterministic chart proposal from the question and completed answer.
  *
- * Returns null when the answer is too short, is an error/refusal, or carries no
- * diagram-worthy cue. There is no random choice: ties follow RULES order.
+ * Returns null only when the answer is too short or is an error/refusal.
+ * A substantive answer without a keyword cue falls back to a concept map.
+ * There is no random choice: ties follow RULES order.
  */
 export function proposeChart(question: string, answer: string): ChartProposal | null {
   const kinds = recommendChartKinds(question, answer);
