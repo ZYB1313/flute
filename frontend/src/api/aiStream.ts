@@ -226,7 +226,7 @@ export async function* streamChat(
  * Returns:
  *   AiStreamEvent | null: 事件，或 null 表示这一帧应当忽略。
  */
-function parseFrame(frame: string): AiStreamEvent | null {
+export function parseFrame(frame: string): AiStreamEvent | null {
   const dataLines: string[] = [];
   for (const rawLine of frame.split("\n")) {
     const line = rawLine.trim();

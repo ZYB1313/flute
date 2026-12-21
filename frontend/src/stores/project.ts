@@ -1,59 +1,47 @@
 /**
- * V2.1.2（需求6「做」/PBL）：项目与卡点的本地工作台数据。
+ * V2.5.0：自己的项目 / 我的项目本。
  *
- * 用户口径「视觉上的后端先不用做」→ 本期项目/卡点全部落在本机
- * localStorage（键 kbsite.projects），手动建卡点，不接后端项目模型。
- * 后续接入后端时，本 store 是唯一替换面：视图只认这里的投影与动作。
+ * 本机 localStorage 是离线缓存，登录账号的 `project_workspaces` 是同步真相源。
+ * 首次加载：云端为空而上载本机旧数据；云端已有数据则载入；两边都有不同数据或
+ * 离线编辑撞上新版本时进入显式冲突态，不静默覆盖任何一边。导出文件与接口共用
+ * 同一份白名单结构（含 AI 想法卡）。
  *
- * 语义纪律：卡点三态 open/asking/resolved 对应 callout 的琥珀/蓝/绿边线，
- * 不引入第六语义色；卡点卡不预置标准解法（防泄露纪律的 PBL 延伸）。
+ * 卡点三态 open/asking/resolved 对应 callout 的琥珀/蓝/绿边线；AI 想法卡是
+ * 用户从问答中主动收下的建议卡，不等于平台给的标准答案。
  */
 
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 
-/** 卡点状态：待解决（琥珀）→ 求助中（蓝）→ 已解决（绿）。 */
-export type BlockerStatus = "open" | "asking" | "resolved";
+import { ApiError } from "@/api/client";
+import {
+  fetchProjectWorkspace,
+  saveProjectWorkspace,
+  type ProjectWorkspace,
+} from "@/api/projects";
+import {
+  BLOCKER_STATUS_LABELS,
+  type BlockerStatus,
+  type Project,
+  type ProjectBlocker,
+  type ProjectIdea,
+  type ProjectLogEntry,
+} from "@/types/project";
+import {
+  buildProjectBackup,
+  mergeProjectBackups,
+  parseProjectBackup,
+  parseProjectList,
+} from "@/utils/projectBackup";
 
-export const BLOCKER_STATUS_LABELS: Record<BlockerStatus, string> = {
-  open: "待解决",
-  asking: "求助中",
-  resolved: "已解决",
-};
-
-/** 项目日志一条：时间 + 人话描述。 */
-export interface ProjectLogEntry {
-  id: string;
-  at: string;
-  text: string;
-}
-
-/** 一个卡点：结构化卡片流里的一张卡。 */
-export interface ProjectBlocker {
-  id: string;
-  title: string;
-  /** 来源场景（如「电赛·电源纹波」），中性灰标签，可空。 */
-  source: string;
-  status: BlockerStatus;
-  /** 演算区草稿（LaTeX 或中文思路，公式管线同陪写）。 */
-  work: string;
-  /** 下一步打算做什么（首页项目条也读它）。 */
-  nextStep: string;
-  /** 引用 chip：本期手动填写「知识点 · 书名」，后续接图谱/笔记引用。 */
-  refs: string[];
-  createdAt: string;
-}
-
-export interface Project {
-  id: string;
-  title: string;
-  source: string;
-  blockers: ProjectBlocker[];
-  log: ProjectLogEntry[];
-  createdAt: string;
-}
+export { BLOCKER_STATUS_LABELS };
+export type { BlockerStatus, Project, ProjectBlocker, ProjectIdea, ProjectLogEntry };
 
 const STORAGE_KEY = "kbsite.projects";
+const OWNER_KEY = "kbsite.projects.owner";
+const SYNC_DEBOUNCE_MS = 900;
+
+export type CloudSyncState = "local" | "syncing" | "synced" | "offline" | "conflict" | "error";
 
 let seq = 0;
 function newId(prefix: string): string {
@@ -65,86 +53,97 @@ function newId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${seq}-${rand}`;
 }
 
-/** 读本地存储；坏 JSON/形状不对一律兜底为空，不白屏。 */
 function readStored(): Project[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const out: Project[] = [];
-    for (const item of parsed) {
-      if (!item || typeof item !== "object") continue;
-      const p = item as Record<string, unknown>;
-      if (typeof p.id !== "string" || typeof p.title !== "string") continue;
-      const blockers: ProjectBlocker[] = [];
-      if (Array.isArray(p.blockers)) {
-        for (const b of p.blockers) {
-          if (!b || typeof b !== "object") continue;
-          const r = b as Record<string, unknown>;
-          if (typeof r.id !== "string" || typeof r.title !== "string") continue;
-          const status = r.status;
-          blockers.push({
-            id: r.id,
-            title: r.title,
-            source: typeof r.source === "string" ? r.source : "",
-            status:
-              status === "asking" || status === "resolved" ? status : "open",
-            work: typeof r.work === "string" ? r.work : "",
-            nextStep: typeof r.nextStep === "string" ? r.nextStep : "",
-            refs: Array.isArray(r.refs)
-              ? r.refs.filter((x): x is string => typeof x === "string")
-              : [],
-            createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
-          });
-        }
-      }
-      const log: ProjectLogEntry[] = [];
-      if (Array.isArray(p.log)) {
-        for (const e of p.log) {
-          if (!e || typeof e !== "object") continue;
-          const r = e as Record<string, unknown>;
-          if (typeof r.id !== "string" || typeof r.text !== "string") continue;
-          log.push({
-            id: r.id,
-            at: typeof r.at === "string" ? r.at : "",
-            text: r.text,
-          });
-        }
-      }
-      out.push({
-        id: p.id,
-        title: p.title,
-        source: typeof p.source === "string" ? p.source : "",
-        blockers,
-        log,
-        createdAt: typeof p.createdAt === "string" ? p.createdAt : "",
-      });
-    }
-    return out;
+    return raw ? parseProjectList(JSON.parse(raw) as unknown) : [];
   } catch {
     return [];
   }
 }
 
+function persistLocal(value: Project[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+  } catch {
+    // 隐私模式写不进也不阻断：内存态仍可用。
+  }
+}
+
+function ownerStored(): string {
+  try {
+    return localStorage.getItem(OWNER_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function storeOwner(ownerId: string): void {
+  try {
+    localStorage.setItem(OWNER_KEY, ownerId);
+  } catch {
+    // 无本地存储时仍可在线同步；下一次打开再取云端。
+  }
+}
+
+function ideaTitle(content: string): string {
+  const first = content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+  if (!first) return "AI 想法";
+  const plain = first
+    .replace(/^#{1,6}\s*/, "")
+    .replace(/^[-*+]\s+/, "")
+    .replace(/^\d+[.、)]\s*/, "")
+    .replace(/[*_`~>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (plain || "AI 想法").slice(0, 36);
+}
+
 export const useProjectStore = defineStore("project", () => {
   const projects = ref<Project[]>(readStored());
-  /** 当前打开的项目（深链 ?project= 会写它）。 */
   const activeProjectId = ref<string | null>(projects.value[0]?.id ?? null);
-  /** 左栏选中的卡点。 */
   const activeBlockerId = ref<string | null>(null);
+
+  const cloudState = ref<CloudSyncState>("local");
+  const cloudRevision = ref<number | null>(null);
+  const cloudUpdatedAt = ref<string | null>(null);
+  const cloudError = ref<string | null>(null);
+  const cloudConflict = ref<ProjectWorkspace | null>(null);
+  const cloudReady = ref(false);
+
+  let cloudOwner: string | null = null;
+  let localDirty = false;
+  let applyingRemote = false;
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let syncInFlight: Promise<void> | null = null;
+  let syncEpoch = 0;
+
+  function clearSyncTimer(): void {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+
+  function scheduleSync(): void {
+    if (!cloudReady.value || !cloudOwner || cloudState.value === "conflict") return;
+    clearSyncTimer();
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      void pushLocal(syncEpoch);
+    }, SYNC_DEBOUNCE_MS);
+  }
 
   watch(
     projects,
     (value) => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
-      } catch {
-        // 隐私模式写不进也不阻断：内存态仍可用。
+      persistLocal(value);
+      if (!applyingRemote) {
+        localDirty = true;
+        scheduleSync();
       }
     },
-    // flush:"sync"：随写随存。默认 pre 刷新要等组件渲染周期，纯 store
-    // 用法（无挂载组件）下变更会迟迟不落盘，刷新页面即丢。
     { deep: true, flush: "sync" },
   );
 
@@ -152,7 +151,6 @@ export const useProjectStore = defineStore("project", () => {
     () => projects.value.find((p) => p.id === activeProjectId.value) ?? null,
   );
 
-  /** 第一个未解决卡点（首页项目条与画布默认焦点）。 */
   const currentBlocker = computed<ProjectBlocker | null>(() => {
     const project = activeProject.value;
     if (!project) return null;
@@ -171,7 +169,6 @@ export const useProjectStore = defineStore("project", () => {
     project.log.push({ id: newId("log"), at: new Date().toISOString(), text });
   }
 
-  /** 建项目；标题去首尾空白，空标题拒绝（返回空串）。 */
   function createProject(title: string, source = ""): string {
     const name = title.trim();
     if (!name) return "";
@@ -180,6 +177,7 @@ export const useProjectStore = defineStore("project", () => {
       title: name,
       source: source.trim(),
       blockers: [],
+      ideas: [],
       log: [],
       createdAt: new Date().toISOString(),
     };
@@ -200,7 +198,6 @@ export const useProjectStore = defineStore("project", () => {
     }
   }
 
-  /** 建卡点：默认待解决。 */
   function addBlocker(projectId: string, title: string, source = ""): string {
     const project = findProject(projectId);
     const name = title.trim();
@@ -231,12 +228,7 @@ export const useProjectStore = defineStore("project", () => {
     if (activeBlockerId.value === blockerId) activeBlockerId.value = null;
   }
 
-  /** 状态流转；同态重复设置不重复记日志。 */
-  function setBlockerStatus(
-    projectId: string,
-    blockerId: string,
-    status: BlockerStatus,
-  ): void {
+  function setBlockerStatus(projectId: string, blockerId: string, status: BlockerStatus): void {
     const project = findProject(projectId);
     const blocker = findBlocker(projectId, blockerId);
     if (!project || !blocker || blocker.status === status) return;
@@ -254,7 +246,6 @@ export const useProjectStore = defineStore("project", () => {
     if (blocker) blocker.nextStep = next;
   }
 
-  /** 加引用 chip（手动填写；去空白、去重）。 */
   function addRef(projectId: string, blockerId: string, label: string): void {
     const blocker = findBlocker(projectId, blockerId);
     const text = label.trim();
@@ -268,6 +259,54 @@ export const useProjectStore = defineStore("project", () => {
     blocker.refs.splice(index, 1);
   }
 
+  function addIdea(
+    projectId: string,
+    input: { content: string; title?: string; blockerId?: string },
+  ): string {
+    const project = findProject(projectId);
+    const content = input.content.trim();
+    if (!project || !content) return "";
+    if (!Array.isArray(project.ideas)) project.ideas = [];
+    const title = (input.title?.trim() || ideaTitle(content)).slice(0, 120);
+    const blockerId = input.blockerId ?? activeBlockerId.value ?? "";
+    const idea: ProjectIdea = {
+      id: newId("idea"),
+      title,
+      content: content.slice(0, 8000),
+      blockerId,
+      createdAt: new Date().toISOString(),
+    };
+    project.ideas.push(idea);
+    appendLog(project, `把 AI 想法「${title}」收进了画板`);
+    return idea.id;
+  }
+
+  function removeIdea(projectId: string, ideaId: string): void {
+    const project = findProject(projectId);
+    if (!project) return;
+    const idx = project.ideas.findIndex((idea) => idea.id === ideaId);
+    if (idx < 0) return;
+    const [removed] = project.ideas.splice(idx, 1);
+    appendLog(project, `移除了 AI 想法「${removed.title}」`);
+  }
+
+  function useIdeaAsNextStep(projectId: string, ideaId: string): boolean {
+    const project = findProject(projectId);
+    if (!project) return false;
+    const idea = project.ideas.find((item) => item.id === ideaId);
+    if (!idea) return false;
+    const blocker =
+      project.blockers.find((item) => item.id === idea.blockerId) ??
+      project.blockers.find((item) => item.id === activeBlockerId.value) ??
+      project.blockers.find((item) => item.status !== "resolved") ??
+      project.blockers[0];
+    if (!blocker) return false;
+    blocker.nextStep = idea.title.slice(0, 80);
+    if (blocker.status === "open") blocker.status = "asking";
+    appendLog(project, `把 AI 想法「${idea.title}」设为「${blocker.title}」的下一步`);
+    return true;
+  }
+
   function selectProject(id: string): void {
     if (findProject(id)) {
       activeProjectId.value = id;
@@ -279,12 +318,251 @@ export const useProjectStore = defineStore("project", () => {
     activeBlockerId.value = id;
   }
 
+  // -----------------------------------------------------------------------
+  // Account sync. Call prepareAccount synchronously in the view setup before
+  // rendering, then loadFromCloud(ownerId).
+  // -----------------------------------------------------------------------
+
+  function prepareAccount(ownerId: string): void {
+    if (cloudOwner === ownerId) return;
+    const previous = ownerStored();
+    if (previous && previous !== ownerId) {
+      // Never show or upload the previous account's local snapshot. Its cloud
+      // row (if it had synced) remains intact for that account.
+      syncEpoch += 1;
+      clearSyncTimer();
+      applyingRemote = true;
+      projects.value = [];
+      activeProjectId.value = null;
+      activeBlockerId.value = null;
+      applyingRemote = false;
+      localDirty = false;
+      cloudReady.value = false;
+      cloudRevision.value = null;
+      cloudUpdatedAt.value = null;
+      cloudConflict.value = null;
+      cloudError.value = null;
+      cloudState.value = "local";
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // ignore storage denial
+      }
+    }
+    cloudOwner = ownerId;
+    storeOwner(ownerId);
+  }
+
+  function applyRemote(remote: ProjectWorkspace): void {
+    applyingRemote = true;
+    projects.value = parseProjectList(remote.projects);
+    if (!projects.value.some((project) => project.id === activeProjectId.value)) {
+      activeProjectId.value = projects.value[0]?.id ?? null;
+      activeBlockerId.value = null;
+    }
+    applyingRemote = false;
+    cloudReady.value = true;
+    cloudRevision.value = remote.revision;
+    cloudUpdatedAt.value = remote.updated_at;
+    cloudConflict.value = null;
+    cloudError.value = null;
+    localDirty = false;
+    cloudState.value = "synced";
+  }
+
+  function errorMessage(err: unknown): string {
+    return err instanceof Error ? err.message : "同步失败，请稍后重试";
+  }
+
+  function currentCloudState(): CloudSyncState {
+    return cloudState.value;
+  }
+
+  async function pushLocal(epoch: number): Promise<void> {
+    if (!cloudOwner || epoch !== syncEpoch) return;
+    if (syncInFlight) {
+      await syncInFlight;
+      if (epoch === syncEpoch && localDirty) scheduleSync();
+      return;
+    }
+    const owner = cloudOwner;
+    const sent = JSON.stringify(projects.value);
+    const baseRevision = cloudRevision.value ?? 0;
+    cloudState.value = "syncing";
+    cloudError.value = null;
+    const task = (async () => {
+      try {
+        const saved = await saveProjectWorkspace(JSON.parse(sent) as Project[], baseRevision);
+        if (epoch !== syncEpoch || cloudOwner !== owner) return;
+        cloudReady.value = true;
+        cloudRevision.value = saved.revision;
+        cloudUpdatedAt.value = saved.updated_at;
+        cloudConflict.value = null;
+        localDirty = JSON.stringify(projects.value) !== sent;
+        cloudState.value = "synced";
+      } catch (err) {
+        if (epoch !== syncEpoch || cloudOwner !== owner) return;
+        if (err instanceof ApiError && err.httpStatus === 409) {
+          try {
+            const remote = await fetchProjectWorkspace();
+            if (epoch !== syncEpoch || cloudOwner !== owner) return;
+            cloudConflict.value = remote;
+            cloudRevision.value = remote.revision;
+            cloudUpdatedAt.value = remote.updated_at;
+            cloudState.value = "conflict";
+            cloudError.value = null;
+            return;
+          } catch (fetchErr) {
+            cloudState.value = "offline";
+            cloudError.value = errorMessage(fetchErr);
+            return;
+          }
+        }
+        cloudState.value =
+          err instanceof ApiError && (err.httpStatus === null || err.httpStatus === 0)
+            ? "offline"
+            : "error";
+        cloudError.value = errorMessage(err);
+      }
+    })();
+    syncInFlight = task;
+    try {
+      await task;
+    } finally {
+      if (syncInFlight === task) syncInFlight = null;
+    }
+    const stateAfterPush = currentCloudState();
+    if (epoch === syncEpoch && localDirty && stateAfterPush === "synced") scheduleSync();
+  }
+
+  async function loadFromCloud(ownerId: string): Promise<void> {
+    prepareAccount(ownerId);
+    if (cloudOwner !== ownerId) return;
+    if (syncInFlight) await syncInFlight;
+    const epoch = ++syncEpoch;
+    clearSyncTimer();
+    cloudState.value = "syncing";
+    cloudError.value = null;
+    let remote: ProjectWorkspace;
+    try {
+      remote = await fetchProjectWorkspace();
+    } catch (err) {
+      if (epoch !== syncEpoch || cloudOwner !== ownerId) return;
+      cloudState.value = "offline";
+      cloudError.value = errorMessage(err);
+      return;
+    }
+    if (epoch !== syncEpoch || cloudOwner !== ownerId) return;
+    // JSONB does not preserve object key order. Normalise through the same
+    // parser before comparing so an unchanged cache is not mistaken for a
+    // conflict after a page reload.
+    remote = { ...remote, projects: parseProjectList(remote.projects) };
+    cloudReady.value = true;
+    if (remote.revision === 0) {
+      cloudRevision.value = 0;
+      cloudUpdatedAt.value = null;
+      if (projects.value.length > 0) {
+        localDirty = true;
+        await pushLocal(epoch);
+      } else {
+        localDirty = false;
+        cloudState.value = "synced";
+      }
+      return;
+    }
+    if (JSON.stringify(remote.projects) === JSON.stringify(projects.value)) {
+      cloudRevision.value = remote.revision;
+      cloudUpdatedAt.value = remote.updated_at;
+      cloudConflict.value = null;
+      localDirty = false;
+      cloudState.value = "synced";
+      return;
+    }
+    if (cloudRevision.value === null) {
+      if (projects.value.length === 0) {
+        applyRemote(remote);
+      } else {
+        cloudConflict.value = remote;
+        cloudRevision.value = remote.revision;
+        cloudUpdatedAt.value = remote.updated_at;
+        cloudState.value = "conflict";
+      }
+      return;
+    }
+    if (remote.revision > cloudRevision.value) {
+      if (!localDirty) {
+        applyRemote(remote);
+      } else {
+        cloudConflict.value = remote;
+        cloudRevision.value = remote.revision;
+        cloudUpdatedAt.value = remote.updated_at;
+        cloudState.value = "conflict";
+      }
+      return;
+    }
+    if (localDirty) scheduleSync();
+    else cloudState.value = "synced";
+  }
+
+  async function resolveCloudConflict(choice: "cloud" | "local"): Promise<void> {
+    const remote = cloudConflict.value;
+    if (!remote) return;
+    if (choice === "cloud") {
+      applyRemote(remote);
+      return;
+    }
+    cloudConflict.value = null;
+    cloudReady.value = true;
+    localDirty = true;
+    await pushLocal(syncEpoch);
+  }
+
+  async function retryCloudSync(): Promise<void> {
+    if (!cloudOwner) return;
+    if (cloudState.value === "conflict") return;
+    if (cloudRevision.value === null) {
+      await loadFromCloud(cloudOwner);
+    } else {
+      if (syncInFlight) await syncInFlight;
+      await pushLocal(syncEpoch);
+    }
+  }
+
+  function exportBackup(): string {
+    return buildProjectBackup(projects.value);
+  }
+
+  function importBackup(fileText: string): { added: number; updated: number; total: number } {
+    const incoming = parseProjectBackup(fileText);
+    const existingIds = new Set(projects.value.map((project) => project.id));
+    let updated = 0;
+    for (const project of incoming) if (existingIds.has(project.id)) updated += 1;
+    const merged = mergeProjectBackups(projects.value, incoming);
+    projects.value = merged;
+    if (!projects.value.some((project) => project.id === activeProjectId.value)) {
+      activeProjectId.value = projects.value[0]?.id ?? null;
+      activeBlockerId.value = null;
+    }
+    return { added: incoming.length - updated, updated, total: incoming.length };
+  }
+
   return {
     projects,
     activeProjectId,
     activeBlockerId,
     activeProject,
     currentBlocker,
+    cloudState,
+    cloudRevision,
+    cloudUpdatedAt,
+    cloudError,
+    cloudConflict,
+    prepareAccount,
+    loadFromCloud,
+    retryCloudSync,
+    resolveCloudConflict,
+    exportBackup,
+    importBackup,
     createProject,
     removeProject,
     addBlocker,
@@ -294,6 +572,9 @@ export const useProjectStore = defineStore("project", () => {
     updateBlockerNextStep,
     addRef,
     removeRef,
+    addIdea,
+    removeIdea,
+    useIdeaAsNextStep,
     selectProject,
     selectBlocker,
   };

@@ -564,8 +564,14 @@ class UpstreamClient:
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
         if enable_thinking is not None:
-            # v2.0.1：思考模式按调用方显式开关透传；None 不写字段（旧行为不变）。
-            payload["enable_thinking"] = enable_thinking
+            # v2.5.0：思考开关按供应商协议分流。DeepSeek 的 deepseek-flash
+            # 在长图解 prompt 上会把整个 max_tokens 花在 reasoning_content、
+            # 正文为空；它识别的开关是 thinking.type（实测 disabled 才稳定）。
+            # 其它供应商继续沿用既有 enable_thinking，None 时不写任何字段。
+            if (channel.provider or "").strip().lower() == "deepseek":
+                payload["thinking"] = {"type": "enabled" if enable_thinking else "disabled"}
+            else:
+                payload["enable_thinking"] = enable_thinking
         if enable_search:
             # 智谱官方联网参数：服务端执行搜索、把结果融进回答并标注来源，
             # 不需要客户端工具循环。search_result=True 让回答附带来源信息。
@@ -597,17 +603,13 @@ class UpstreamClient:
                 request = client.build_request("POST", _endpoint(channel.base_url), json=payload)
                 response = await client.send(request, stream=True)
             except httpx.TimeoutException as exc:
-                raise UpstreamConnectTimeout(
-                    "连接上游超时", retryable=True, emitted=False
-                ) from exc
+                raise UpstreamConnectTimeout("连接上游超时", retryable=True, emitted=False) from exc
             except httpx.HTTPError as exc:
                 # 只记异常类型：httpx 的错误消息可能含 URL（C7 要求 base_url 不外泄）。
                 logger.warning(
                     "上游连接失败 channel=%s err=%s", channel.name, exc.__class__.__name__
                 )
-                raise UpstreamConnectTimeout(
-                    "无法连接上游", retryable=True, emitted=False
-                ) from exc
+                raise UpstreamConnectTimeout("无法连接上游", retryable=True, emitted=False) from exc
 
             try:
                 if response.status_code != 200:
@@ -642,22 +644,14 @@ class UpstreamClient:
                 # 是首字超时还是总超时 —— 两者的处置不同：首字超时说明这条通道
                 # 根本起不来（换通道往往有效），总超时说明回答太长（换通道也一样慢）。
                 if emitted:
-                    raise UpstreamTotalTimeout(
-                        "生成超时", retryable=True, emitted=True
-                    ) from exc
-                raise UpstreamFirstByteTimeout(
-                    "上游无响应", retryable=True, emitted=False
-                ) from exc
+                    raise UpstreamTotalTimeout("生成超时", retryable=True, emitted=True) from exc
+                raise UpstreamFirstByteTimeout("上游无响应", retryable=True, emitted=False) from exc
             except httpx.HTTPError as exc:
                 # 流中途断开。emitted 决定可不可重试：已经吐过内容就禁止续传（A9），
                 # 一个字都没吐则仍属可重试的连接类错误。
                 if emitted:
-                    raise StreamAborted(
-                        "上游连接中断", retryable=False, emitted=True
-                    ) from exc
-                raise UpstreamError(
-                    "上游连接中断", retryable=True, emitted=False
-                ) from exc
+                    raise StreamAborted("上游连接中断", retryable=False, emitted=True) from exc
+                raise UpstreamError("上游连接中断", retryable=True, emitted=False) from exc
             finally:
                 # A2：超时必须**真正 abort 上游连接**。取消只让我们不再读它，那条
                 # TCP 连接与上游的生成任务都还活着 —— 上游继续生成继续计费，我们
@@ -705,18 +699,12 @@ def _classify_status(status_code: int, channel_name: str) -> UpstreamHTTPError:
     """
     if status_code == 429:
         logger.warning("上游返回 429 channel=%s（A8 应据此降档）", channel_name)
-        return UpstreamRateLimited(
-            "上游请求过于频繁", retryable=True, status_code=429
-        )
+        return UpstreamRateLimited("上游请求过于频繁", retryable=True, status_code=429)
     if status_code >= 500:
-        return UpstreamHTTPError(
-            "上游服务异常", retryable=True, status_code=status_code
-        )
+        return UpstreamHTTPError("上游服务异常", retryable=True, status_code=status_code)
     # 400/401/403/404 等：请求本身有问题，重试没有意义。
     logger.warning("上游返回 %s channel=%s，不重试", status_code, channel_name)
-    return UpstreamHTTPError(
-        "上游拒绝了请求", retryable=False, status_code=status_code
-    )
+    return UpstreamHTTPError("上游拒绝了请求", retryable=False, status_code=status_code)
 
 
 # asyncio 只在 stream() 里用，但 import 放顶部以便 mypy 与 ruff 一次看清依赖。

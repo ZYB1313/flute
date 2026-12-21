@@ -29,6 +29,7 @@ from app.api.v1 import (
     me,
     payments,
     pbl,
+    projects,
     public,
     quiz,
     results,
@@ -114,6 +115,7 @@ api_router.include_router(solve.router)
 # V2.3.0 Micro PBL：从真实问题里学一两个知识点的三幕微项目。判定以确定性为主，
 # 教练是唯一的自由问答入口（SSE）；内容不归属任何一本书，故不走 H1 按书隔离。
 api_router.include_router(pbl.router)
+api_router.include_router(projects.router)
 
 # 学习数据面（E4/E5/C8）：作答落库、复习队列、掌握度看板。不是 AI 入口，
 # 不走 SSE；H1 依赖与 ai.py 共享同一对象。

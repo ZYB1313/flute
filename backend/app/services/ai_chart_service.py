@@ -268,7 +268,9 @@ def _object(value: Any, name: str) -> dict[str, Any]:
 
 
 def _identifier(value: Any, name: str) -> str:
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", value):
+    # IDs only index JSON objects and compare by equality in the renderer. Names
+    # such as A' or B' are natural in geometry proofs, so allow a prime too.
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_'-]{1,24}", value):
         raise ChartValidationError(f"{name} 标识不合法")
     return value
 
@@ -637,6 +639,84 @@ def _validate_geometry(raw: dict[str, Any]) -> dict[str, Any]:
                 "element_ids": clean_ids,
             }
         )
+    # A segment is not an arc or a square. Refuse otherwise-valid specs that
+    # would teach a false picture, and let the one repair attempt add real
+    # polygon vertices or drop the fake shape.
+    has_square_polygon = any(
+        element["type"] == "polygon"
+        and any(word in element.get("label", "") for word in ("正方形", "矩形"))
+        for element in clean
+    )
+    for element in clean:
+        if element["type"] != "segment":
+            continue
+        if "弧" in element.get("label", ""):
+            raise ChartValidationError("线段不能当作弧线使用；请删去假弧线，只在步骤文字中说明")
+        if (
+            any(
+                word in element.get("label", "") + element.get("detail", "")
+                for word in ("正方形", "矩形")
+            )
+            and not has_square_polygon
+        ):
+            raise ChartValidationError("不能只用一个线段标签表示正方形或矩形；请画出 polygon 顶点")
+    # A picture that names a square / rectangle / right triangle must have
+    # coordinates that actually satisfy it. This catches pretty JSON that would
+    # still teach a false diagram (for example a 35×20 rectangle labelled a²).
+    for element in clean:
+        if element["type"] != "polygon":
+            continue
+        vertex_ids = element.get("points", [])
+        coords = [points[item] for item in vertex_ids]
+        claimed = element.get("label", "") + element.get("detail", "")
+        claimed += " ".join(
+            step["title"] + step["text"] for step in steps if element["id"] in step["element_ids"]
+        )
+        if any(word in claimed for word in ("正方形", "矩形", "长方形", "菱形", "直角三角形")):
+            if len(coords) < 3 or len(set(vertex_ids)) != len(vertex_ids):
+                raise ChartValidationError("标注了特殊四边形的 polygon 顶点不合法")
+            sides = [
+                math.dist(coords[index], coords[(index + 1) % len(coords)])
+                for index in range(len(coords))
+            ]
+            if min(sides) <= 1e-6:
+                raise ChartValidationError("特殊四边形的顶点重合，无法画出真实形状")
+            dots = []
+            for index in range(len(coords)):
+                prev = coords[(index - 1) % len(coords)]
+                here = coords[index]
+                nxt = coords[(index + 1) % len(coords)]
+                dots.append(
+                    (prev[0] - here[0]) * (nxt[0] - here[0])
+                    + (prev[1] - here[1]) * (nxt[1] - here[1])
+                )
+            if any(word in claimed for word in ("正方形", "矩形", "长方形")):
+                if len(coords) != 4 or any(
+                    abs(dot) > max(1.5, 0.06 * max(sides) ** 2) for dot in dots
+                ):
+                    raise ChartValidationError(
+                        "标为正方形或矩形的 polygon 实际四角不全是直角；请修正顶点坐标"
+                    )
+            if "正方形" in claimed or "菱形" in claimed:
+                if max(sides) - min(sides) > max(0.8, 0.04 * max(sides)):
+                    raise ChartValidationError(
+                        "标为正方形或菱形的 polygon 实际边长不相等；请修正顶点坐标"
+                    )
+            if "菱形" in claimed:
+                if len(coords) != 4 or any(
+                    abs(sides[i] - sides[(i + 2) % 4]) > max(0.8, 0.04 * max(sides))
+                    or abs(sides[(i + 1) % 4] - sides[(i + 3) % 4]) > max(0.8, 0.04 * max(sides))
+                    for i in range(2)
+                ):
+                    raise ChartValidationError("标为菱形的 polygon 实际对边不相等；请修正顶点坐标")
+            if "直角三角形" in claimed:
+                if not any(
+                    abs(dot) <= max(1.2, 0.06 * sides[i] * sides[(i - 1) % len(sides)])
+                    for i, dot in enumerate(dots)
+                ):
+                    raise ChartValidationError(
+                        "标为直角三角形的 polygon 实际没有直角；请修正顶点坐标"
+                    )
     return {"title": title, "summary": summary, "elements": clean, "steps": steps}
 
 
@@ -760,6 +840,15 @@ _KIND_RULES: Final[dict[str, str]] = {
         '"steps":[{"title":"观察","element_ids":["tri"],"text":"引导学生看什么"}]}。'
         "坐标是 0到100 的 SVG 画布，x 向右、y 向下；必须让图形在画布内且比例合理。"
         "elements 2到14个，type 只能是 point、segment、circle、polygon、angle；引用必须存在。"
+        "id 可用字母、数字、下划线、短横线或撇号，且所有引用必须与某个点的 id 完全一致。"
+        "没有弧线工具，禁止用 segment 冒充弧线；需要正方形或矩形时必须用 polygon 的真实顶点表示，"
+        "不能用一条线段配文字冒充。输出前逐个检查：每个图形都要忠于回答中的几何关系，"
+        "画不准确的关系宁可只在步骤文字中说明或省略该元素，也不要画错图。"
+        "用 polygon 画正方形时必须先算坐标：若边为 A(x1,y1)→B(x2,y2)，令 dx=x2-x1、dy=y2-y1，"
+        "另两点可写 A'=(x1-dy,y1+dx)、B'=(x2-dy,y2+dx)，并核对四条边等长、四角为直角；"
+        "若这些点超出画布或不能确定，宁可不画该正方形，只保留准确的原图并在步骤文字中解释。"
+        "遇到需要拼接多个正方形或辅助线才能完成的面积证明，若无法逐个核准顶点坐标，就省略拼接图，"
+        "只画能确定的基础图形；仍无法准确表达时返回 unsupported，不要编造。"
         "steps 2到5步，element_ids 每次引用1到8个存在的元素，逐步引导学生观察或推导。"
         "数字与关系必须忠于回答，不要声称未给出的平行、垂直、相切或全等。"
     ),

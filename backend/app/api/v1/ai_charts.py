@@ -127,6 +127,7 @@ async def _chart_body(
                 messages=messages,
                 request_id=f"{chart_id.hex}-{attempt + 1}",
                 max_tokens=pricing.max_output_tokens,
+                enable_thinking=False,
             ):
                 if event.kind is GatewayEventKind.DELTA:
                     text_parts.append(event.text)

@@ -8,21 +8,23 @@
  * LatexStepEditor 与公式管线）与引用 chip；卡状态左边线复用 callout
  * 语法（琥珀待解决/蓝求助中/绿已解决），学生零学习成本。
  *
- * 本期边界（用户口径「视觉上的后端先不用做」）：
- * * 数据全在本机（stores/project），手动建卡点，无竞赛素材库；
- * * AI 教练栏是占位说明，不接真实 AI；
- * * 防泄露纪律同样生效：卡点卡不预置标准解法。
+ * V2.5.0：项目本按账号同步（离线仍写本机缓存），可导出/导入备份；卡点教练
+ * 复用现有 AI 网关围绕当前草稿追问，回答里的好想法可收成 AI 想法卡进入画板。
+ * 防泄露纪律同样生效：卡点卡不预置标准解法，AI 提示也不是标准答案。
  *
  * 滚动纪律：外壳锁定＋页面自滚动（height:100%; overflow-y:auto;
  * overscroll-behavior:contain），底部留 env(safe-area-inset-bottom)。
  * 断点只用既有 900/640：≤900 右栏折叠为抽屉，≤640 左栏变横向 chip 条。
  */
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 
 import EmptyState from "@/components/common/EmptyState.vue";
+import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import ProjectBookDialog from "@/components/project/ProjectBookDialog.vue";
+import ProjectCoachPanel from "@/components/project/ProjectCoachPanel.vue";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
+import { useAuthStore } from "@/stores/auth";
 import {
   BLOCKER_STATUS_LABELS,
   useProjectStore,
@@ -32,6 +34,7 @@ import {
 
 const store = useProjectStore();
 const route = useRoute();
+const auth = useAuthStore();
 
 /* ---------------- 项目选择与新建 ---------------- */
 
@@ -155,6 +158,128 @@ function logTime(iso: string): string {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/* ---------------- v2.5.0：账号同步、导出备份、卡点教练 ---------------- */
+
+const initialCloudLoading = computed(
+  () =>
+    !!auth.user?.id &&
+    store.cloudRevision === null &&
+    (store.cloudState === "local" || store.cloudState === "syncing") &&
+    store.projects.length === 0,
+);
+
+// ReaderLayout owns the initial per-account load. When returning to this view
+// after the first load, refresh once to pick up edits made on another device.
+watch(
+  () => auth.user?.id,
+  (id) => {
+    if (!id) return;
+    store.prepareAccount(id);
+    if (store.cloudRevision !== null) void store.loadFromCloud(id);
+  },
+  { immediate: true },
+);
+
+const syncLabel = computed(() => {
+  switch (store.cloudState) {
+    case "syncing":
+      return "正在同步到账号…";
+    case "synced":
+      return "已同步到账号";
+    case "offline":
+      return "离线：更改已保存在本机";
+    case "conflict":
+      return "云端与本机都有新更改";
+    case "error":
+      return "同步未完成：更改仍在本机";
+    default:
+      return "仅保存在本机";
+  }
+});
+
+const syncMessage = ref("");
+const syncMessageIsError = ref(false);
+const importInput = ref<HTMLInputElement | null>(null);
+
+function exportProjects(): void {
+  if (!store.projects.length) return;
+  const blob = new Blob([store.exportBackup()], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  anchor.href = url;
+  anchor.download = `flute-project-book-${stamp}.json`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  syncMessageIsError.value = false;
+  syncMessage.value = `已导出 ${store.projects.length} 个项目（含卡点演算和 AI 想法卡）。`;
+}
+
+function pickImport(): void {
+  importInput.value?.click();
+}
+
+async function onImportFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  try {
+    if (file.size > 2 * 1024 * 1024) throw new Error("备份文件超过 2MB，请检查是否选对了文件");
+    const result = store.importBackup(await file.text());
+    syncMessageIsError.value = false;
+    syncMessage.value = `已导入 ${result.total} 个项目：新增 ${result.added} 个，按备份更新 ${result.updated} 个；其他本机项目保留。`;
+  } catch (err) {
+    syncMessageIsError.value = true;
+    syncMessage.value = err instanceof Error ? err.message : "导入失败，请检查备份文件";
+  } finally {
+    input.value = "";
+  }
+}
+
+function retrySync(): void {
+  void store.retryCloudSync();
+}
+
+function resolveConflict(choice: "cloud" | "local"): void {
+  void store.resolveCloudConflict(choice);
+}
+
+const coachBlocker = computed<ProjectBlocker | null>(() => {
+  const current = project.value;
+  if (!current) return null;
+  return (
+    current.blockers.find((item) => item.id === store.activeBlockerId) ??
+    current.blockers.find((item) => item.status !== "resolved") ??
+    current.blockers[0] ??
+    null
+  );
+});
+
+function saveCoachIdea(payload: { content: string; blockerId: string }): void {
+  const pid = store.activeProjectId;
+  if (!pid) return;
+  const id = store.addIdea(pid, payload);
+  if (id) {
+    syncMessageIsError.value = false;
+    syncMessage.value = "已把这条 AI 想法收进画板，你可以继续编辑卡点或把它设为下一步。";
+  }
+}
+
+function useIdea(ideaId: string): void {
+  const pid = store.activeProjectId;
+  if (pid && store.useIdeaAsNextStep(pid, ideaId)) {
+    syncMessageIsError.value = false;
+    syncMessage.value = "已把想法设为关联卡点的下一步。";
+  }
+}
+
+function removeIdea(ideaId: string): void {
+  const pid = store.activeProjectId;
+  if (pid) store.removeIdea(pid, ideaId);
+}
+
 onMounted(() => {
   // 深链 ?project=<id>（首页项目条带参直达）。
   const q = route.query.project;
@@ -165,7 +290,7 @@ onMounted(() => {
 <template>
   <div class="project">
     <!-- 无项目：空态＋新建入口（EmptyState 统一空态规范）。 -->
-    <div v-if="!hasProjects && !creating" class="project__empty">
+    <div v-if="!hasProjects && !creating && !initialCloudLoading" class="project__empty">
       <EmptyState
         variant="empty"
         title="还没有项目"
@@ -180,8 +305,16 @@ onMounted(() => {
           >
             新建一个项目
           </button>
+          <button class="project__btn" type="button" data-test="backup-import-empty" @click="pickImport">
+            导入备份
+          </button>
         </template>
       </EmptyState>
+    </div>
+
+    <div v-if="initialCloudLoading" class="project__sync-loading" data-test="project-sync-loading">
+      <span class="project__sync-spinner" aria-hidden="true" />
+      正在载入你账号里的项目本…
     </div>
 
     <!-- 新建项目表单（空态与顶栏入口共用）。 -->
@@ -257,9 +390,80 @@ onMounted(() => {
           data-test="project-rail-toggle"
           @click="toggleRail"
         >
-          {{ railOpen ? "收起日志" : "项目日志" }}
+          {{ railOpen ? "收起助手" : "项目助手" }}
         </button>
       </header>
+
+      <section class="project__syncbar" aria-label="项目本同步与备份">
+        <span class="project__sync-state" :class="`project__sync-state--${store.cloudState}`">
+          <i aria-hidden="true" />{{ syncLabel }}
+        </span>
+        <span
+          v-if="syncMessage"
+          class="project__sync-message"
+          :class="{ 'project__sync-message--error': syncMessageIsError }"
+          role="status"
+        >
+          {{ syncMessage }}
+        </span>
+        <span class="project__head-spacer" />
+        <button
+          v-if="store.cloudState === 'offline' || store.cloudState === 'error'"
+          class="project__btn project__btn--small"
+          type="button"
+          data-test="project-sync-retry"
+          @click="retrySync"
+        >
+          重试同步
+        </button>
+        <button
+          class="project__btn project__btn--small"
+          type="button"
+          data-test="project-export"
+          @click="exportProjects"
+        >
+          导出备份
+        </button>
+        <button
+          class="project__btn project__btn--small"
+          type="button"
+          data-test="project-import"
+          @click="pickImport"
+        >
+          导入备份
+        </button>
+      </section>
+
+      <section
+        v-if="store.cloudState === 'conflict' && store.cloudConflict"
+        class="project__conflict"
+        role="alert"
+        data-test="project-sync-conflict"
+      >
+        <div class="project__conflict-copy">
+          <strong>云端和这台设备都有新更改，需要你选一下</strong>
+          <p>
+            云端项目本版本 {{ store.cloudConflict.revision }}，本机也有尚未上传的修改。
+            这里不会自动覆盖：选择云端会丢弃本机这些修改；选择本机会用本机内容覆盖云端。
+          </p>
+        </div>
+        <button
+          class="project__btn project__btn--small"
+          type="button"
+          data-test="project-conflict-cloud"
+          @click="resolveConflict('cloud')"
+        >
+          使用云端版本
+        </button>
+        <button
+          class="project__btn project__btn--small project__btn--primary"
+          type="button"
+          data-test="project-conflict-local"
+          @click="resolveConflict('local')"
+        >
+          用本机版本覆盖云端
+        </button>
+      </section>
 
       <div class="project__body">
         <!-- 左栏：卡点清单（≤640 变顶部横向 chip 条）。 -->
@@ -449,6 +653,41 @@ onMounted(() => {
               </button>
             </footer>
           </article>
+
+          <article
+            v-for="idea in project.ideas"
+            :key="idea.id"
+            class="project-card project-card--idea"
+            :data-test="`project-idea-${idea.id}`"
+          >
+            <header class="project-card__head">
+              <span class="project-card__source">AI 想法</span>
+              <h2 class="project-card__title">{{ idea.title }}</h2>
+              <span class="project-card__status">想法卡</span>
+            </header>
+            <div class="project-idea__body">
+              <AiMarkdown :text="idea.content" />
+            </div>
+            <footer class="project-card__actions">
+              <button
+                class="project__btn project__btn--ask"
+                type="button"
+                :data-test="`project-idea-next-${idea.id}`"
+                @click="useIdea(idea.id)"
+              >
+                设为下一步
+              </button>
+              <span class="project__head-spacer" />
+              <button
+                class="project__btn project__btn--danger-ghost"
+                type="button"
+                :data-test="`project-idea-remove-${idea.id}`"
+                @click="removeIdea(idea.id)"
+              >
+                移除想法
+              </button>
+            </footer>
+          </article>
         </main>
 
         <!-- 右栏：项目日志＋AI 教练（--w-project-rail，可折叠；≤900 抽屉）。 -->
@@ -457,12 +696,12 @@ onMounted(() => {
           :class="{ 'project__rail--closed': !railOpen }"
           data-test="project-rail"
         >
-          <section class="project__coach">
-            <h2 class="project__rail-title">AI 教练</h2>
-            <p class="project__coach-note">
-              教练提示即将接入：卡点求助将沿用陪写的分级提示机制，不直接给标准解法。
-            </p>
-          </section>
+          <ProjectCoachPanel
+            class="project__coach"
+            :project="project"
+            :blocker="coachBlocker"
+            @save-idea="saveCoachIdea"
+          />
           <section class="project__log">
             <h2 class="project__rail-title">项目日志</h2>
             <p v-if="!logEntries.length" class="project__log-empty">还没有记录。</p>
@@ -485,6 +724,16 @@ onMounted(() => {
       @select="selectBook"
       @delete="deleteBook"
     />
+    <input
+      ref="importInput"
+      class="project__file-input"
+      type="file"
+      accept=".json,application/json"
+      tabindex="-1"
+      aria-hidden="true"
+      data-test="project-import-file"
+      @change="onImportFile"
+    />
   </div>
 </template>
 
@@ -501,6 +750,37 @@ onMounted(() => {
   display: grid;
   place-items: center;
   min-height: 60vh;
+}
+
+.project__sync-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 58vh;
+  color: var(--c-text-muted);
+  font-size: var(--fs-base);
+}
+
+.project__sync-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--c-border-strong);
+  border-top-color: var(--c-project);
+  border-radius: 50%;
+  animation: project-sync-spin 720ms linear infinite;
+}
+
+.project__file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* ---------------- 通用按钮/输入 ---------------- */
@@ -704,6 +984,96 @@ onMounted(() => {
   flex: 1;
 }
 
+/* ---------------- v2.5.0：账号同步条 / 冲突选择 ---------------- */
+
+.project__syncbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-sunken);
+  font-size: var(--fs-xs);
+}
+
+.project__sync-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--c-text-muted);
+  font-weight: 600;
+}
+
+.project__sync-state i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c-text-faint);
+}
+
+.project__sync-state--synced i {
+  background: var(--co-answer-edge);
+}
+
+.project__sync-state--syncing i {
+  background: var(--co-hint-edge);
+  animation: project-sync-pulse 900ms ease-in-out infinite alternate;
+}
+
+.project__sync-state--offline i,
+.project__sync-state--error i {
+  background: var(--c-accent);
+}
+
+.project__sync-state--conflict {
+  color: var(--co-notice-edge);
+}
+
+.project__sync-state--conflict i {
+  background: var(--co-notice-edge);
+}
+
+.project__sync-message {
+  min-width: 0;
+  color: var(--c-text-muted);
+  line-height: 1.5;
+}
+
+.project__sync-message--error {
+  color: var(--c-danger);
+}
+
+.project__conflict {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--co-notice-edge) 40%, var(--c-border));
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--co-notice-edge) 8%, var(--c-bg-elevated));
+}
+
+.project__conflict-copy {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.project__conflict-copy strong {
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+}
+
+.project__conflict-copy p {
+  margin: 3px 0 0;
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+
 /* ---------------- 三栏 ---------------- */
 
 .project__body {
@@ -833,6 +1203,37 @@ onMounted(() => {
 
 .project-card--resolved {
   border-left-color: var(--co-answer-edge);
+}
+
+.project-card--idea {
+  border-left-color: var(--c-project);
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--c-project) 7%, var(--c-bg-elevated)),
+      var(--c-bg-elevated) 42%
+    );
+}
+
+.project-card--idea .project-card__status {
+  color: var(--c-project);
+  font-weight: 650;
+}
+
+.project-idea__body {
+  min-width: 0;
+  color: var(--c-text);
+  font-size: var(--fs-base);
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.project-idea__body :deep(.ai-md) {
+  line-height: 1.75;
+}
+
+.project-idea__body :deep(.ai-md > :last-child) {
+  margin-bottom: 0;
 }
 
 .project-card__head {
@@ -1019,6 +1420,21 @@ onMounted(() => {
   }
 }
 
+@keyframes project-sync-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes project-sync-pulse {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 /* ---------------- 平板/手机（既有断点，不新增第四档） ---------------- */
 
 @media (max-width: 900px) {
@@ -1094,7 +1510,9 @@ onMounted(() => {
 /* reduced-motion：全部 scale/位移动效关闭。 */
 @media (prefers-reduced-motion: reduce) {
   .project__create,
-  .project-card {
+  .project-card,
+  .project__sync-spinner,
+  .project__sync-state--syncing i {
     animation: none;
   }
 

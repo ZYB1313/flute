@@ -436,6 +436,19 @@ export async function apiPost<T>(
   }
 }
 
+/** PUT a complete resource and unwrap (used by the account project snapshot). */
+export async function apiPut<T>(
+  url: string,
+  body: Record<string, unknown>,
+  config?: AxiosRequestConfig,
+): Promise<T> {
+  try {
+    return unwrap<T>(await http.put<OkEnvelope<T>>(url, body, config));
+  } catch (err) {
+    throw toApiError(err);
+  }
+}
+
 /**
  * DELETE and unwrap.
  *

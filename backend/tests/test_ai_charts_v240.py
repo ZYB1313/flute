@@ -152,6 +152,41 @@ def test_parse_accepts_fenced_json_and_unsupported_marker() -> None:
         parse_chart_response("flowchart", json.dumps({"unsupported": True, "reason": "不适合"}))
 
 
+def test_geometry_accepts_prime_labels_and_rejects_fake_square_or_arc() -> None:
+    def shape(bottom_right: tuple[float, float]) -> dict[str, Any]:
+        return {
+            "title": "正方形的面积",
+            "elements": [
+                {"id": "A", "type": "point", "x": 10, "y": 10},
+                {"id": "B", "type": "point", "x": 30, "y": 10},
+                {"id": "B'", "type": "point", "x": bottom_right[0], "y": bottom_right[1]},
+                {"id": "A'", "type": "point", "x": 10, "y": 30},
+                {
+                    "id": "sq",
+                    "type": "polygon",
+                    "points": ["A", "B", "B'", "A'"],
+                    "label": "正方形",
+                },
+                {"id": "side", "type": "segment", "from": "A", "to": "B", "label": "边AB"},
+            ],
+            "steps": [
+                {"title": "看正方形", "text": "观察四条边", "element_ids": ["sq"]},
+                {"title": "看一条边", "text": "关注边AB", "element_ids": ["side"]},
+            ],
+        }
+
+    valid = validate_chart_spec("geometry", shape((30, 30)))
+    assert valid["elements"][2]["id"] == "B'"
+    with pytest.raises(ChartValidationError, match="直角"):
+        validate_chart_spec("geometry", shape((30, 20)))
+    arc = _geometry()
+    arc["elements"].append(
+        {"id": "fake_arc", "type": "segment", "from": "A", "to": "B", "label": "弧AB"}
+    )
+    with pytest.raises(ChartValidationError, match="弧线"):
+        validate_chart_spec("geometry", arc)
+
+
 class _FakeGateway:
     def __init__(self, answers: list[str]) -> None:
         self.answers = answers
@@ -164,8 +199,15 @@ class _FakeGateway:
         messages: list[dict[str, str]],
         request_id: str | None = None,
         max_tokens: int | None = None,
+        enable_thinking: bool | None = None,
     ) -> AsyncIterator[GatewayEvent]:
-        self.calls.append({"messages": messages, "max_tokens": max_tokens})
+        self.calls.append(
+            {
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "enable_thinking": enable_thinking,
+            }
+        )
         answer = self.answers[len(self.calls) - 1]
         yield GatewayEvent(GatewayEventKind.DELTA, text=answer[:8])
         yield GatewayEvent(GatewayEventKind.DELTA, text=answer[8:])
@@ -252,6 +294,7 @@ def test_chart_stream_retries_invalid_output_then_saves(
     assert "progress" in [item["type"] for item in events]
     assert len(gateway.calls) == 2
     assert gateway.calls[0]["max_tokens"] == 1600
+    assert gateway.calls[0]["enable_thinking"] is False
     assert gateway.calls[1]["messages"][-2]["role"] == "assistant"
     assert captured["ready"]["tokens"] == 642
     assert captured["ready"]["spec"]["title"] == "导数和变化率"

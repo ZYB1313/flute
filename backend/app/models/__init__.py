@@ -39,6 +39,7 @@ from app.models.pbl import (
 )
 from app.models.prompt_template import PromptTemplate
 from app.models.property_index import PropertyIndex, PropertyValue
+from app.models.project_workspace import ProjectWorkspace
 from app.models.self_build import MinerUToken, ParseJob, ParseQuota
 from app.models.session import LoginSession, VerificationCode
 from app.models.share import ShareLink
@@ -99,6 +100,8 @@ __all__ = [
     "ChannelUsage",
     # AI 交互图解（v2.4.0）-- 仅语义 JSON，与用户文字回答绑定保存
     "AiChart",
+    # 账号同步的「我的项目本」快照（v2.5.0）
+    "ProjectWorkspace",
     # skill 转写 (D 组) -- 压缩提示的版本与内容哈希，配置类不属用户态
     "PromptTemplate",
     # Credits (v1.4) -- 平台通用货币与只追加流水

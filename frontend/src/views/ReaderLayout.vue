@@ -22,14 +22,31 @@ import AppSidebar from "@/components/layout/AppSidebar.vue";
 import WatermarkLayer from "@/components/layout/WatermarkLayer.vue";
 import ScientificCalculator from "@/components/common/ScientificCalculator.vue";
 import { useAuthStore } from "@/stores/auth";
+import { useProjectStore } from "@/stores/project";
 import { useReaderStore } from "@/stores/reader";
 import { FONT_FAMILY_STACKS, useUiStore } from "@/stores/ui";
 
 const reader = useReaderStore();
 const ui = useUiStore();
 const auth = useAuthStore();
+const projectBook = useProjectStore();
 const route = useRoute();
 const message = useMessage();
+
+// The personal project book is account data, not global browser state. Clear a
+// previous account's in-memory/local cache synchronously before any signed-in
+// page (including the home project strip) renders, then load this account's
+// cloud snapshot. ProjectView refreshes again later only when it isn't the
+// initial in-flight load.
+watch(
+  () => auth.user?.id,
+  (id) => {
+    if (!id) return;
+    projectBook.prepareAccount(id);
+    void projectBook.loadFromCloud(id);
+  },
+  { immediate: true },
+);
 
 /**
  * 文档栏只在「有文档上下文」的页面出现。
