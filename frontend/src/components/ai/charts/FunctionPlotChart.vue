@@ -51,10 +51,15 @@ const titleId = `fp-title-${rawId}`;
 const descId = `fp-desc-${rawId}`;
 
 const chosenIndex = ref<number | null>(null);
+/** 0..1 position of the always-available x probe; independent of the parameter slider. */
+const probeFraction = ref(0.5);
+const draggingProbe = ref(false);
 watch(
   () => props.spec,
   () => {
     chosenIndex.value = null;
+    probeFraction.value = 0.5;
+    draggingProbe.value = false;
   },
 );
 
@@ -228,6 +233,86 @@ function onRangeInput(event: Event): void {
 
 function resetFrame(): void {
   chosenIndex.value = null;
+}
+
+function setProbeFraction(value: number): void {
+  probeFraction.value = clamp(value, 0, 1);
+}
+
+function onProbeRange(event: Event): void {
+  const target = event.target as HTMLInputElement | null;
+  const next = Number(target?.value);
+  if (!Number.isFinite(next)) return;
+  setProbeFraction(next / 1000);
+}
+
+function updateProbeFromPointer(event: PointerEvent): void {
+  const svg = event.currentTarget as SVGSVGElement | null;
+  if (!svg || props.mini) return;
+  const local = clientToViewBox(svg, event.clientX, event.clientY);
+  if (!local) return;
+  const box = plot.value;
+  setProbeFraction((local.x - box.left) / (box.right - box.left));
+}
+
+/** Map a client pointer position through the SVG CTM so letterboxed desktop plots stay accurate. */
+function clientToViewBox(
+  svg: SVGSVGElement,
+  clientX: number,
+  clientY: number,
+): { x: number; y: number } | null {
+  const ctm = svg.getScreenCTM?.();
+  if (ctm) {
+    try {
+      const point = svg.createSVGPoint();
+      point.x = clientX;
+      point.y = clientY;
+      const local = point.matrixTransform(ctm.inverse());
+      return { x: local.x, y: local.y };
+    } catch {
+      // Fall through to the aspect-ratio fallback below.
+    }
+  }
+  const rect = svg.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const scale = Math.min(rect.width / WIDTH, rect.height / HEIGHT);
+  if (scale <= 0) return null;
+  const offsetX = (rect.width - WIDTH * scale) / 2;
+  const offsetY = (rect.height - HEIGHT * scale) / 2;
+  return {
+    x: (clientX - rect.left - offsetX) / scale,
+    y: (clientY - rect.top - offsetY) / scale,
+  };
+}
+
+function onProbePointerDown(event: PointerEvent): void {
+  if (props.mini) return;
+  draggingProbe.value = true;
+  try {
+    (event.currentTarget as Element | null)?.setPointerCapture?.(event.pointerId);
+  } catch {
+    // Pointer capture is an enhancement; plain pointermove still works.
+  }
+  updateProbeFromPointer(event);
+}
+
+function onProbePointerMove(event: PointerEvent): void {
+  if (props.mini || !draggingProbe.value) return;
+  if (event.buttons === 0) {
+    draggingProbe.value = false;
+    return;
+  }
+  updateProbeFromPointer(event);
+}
+
+function endProbeDrag(event: PointerEvent): void {
+  if (!draggingProbe.value) return;
+  draggingProbe.value = false;
+  try {
+    (event.currentTarget as Element | null)?.releasePointerCapture?.(event.pointerId);
+  } catch {
+    // Already released by the browser / a cancelled pointer.
+  }
 }
 
 /* ------------------------------------------------------------- geometry */
@@ -463,6 +548,62 @@ const curve = computed(() =>
 );
 const hasCurve = computed(() => curve.value.pieces > 0);
 
+const probeCandidates = computed<{ x: number; y: number }[]>(() => {
+  const segments = activeFrame.value?.segments;
+  if (!Array.isArray(segments)) return [];
+  const points: { x: number; y: number }[] = [];
+  for (const segment of segments) {
+    if (!Array.isArray(segment)) continue;
+    for (const point of segment) {
+      if (!Array.isArray(point) || point.length < 2) continue;
+      const x = Number(point[0]);
+      const y = Number(point[1]);
+      if (
+        !isFiniteNumber(x) ||
+        !isFiniteNumber(y) ||
+        x < xRange.value.min - 1e-9 ||
+        x > xRange.value.max + 1e-9 ||
+        y < yRange.value.min - 1e-9 ||
+        y > yRange.value.max + 1e-9
+      ) {
+        continue;
+      }
+      points.push({ x, y });
+    }
+  }
+  return points;
+});
+
+const probeTargetX = computed(
+  () => xRange.value.min + (xRange.value.max - xRange.value.min) * probeFraction.value,
+);
+
+const probePoint = computed(() => {
+  const candidates = probeCandidates.value;
+  if (!candidates.length) return null;
+  let best = candidates[0]!;
+  let bestDelta = Math.abs(best.x - probeTargetX.value);
+  for (const point of candidates.slice(1)) {
+    const delta = Math.abs(point.x - probeTargetX.value);
+    if (delta < bestDelta) {
+      best = point;
+      bestDelta = delta;
+    }
+  }
+  return {
+    x: best.x,
+    y: best.y,
+    px: toX(best.x, plot.value, xRange.value),
+    py: toY(best.y, plot.value, yRange.value),
+  };
+});
+
+const probePercent = computed(() => Math.round(probeFraction.value * 1000));
+const probeXText = computed(() => formatNumber(probePoint.value?.x ?? probeTargetX.value, 4));
+const probeYText = computed(() =>
+  probePoint.value ? formatNumber(probePoint.value.y, 4) : "—",
+);
+
 /* ----------------------------------------------------------------- copy */
 
 const formulaText = computed(() => {
@@ -532,6 +673,10 @@ const svgDesc = computed(() => {
         :aria-labelledby="titleId"
         :aria-describedby="descId"
         preserveAspectRatio="xMidYMid meet"
+        @pointerdown="onProbePointerDown"
+        @pointermove="onProbePointerMove"
+        @pointerup="endProbeDrag"
+        @pointercancel="endProbeDrag"
       >
         <title :id="titleId">{{ svgTitle }}</title>
         <desc :id="descId">{{ svgDesc }}</desc>
@@ -627,6 +772,30 @@ const svgDesc = computed(() => {
           />
         </g>
 
+        <g v-if="!mini && probePoint" class="fp__probe-layer" aria-hidden="true">
+          <line
+            class="fp__probe-guide"
+            :x1="probePoint.px"
+            :x2="probePoint.px"
+            :y1="plot.top"
+            :y2="plot.bottom"
+          />
+          <line
+            class="fp__probe-guide"
+            :x1="plot.left"
+            :x2="probePoint.px"
+            :y1="probePoint.py"
+            :y2="probePoint.py"
+          />
+          <circle
+            class="fp__probe-dot"
+            data-test="fp-probe-dot"
+            :cx="probePoint.px"
+            :cy="probePoint.py"
+            r="4.2"
+          />
+        </g>
+
         <g class="fp__marks" aria-hidden="true">
           <template v-for="(mark, index) in markLayout.marks" :key="`mark-${index}-${mark.x}`">
             <line
@@ -707,6 +876,35 @@ const svgDesc = computed(() => {
       <span class="fp__eq" aria-hidden="true">=</span>
       <strong class="fp__num">{{ parameterValueText }}</strong>
     </p>
+
+    <div
+      v-if="!mini"
+      class="fp__probe"
+      role="group"
+      aria-label="函数值探针"
+    >
+      <span class="fp__probe-title">x 探针</span>
+      <input
+        class="fp__probe-range"
+        data-test="fp-probe"
+        type="range"
+        min="0"
+        max="1000"
+        step="1"
+        :value="probePercent"
+        aria-label="拖动探针读取函数值"
+        :aria-valuetext="`x = ${probeXText}，y = ${probeYText}`"
+        @input="onProbeRange"
+      />
+      <output
+        class="fp__probe-readout"
+        data-test="fp-probe-readout"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        x = {{ probeXText }} · y = {{ probeYText }}
+      </output>
+    </div>
   </div>
 </template>
 
@@ -751,6 +949,8 @@ const svgDesc = computed(() => {
   height: auto;
   max-height: 340px;
   overflow: hidden;
+  cursor: crosshair;
+  touch-action: pan-y;
 }
 
 .fp__plot {
@@ -791,6 +991,21 @@ const svgDesc = computed(() => {
   stroke-width: 2.7;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.fp__probe-guide {
+  stroke: var(--c-accent);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  opacity: 0.62;
+  pointer-events: none;
+}
+
+.fp__probe-dot {
+  fill: var(--c-bg-elev);
+  stroke: var(--c-accent);
+  stroke-width: 2.4;
+  pointer-events: none;
 }
 
 .fp__mark-guide {
@@ -863,6 +1078,51 @@ const svgDesc = computed(() => {
   max-width: 100%;
   margin: var(--sp-3) 0 0;
   white-space: normal;
+}
+
+.fp__probe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--sp-3);
+  margin-top: 10px;
+  padding: 8px 11px;
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  background: var(--c-bg-sunken);
+}
+
+.fp__probe-title {
+  flex: none;
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.fp__probe-range {
+  flex: 1 1 130px;
+  min-width: 84px;
+  height: 24px;
+  margin: 0;
+  accent-color: var(--c-accent);
+  cursor: pointer;
+}
+
+.fp__probe-range:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--c-accent);
+  outline-offset: 3px;
+}
+
+.fp__probe-readout {
+  flex: none;
+  min-width: 132px;
+  color: var(--c-accent);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .fp__symbol {
@@ -980,6 +1240,8 @@ const svgDesc = computed(() => {
 .fp--mini .fp__svg {
   height: 100%;
   max-height: 100%;
+  cursor: default;
+  touch-action: auto;
 }
 
 .fp--mini .fp__curve {

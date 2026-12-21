@@ -494,6 +494,7 @@ const svgDesc = computed(() => {
               v-for="shape in model.shapes"
               :key="shape.element.id"
               class="geo__el"
+              data-test="geo-element"
               :class="['geo__el--' + shape.kind, stateClass(shape.element.id)]"
               :role="mini ? undefined : 'button'"
               :tabindex="mini ? undefined : 0"
@@ -570,6 +571,7 @@ const svgDesc = computed(() => {
             :key="index"
             type="button"
             class="geo__step"
+            data-test="geo-step"
             :class="{ 'is-active': index === safeStepIndex }"
             :aria-current="index === safeStepIndex ? 'step' : undefined"
             :aria-label="`第 ${index + 1} 步：${step.title}`"
@@ -580,12 +582,19 @@ const svgDesc = computed(() => {
           </button>
         </div>
 
-        <div class="geo__panel" aria-live="polite" aria-atomic="true">
+        <div class="geo__panel" data-test="geo-panel" aria-live="polite" aria-atomic="true">
           <template v-if="selectedElement">
             <div class="geo__panel-head">
               <span class="geo__panel-kind">{{ typeLabel(selectedElement.type) }}</span>
               <strong class="geo__panel-title">{{ elementName(selectedElement) }}</strong>
-              <button type="button" class="geo__clear" @click="clearSelection">返回步骤</button>
+              <button
+                type="button"
+                class="geo__clear"
+                data-test="geo-clear"
+                @click="clearSelection"
+              >
+                返回步骤
+              </button>
             </div>
             <p class="geo__panel-text">
               {{ selectedElement.detail?.trim() || "这个元素暂无更多说明。" }}
@@ -607,6 +616,7 @@ const svgDesc = computed(() => {
           <button
             type="button"
             class="geo__nav"
+            data-test="geo-prev"
             :disabled="safeStepIndex <= 0"
             @click="previousStep"
           >
@@ -616,6 +626,7 @@ const svgDesc = computed(() => {
           <button
             type="button"
             class="geo__nav"
+            data-test="geo-next"
             :disabled="safeStepIndex >= totalSteps - 1"
             @click="nextStep"
           >

@@ -143,6 +143,7 @@ function isLit(id: string): boolean {
             v-for="node in layout.nodes"
             :key="node.id"
             class="cm__node"
+            data-test="cm-node"
             :class="{
               'is-selected': !mini && selected === node.id,
               'is-dim': !isLit(node.id),
@@ -168,11 +169,13 @@ function isLit(id: string): boolean {
         </g>
       </svg>
     </div>
-    <div v-if="!mini" class="cm__detail" aria-live="polite">
+    <div v-if="!mini" class="cm__detail" data-test="cm-detail" aria-live="polite">
       <template v-if="selectedNode">
         <div class="cm__detail-head">
           <strong>{{ selectedNode.label }}</strong>
-          <button type="button" class="cm__clear" @click="selected = null">查看全部</button>
+          <button type="button" class="cm__clear" data-test="cm-clear" @click="selected = null">
+            查看全部
+          </button>
         </div>
         <p>{{ selectedNode.detail || "点击其他概念继续看它们之间的关系。" }}</p>
         <ul v-if="selectedRelations.length" class="cm__relations">

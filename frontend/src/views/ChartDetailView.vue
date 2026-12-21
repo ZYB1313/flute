@@ -111,13 +111,17 @@ onMounted(() => void load());
 <style scoped>
 .chart-detail {
   width: 100%;
-  min-height: 100%;
-  padding: clamp(16px, 3vw, 34px) clamp(14px, 3vw, 32px) 60px;
+  height: 100%;
+  min-height: 0;
+  padding: clamp(14px, 2.4vw, 24px) clamp(12px, 2.4vw, 24px) 40px;
   overflow-x: clip;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .chart-detail__inner {
-  width: min(100%, 1080px);
+  width: min(100%, 940px);
   margin: 0 auto;
 }
 
@@ -160,7 +164,7 @@ onMounted(() => void load());
 }
 
 .chart-detail__head {
-  margin-bottom: 17px;
+  margin-bottom: 12px;
 }
 
 .chart-detail__kind {
@@ -178,9 +182,9 @@ onMounted(() => void load());
 }
 
 .chart-detail__head h1 {
-  margin: 9px 0 6px;
+  margin: 7px 0 4px;
   color: var(--c-text);
-  font-size: clamp(24px, 3.4vw, 38px);
+  font-size: clamp(21px, 2.8vw, 30px);
   line-height: 1.28;
   letter-spacing: -0.025em;
   overflow-wrap: anywhere;
@@ -197,13 +201,13 @@ onMounted(() => void load());
 }
 
 .chart-detail__stage {
-  padding: clamp(10px, 2vw, 20px);
+  padding: clamp(8px, 1.6vw, 14px);
   border: 1px solid var(--c-border);
-  border-radius: 22px;
+  border-radius: 18px;
   background:
     radial-gradient(circle at 88% 12%, color-mix(in srgb, var(--c-accent) 8%, transparent), transparent 38%),
     var(--c-bg-elev);
-  box-shadow: 0 12px 36px rgb(20 31 52 / 8%);
+  box-shadow: 0 7px 22px rgb(20 31 52 / 7%);
 }
 
 .chart-detail__stage :deep(.aic) {
@@ -226,11 +230,26 @@ onMounted(() => void load());
   margin-top: 4px;
 }
 
+.chart-detail__stage :deep(.fp__svg),
+.chart-detail__stage :deep(.geo__svg) {
+  max-height: 360px;
+}
+
+.chart-detail__stage :deep(.cm__svg) {
+  max-height: 300px;
+}
+
+.chart-detail__stage :deep(.aic__embedded-summary) {
+  margin: 0 2px 8px;
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+
 .chart-detail__answer {
-  margin-top: 22px;
-  padding: clamp(16px, 3vw, 26px);
+  margin-top: 16px;
+  padding: clamp(14px, 2.4vw, 20px);
   border: 1px solid var(--c-border);
-  border-radius: 19px;
+  border-radius: 16px;
   background: var(--c-bg-elev);
 }
 
@@ -305,8 +324,8 @@ onMounted(() => void load());
 
 @media (max-width: 640px) {
   .chart-detail__stage {
-    padding: 8px;
-    border-radius: 18px;
+    padding: 7px;
+    border-radius: 16px;
   }
   .chart-detail__question {
     margin-left: 0;

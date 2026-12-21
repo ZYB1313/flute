@@ -85,6 +85,7 @@ function go(index: number): void {
           <button
             type="button"
             class="fc__stepbtn"
+            data-test="fc-step"
             :aria-current="current === index ? 'step' : undefined"
             :aria-label="`第 ${index + 1} 步，共 ${stepCount} 步：${step.title || '未命名步骤'}`"
             :aria-controls="panelId"
@@ -99,6 +100,7 @@ function go(index: number): void {
       <div
         :id="panelId"
         class="fc__panel"
+        data-test="fc-panel"
         role="region"
         :aria-label="`步骤详情：${activeStep.title || `第 ${current + 1} 步`}`"
         aria-live="polite"
@@ -144,6 +146,7 @@ function go(index: number): void {
         <button
           type="button"
           class="fc__nav"
+          data-test="fc-prev"
           :disabled="isFirst"
           aria-label="上一步"
           @click="go(current - 1)"
@@ -163,6 +166,7 @@ function go(index: number): void {
         <button
           type="button"
           class="fc__nav fc__nav--primary"
+          data-test="fc-next"
           :disabled="isLast"
           aria-label="下一步"
           @click="go(current + 1)"

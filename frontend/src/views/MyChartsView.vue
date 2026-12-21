@@ -31,7 +31,7 @@ function preview(text: string): string {
     .replace(/[#>*_`~[\]]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return clean.length > 210 ? `${clean.slice(0, 210)}…` : clean;
+  return clean.length > 120 ? `${clean.slice(0, 120)}…` : clean;
 }
 
 function toggleReply(id: string): void {
@@ -158,13 +158,17 @@ onMounted(() => void load());
 <style scoped>
 .mycharts {
   width: 100%;
-  min-height: 100%;
-  padding: clamp(18px, 3vw, 38px) clamp(14px, 3vw, 34px) 56px;
+  height: 100%;
+  min-height: 0;
+  padding: clamp(14px, 2.2vw, 26px) clamp(12px, 2.4vw, 26px) 40px;
   overflow-x: clip;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .mycharts__inner {
-  width: min(100%, 1180px);
+  width: min(100%, 1120px);
   margin: 0 auto;
 }
 
@@ -172,12 +176,12 @@ onMounted(() => void load());
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 24px;
+  gap: 14px;
+  margin-bottom: 16px;
 }
 
 .mycharts__eyebrow {
-  margin: 0 0 8px;
+  margin: 0 0 5px;
   color: var(--c-accent);
   font-size: var(--fs-xs);
   font-weight: 650;
@@ -187,17 +191,17 @@ onMounted(() => void load());
 .mycharts__title {
   margin: 0;
   color: var(--c-text);
-  font-size: clamp(25px, 3.1vw, 38px);
+  font-size: clamp(23px, 2.6vw, 32px);
   line-height: 1.2;
   letter-spacing: -0.025em;
 }
 
 .mycharts__sub {
-  max-width: 640px;
-  margin: 10px 0 0;
+  max-width: 620px;
+  margin: 6px 0 0;
   color: var(--c-text-muted);
   font-size: var(--fs-sm);
-  line-height: 1.75;
+  line-height: 1.65;
 }
 
 .mycharts__count {
@@ -205,9 +209,9 @@ onMounted(() => void load());
   align-items: baseline;
   gap: 5px;
   flex: none;
-  padding: 9px 13px;
+  padding: 7px 11px;
   border: 1px solid var(--c-border);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   font-size: var(--fs-xs);
@@ -215,7 +219,7 @@ onMounted(() => void load());
 
 .mycharts__count strong {
   color: var(--c-text);
-  font-size: 20px;
+  font-size: 18px;
 }
 
 .mycharts__loading,
@@ -224,9 +228,9 @@ onMounted(() => void load());
   align-items: center;
   justify-content: center;
   gap: 10px;
-  min-height: 220px;
+  min-height: 180px;
   border: 1px dashed var(--c-border);
-  border-radius: 18px;
+  border-radius: 16px;
   color: var(--c-text-muted);
   font-size: var(--fs-sm);
 }
@@ -239,9 +243,9 @@ onMounted(() => void load());
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: clamp(32px, 8vw, 72px) 20px;
+  padding: clamp(28px, 6vw, 56px) 20px;
   border: 1px dashed color-mix(in srgb, var(--c-accent) 26%, var(--c-border));
-  border-radius: 22px;
+  border-radius: 18px;
   background:
     radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--c-accent) 9%, transparent), transparent 54%),
     var(--c-bg-elev);
@@ -250,7 +254,7 @@ onMounted(() => void load());
 
 .mycharts__empty-art {
   display: block;
-  width: 138px;
+  width: 120px;
   color: var(--c-accent);
 }
 
@@ -274,8 +278,8 @@ onMounted(() => void load());
 
 .mycharts__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 286px), 1fr));
+  gap: 14px;
   align-items: start;
 }
 
@@ -283,23 +287,23 @@ onMounted(() => void load());
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--c-border);
-  border-radius: 20px;
+  border-radius: 16px;
   background: var(--c-bg-elev);
-  box-shadow: 0 8px 28px rgb(20 31 52 / 6%);
+  box-shadow: 0 5px 18px rgb(20 31 52 / 5%);
   transition: transform 210ms ease, box-shadow 210ms ease, border-color 210ms ease;
 }
 
 .chart-card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-1px);
   border-color: color-mix(in srgb, var(--c-accent) 30%, var(--c-border));
-  box-shadow: 0 13px 32px rgb(20 31 52 / 10%);
+  box-shadow: 0 9px 24px rgb(20 31 52 / 9%);
 }
 
 .chart-card__thumb {
   position: relative;
   display: grid;
   place-items: stretch;
-  height: 196px;
+  height: 140px;
   overflow: hidden;
   border-bottom: 1px solid var(--c-border);
   background:
@@ -311,16 +315,22 @@ onMounted(() => void load());
   display: flex;
   align-items: center;
   height: 100%;
-  padding: 14px;
+  padding: 8px 10px;
 }
 
 .chart-card__thumb :deep(.aic__body) {
   flex: 1;
+  min-height: 0;
   max-height: 100%;
 }
 
 .chart-card__thumb :deep(.cm__svg) {
-  max-height: 166px;
+  max-height: 122px;
+}
+
+.chart-card__thumb :deep(.fp__svg),
+.chart-card__thumb :deep(.geo__svg) {
+  max-height: 122px;
 }
 
 .chart-card__hit {
@@ -340,7 +350,7 @@ onMounted(() => void load());
 }
 
 .chart-card__main {
-  padding: 15px 16px 16px;
+  padding: 11px 13px 13px;
 }
 
 .chart-card__meta {
@@ -348,11 +358,11 @@ onMounted(() => void load());
   align-items: center;
   gap: 9px;
   color: var(--c-text-faint);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .chart-card__kind {
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 999px;
   background: var(--c-accent-soft);
   color: var(--c-accent);
@@ -362,15 +372,15 @@ onMounted(() => void load());
 .chart-card__title {
   display: block;
   width: 100%;
-  margin: 9px 0 11px;
+  margin: 7px 0 8px;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--c-text);
   font: inherit;
-  font-size: 18px;
+  font-size: 16.5px;
   font-weight: 680;
-  line-height: 1.45;
+  line-height: 1.4;
   text-align: left;
   overflow-wrap: anywhere;
   cursor: pointer;
@@ -381,24 +391,24 @@ onMounted(() => void load());
 }
 
 .chart-card__reply {
-  padding: 11px 12px;
+  padding: 9px 10px;
   border-left: 2px solid color-mix(in srgb, var(--c-accent) 40%, var(--c-border));
-  border-radius: 0 11px 11px 0;
+  border-radius: 0 9px 9px 0;
   background: var(--c-bg-sunken);
 }
 
 .chart-card__reply-label {
   display: block;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   color: var(--c-text-faint);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 650;
   letter-spacing: 0.03em;
 }
 
 .chart-card__reply :deep(.ai-md) {
   font-size: var(--fs-sm);
-  max-height: 360px;
+  max-height: 300px;
   overflow-y: auto;
 }
 
@@ -406,12 +416,12 @@ onMounted(() => void load());
   margin: 0;
   color: var(--c-text-muted);
   font-size: var(--fs-sm);
-  line-height: 1.7;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
 .chart-card__more {
-  margin-top: 7px;
+  margin-top: 5px;
   padding: 2px 0;
   border: 0;
   background: transparent;
@@ -425,7 +435,7 @@ onMounted(() => void load());
 .chart-card__actions {
   display: flex;
   justify-content: flex-end;
-  margin-top: 12px;
+  margin-top: 9px;
 }
 
 @media (max-width: 720px) {
@@ -436,13 +446,17 @@ onMounted(() => void load());
     display: none;
   }
   .chart-card__thumb {
-    height: 176px;
+    height: 136px;
   }
   .chart-card__thumb :deep(.aic) {
-    padding: 10px;
+    padding: 7px 9px;
   }
   .chart-card__thumb :deep(.cm__svg) {
-    max-height: 152px;
+    max-height: 118px;
+  }
+  .chart-card__thumb :deep(.fp__svg),
+  .chart-card__thumb :deep(.geo__svg) {
+    max-height: 118px;
   }
   .chart-card:hover {
     transform: none;
