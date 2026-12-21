@@ -368,7 +368,7 @@ onBeforeUnmount(unbindKeyboard);
     @click="open = true"
   >
     <span class="calc-trigger__icon" aria-hidden="true">∑</span>
-    <span>计算器</span>
+    <span class="calc-trigger__label">计算器</span>
   </button>
 
   <FloatingPanel
@@ -486,8 +486,6 @@ onBeforeUnmount(unbindKeyboard);
   font: inherit;
   font-size: var(--fs-xs);
   font-weight: 600;
-  writing-mode: vertical-rl;
-  letter-spacing: 0.08em;
   cursor: pointer;
 }
 .calc-trigger:hover {
@@ -501,7 +499,16 @@ onBeforeUnmount(unbindKeyboard);
 .calc-trigger__icon {
   font-size: 17px;
   line-height: 1;
-  writing-mode: horizontal-tb;
+}
+/* 竖排只作用于文字本身。之前 writing-mode 写在按钮上，会和纵向 flex 的
+   主轴叠加，把图标与三个字压进同一条窄轨而重叠。 */
+.calc-trigger__label {
+  display: block;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  letter-spacing: 0.08em;
+  /* 行高要留足字面墨迹，1.0 时相邻竖排汉字的矩形会互相压住。 */
+  line-height: 1.2;
 }
 .calc {
   display: flex;

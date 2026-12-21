@@ -163,6 +163,48 @@ describe("问答模式", () => {
     wrapper.unmount();
   });
 
+  it("气泡可在输入条内收起/展开，全程不切换模式且保留草稿与历史", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    await wrapper.find("[data-test='capsule-bar']").trigger("click");
+    await wrapper.find("[data-test='capsule-mode-chat']").trigger("click");
+    const ai = useAiStore();
+    ai.messages.push(
+      { role: "user", content: "第一个问题" },
+      { role: "assistant", content: "第一条回答" },
+    );
+    await nextTick();
+    const input = wrapper.find("[data-test='capsule-input']");
+    await input.setValue("还没发出去的草稿");
+
+    const toggle = () => wrapper.find("[data-test='capsule-bubbles-toggle']");
+    expect(wrapper.find("[data-test='capsule-bubbles']").exists()).toBe(true);
+    expect(toggle().text()).toBe("收起");
+    expect(toggle().attributes("aria-label")).toBe("收起 AI 对话气泡");
+    expect(toggle().attributes("aria-expanded")).toBe("true");
+
+    await toggle().trigger("click");
+    await nextTick();
+    expect(wrapper.find("[data-test='capsule-bubbles']").exists()).toBe(false);
+    expect(toggle().text()).toBe("展开");
+    expect(toggle().attributes("aria-label")).toBe("展开 AI 对话气泡");
+    expect(toggle().attributes("aria-expanded")).toBe("false");
+    // 只隐藏气泡：模式 chip、可用输入、草稿和 store 历史都不变。
+    expect(wrapper.find("[data-test='capsule-chip']").text()).toContain("问答");
+    expect((input.element as HTMLInputElement).disabled).toBe(false);
+    expect((input.element as HTMLInputElement).value).toBe("还没发出去的草稿");
+    expect(ai.messages.map((message) => message.content)).toEqual(["第一个问题", "第一条回答"]);
+    expect(ai.mode).toBe("chat");
+
+    await toggle().trigger("click");
+    await nextTick();
+    expect(wrapper.find("[data-test='capsule-bubbles']").exists()).toBe(true);
+    expect(wrapper.find("[data-test='capsule-bubbles']").text()).toContain("第一条回答");
+    expect(toggle().text()).toBe("收起");
+    expect(wrapper.find("[data-test='capsule-chip']").text()).toContain("问答");
+    expect((input.element as HTMLInputElement).value).toBe("还没发出去的草稿");
+    wrapper.unmount();
+  });
+
   it("流式中输入禁用（重入保护可见）", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {

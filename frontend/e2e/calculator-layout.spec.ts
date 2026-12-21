@@ -46,9 +46,76 @@ async function openCalculator(page: Page) {
   return panel;
 }
 
+async function readTriggerLayout(page: Page) {
+  return page.evaluate(() => {
+    const button = document.querySelector<HTMLElement>('[data-test="calc-trigger"]')!;
+    const label = button.querySelector<HTMLElement>(".calc-trigger__label")!;
+    const icon = button.querySelector<HTMLElement>(".calc-trigger__icon")!;
+    const box = (rect: DOMRect) => ({
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height,
+    });
+    const range = document.createRange();
+    const text = label.firstChild!;
+    const glyphs: ReturnType<typeof box>[] = [];
+    for (let index = 0; index < (label.textContent ?? "").length; index += 1) {
+      range.setStart(text, index);
+      range.setEnd(text, index + 1);
+      glyphs.push(box(range.getBoundingClientRect()));
+    }
+    return {
+      button: box(button.getBoundingClientRect()),
+      label: box(label.getBoundingClientRect()),
+      icon: box(icon.getBoundingClientRect()),
+      glyphs,
+      buttonWriting: getComputedStyle(button).writingMode,
+      labelWriting: getComputedStyle(label).writingMode,
+      labelText: label.textContent,
+    };
+  });
+}
+
 for (const { name, viewport } of WIDE_VIEWPORTS) {
   test.describe(`${name} · 科学计算器普通模式布局`, () => {
     test.use({ viewport });
+
+    test("展开前的计算器入口：图标与竖排三字各占其位，不重叠不出界", async ({ page }) => {
+      await signInReader(page);
+      await page.goto("/app");
+      const trigger = page.locator('[data-test="calc-trigger"]');
+      await expect(trigger).toBeVisible();
+      await expect(trigger).toBeInViewport();
+      const m = await readTriggerLayout(page);
+      expect(m.labelText).toBe("计算器");
+      expect(m.buttonWriting).toBe("horizontal-tb");
+      expect(m.labelWriting).toBe("vertical-rl");
+      expect(m.glyphs.length).toBeGreaterThanOrEqual(3);
+      expect(m.icon.bottom).toBeLessThanOrEqual(m.label.top + 0.5);
+      for (const g of m.glyphs) {
+        expect(g.left).toBeGreaterThanOrEqual(m.button.left - 1);
+        expect(g.right).toBeLessThanOrEqual(m.button.right + 1);
+        expect(g.top).toBeGreaterThanOrEqual(m.button.top - 1);
+        expect(g.bottom).toBeLessThanOrEqual(m.button.bottom + 1);
+      }
+      for (let i = 0; i < m.glyphs.length; i += 1) {
+        for (let j = i + 1; j < m.glyphs.length; j += 1) {
+          const a = m.glyphs[i]!;
+          const b = m.glyphs[j]!;
+          const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          // 字形矩形有亚像素舍入（实测相邻仅 0.016px 擦边），超过 0.5px 才算真重叠。
+          expect(
+            overlapX > 0.5 && overlapY > 0.5,
+            `glyphs ${i}/${j} overlap ${overlapX.toFixed(2)}x${overlapY.toFixed(2)}`,
+          ).toBe(false);
+        }
+      }
+      expect(m.label.height).toBeGreaterThan(m.label.width);
+    });
 
     test("普通模式键区占满舞台，科学键不占宽，切回普通模式后仍正常", async ({ page }) => {
       await signInReader(page);

@@ -17,7 +17,7 @@ import re
 import uuid
 from typing import Any, Final, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -52,7 +52,9 @@ __all__ = [
     "load_owned_error_item",
     "opening_lead_for_steps",
     "problem_student_projection",
+    "problem_visible_to_user",
     "require_solve_enabled",
+    "solve_problem_account_clause",
     "solve_trial_usage",
     "step_latex_from_md",
     "visible_published_problems",
@@ -66,6 +68,21 @@ SOLVE_TRIAL_LIMIT: Final[int] = 5
 
 #: V2.2.1（需求②）：每道改错题恰好注入一个典型错误步（典型可解释，绝不乱改）。
 _MAX_ERROR_STEPS: Final[int] = 1
+
+
+def solve_problem_account_clause(user_id: uuid.UUID) -> Any:
+    """Strict SQL visibility rule for account-generated solve problems.
+
+    Extracted problems belong to the book. Every ``source='ai'`` row belongs
+    exclusively to its composer; a NULL creator (legacy/deleted account) is
+    never treated as public.
+    """
+    return or_(SolveProblem.source != "ai", SolveProblem.created_by == user_id)
+
+
+def problem_visible_to_user(problem: SolveProblem, user_id: uuid.UUID) -> bool:
+    """Pure Python twin of :func:`solve_problem_account_clause`."""
+    return problem.source != "ai" or problem.created_by == user_id
 
 
 async def require_solve_enabled(session: AsyncSession) -> None:
@@ -425,6 +442,9 @@ async def load_owned_attempt(
     attempt = await repo.get(attempt_id)
     if attempt is None:
         raise NotFound("作答不存在")
+    problem = await session.get(SolveProblem, attempt.problem_id)
+    if problem is None or not problem_visible_to_user(problem, user_id):
+        raise NotFound("作答不存在")
     return cast(SolveAttempt, attempt)
 
 
@@ -447,6 +467,9 @@ async def load_owned_error_item(
     repo = UserScopedRepository(session, SolveErrorItem, user_id=user_id)
     item = await repo.get(item_id)
     if item is None:
+        raise NotFound("错题不存在")
+    problem = await session.get(SolveProblem, item.problem_id)
+    if problem is None or not problem_visible_to_user(problem, user_id):
         raise NotFound("错题不存在")
     return cast(SolveErrorItem, item)
 

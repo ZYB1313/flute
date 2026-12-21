@@ -594,7 +594,7 @@ async def test_check_falls_back_when_gateway_fails(
     space = await _seed_book(db, slug="alt-fail")
     # 直接落一道 AI 题与作答（生成通路坏了不影响本题语境的存在）。
     problem = SolveProblem(
-        space_id=space.id, node_id=None, source="ai", ordinal=1,
+        space_id=space.id, node_id=None, source="ai", created_by=user.id, ordinal=1,
         title="AI", statement_md="s", answer_md="a",
         status=SolveProblemStatus.PUBLISHED,
         meta={"solution_md": "a", "alternative_hints": ["等价"]},

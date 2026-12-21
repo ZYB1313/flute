@@ -49,6 +49,8 @@ const ui = useUiStore();
 const mode = ref<"chat" | "feynman" | "quiz" | null>(null);
 /** 模式抽屉开合。 */
 const drawerOpen = ref(false);
+/** 问答气泡是否由用户手动收起（只影响气泡显示，不改当前模式/输入）。 */
+const bubblesCollapsed = ref(false);
 /** 胶囊本地输入（问答/费曼共用；各 store 的草稿仍由各自面板维护）。 */
 const text = ref("");
 /** 章节提示：DocView 广播当前章节，供费曼/命题预填。 */
@@ -77,7 +79,13 @@ const capsuleRetracted = ref(false);
 const barHidden = computed(() => dockOpen.value || ui.aiRailOpen || capsuleRetracted.value);
 
 /** 气泡浮层是否渲染（可见且未收起）。 */
-const showBubbles = computed(() => bubblesVisible.value && !capsuleRetracted.value && !dockOpen.value);
+const showBubbles = computed(
+  () =>
+    bubblesVisible.value &&
+    !capsuleRetracted.value &&
+    !dockOpen.value &&
+    !(mode.value === "chat" && bubblesCollapsed.value),
+);
 
 /** 命题会话是否存在（无论浮窗是否隐藏）——决定「答题窗口」按钮显隐（需求7）。 */
 const quizSessionActive = computed(
@@ -165,6 +173,15 @@ const bubbles = computed<Bubble[]>(() => {
     .map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: m.content }));
 });
 
+const canToggleBubbles = computed(
+  () =>
+    mode.value === "chat" &&
+    chatActive.value &&
+    bubbles.value.length > 0 &&
+    !barHidden.value,
+);
+const bubblesToggleLabel = computed(() => (bubblesCollapsed.value ? "展开" : "收起"));
+
 /** 按年龄的透明度：最新 1.0，越旧越淡（渐变渐隐的第一层）。 */
 function bubbleOpacity(index: number): number {
   const age = bubbles.value.length - 1 - index;
@@ -173,6 +190,11 @@ function bubbleOpacity(index: number): number {
 
 function toggleDrawer(): void {
   drawerOpen.value = !drawerOpen.value;
+}
+
+function toggleBubbles(): void {
+  if (!canToggleBubbles.value) return;
+  bubblesCollapsed.value = !bubblesCollapsed.value;
 }
 
 function onCapsuleClick(): void {
@@ -197,6 +219,7 @@ function selectMode(next: "chat" | "feynman" | "quiz"): void {
   }
   mode.value = next;
   drawerOpen.value = false;
+  bubblesCollapsed.value = false;
   text.value = "";
   capsuleRetracted.value = false;
   if (next === "chat") {
@@ -312,6 +335,7 @@ watch(
     quiz.reset();
     mode.value = null;
     drawerOpen.value = false;
+    bubblesCollapsed.value = false;
     text.value = "";
     capsuleRetracted.value = false;
     dockOpen.value = false;
@@ -347,6 +371,7 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
     <Transition name="capsule-fade">
       <div
         v-if="showBubbles"
+        id="ai-capsule-bubbles"
         class="ai-capsule__bubbles"
         data-test="capsule-bubbles"
         aria-live="polite"
@@ -499,6 +524,27 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
             @click.stop="resumeFeynman"
           >
             回到费曼模式
+          </button>
+          <button
+            v-if="canToggleBubbles"
+            type="button"
+            class="ai-capsule__bubbles-toggle"
+            data-test="capsule-bubbles-toggle"
+            :aria-label="bubblesCollapsed ? '展开 AI 对话气泡' : '收起 AI 对话气泡'"
+            :aria-expanded="!bubblesCollapsed"
+            aria-controls="ai-capsule-bubbles"
+            @click.stop="toggleBubbles"
+          >
+            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+              <path
+                :d="bubblesCollapsed ? 'M2.5 7.5 6 4l3.5 3.5' : 'M2.5 4.5 6 8l3.5-3.5'"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span>{{ bubblesToggleLabel }}</span>
           </button>
           <button
             type="button"
@@ -696,6 +742,35 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
 .ai-capsule__resume:hover {
   background: var(--c-accent);
   color: var(--c-text-inverse);
+}
+
+.ai-capsule__bubbles-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 3px;
+  min-height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: var(--c-bg-elev);
+  color: var(--c-text-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--t-fast),
+    border-color var(--t-fast),
+    background var(--t-fast);
+}
+
+.ai-capsule__bubbles-toggle:hover {
+  color: var(--c-accent);
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
 }
 
 /* ---- 模式抽屉 ----
@@ -912,6 +987,15 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   .ai-capsule__mode-desc {
     display: none;
   }
+
+  .ai-capsule__bubbles-toggle {
+    width: 32px;
+    padding: 0;
+  }
+
+  .ai-capsule__bubbles-toggle span {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -920,6 +1004,7 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   .capsule-fade-enter-active,
   .capsule-fade-leave-active,
   .ai-capsule__bar,
+  .ai-capsule__bubbles-toggle,
   .ai-capsule__bubble {
     transition: none;
   }

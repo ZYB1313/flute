@@ -887,6 +887,77 @@ describe("AppHeader / UserSettingsDialog：V2.1.1 设置入口与分组（契约
     const reduced = header.slice(header.indexOf("@media (prefers-reduced-motion: reduce)"));
     expect(reduced).toContain(".app-header__nav-item:active");
   });
+
+  it("v3.1.3：顶栏两端全屏按钮随浏览器全屏状态切换为退出全屏，再点可退出", async () => {
+    const { useSiteStore } = await import("@/stores/site");
+    const router = makeViewRouter();
+    await router.push("/");
+    await router.isReady();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useSiteStore().config = { solve_enabled: true } as never;
+
+    const root = document.documentElement;
+    const oldRoot = Object.getOwnPropertyDescriptor(root, "requestFullscreen");
+    const oldExit = Object.getOwnPropertyDescriptor(document, "exitFullscreen");
+    const oldEnabled = Object.getOwnPropertyDescriptor(document, "fullscreenEnabled");
+    const oldEl = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    let active: Element | null = null;
+    const request = vi.fn(async () => {
+      active = root;
+      document.dispatchEvent(new Event("fullscreenchange"));
+    });
+    const exit = vi.fn(async () => {
+      active = null;
+      document.dispatchEvent(new Event("fullscreenchange"));
+    });
+    Object.defineProperty(root, "requestFullscreen", { configurable: true, value: request });
+    Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exit });
+    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => active,
+    });
+    const restore = (key: PropertyKey, target: object, previous?: PropertyDescriptor) => {
+      if (previous) Object.defineProperty(target, key, previous);
+      else delete (target as Record<PropertyKey, unknown>)[key];
+    };
+    try {
+      const { default: AppHeader } = await import("@/components/layout/AppHeader.vue");
+      const wrapper = mount(AppHeader, { global: { plugins: [pinia, router] } });
+      await flushPromises();
+      const left = wrapper.find('[data-test="header-fullscreen-left"]');
+      const right = wrapper.find('[data-test="header-fullscreen-right"]');
+      expect(left.exists()).toBe(true);
+      expect(right.exists()).toBe(true);
+      expect(left.text()).toBe("全屏");
+      expect(right.text()).toBe("全屏");
+      const brand = wrapper.find(".app-header__brand").element;
+      const actions = wrapper.find(".app-header__actions").element;
+      expect(left.element.compareDocumentPosition(brand) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(actions.compareDocumentPosition(right.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      await left.trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(left.text()).toBe("退出全屏");
+      expect(right.text()).toBe("退出全屏");
+      expect(left.attributes("aria-pressed")).toBe("true");
+
+      await right.trigger("click");
+      await flushPromises();
+      expect(exit).toHaveBeenCalledTimes(1);
+      expect(left.text()).toBe("全屏");
+      expect(right.text()).toBe("全屏");
+      expect(right.attributes("aria-pressed")).toBe("false");
+      wrapper.unmount();
+    } finally {
+      restore("requestFullscreen", root, oldRoot);
+      restore("exitFullscreen", document, oldExit);
+      restore("fullscreenEnabled", document, oldEnabled);
+      restore("fullscreenElement", document, oldEl);
+    }
+  });
 });
 
 describe("HomeView：V2.1.2 第三屏进行中项目条（需求6）", () => {

@@ -252,6 +252,7 @@ async def _seed_problem(
     source: str = "ai",
     node: Any = None,
     created_at: datetime | None = None,
+    created_by: Any = None,
     with_refs: bool = True,
     ordinal: int = 1,
 ) -> SolveProblem:
@@ -259,6 +260,7 @@ async def _seed_problem(
         space_id=space.id,
         node_id=node.id if node is not None else None,
         source=source,
+        created_by=created_by,
         ordinal=ordinal,
         title=title,
         statement_md=f"题面：{title}",
@@ -353,10 +355,21 @@ async def test_list_problems_ai_newest_first(
     node = await _make_node(db, space=space, path="练习/a.md", title="练习", body="# x")
     now = datetime.now(UTC)
     await _seed_problem(
-        db, space=space, title="旧AI题", created_at=now - timedelta(hours=2), with_refs=False
+        db,
+        space=space,
+        title="旧AI题",
+        created_by=user.id,
+        created_at=now - timedelta(hours=2),
+        with_refs=False,
     )
     await _seed_problem(
-        db, space=space, title="新AI题", created_at=now, with_refs=False, ordinal=2
+        db,
+        space=space,
+        title="新AI题",
+        created_by=user.id,
+        created_at=now,
+        with_refs=False,
+        ordinal=2,
     )
     await _seed_problem(
         db, space=space, title="抽取题", source="extract", node=node, with_refs=False
@@ -389,10 +402,15 @@ async def test_recent_shapes_visibility_and_order(
     node = await _make_node(db, space=space_a, path="练习/a.md", title="练习", body="# x")
     now = datetime.now(UTC)
     p_old = await _seed_problem(
-        db, space=space_a, title="旧题", created_at=now - timedelta(hours=3), with_refs=False
+        db,
+        space=space_a,
+        title="旧题",
+        created_by=user.id,
+        created_at=now - timedelta(hours=3),
+        with_refs=False,
     )
     p_new = await _seed_problem(
-        db, space=space_b, title="新题", created_at=now, with_refs=False
+        db, space=space_b, title="新题", created_by=user.id, created_at=now, with_refs=False
     )
     p_hidden = await _seed_problem(
         db,
@@ -404,7 +422,12 @@ async def test_recent_shapes_visibility_and_order(
         with_refs=False,
     )
     p_foreign = await _seed_problem(
-        db, space=private_foreign, title="他人私有题", created_at=now, with_refs=False
+        db,
+        space=private_foreign,
+        title="他人私有题",
+        created_by=other.id,
+        created_at=now,
+        with_refs=False,
     )
     node.deleted_at = now
     attempt_old = SolveAttempt(
@@ -490,6 +513,7 @@ async def test_recent_problems_limited_to_last_48_hours(
         db,
         space=space,
         title="47小时新题",
+        created_by=user.id,
         created_at=now - timedelta(hours=47),
         with_refs=False,
         ordinal=1,
@@ -498,6 +522,7 @@ async def test_recent_problems_limited_to_last_48_hours(
         db,
         space=space,
         title="49小时旧题",
+        created_by=user.id,
         created_at=now - timedelta(hours=49),
         with_refs=False,
         ordinal=2,
@@ -564,6 +589,7 @@ async def test_recent_problems_cap_12_after_window_filter(
             db,
             space=space,
             title=f"窗内{i}",
+            created_by=user.id,
             created_at=now - timedelta(minutes=i),
             with_refs=False,
             ordinal=i,
@@ -572,6 +598,7 @@ async def test_recent_problems_cap_12_after_window_filter(
         db,
         space=space,
         title="窗外旧题",
+        created_by=user.id,
         created_at=now - timedelta(hours=49),
         with_refs=False,
         ordinal=14,
@@ -583,6 +610,156 @@ async def test_recent_problems_cap_12_after_window_filter(
     titles = [row["title"] for row in resp.json()["data"]["problems"]]
     # 窗内最新 12 道按 created_at 倒序；第 13 道与窗外旧题都不能占掉名额。
     assert titles == [f"窗内{i}" for i in range(1, 13)]
+
+
+@pytest.mark.asyncio
+async def test_ai_solve_problems_are_strictly_account_scoped(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """v3.1.3：AI 题只在命制者账号的题单/最近列表出现，无主遗留题也不公开。"""
+    owner = await _trial_user(db, email="v313-ai-owner@example.com")
+    other = await _trial_user(db, email="v313-ai-other@example.com")
+    await _grant_licence(db, owner)
+    await _grant_licence(db, other)
+    space = await _make_space(db, slug="v313-ai-scope", name="共享书")
+    node = await _make_node(db, space=space, path="练习/v313.md", title="练习", body="# x")
+    now = datetime.now(UTC)
+    own = await _seed_problem(
+        db, space=space, title="我的AI题", created_by=owner.id, created_at=now, with_refs=False
+    )
+    unowned = await _seed_problem(
+        db,
+        space=space,
+        title="无主历史AI题",
+        created_by=None,
+        created_at=now,
+        with_refs=False,
+        ordinal=3,
+    )
+    extracted = await _seed_problem(
+        db,
+        space=space,
+        title="抽取题",
+        source="extract",
+        node=node,
+        with_refs=False,
+        ordinal=1,
+    )
+    gateway = _FakeGateway()
+
+    async with _client(_app(gateway, session_factory, _auth_context(owner))) as client:
+        listed = (await client.get(f"/api/v1/solve/spaces/{space.slug}/problems")).json()["data"]
+        recent = (await client.get("/api/v1/solve/recent")).json()["data"]
+    own_titles = [row["title"] for row in listed["problems"]]
+    assert set(own_titles) == {"我的AI题", "抽取题"}
+    assert str(own.id) in {row["id"] for row in listed["problems"]}
+    assert str(unowned.id) not in {row["id"] for row in listed["problems"]}
+    assert {row["title"] for row in recent["problems"]} == {"我的AI题", "抽取题"}
+    assert str(extracted.id) in {row["id"] for row in recent["problems"]}
+
+    async with _client(_app(gateway, session_factory, _auth_context(other))) as client:
+        listed = (await client.get(f"/api/v1/solve/spaces/{space.slug}/problems")).json()["data"]
+        recent = (await client.get("/api/v1/solve/recent")).json()["data"]
+    assert [row["title"] for row in listed["problems"]] == ["抽取题"]
+    assert [row["title"] for row in recent["problems"]] == ["抽取题"]
+    assert str(own.id) not in {row["id"] for row in listed["problems"]}
+    assert str(unowned.id) not in {row["id"] for row in listed["problems"]}
+
+    # 无主题被隐藏是严格隔离，不代表任何人都不能继续使用自己名下的题。
+    gateway = _FakeGateway()
+    async with _client(_app(gateway, session_factory, _auth_context(owner))) as client:
+        started = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/attempts", json={"problem_id": str(own.id)}
+        )
+    assert started.status_code == 200, started.text
+
+
+@pytest.mark.asyncio
+async def test_foreign_or_unowned_ai_problem_is_404_on_every_student_entry(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """v3.1.3：他人/无主 AI 题不可开题，挂在名下的旧 attempt/error-item 也被隐藏。"""
+    owner = await _trial_user(db, email="v313-ai-owner2@example.com")
+    other = await _trial_user(db, email="v313-ai-other2@example.com")
+    await _grant_licence(db, owner)
+    await _grant_licence(db, other)
+    space = await _make_space(db, slug="v313-ai-entries", name="共享书")
+    now = datetime.now(UTC)
+    foreign = await _seed_problem(
+        db, space=space, title="别人的AI题", created_by=owner.id, created_at=now
+    )
+    unowned = await _seed_problem(
+        db,
+        space=space,
+        title="无主AI题",
+        created_by=None,
+        created_at=now,
+        ordinal=2,
+    )
+    bad_attempt = SolveAttempt(
+        user_id=other.id,
+        space_id=space.id,
+        problem_id=foreign.id,
+        status=SolveAttemptStatus.IN_PROGRESS,
+    )
+    bad_unowned_attempt = SolveAttempt(
+        user_id=other.id,
+        space_id=space.id,
+        problem_id=unowned.id,
+        status=SolveAttemptStatus.IN_PROGRESS,
+    )
+    bad_item = SolveErrorItem(
+        user_id=other.id,
+        space_id=space.id,
+        problem_id=foreign.id,
+        wrong_steps=[{"ordinal": 1, "latex": "wrong", "verdict": "incorrect"}],
+        first_error_idx=0,
+        stage=SolveErrorStage.LOCATED,
+    )
+    db.add_all([bad_attempt, bad_unowned_attempt, bad_item])
+    await db.commit()
+
+    gateway = _FakeGateway()
+    async with _client(_app(gateway, session_factory, _auth_context(other))) as client:
+        for pid in (foreign.id, unowned.id):
+            resp = await client.post(
+                f"/api/v1/solve/spaces/{space.slug}/attempts", json={"problem_id": str(pid)}
+            )
+            assert resp.status_code == 404
+        for suffix, body in [
+            (f"attempts/{bad_attempt.id}/hint", {"step_ordinal": 1}),
+            (f"attempts/{bad_unowned_attempt.id}/hint", {"step_ordinal": 1}),
+            (f"attempts/{bad_attempt.id}/reveal", {"upto_ordinal": 1}),
+            (f"error-items/{bad_item.id}/hint", {}),
+            (f"error-items/{bad_item.id}/step1", {"first_error_idx": 0}),
+            (f"error-items/{bad_item.id}/step2", {}),
+        ]:
+            resp = await client.post(f"/api/v1/solve/{suffix}", json=body)
+            assert resp.status_code == 404, f"{suffix}: {resp.status_code} {resp.text}"
+
+        # /check 的最近作答语境也只能取到本人可见题；越权 attempt 不能触发模型判定。
+        checked = await client.post(
+            "/api/v1/solve/check", json={"latex_a": "x^2+2*x+1", "latex_b": "(x+1)^2"}
+        )
+        assert checked.status_code == 200, checked.text
+        queue = (await client.get(f"/api/v1/solve/spaces/{space.slug}/error-items")).json()["data"]
+        recent = (await client.get("/api/v1/solve/recent")).json()["data"]
+    assert queue["items"] == []
+    assert all(row["title"] != "别人的AI题" for row in recent["attempts"])
+    assert all(row["title"] != "无主AI题" for row in recent["attempts"])
+    assert recent["error_items"] == []
+    assert gateway.calls == []
+
+    # 越权尝试没有新建 attempt；数据库仍是测试预置的两条无效归属行。
+    attempt_ids = {
+        row.id
+        for row in (
+            await db.execute(select(SolveAttempt).where(SolveAttempt.user_id == other.id))
+        )
+        .scalars()
+        .all()
+    }
+    assert attempt_ids == {bad_attempt.id, bad_unowned_attempt.id}
 
 
 # ---------------------------------------------------------------------------
@@ -597,7 +774,7 @@ async def test_idea_guidance_idempotent_and_no_verdict(
     user = await _trial_user(db, email="v211-idea@example.com")
     await _grant_licence(db, user)
     space = await _make_space(db, slug="v211-idea", name="书")
-    problem = await _seed_problem(db, space=space, title="思路题")
+    problem = await _seed_problem(db, space=space, title="思路题", created_by=user.id)
     attempt = SolveAttempt(
         user_id=user.id, space_id=space.id, problem_id=problem.id,
         status=SolveAttemptStatus.IN_PROGRESS,
@@ -647,7 +824,7 @@ async def test_idea_fallback_on_model_failure(
     user = await _trial_user(db, email="v211-idea-fb@example.com")
     await _grant_licence(db, user)
     space = await _make_space(db, slug="v211-idea-fb", name="书")
-    problem = await _seed_problem(db, space=space, title="兜底题")
+    problem = await _seed_problem(db, space=space, title="兜底题", created_by=user.id)
     attempt = SolveAttempt(
         user_id=user.id, space_id=space.id, problem_id=problem.id,
         status=SolveAttemptStatus.IN_PROGRESS,
@@ -678,7 +855,7 @@ async def test_hint_three_levels_third_writes_window(
     user = await _trial_user(db, email="v211-hint@example.com")
     await _grant_licence(db, user)
     space = await _make_space(db, slug="v211-hint", name="书")
-    problem = await _seed_problem(db, space=space, title="提示题")
+    problem = await _seed_problem(db, space=space, title="提示题", created_by=user.id)
     attempt = SolveAttempt(
         user_id=user.id, space_id=space.id, problem_id=problem.id,
         status=SolveAttemptStatus.IN_PROGRESS,
@@ -735,7 +912,7 @@ async def test_hint_l3_falls_back_to_reference_on_bad_fill(
     user = await _trial_user(db, email="v211-hint-fb@example.com")
     await _grant_licence(db, user)
     space = await _make_space(db, slug="v211-hint-fb", name="书")
-    problem = await _seed_problem(db, space=space, title="回退题")
+    problem = await _seed_problem(db, space=space, title="回退题", created_by=user.id)
     attempt = SolveAttempt(
         user_id=user.id, space_id=space.id, problem_id=problem.id,
         status=SolveAttemptStatus.IN_PROGRESS,
@@ -765,7 +942,7 @@ async def test_reveal_accepts_routine_anchor(
     user = await _trial_user(db, email="v211-reveal@example.com")
     await _grant_licence(db, user)
     space = await _make_space(db, slug="v211-reveal", name="书")
-    problem = await _seed_problem(db, space=space, title="填充题")
+    problem = await _seed_problem(db, space=space, title="填充题", created_by=user.id)
     attempt = SolveAttempt(
         user_id=user.id, space_id=space.id, problem_id=problem.id,
         status=SolveAttemptStatus.IN_PROGRESS,
@@ -795,7 +972,7 @@ async def test_step2_tiers_append_and_prompt_wording(
     user = await _trial_user(db, email="v211-explain@example.com")
     await _grant_licence(db, user)
     space = await _make_space(db, slug="v211-explain", name="书")
-    problem = await _seed_problem(db, space=space, title="解释题")
+    problem = await _seed_problem(db, space=space, title="解释题", created_by=user.id)
     item = SolveErrorItem(
         user_id=user.id,
         space_id=space.id,
@@ -857,7 +1034,7 @@ async def test_step2_requires_located_stage(
     user = await _trial_user(db, email="v211-explain-gate@example.com")
     await _grant_licence(db, user)
     space = await _make_space(db, slug="v211-explain-gate", name="书")
-    problem = await _seed_problem(db, space=space, title="未定位题")
+    problem = await _seed_problem(db, space=space, title="未定位题", created_by=user.id)
     item = SolveErrorItem(
         user_id=user.id,
         space_id=space.id,

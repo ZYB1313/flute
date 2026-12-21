@@ -31,6 +31,61 @@ const site = useSiteStore();
 const route = useRoute();
 const router = useRouter();
 
+type WebkitFullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitFullscreenEnabled?: boolean;
+  webkitExitFullscreen?: () => void | Promise<void>;
+};
+type WebkitFullscreenElement = HTMLElement & {
+  webkitRequestFullscreen?: () => void | Promise<void>;
+};
+
+const isFullscreen = ref(false);
+const fullscreenSupported = ref(true);
+const fullscreenActionLabel = computed(() => (isFullscreen.value ? "退出全屏" : "全屏"));
+const fullscreenIconPath = computed(() =>
+  isFullscreen.value
+    ? "M6 2v4H2M10 6V2h4M14 10h-4v4M6 14v-4H2"
+    : "M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4",
+);
+
+function fullscreenElement(): Element | null {
+  const doc = document as WebkitFullscreenDocument;
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
+function syncFullscreenState(): void {
+  isFullscreen.value = fullscreenElement() !== null;
+}
+
+function detectFullscreenSupport(): boolean {
+  const doc = document as WebkitFullscreenDocument;
+  const root = document.documentElement as WebkitFullscreenElement;
+  const enabled = doc.fullscreenEnabled ?? doc.webkitFullscreenEnabled ?? true;
+  return enabled && typeof (root.requestFullscreen ?? root.webkitRequestFullscreen) === "function";
+}
+
+/** 顶栏两端的全屏按钮共用同一浏览器状态；Esc 退出也由 fullscreenchange 同步。 */
+async function toggleFullscreen(): Promise<void> {
+  if (!fullscreenSupported.value) return;
+  const doc = document as WebkitFullscreenDocument;
+  const root = document.documentElement as WebkitFullscreenElement;
+  try {
+    if (fullscreenElement()) {
+      if (typeof doc.exitFullscreen === "function") await doc.exitFullscreen();
+      else await doc.webkitExitFullscreen?.();
+    } else if (typeof root.requestFullscreen === "function") {
+      await root.requestFullscreen();
+    } else {
+      await root.webkitRequestFullscreen?.();
+    }
+  } catch {
+    // Browser/permission refusal leaves fullscreenElement untouched; sync below
+    // keeps the label truthful instead of optimistically showing "退出全屏".
+  }
+  syncFullscreenState();
+}
+
 /**
  * Primary navigation, visible in the top bar rather than hidden in the avatar
  * menu. Tags and the graph are ways to *browse* the library, so they belong
@@ -396,6 +451,10 @@ onMounted(() => {
       .forEach((el) => navObserver?.observe(el));
   }
   window.addEventListener("resize", onResize);
+  fullscreenSupported.value = detectFullscreenSupport();
+  syncFullscreenState();
+  document.addEventListener("fullscreenchange", syncFullscreenState);
+  document.addEventListener("webkitfullscreenchange", syncFullscreenState);
   document.addEventListener("pointerdown", onDocPointer);
   document.addEventListener("keydown", onMenuKey);
   window.addEventListener("flute:credits-changed", onCreditsChanged);
@@ -412,6 +471,8 @@ onBeforeUnmount(() => {
   navObserver?.disconnect();
   navObserver = null;
   window.removeEventListener("resize", onResize);
+  document.removeEventListener("fullscreenchange", syncFullscreenState);
+  document.removeEventListener("webkitfullscreenchange", syncFullscreenState);
   document.removeEventListener("pointerdown", onDocPointer);
   document.removeEventListener("keydown", onMenuKey);
   window.removeEventListener("flute:credits-changed", onCreditsChanged);
@@ -445,6 +506,27 @@ watch(
 
 <template>
   <header class="app-header">
+    <button
+      class="app-header__fullscreen app-header__fullscreen--start"
+      type="button"
+      data-test="header-fullscreen-left"
+      :disabled="!fullscreenSupported"
+      :aria-label="fullscreenActionLabel"
+      :aria-pressed="isFullscreen"
+      :title="fullscreenSupported ? fullscreenActionLabel : '当前浏览器不支持全屏'"
+      @click="toggleFullscreen"
+    >
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+        <path
+          :d="fullscreenIconPath"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+      <span>{{ fullscreenActionLabel }}</span>
+    </button>
     <button
       class="app-header__brand"
       type="button"
@@ -706,6 +788,28 @@ watch(
       </div>
     </div>
 
+    <button
+      class="app-header__fullscreen app-header__fullscreen--end"
+      type="button"
+      data-test="header-fullscreen-right"
+      :disabled="!fullscreenSupported"
+      :aria-label="fullscreenActionLabel"
+      :aria-pressed="isFullscreen"
+      :title="fullscreenSupported ? fullscreenActionLabel : '当前浏览器不支持全屏'"
+      @click="toggleFullscreen"
+    >
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+        <path
+          :d="fullscreenIconPath"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+      <span>{{ fullscreenActionLabel }}</span>
+    </button>
+
     <FeedbackDialog v-model="feedbackOpen" />
     <InviteDialog v-model:open="inviteOpen" />
     <UserSettingsDialog v-model:open="settingsOpen" />
@@ -714,6 +818,46 @@ watch(
 </template>
 
 <style scoped>
+.app-header__fullscreen {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+  color: var(--c-text-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 180ms ease,
+    border-color 180ms ease,
+    background 180ms ease;
+}
+
+.app-header__fullscreen:hover:not(:disabled) {
+  color: var(--c-accent);
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.app-header__fullscreen[aria-pressed="true"] {
+  color: var(--c-accent);
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.app-header__fullscreen:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* 醒目积分余额徽标：强调色玻璃胶囊，数字加粗，一眼可见。 */
 .app-header__credits {
   display: inline-flex;
@@ -1180,8 +1324,8 @@ watch(
   line-height: 0;
 }
 
-/* 平板横屏：搜索收成图标，把宽度留给完整导航与右侧控制。 */
-@media (max-width: 1180px) {
+/* 1366–1440 单行顶栏加入两端全屏按钮后，搜索提前收成图标留出宽度。 */
+@media (max-width: 1460px) {
   .app-header__search-text,
   .app-header__expire,
   .app-header__kbd {
@@ -1234,12 +1378,21 @@ watch(
     padding: 0 var(--sp-2);
     font-size: var(--fs-xs);
   }
+
+  .app-header__fullscreen {
+    padding: 0 6px;
+    gap: 3px;
+  }
 }
 
 @media (max-width: 680px) {
   .app-header__title,
   .app-header__more,
   .app-header__credits-label {
+    display: none;
+  }
+
+  .app-header__fullscreen {
     display: none;
   }
 }
@@ -1255,6 +1408,7 @@ watch(
   .app-header__menu,
   .app-header__more,
   .app-header__icon-btn,
+  .app-header__fullscreen,
   .app-header__credits {
     transition: none;
   }

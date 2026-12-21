@@ -925,8 +925,8 @@ async def _persist_ai_problem(
     (space_id, ordinal) WHERE source='ai' 兜底；撞索引（并发同序号）时
     回滚到 savepoint 重取序号重试。
 
-    V2.2.0：记录 created_by（命制者），列表/最近动态按账号隔离；
-    历史行 created_by=NULL 视为公共题，所有人可见。
+    记录 created_by（命制者），所有学生入口按账号严格隔离；历史无主
+    AI 题（created_by=NULL）同样不公开。
 
     Args:
         session: database session (caller commits).

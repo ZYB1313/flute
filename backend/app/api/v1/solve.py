@@ -83,7 +83,9 @@ from app.services.solve_service import (
     load_owned_error_item,
     opening_lead_for_steps,
     problem_student_projection,
+    problem_visible_to_user,
     require_solve_enabled,
+    solve_problem_account_clause,
     solve_trial_usage,
     step_latex_from_md,
     visible_published_problems,
@@ -312,14 +314,16 @@ def _sse(payload: dict[str, Any]) -> str:
 
 
 async def _load_published_problem(
-    session: DbSession, *, problem_id: uuid.UUID, space_id: uuid.UUID
+    session: DbSession, *, problem_id: uuid.UUID, space_id: uuid.UUID, user_id: uuid.UUID
 ) -> SolveProblem:
-    """Load a published problem of this space or 404.
+    """Load a published problem of this space visible to the caller or 404.
 
     Args:
         session: database session.
         problem_id: the problem row id.
         space_id: server-resolved book id.
+        user_id: the caller; other accounts' AI problems are indistinguishable
+            from missing rows.
 
     Returns:
         SolveProblem: the published problem.
@@ -333,6 +337,7 @@ async def _load_published_problem(
                 SolveProblem.id == problem_id,
                 SolveProblem.space_id == space_id,
                 SolveProblem.status == SolveProblemStatus.PUBLISHED,
+                solve_problem_account_clause(user_id),
             )
         )
     ).scalar_one_or_none()
@@ -397,7 +402,10 @@ async def _latest_attempt_problem(session: DbSession, user_id: uuid.UUID) -> Sol
     ).scalar_one_or_none()
     if attempt is None:
         return None
-    return await session.get(SolveProblem, attempt.problem_id)
+    problem = await session.get(SolveProblem, attempt.problem_id)
+    if problem is None or not problem_visible_to_user(problem, user_id):
+        return None
+    return problem
 
 
 # ---------------------------------------------------------------------------
@@ -415,8 +423,8 @@ async def list_problems(
     """Published problems of one book whose source page the caller may read.
 
     V2.0.1：AI 生成题（source='ai'，node_id=NULL）没有来源节点；
-    V2.2.0 起 AI 题按账号隔离：只见本人命制的题与历史公共题
-    （created_by=NULL）；抽取题仍走节点可见性过滤。
+    AI 题严格按账号隔离：只见本人命制的题（历史无主 AI 题也不公开）；
+    抽取题仍走节点可见性过滤。
     """
     await require_solve_enabled(session)
     pairs = await visible_published_problems(session, scope=scope, space_id=space.space_id)
@@ -429,10 +437,7 @@ async def list_problems(
                     SolveProblem.space_id == space.space_id,
                     SolveProblem.status == SolveProblemStatus.PUBLISHED,
                     SolveProblem.source == "ai",
-                    or_(
-                        SolveProblem.created_by == current.user.id,
-                        SolveProblem.created_by.is_(None),
-                    ),
+                    SolveProblem.created_by == current.user.id,
                 )
                 # v2.1.1（需求4）：新出的题排最上面一行——按生成时间倒序。
                 .order_by(SolveProblem.created_at.desc(), SolveProblem.id.desc())
@@ -509,12 +514,8 @@ async def recent_activity(
                     SolveProblem.status == SolveProblemStatus.PUBLISHED,
                     SolveProblem.created_at >= func.now() - text("interval '48 hours'"),
                     or_(SolveProblem.node_id.is_(None), Node.deleted_at.is_(None)),
-                    # V2.2.0：他人命制的 AI 题不出现在我的最近列表（历史公共题保留）。
-                    or_(
-                        SolveProblem.source != "ai",
-                        SolveProblem.created_by == current.user.id,
-                        SolveProblem.created_by.is_(None),
-                    ),
+                    # AI 题严格按账号隔离；历史无主 AI 题也不进入任何人的最近列表。
+                    solve_problem_account_clause(current.user.id),
                 )
                 .order_by(SolveProblem.created_at.desc(), SolveProblem.id.desc())
                 .limit(12)
@@ -533,10 +534,12 @@ async def recent_activity(
         (
             await session.execute(
                 select(SolveAttempt)
+                .join(SolveProblem, SolveProblem.id == SolveAttempt.problem_id)
                 .where(
                     SolveAttempt.user_id == current.user.id,
                     SolveAttempt.deleted_at.is_(None),
                     SolveAttempt.space_id.in_(space_ids),
+                    solve_problem_account_clause(current.user.id),
                 )
                 .order_by(SolveAttempt.created_at.desc(), SolveAttempt.id.desc())
                 .limit(8)
@@ -551,7 +554,8 @@ async def recent_activity(
         title_rows = (
             await session.execute(
                 select(SolveProblem.id, SolveProblem.title).where(
-                    SolveProblem.id.in_(attempt_problem_ids)
+                    SolveProblem.id.in_(attempt_problem_ids),
+                    solve_problem_account_clause(current.user.id),
                 )
             )
         ).all()
@@ -583,10 +587,12 @@ async def recent_activity(
         (
             await session.execute(
                 select(SolveErrorItem)
+                .join(SolveProblem, SolveProblem.id == SolveErrorItem.problem_id)
                 .where(
                     SolveErrorItem.user_id == current.user.id,
                     SolveErrorItem.deleted_at.is_(None),
                     SolveErrorItem.space_id.in_(space_ids),
+                    solve_problem_account_clause(current.user.id),
                 )
                 .order_by(SolveErrorItem.created_at.desc(), SolveErrorItem.id.desc())
                 .limit(8)
@@ -605,6 +611,7 @@ async def recent_activity(
                 .where(
                     SolveProblem.id.in_(error_problem_ids),
                     or_(SolveProblem.node_id.is_(None), Node.deleted_at.is_(None)),
+                    solve_problem_account_clause(current.user.id),
                 )
             )
         ).all()
@@ -683,7 +690,9 @@ async def create_attempt(
     """Start (or reuse) an in-progress attempt on one published problem."""
     await require_solve_enabled(session)
     problem_id = parse_uuid_param(body.problem_id, what="problem_id")
-    await _load_published_problem(session, problem_id=problem_id, space_id=space.space_id)
+    await _load_published_problem(
+        session, problem_id=problem_id, space_id=space.space_id, user_id=current.user.id
+    )
     repo = UserScopedRepository(session, SolveAttempt, user_id=current.user.id)
     existing = await repo.list(
         space_id=space.space_id, problem_id=problem_id, status=SolveAttemptStatus.IN_PROGRESS
@@ -1826,6 +1835,7 @@ async def list_error_items(
                 .where(
                     SolveProblem.id.in_(problem_ids),
                     or_(SolveProblem.node_id.is_(None), Node.deleted_at.is_(None)),
+                    solve_problem_account_clause(current.user.id),
                 )
             )
         ).all()
