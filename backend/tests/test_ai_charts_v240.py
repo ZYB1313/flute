@@ -6,24 +6,28 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1 import ai_charts as charts_api
-from app.core.errors import NotFound
+from app.core.errors import AiChartTrialLimit, ErrorCode, NotFound
+from app.models.ai_chart import AiChart
 from app.models.credit import CreditAccount
 from app.models.enums import UserRole, UserStatus
 from app.models.user import User
-from app.services import ai_chart_service, config_service
+from app.services import access_service, ai_chart_service, config_service
 from app.services.ai_chart_service import (
     ChartValidationError,
     parse_chart_response,
     validate_chart_spec,
 )
 from app.services.ai_gateway.gateway import GatewayEvent, GatewayEventKind
+from app.services.ai_gateway.routing import MODEL_DEEPSEEK_FLASH, RoutingMode
 from app.services.credit_service import get_or_create_account
 
 
@@ -187,8 +191,46 @@ def test_geometry_accepts_prime_labels_and_rejects_fake_square_or_arc() -> None:
         validate_chart_spec("geometry", arc)
 
 
+def test_geometry_step_narration_does_not_claim_polygon_shape() -> None:
+    narrative = _geometry()
+    narrative["steps"].append(
+        {
+            "title": "比较面积",
+            "text": "以三边分别向外作正方形来比较面积",
+            "element_ids": ["tri"],
+        }
+    )
+    accepted = validate_chart_spec("geometry", narrative)
+    assert accepted["elements"][3]["label"] == "三角形"
+
+    # The polygon's OWN label still activates the strict coordinate gate.
+    wrong = _geometry()
+    wrong["elements"][3]["label"] = "正方形"
+    with pytest.raises(ChartValidationError, match="直角"):
+        validate_chart_spec("geometry", wrong)
+
+
+def test_function_plot_downsamples_natural_parameter_grid() -> None:
+    plot = _plot()
+    plot["parameter"] = {"symbol": "a", "min": 0, "max": 1, "step": 0.1, "default": 0.35}
+    spec = validate_chart_spec("function_plot", plot)
+    values = [frame["value"] for frame in spec["frames"]]
+    assert len(values) <= 9
+    assert values[0] == 0 and values[-1] == 1
+    assert any(abs(value - 0.35) < 1e-6 for value in values)
+    assert spec["parameter"]["default"] == 0.35
+    assert len(set(values)) == len(values)
+
+    # A tiny step is sampled down too instead of being rejected for length.
+    plot["parameter"] = {"symbol": "a", "min": 0, "max": 1, "step": 0.01, "default": 0.5}
+    downsized = validate_chart_spec("function_plot", plot)
+    assert len(downsized["frames"]) == 9
+    assert downsized["frames"][0]["value"] == 0
+    assert downsized["frames"][-1]["value"] == 1
+
+
 class _FakeGateway:
-    def __init__(self, answers: list[str]) -> None:
+    def __init__(self, answers: list[str | None]) -> None:
         self.answers = answers
         self.calls: list[dict[str, Any]] = []
 
@@ -200,15 +242,22 @@ class _FakeGateway:
         request_id: str | None = None,
         max_tokens: int | None = None,
         enable_thinking: bool | None = None,
+        preferred_models: Any = None,
+        preferred_channel_id: Any = None,
     ) -> AsyncIterator[GatewayEvent]:
         self.calls.append(
             {
                 "messages": messages,
                 "max_tokens": max_tokens,
                 "enable_thinking": enable_thinking,
+                "preferred_models": preferred_models,
+                "preferred_channel_id": preferred_channel_id,
             }
         )
         answer = self.answers[len(self.calls) - 1]
+        if answer is None:
+            yield GatewayEvent(GatewayEventKind.ERROR, text="AI 服务暂时不可用，请稍后再试")
+            return
         yield GatewayEvent(GatewayEventKind.DELTA, text=answer[:8])
         yield GatewayEvent(GatewayEventKind.DELTA, text=answer[8:])
         yield GatewayEvent(GatewayEventKind.USAGE, tokens=321)
@@ -295,6 +344,8 @@ def test_chart_stream_retries_invalid_output_then_saves(
     assert len(gateway.calls) == 2
     assert gateway.calls[0]["max_tokens"] == 1600
     assert gateway.calls[0]["enable_thinking"] is False
+    assert gateway.calls[0]["preferred_models"] == (MODEL_DEEPSEEK_FLASH,)
+    assert gateway.calls[1]["preferred_models"] == (MODEL_DEEPSEEK_FLASH,)
     assert gateway.calls[1]["messages"][-2]["role"] == "assistant"
     assert captured["ready"]["tokens"] == 642
     assert captured["ready"]["spec"]["title"] == "导数和变化率"
@@ -335,12 +386,195 @@ def test_chart_stream_failure_refunds(monkeypatch: pytest.MonkeyPatch) -> None:
     assert failed[0][2] == 642
 
 
+def _chart_pricing(attempts: int = 2) -> ai_chart_service.ChartPricing:
+    return ai_chart_service.ChartPricing(
+        price=50,
+        max_input_tokens=7000,
+        max_output_tokens=1600,
+        attempts=attempts,
+        target_margin=0.45,
+        estimated_cost_cny=0.05,
+        break_even_credits=45,
+        below_cost=False,
+        yuan_per_credit=0.00198,
+    )
+
+
+def _ready_stub(monkeypatch: pytest.MonkeyPatch, chart_id: uuid.UUID) -> dict[str, Any]:
+    captured: dict[str, Any] = {}
+
+    async def fake_ready(session: Any, *, chart_id: Any, spec: dict, tokens_used: int) -> Any:
+        captured["ready"] = {"spec": spec, "tokens": tokens_used}
+        return SimpleNamespace(
+            id=chart_id,
+            kind="concept_map",
+            title=spec["title"],
+            status="ready",
+            credits_cost=50,
+            created_at=None,
+            completed_at=None,
+            question="q",
+            answer_markdown="a",
+            spec=spec,
+        )
+
+    class _Session:
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def commit(self) -> None:
+            return None
+
+    monkeypatch.setattr(ai_chart_service, "mark_chart_ready", fake_ready)
+    monkeypatch.setattr("app.db.session.get_session_factory", lambda: _Session)
+    return captured
+
+
+def test_chart_stream_retries_transport_error_then_saves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chart_id = uuid.uuid4()
+    captured = _ready_stub(monkeypatch, chart_id)
+    gateway = _FakeGateway([None, json.dumps(_concept(), ensure_ascii=False)])
+
+    async def run() -> list[dict[str, Any]]:
+        return await _frames(
+            charts_api._chart_body(
+                chart_id=chart_id,
+                payload=_payload(),
+                gateway=gateway,
+                pricing=_chart_pricing(),
+            )
+        )
+
+    events = asyncio.run(run())
+    assert events[-1]["type"] == "done"
+    assert "progress" in [item["type"] for item in events]
+    assert len(gateway.calls) == 2
+    assert gateway.calls[0]["max_tokens"] == gateway.calls[1]["max_tokens"] == 1600
+    assert gateway.calls[0]["preferred_models"] == gateway.calls[1]["preferred_models"] == (
+        MODEL_DEEPSEEK_FLASH,
+    )
+    retry_text = gateway.calls[1]["messages"][-1]["content"]
+    assert gateway.calls[1]["messages"][-1]["role"] == "user"
+    assert "上一次模型调用中断" in retry_text
+    assert captured["ready"]["tokens"] == 321
+
+
+def test_chart_stream_transport_error_exhausts_attempts_and_refunds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chart_id = uuid.uuid4()
+    failed: list[tuple[Any, str, int]] = []
+
+    async def fake_failed(chart_id_: Any, error_text: str, tokens: int) -> None:
+        failed.append((chart_id_, error_text, tokens))
+
+    monkeypatch.setattr(charts_api, "_mark_failed", fake_failed)
+    gateway = _FakeGateway([None, None])
+
+    async def run() -> list[dict[str, Any]]:
+        return await _frames(
+            charts_api._chart_body(
+                chart_id=chart_id,
+                payload=_payload(),
+                gateway=gateway,
+                pricing=_chart_pricing(),
+            )
+        )
+
+    events = asyncio.run(run())
+    assert events[-1]["type"] == "error"
+    assert events[-1]["refunded"] is True
+    assert "AI 暂时繁忙" in events[-1]["text"]
+    assert len(gateway.calls) == 2
+    assert failed and failed[0][0] == chart_id
+
+
+def test_chart_create_preflight_prefers_deepseek(monkeypatch: pytest.MonkeyPatch) -> None:
+    pricing = _chart_pricing()
+
+    async def fake_pricing(session: Any) -> ai_chart_service.ChartPricing:
+        return pricing
+
+    monkeypatch.setattr(ai_chart_service, "chart_pricing", fake_pricing)
+
+    class _Stop(Exception):
+        pass
+
+    seen: dict[str, Any] = {}
+
+    class _Gateway:
+        async def ensure_available(self, mode: Any, **kwargs: Any) -> None:
+            seen["mode"] = mode
+            seen.update(kwargs)
+            raise _Stop()
+
+    current = SimpleNamespace(user=object(), user_id=uuid.uuid4())
+    with pytest.raises(_Stop):
+        asyncio.run(
+            charts_api.create_chart(
+                payload=_payload(),
+                session=None,  # type: ignore[arg-type]
+                current=current,  # type: ignore[arg-type]
+                gateway=_Gateway(),  # type: ignore[arg-type]
+            )
+        )
+    assert seen["mode"] is RoutingMode.CHAT
+    assert seen["preferred_models"] == (MODEL_DEEPSEEK_FLASH,)
+
+
 async def _user(session: AsyncSession, email: str) -> User:
     user = User(email=email, role=UserRole.USER, status=UserStatus.ACTIVE)
     session.add(user)
     await session.flush()
     await get_or_create_account(session, user_id=user.id)
     return user
+
+
+async def _trial_user(session: AsyncSession, email: str) -> User:
+    now = datetime.now(UTC)
+    user = User(
+        email=email,
+        role=UserRole.USER,
+        status=UserStatus.ACTIVE,
+        trial_started_at=now - timedelta(hours=1),
+        trial_end=now + timedelta(days=6),
+    )
+    session.add(user)
+    await session.flush()
+    await get_or_create_account(session, user_id=user.id)
+    return user
+
+
+async def _balance(session: AsyncSession, user: User) -> int:
+    return int(
+        await session.scalar(
+            select(CreditAccount.balance).where(CreditAccount.user_id == user.id)
+        )
+        or 0
+    )
+
+
+async def _create_ready_chart(session: AsyncSession, user: User) -> AiChart:
+    chart, _ = await ai_chart_service.create_chart(
+        session,
+        user=user,
+        kind="concept_map",
+        question="导数是什么？",
+        answer_markdown="导数描述函数在某一点的瞬时变化率，是差商的极限。" * 2,
+    )
+    saved = await ai_chart_service.mark_chart_ready(
+        session,
+        chart_id=chart.id,
+        spec=validate_chart_spec("concept_map", _concept()),
+        tokens_used=50,
+    )
+    assert saved is not None
+    return saved
 
 
 @pytest.mark.asyncio
@@ -353,7 +587,7 @@ async def test_chart_price_floor_with_db(session: AsyncSession) -> None:
     with pytest.raises(ai_chart_service.ServiceUnavailable):
         await ai_chart_service.create_chart(
             session,
-            user_id=uuid.uuid4(),
+            user=await _user(session, "chart-price-floor@example.com"),
             kind="concept_map",
             question="q",
             answer_markdown="这是一段足够长但不会被接受的回答内容。" * 4,
@@ -370,7 +604,7 @@ async def test_create_fail_refunds_once_and_owner_isolation(session: AsyncSessio
     )
     chart, pricing = await ai_chart_service.create_chart(
         session,
-        user_id=owner.id,
+        user=owner,
         kind="concept_map",
         question="导数是什么？",
         answer_markdown="导数描述函数在某一点的瞬时变化率，是差商的极限。" * 2,
@@ -414,7 +648,7 @@ async def test_ready_chart_is_listed_with_its_answer(session: AsyncSession) -> N
     owner = await _user(session, "chart-ready@example.com")
     answer = "导数描述函数在某一点的瞬时变化率，是差商的极限。" * 2
     chart, _ = await ai_chart_service.create_chart(
-        session, user_id=owner.id, kind="flowchart", question="怎么求导数？", answer_markdown=answer
+        session, user=owner, kind="flowchart", question="怎么求导数？", answer_markdown=answer
     )
     spec = validate_chart_spec("flowchart", _flow())
     ready = await ai_chart_service.mark_chart_ready(
@@ -425,4 +659,115 @@ async def test_ready_chart_is_listed_with_its_answer(session: AsyncSession) -> N
     assert [item.id for item in listed] == [chart.id]
     assert listed[0].answer_markdown == answer
     assert listed[0].spec["steps"][0]["title"] == "写差商"
+    await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_trial_quota_allows_three_then_refuses_fourth_without_debit(
+    session: AsyncSession,
+) -> None:
+    owner = await _trial_user(session, "chart-trial-quota@example.com")
+    assert (await access_service.get_access(session, owner)).state == "trial"
+    for _ in range(3):
+        await _create_ready_chart(session, owner)
+    quota = await ai_chart_service.chart_trial_quota(session, owner)
+    assert quota is not None
+    assert (quota.limit, quota.used, quota.remaining) == (3, 3, 0)
+
+    before = await _balance(session, owner)
+    with pytest.raises(AiChartTrialLimit) as exc:
+        await _create_ready_chart(session, owner)
+    assert exc.value.code == ErrorCode.AI_CHART_TRIAL_LIMIT == 40315
+    assert exc.value.status_code == 403
+    assert "3 次" in exc.value.msg
+    assert await _balance(session, owner) == before
+    total = int(
+        await session.scalar(
+            select(func.count()).select_from(AiChart).where(AiChart.user_id == owner.id)
+        )
+        or 0
+    )
+    assert total == 3
+    await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_trial_failed_chart_does_not_consume_quota(session: AsyncSession) -> None:
+    owner = await _trial_user(session, "chart-trial-failed@example.com")
+    answer = "导数描述函数在某一点的瞬时变化率，是差商的极限。" * 2
+    for _ in range(4):
+        chart, _ = await ai_chart_service.create_chart(
+            session,
+            user=owner,
+            kind="flowchart",
+            question="怎么求导数？",
+            answer_markdown=answer,
+        )
+        failed = await ai_chart_service.mark_chart_failed(
+            session, chart_id=chart.id, error_text="结构校验未通过", tokens_used=123
+        )
+        assert failed is not None and failed.status == "failed"
+    quota = await ai_chart_service.chart_trial_quota(session, owner)
+    assert quota is not None
+    assert (quota.limit, quota.used, quota.remaining) == (3, 0, 3)
+
+    # A still-generating row is an in-flight reservation and counts; once it
+    # fails and is refunded the slot comes back.
+    chart, _ = await ai_chart_service.create_chart(
+        session,
+        user=owner,
+        kind="flowchart",
+        question="怎么求导数？",
+        answer_markdown=answer,
+    )
+    quota = await ai_chart_service.chart_trial_quota(session, owner)
+    assert quota is not None and (quota.used, quota.remaining) == (1, 2)
+    await ai_chart_service.mark_chart_failed(
+        session, chart_id=chart.id, error_text="结构校验未通过", tokens_used=10
+    )
+    quota = await ai_chart_service.chart_trial_quota(session, owner)
+    assert quota is not None and (quota.used, quota.remaining) == (0, 3)
+
+    for _ in range(3):
+        await _create_ready_chart(session, owner)
+    with pytest.raises(AiChartTrialLimit):
+        await _create_ready_chart(session, owner)
+    await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_activated_chart_user_is_not_limited(session: AsyncSession) -> None:
+    owner = await _user(session, "chart-activated@example.com")
+    assert (await access_service.get_access(session, owner)).state == "activated"
+    assert await ai_chart_service.chart_trial_quota(session, owner) is None
+    for _ in range(4):
+        await _create_ready_chart(session, owner)
+    assert await ai_chart_service.chart_trial_quota(session, owner) is None
+    await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_chart_meta_includes_trial_quota_only_for_trial_accounts(
+    session: AsyncSession,
+) -> None:
+    owner = await _trial_user(session, "chart-meta-trial@example.com")
+    payload = await charts_api.chart_meta(session, SimpleNamespace(user=owner))
+    data = payload["data"]
+    assert data["enabled"] is True
+    assert data["price"] == 70
+    assert len(data["kinds"]) == 5
+    assert data["trial"] == {"limit": 3, "used": 0, "remaining": 3}
+
+    await _create_ready_chart(session, owner)
+    data = (await charts_api.chart_meta(session, SimpleNamespace(user=owner)))["data"]
+    assert data["trial"] == {"limit": 3, "used": 1, "remaining": 2}
+
+    await config_service.set_config(session, "ai_chart_trial_limit", 5)
+    data = (await charts_api.chart_meta(session, SimpleNamespace(user=owner)))["data"]
+    assert data["trial"] == {"limit": 5, "used": 1, "remaining": 4}
+
+    activated = await _user(session, "chart-meta-activated@example.com")
+    data = (await charts_api.chart_meta(session, SimpleNamespace(user=activated)))["data"]
+    assert data["trial"] is None
+    assert data["price"] == 70 and len(data["kinds"]) == 5
     await session.rollback()

@@ -501,12 +501,12 @@ describe("悬浮模式抽屉与气泡滚轮断链修复", () => {
     return match![1];
   }
 
-  it("抽屉为 absolute 悬浮层：锚定胶囊上方、不占布局高度、层级高于气泡", () => {
+  it("抽屉为 absolute 悬浮层：锚定输入条 composer 上方、不占布局高度、层级高于气泡", () => {
     const rule = cssRule(".ai-capsule__drawer");
     // absolute/fixed 悬浮定位，不再是 relative 占位撑高 flex 列。
     expect(rule).toMatch(/position:\s*(absolute|fixed)/);
     expect(rule).not.toMatch(/position:\s*relative/);
-    // 锚定在胶囊容器顶边上方（bottom:100% + 间距）。
+    // bottom:100% 相对 composer（高度=输入条），而不是含气泡列表的整个胶囊。
     expect(rule).toMatch(/bottom:\s*calc\(100%\s*\+\s*var\(--sp-2\)\)/);
     // 层级高于气泡浮层（气泡无独立 z-index）。
     expect(rule).toMatch(/z-index:\s*3/);
@@ -514,6 +514,58 @@ describe("悬浮模式抽屉与气泡滚轮断链修复", () => {
     expect(rule).toContain("border-radius: var(--r-lg)");
     expect(rule).toContain("box-shadow: var(--shadow-3)");
     expect(rule).toContain("var(--c-bg-elev)");
+  });
+
+  it("抽屉与胶囊条同属 composer 包裹层，气泡列表在包裹层之前", async () => {
+    // 新锚点：composer 必须建立 positioned containing block。
+    expect(cssRule(".ai-capsule__composer")).toMatch(/position:\s*relative/);
+
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    await wrapper.find("[data-test='capsule-bar']").trigger("click");
+    const composer = wrapper.find(".ai-capsule__composer");
+    expect(composer.exists()).toBe(true);
+    // Transition 在 @vue/test-utils 里默认是 stub 包裹层，因此用「是否在
+    // composer 内」判断真实 DOM 的归属（真实浏览器里 Transition 不生成节点）。
+    expect(composer.find("[data-test='capsule-drawer']").exists()).toBe(true);
+    expect(composer.find("[data-test='capsule-bar']").exists()).toBe(true);
+    expect(wrapper.find("[data-test='capsule-drawer']").element.closest(".ai-capsule__composer")).toBe(
+      composer.element,
+    );
+
+    // 选问答并放两条历史：气泡列表在 composer 之前，且不在 composer 里。
+    await wrapper.find("[data-test='capsule-mode-chat']").trigger("click");
+    useAiStore().messages.push(
+      { role: "user", content: "第一问" },
+      { role: "assistant", content: "第一答" },
+    );
+    await nextTick();
+    const bubbles = wrapper.find("[data-test='capsule-bubbles']").element;
+    expect(composer.find("[data-test='capsule-bubbles']").exists()).toBe(false);
+    expect(
+      bubbles.compareDocumentPosition(composer.element) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // 从 chip 重开抽屉：抽屉仍挂在 composer 上，不进入气泡列表。
+    await wrapper.find("[data-test='capsule-chip']").trigger("click");
+    const drawer = wrapper.find("[data-test='capsule-drawer']").element;
+    expect(composer.find("[data-test='capsule-drawer']").exists()).toBe(true);
+    expect(bubbles.contains(drawer)).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("从气泡展开完整面板时收起模式抽屉，输入条收起后不留孤立浮层", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    await wrapper.find("[data-test='capsule-bar']").trigger("click");
+    await wrapper.find("[data-test='capsule-mode-chat']").trigger("click");
+    useAiStore().messages.push({ role: "assistant", content: "回答" });
+    await nextTick();
+    await wrapper.find("[data-test='capsule-chip']").trigger("click");
+    expect(wrapper.find("[data-test='capsule-drawer']").exists()).toBe(true);
+
+    await wrapper.find("[data-test='capsule-bubble-assistant']").trigger("click");
+    expect(wrapper.find("[data-test='capsule-drawer']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='capsule-bar']").exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it("气泡内层不再是 contain 滚动器：限高截断，滚动统一交给外层历史容器", () => {

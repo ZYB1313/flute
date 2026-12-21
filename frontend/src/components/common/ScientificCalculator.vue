@@ -565,12 +565,13 @@ onBeforeUnmount(unbindKeyboard);
 }
 
 /*
- * 普通模式：科学键区收成 0 宽的第二列；科学模式：科学键与基础键并排。
+ * 列顺序必须跟 DOM 一致：科学键区是第一个子元素，基础键是第二个。
+ * 普通模式：科学键区（第一列）收成 0 宽，基础键（第二列）占满；科学模式两者并排。
  * 0fr ↔ fr 的列宽过渡让键区横向展开，而不是让整个面板突然换布局。
  */
 .calc__stage {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0fr);
+  grid-template-columns: minmax(0, 0fr) minmax(0, 1fr);
   column-gap: 0;
   align-items: stretch;
   transition:

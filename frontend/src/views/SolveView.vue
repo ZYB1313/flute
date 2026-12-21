@@ -532,15 +532,18 @@ onMounted(async () => {
           <p class="solve__recent-guide">
             先选一本书，或直接出题；也可以从下面的最近动态接着练。
           </p>
+          <p class="solve__recent-window" data-test="solve-recent-window">
+            「最近 48 小时新出」只显示最近 48 小时内新发布的题目；更早的题目可在选书后查看。
+          </p>
           <NSpin v-if="store.recentLoading" class="solve__spin" />
           <template v-else>
             <section
               v-if="store.recentProblems.length"
               class="solve__recent"
-              aria-label="最近新出"
+              aria-label="最近 48 小时新出"
               data-test="solve-recent-problems"
             >
-              <h2 class="solve__recent-title">最近新出</h2>
+              <h2 class="solve__recent-title">最近 48 小时新出</h2>
               <ul class="solve__recent-list">
                 <li v-for="problem in store.recentProblems" :key="problem.id">
                   <button
@@ -556,6 +559,13 @@ onMounted(async () => {
                 </li>
               </ul>
             </section>
+            <p
+              v-else-if="!store.recentError"
+              class="solve__recent-empty"
+              data-test="solve-recent-problems-empty"
+            >
+              最近 48 小时暂无新发布的题目
+            </p>
             <section
               v-if="store.recentAttempts.length"
               class="solve__recent"
@@ -1649,6 +1659,13 @@ onMounted(async () => {
 .solve__recent-guide {
   margin: 0;
   font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.solve__recent-window,
+.solve__recent-empty {
+  margin: 0;
+  font-size: var(--fs-xs);
   color: var(--c-text-muted);
 }
 

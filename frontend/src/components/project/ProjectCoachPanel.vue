@@ -5,7 +5,7 @@
  * what the learner wrote for this blocker. A good idea is only saved when the
  * learner explicitly clicks “收进画板”.
  */
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 
 import { toApiError } from "@/api/client";
 import { streamProjectCoach } from "@/api/projectCoach";
@@ -28,6 +28,11 @@ const errors = reactive<Record<string, string | null>>({});
 const queues = reactive<Record<string, string>>({});
 const savedIndexes = reactive<Record<string, number[]>>({});
 const sending = ref(false);
+/** 对话滚动容器：新消息 / 流式追加时用来贴底。 */
+const threadRef = ref<HTMLElement | null>(null);
+/** 用户是否停在底部附近；上翻看历史时暂停自动贴底。 */
+const followThread = ref(true);
+const STICK_THRESHOLD = 32;
 
 let controller: AbortController | null = null;
 let runId = 0;
@@ -47,6 +52,25 @@ const queueText = computed(() => queues[threadKey.value] ?? "");
 const canSend = computed(
   () => !!props.blocker && !!threadKey.value && !sending.value && draft.value.trim().length > 0,
 );
+
+/** 记录用户是否还贴着底部（滚轮/触摸上翻后暂停自动跟随）。 */
+function onThreadScroll(): void {
+  const el = threadRef.value;
+  if (!el) return;
+  followThread.value = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_THRESHOLD;
+}
+
+/**
+ * 等 DOM 更新后贴到最新消息。force 用于发送方刚发出问题：即使用户此前在
+ * 看历史，也跟回自己的新问题；流式 delta 则尊重上翻（不把用户硬拽回底部）。
+ */
+async function pinThreadToBottom(force = false): Promise<void> {
+  await nextTick();
+  const el = threadRef.value;
+  if (!el || (!force && !followThread.value)) return;
+  el.scrollTop = el.scrollHeight;
+  followThread.value = true;
+}
 
 function keyForCurrent(): string {
   return threadKey.value;
@@ -74,6 +98,8 @@ async function send(): Promise<void> {
   const myController = new AbortController();
   controller = myController;
   sending.value = true;
+  followThread.value = true;
+  await pinThreadToBottom(true);
   try {
     const stream = streamProjectCoach({
       project_id: props.project.id,
@@ -94,6 +120,7 @@ async function send(): Promise<void> {
       if (myRun !== runId) break;
       if (event.type === "delta") {
         assistant.content += event.text;
+        void pinThreadToBottom();
       } else if (event.type === "queued") {
         queues[key] =
           event.position === null
@@ -115,6 +142,9 @@ async function send(): Promise<void> {
       sending.value = false;
       controller = null;
       queues[key] = "";
+      // 回答结束时“正在回答…”占位会换成“收进画板”按钮，线程总高度还会再
+      // 变一次；等这次 DOM 更新后重新贴底，避免最后一段被新按钮顶出视野。
+      void pinThreadToBottom();
     }
     if (!assistant.content.trim()) {
       const index = thread.indexOf(assistant);
@@ -153,6 +183,8 @@ watch(
     runId += 1;
     controller = null;
     sending.value = false;
+    followThread.value = true;
+    void pinThreadToBottom(true);
   },
 );
 
@@ -182,7 +214,14 @@ onBeforeUnmount(() => {
         <strong>{{ blocker.title }}</strong>
       </div>
 
-      <div class="coach__thread" role="log" aria-live="polite" aria-label="卡点对话">
+      <div
+        ref="threadRef"
+        class="coach__thread"
+        role="log"
+        aria-live="polite"
+        aria-label="卡点对话"
+        @scroll.passive="onThreadScroll"
+      >
         <p v-if="!messages.length" class="coach__hint">
           可以直接问：“我卡在这一步，下一步该检查什么？”或者把你已经写下的思路贴过来。
         </p>
@@ -321,7 +360,9 @@ onBeforeUnmount(() => {
   gap: 9px;
   max-height: 360px;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  /* 滚到边界后让滚轮/触摸继续链到外层 .project__rail（其自身仍是 contain，
+     所以不会继续传到页面）；此前 contain 会把滚动截断在对话内，rail 滚不动。 */
+  overscroll-behavior-y: auto;
   padding: 2px 1px;
 }
 

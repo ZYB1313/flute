@@ -1,65 +1,67 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
-import type { ChartKind } from "@/api/charts";
 import { chartSourceKey, useChartStore } from "@/stores/charts";
-import { recommendChartKinds } from "@/utils/chartSuggestion";
+import { proposeChart } from "@/utils/chartSuggestion";
 
-const props = defineProps<{ question: string; answer: string }>();
+const props = withDefaults(
+  defineProps<{ question: string; answer: string; streaming?: boolean }>(),
+  { streaming: false },
+);
 const store = useChartStore();
 const open = ref(false);
 const root = ref<HTMLElement | null>(null);
 
-const DEFAULT_KINDS: { value: ChartKind; label: string }[] = [
-  { value: "concept_map", label: "概念关系图" },
-  { value: "comparison_table", label: "对比表" },
-  { value: "flowchart", label: "分步流程图" },
-  { value: "function_plot", label: "参数 / 函数图像" },
-  { value: "geometry", label: "几何探索" },
-];
-
-const recommended = computed(() => recommendChartKinds(props.question, props.answer));
-const options = computed(() => store.meta?.kinds ?? DEFAULT_KINDS);
-const ordered = computed(() => {
-  const rank = new Map(recommended.value.map((kind, index) => [kind, index]));
-  return [...options.value].sort(
-    (a, b) => (rank.get(a.value) ?? 99) - (rank.get(b.value) ?? 99),
-  );
+const proposal = computed(() => proposeChart(props.question, props.answer));
+const canOpen = computed(() => proposal.value !== null && !props.streaming);
+const busy = computed(() => {
+  const current = proposal.value;
+  return current
+    ? store.isGenerating(chartSourceKey(current.kind, props.question, props.answer))
+    : false;
 });
-const busyKinds = computed(() =>
-  options.value
-    .filter((item) =>
-      store.isGenerating(chartSourceKey(item.value, props.question, props.answer)),
-    )
-    .map((item) => item.label),
+const trial = computed(() => store.meta?.trial ?? null);
+const trialExhausted = computed(() => trial.value !== null && trial.value.remaining <= 0);
+const canConfirm = computed(
+  () => canOpen.value && store.enabled && !trialExhausted.value && !busy.value,
 );
-const busy = computed(() => busyKinds.value.length > 0);
-const canOpen = computed(() => recommended.value.length > 0);
-const priceText = computed(() => (store.meta ? `${store.meta.price} Credits / 次` : "查看价格"));
-
-function isBusy(kind: ChartKind): boolean {
-  return store.isGenerating(chartSourceKey(kind, props.question, props.answer));
-}
+const priceText = computed(() =>
+  store.meta ? `${store.meta.price} Credits / 次` : "查看价格",
+);
+const trialText = computed(() => {
+  const value = trial.value;
+  return value ? `试用体验剩余 ${value.remaining}/${value.limit} 次` : "";
+});
 
 function toggle(): void {
   if (!canOpen.value) return;
-  open.value = !open.value;
-  if (open.value && !store.meta) void store.loadMeta();
+  if (open.value) {
+    open.value = false;
+    return;
+  }
+  open.value = true;
+  // Quota can change elsewhere (another tab, another answer); refresh on open.
+  void store.loadMeta(true);
 }
 
-function choose(kind: ChartKind): void {
-  if (!store.enabled || isBusy(kind)) return;
+function close(): void {
   open.value = false;
-  void store.generate({ kind, question: props.question, answer: props.answer });
+}
+
+function confirm(): void {
+  const current = proposal.value;
+  if (!current || !canConfirm.value) return;
+  open.value = false;
+  void store.generate({ kind: current.kind, question: props.question, answer: props.answer });
 }
 
 function onDocPointer(event: Event): void {
   if (!open.value) return;
-  if (root.value && !root.value.contains(event.target as Node)) open.value = false;
+  if (root.value && !root.value.contains(event.target as Node)) close();
 }
 
 function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape") open.value = false;
+  if (event.key === "Escape") close();
 }
 
 watch(open, (value) => {
@@ -70,6 +72,10 @@ watch(open, (value) => {
     document.removeEventListener("pointerdown", onDocPointer);
     document.removeEventListener("keydown", onKey);
   }
+});
+
+watch([() => props.streaming, proposal], ([streaming, current]) => {
+  if (streaming || !current) close();
 });
 
 onMounted(() => void store.loadMeta());
@@ -86,7 +92,7 @@ onBeforeUnmount(() => {
       class="chart-open__button"
       :class="{ 'is-busy': busy }"
       :aria-expanded="open"
-      aria-haspopup="menu"
+      aria-haspopup="dialog"
       data-test="ai-chart-open"
       @click="toggle"
     >
@@ -103,36 +109,63 @@ onBeforeUnmount(() => {
         <circle cx="12.8" cy="3" r="1.25" fill="currentColor" />
       </svg>
       <span>{{ busy ? "正在生图…" : "生图演示" }}</span>
-      <span v-if="!busy" class="chart-open__price">{{ priceText }}</span>
+      <span v-if="!busy" class="chart-open__button-price">{{ priceText }}</span>
     </button>
 
     <Transition name="chart-menu">
-      <div v-if="open" class="chart-open__menu" role="menu" aria-label="选择图解类型">
-        <div class="chart-open__menu-head">
-          <strong>想把这段回答变成什么图？</strong>
-          <span v-if="store.meta">
-            {{ store.meta.price }} Credits / 次 · 生成失败自动退回
+      <div
+        v-if="open && proposal"
+        class="chart-open__card"
+        role="dialog"
+        aria-label="确认生成互动图解"
+      >
+        <div class="chart-open__head">
+          <span class="chart-open__eyebrow">根据这段回答自动建议</span>
+          <strong class="chart-open__title">{{ proposal.label }}</strong>
+        </div>
+        <p class="chart-open__reason">{{ proposal.reason }}</p>
+        <div class="chart-open__facts">
+          <span v-if="store.meta" class="chart-open__price">
+            {{ store.meta.price }} Credits / 次
           </span>
-          <span v-else class="chart-open__loading">正在读取价格…</span>
+          <span v-else-if="store.metaLoading" class="chart-open__loading">
+            正在读取价格与剩余次数…
+          </span>
+          <span v-if="trial" class="chart-open__trial" :class="{ 'is-empty': trialExhausted }">
+            {{ trialText }}
+          </span>
         </div>
         <p v-if="store.meta && !store.meta.enabled" class="chart-open__disabled" role="alert">
           AI 生图暂不可用：当前定价低于成本。
         </p>
-        <button
-          v-for="item in ordered"
-          :key="item.value"
-          type="button"
-          role="menuitem"
-          class="chart-open__option"
-          :disabled="!store.enabled || isBusy(item.value)"
-          :data-test="`ai-chart-kind-${item.value}`"
-          @click="choose(item.value)"
-        >
-          <span class="chart-open__option-title">{{ item.label }}</span>
-          <span v-if="isBusy(item.value)" class="chart-open__tag">正在生成</span>
-          <span v-else-if="recommended.includes(item.value)" class="chart-open__tag">推荐</span>
-          <span v-else class="chart-open__tag chart-open__tag--quiet">也可生成</span>
-        </button>
+        <p v-else-if="trialExhausted" class="chart-open__disabled" role="alert">
+          体验次数已用完，激活后可解锁更多生图次数。
+        </p>
+        <p v-else-if="!store.meta && !store.metaLoading" class="chart-open__disabled" role="alert">
+          暂时无法读取价格与剩余次数，请稍后再试。
+        </p>
+        <p v-else-if="store.meta" class="chart-open__policy">
+          生成失败自动退回 Credits，且不占体验次数
+        </p>
+        <div class="chart-open__actions">
+          <button
+            type="button"
+            class="chart-open__cancel"
+            data-test="ai-chart-cancel"
+            @click="close"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="chart-open__confirm"
+            data-test="ai-chart-confirm"
+            :disabled="!canConfirm"
+            @click="confirm"
+          >
+            {{ busy ? "正在生图…" : "确认生成" }}
+          </button>
+        </div>
         <p class="chart-open__foot">
           图与当前 AI 回答一起保存到你的账号，可在「学习 → 我的图表」反复查看。
         </p>
@@ -184,106 +217,160 @@ onBeforeUnmount(() => {
   opacity: 0.78;
 }
 
-.chart-open__price {
+.chart-open__button-price {
   padding-left: 6px;
   border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent);
   font-weight: 500;
   opacity: 0.82;
 }
 
-.chart-open__menu {
+.chart-open__card {
   position: absolute;
   right: 0;
   bottom: calc(100% + 8px);
   z-index: 30;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  width: min(308px, calc(100vw - 54px));
-  padding: 10px;
+  gap: 8px;
+  width: min(340px, calc(100vw - 54px));
+  padding: 14px;
   border: 1px solid var(--c-border);
-  border-radius: 15px;
+  border-radius: 16px;
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-2);
   pointer-events: auto;
 }
 
-.chart-open__menu-head {
+.chart-open__head {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 3px 5px 5px;
+  gap: 3px;
 }
 
-.chart-open__menu-head strong {
+.chart-open__eyebrow {
+  color: var(--c-text-muted);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+}
+
+.chart-open__title {
   color: var(--c-text);
   font-size: var(--fs-sm);
 }
 
-.chart-open__menu-head span {
+.chart-open__reason {
+  margin: 0;
   color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.65;
+}
+
+.chart-open__facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chart-open__price,
+.chart-open__trial {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--c-bg-sunken);
+  color: var(--c-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.chart-open__trial {
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+}
+
+.chart-open__trial.is-empty {
+  background: color-mix(in srgb, var(--c-danger) 12%, transparent);
+  color: var(--c-danger);
+}
+
+.chart-open__policy {
+  margin: 0;
+  color: var(--c-text-faint);
   font-size: 11.5px;
   line-height: 1.5;
 }
 
-.chart-open__option {
+.chart-open__disabled {
+  margin: 0;
+  color: var(--c-danger);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+}
+
+.chart-open__loading {
+  color: var(--c-text-muted);
+  font-size: 11.5px;
+}
+
+.chart-open__actions {
   display: flex;
-  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  width: 100%;
-  min-height: 38px;
-  padding: 6px 9px;
-  border: 1px solid transparent;
+  margin-top: 2px;
+}
+
+.chart-open__cancel,
+.chart-open__confirm {
+  min-height: 36px;
+  padding: 6px 12px;
   border-radius: 10px;
-  background: transparent;
-  color: var(--c-text);
   font: inherit;
-  font-size: var(--fs-sm);
-  text-align: left;
-  cursor: pointer;
-}
-
-.chart-open__option:hover:not(:disabled) {
-  border-color: var(--c-border);
-  background: var(--c-bg-hover);
-}
-
-.chart-open__option:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.chart-open__option-title {
-  flex: 1;
-}
-
-.chart-open__tag {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--c-accent-soft);
-  color: var(--c-accent);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   font-weight: 650;
+  cursor: pointer;
+  transition: background 160ms ease;
 }
 
-.chart-open__tag--quiet {
-  background: var(--c-bg-sunken);
-  color: var(--c-text-faint);
-  font-weight: 500;
+.chart-open__cancel {
+  border: 1px solid var(--c-border);
+  background: transparent;
+  color: var(--c-text-muted);
+}
+
+.chart-open__cancel:hover {
+  background: var(--c-bg-hover);
+  color: var(--c-text);
+}
+
+.chart-open__confirm {
+  border: 1px solid var(--c-accent);
+  background: var(--c-accent);
+  color: var(--c-on-accent, #fff);
+}
+
+.chart-open__confirm:hover:not(:disabled) {
+  border-color: var(--c-accent-hover);
+  background: var(--c-accent-hover);
+}
+
+.chart-open__confirm:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.chart-open__cancel:focus-visible,
+.chart-open__confirm:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
 }
 
 .chart-open__foot {
-  margin: 3px 5px 0;
+  margin: 0;
   color: var(--c-text-faint);
   font-size: 11.5px;
   line-height: 1.6;
-}
-
-.chart-open__disabled {
-  margin: 2px 5px 4px;
-  color: var(--c-danger);
-  font-size: var(--fs-xs);
 }
 
 .chart-menu-enter-active,
@@ -300,13 +387,16 @@ onBeforeUnmount(() => {
 
 @media (pointer: coarse) {
   .chart-open__button,
-  .chart-open__option {
+  .chart-open__cancel,
+  .chart-open__confirm {
     min-height: 44px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .chart-open__button,
+  .chart-open__cancel,
+  .chart-open__confirm,
   .chart-menu-enter-active,
   .chart-menu-leave-active {
     transition: none;

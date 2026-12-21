@@ -19,7 +19,7 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
@@ -38,7 +38,7 @@ from app.services.ai_chart_service import (
     ChartValidationError,
 )
 from app.services.ai_gateway.gateway import AIGateway, GatewayEventKind
-from app.services.ai_gateway.routing import RoutingMode
+from app.services.ai_gateway.routing import MODEL_DEEPSEEK_FLASH, RoutingMode
 
 __all__ = ["router"]
 
@@ -51,6 +51,13 @@ _SSE_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
 }
+
+#: Model order for chart generation. The v2.5.0 real-channel probe that
+#: accepted 14/15 cases ran on ``deepseek-flash``; the generic CHAT preference
+#: puts the free GLM channels first. Passing this as ``preferred_models`` puts
+#: the validated model first while the gateway still appends its default
+#: preference as fallback (see AIGateway._rank_for).
+_CHART_PREFERRED_MODELS: Final[tuple[str, ...]] = (MODEL_DEEPSEEK_FLASH,)
 
 
 class ChartCreateIn(BaseModel):
@@ -119,15 +126,32 @@ async def _chart_body(
                 previous_output=previous_output or None,
                 validation_error=last_validation_error or None,
             )
+            if (
+                previous_output
+                and not ai_chart_service.messages_within_budget(
+                    messages, pricing.max_input_tokens
+                )
+            ):
+                # The quoted previous output only helps the repair. Drop it
+                # before failing a request whose first attempt fit the budget.
+                messages = ai_chart_service.build_chart_messages(
+                    payload.kind,
+                    question=payload.question,
+                    answer=payload.answer_markdown,
+                    previous_output=None,
+                    validation_error=last_validation_error or None,
+                )
             if not ai_chart_service.messages_within_budget(messages, pricing.max_input_tokens):
                 raise ChartGenerationError("这条回答过长，无法在图解输入上限内完成")
             text_parts: list[str] = []
+            transport_error = ""
             async for event in gateway.stream(
                 mode=RoutingMode.CHAT,
                 messages=messages,
                 request_id=f"{chart_id.hex}-{attempt + 1}",
                 max_tokens=pricing.max_output_tokens,
                 enable_thinking=False,
+                preferred_models=_CHART_PREFERRED_MODELS,
             ):
                 if event.kind is GatewayEventKind.DELTA:
                     text_parts.append(event.text)
@@ -136,8 +160,28 @@ async def _chart_body(
                 elif event.kind is GatewayEventKind.USAGE:
                     total_tokens += max(0, int(event.tokens))
                 elif event.kind is GatewayEventKind.ERROR:
-                    raise ChartGenerationError(event.text or "AI 图解生成失败")
+                    transport_error = event.text or "AI 服务暂时不可用，请稍后再试"
+                    break
             previous_output = "".join(text_parts)
+            if transport_error:
+                last_validation_error = (
+                    f"上一次模型调用中断（{transport_error}），输出可能不完整，请重新完整输出"
+                )
+                logger.warning(
+                    "ai chart transport error chart=%s attempt=%s reason=%s",
+                    chart_id,
+                    attempt + 1,
+                    transport_error,
+                )
+                if attempt + 1 < pricing.attempts:
+                    yield _frame(
+                        {
+                            "type": "progress",
+                            "text": "AI 暂时繁忙，正在重新生成图解…",
+                        }
+                    )
+                    continue
+                raise ChartGenerationError("AI 暂时繁忙，未生成图解，Credits 已退回")
             try:
                 spec = ai_chart_service.parse_chart_response(payload.kind, previous_output)
             except ChartValidationError as exc:
@@ -219,14 +263,15 @@ async def _chart_body(
 
 @router.get("/meta", summary="AI 图解可用类型与价格")
 async def chart_meta(session: DbSession, current: CurrentUser) -> dict[str, Any]:
-    """Current account can see the same price the charge path will use."""
-    del current
+    """Current account can see the same price, quota and kinds the charge path uses."""
     pricing = await ai_chart_service.chart_pricing(session)
+    trial = await ai_chart_service.chart_trial_quota(session, current.user)
     return ok(
         {
             "enabled": not pricing.below_cost,
             "price": pricing.price,
             "kinds": [{"value": key, "label": label} for key, label in CHART_KINDS.items()],
+            "trial": trial.as_dict() if trial is not None else None,
         }
     )
 
@@ -261,10 +306,12 @@ async def create_chart(
         from app.core.errors import ServiceUnavailable
 
         raise ServiceUnavailable("AI 生图暂不可用：当前定价低于成本，请稍后再试")
-    await gateway.ensure_available(RoutingMode.CHAT)
+    await gateway.ensure_available(
+        RoutingMode.CHAT, preferred_models=_CHART_PREFERRED_MODELS
+    )
     chart, pricing = await ai_chart_service.create_chart(
         session,
-        user_id=current.user_id,
+        user=current.user,
         kind=payload.kind,
         question=payload.question,
         answer_markdown=payload.answer_markdown,

@@ -125,6 +125,11 @@
   /* --- motion --- */
   --t-fast: 120ms ease-out;
   --t-base: 200ms ease-out;
+  /* v3.1.2 顶栏：中速、明显非线性（先缓入再缓出）。学组宽度与高亮块共用这条
+     420ms 曲线，收放时相邻按钮和高亮块同步移动，不会一方到位另一方还在半路。 */
+  --ease-nav: cubic-bezier(0.65, 0, 0.35, 1);
+  --t-nav: 420ms var(--ease-nav);
+  --t-nav-fade: 260ms cubic-bezier(0.33, 1, 0.68, 1);
 
   /* --- stacking --- */
   --z-header: 20;

@@ -1,5 +1,8 @@
 /** v2.5.0: blocker-grounded coach and explicit "save AI idea as canvas card". */
 
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +15,51 @@ import { useProjectStore } from "@/stores/project";
 import type { Project } from "@/types/project";
 
 const streamMock = vi.mocked(streamProjectCoach);
+
+function src(rel: string): string {
+  return readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf-8");
+}
+
+/** 可控滚动盒：happy-dom 没有布局，手动提供 scrollHeight / clientHeight / scrollTop。 */
+function makeScrollable(thread: Element, initialHeight: number, clientHeight = 100) {
+  let scrollHeight = initialHeight;
+  let scrollTop = 0;
+  Object.defineProperty(thread, "scrollHeight", {
+    configurable: true,
+    get: () => scrollHeight,
+  });
+  Object.defineProperty(thread, "clientHeight", {
+    configurable: true,
+    get: () => clientHeight,
+  });
+  Object.defineProperty(thread, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = value;
+    },
+  });
+  return {
+    setScrollHeight: (value: number) => {
+      scrollHeight = value;
+    },
+    setScrollTop: (value: number) => {
+      scrollTop = value;
+    },
+    scrollTop: () => scrollTop,
+  };
+}
+
+function mountCoach(data: Project = project()) {
+  return mount(ProjectCoachPanel, {
+    props: { project: data, blocker: data.blockers[0]! },
+    global: {
+      stubs: {
+        AiMarkdown: { props: ["text"], template: "<div class='md-stub'>{{ text }}</div>" },
+      },
+    },
+  });
+}
 
 function project(): Project {
   return {
@@ -126,5 +174,113 @@ describe("ProjectCoachPanel", () => {
     expect(wrapper.find('[data-test="coach-send"]').attributes("disabled")).toBeDefined();
     await wrapper.find('[data-test="coach-input"]').setValue("再问一次");
     expect(wrapper.find('[data-test="coach-send"]').attributes("disabled")).toBeUndefined();
+  });
+});
+
+describe("ProjectCoachPanel 滚动：贴底 + 嵌套滚动链（v3.1.2）", () => {
+  it("发送与流式 delta 后贴到最新消息底部", async () => {
+    streamMock.mockImplementation(async function* () {
+      yield { type: "delta", text: "第一段" };
+      yield { type: "delta", text: "第二段" };
+      yield { type: "done" };
+    } as never);
+    const wrapper = mountCoach();
+    const scroll = makeScrollable(wrapper.find(".coach__thread").element, 480);
+
+    await wrapper.find('[data-test="coach-input"]').setValue("问题");
+    await wrapper.find('[data-test="coach-send"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("第一段第二段");
+    expect(scroll.scrollTop()).toBe(480);
+    wrapper.unmount();
+  });
+
+  it("流式追加时尊重用户上翻，滚回底部后恢复跟随", async () => {
+    let release1!: () => void;
+    let release2!: () => void;
+    const gate1 = new Promise<void>((resolve) => {
+      release1 = resolve;
+    });
+    const gate2 = new Promise<void>((resolve) => {
+      release2 = resolve;
+    });
+    streamMock.mockImplementation(async function* () {
+      yield { type: "delta", text: "第一段" };
+      await gate1;
+      yield { type: "delta", text: "第二段" };
+      await gate2;
+      yield { type: "delta", text: "第三段" };
+      yield { type: "done" };
+    } as never);
+    const wrapper = mountCoach();
+    const thread = wrapper.find(".coach__thread");
+    const scroll = makeScrollable(thread.element, 300);
+
+    await wrapper.find('[data-test="coach-input"]').setValue("问题");
+    await wrapper.find('[data-test="coach-send"]').trigger("click");
+    await flushPromises();
+    expect(scroll.scrollTop()).toBe(300);
+
+    // 用户上翻看历史：后续 delta 不得把用户硬拽回底部。
+    scroll.setScrollTop(40);
+    await thread.trigger("scroll");
+    scroll.setScrollHeight(600);
+    release1();
+    await flushPromises();
+    expect(wrapper.text()).toContain("第二段");
+    expect(scroll.scrollTop()).toBe(40);
+
+    // 用户自己滚回底部：跟随恢复，下一次 delta 重新贴底。
+    scroll.setScrollTop(500);
+    await thread.trigger("scroll");
+    scroll.setScrollHeight(800);
+    release2();
+    await flushPromises();
+    expect(wrapper.text()).toContain("第三段");
+    expect(scroll.scrollTop()).toBe(800);
+    wrapper.unmount();
+  });
+
+  it("切换卡点时重置跟随并贴到新会话底部", async () => {
+    streamMock.mockImplementation(async function* () {
+      yield { type: "delta", text: "旧卡点的解答" };
+      yield { type: "done" };
+    } as never);
+    const data = project();
+    data.blockers.push({ ...data.blockers[0]!, id: "blk-2", title: "第二个卡点" });
+    const wrapper = mountCoach(data);
+    const thread = wrapper.find(".coach__thread");
+    const scroll = makeScrollable(thread.element, 400);
+
+    await wrapper.find('[data-test="coach-input"]').setValue("问题");
+    await wrapper.find('[data-test="coach-send"]').trigger("click");
+    await flushPromises();
+    expect(scroll.scrollTop()).toBe(400);
+
+    // 上翻暂停跟随后切到另一个卡点：新会话应重置并贴底。
+    scroll.setScrollTop(20);
+    await thread.trigger("scroll");
+    scroll.setScrollHeight(700);
+    await wrapper.setProps({ blocker: data.blockers[1]! });
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain("旧卡点的解答");
+    expect(scroll.scrollTop()).toBe(700);
+    wrapper.unmount();
+  });
+
+  it("对话线程到边界后允许滚动链到 rail；rail 自己仍是 contain", () => {
+    const coach = src("../components/project/ProjectCoachPanel.vue");
+    const threadRule = coach.match(/\.coach__thread\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+    expect(threadRule).toContain("max-height: 360px");
+    expect(threadRule).toContain("overflow-y: auto");
+    expect(threadRule).toMatch(/overscroll-behavior-y:\s*auto/);
+    expect(threadRule).not.toMatch(/overscroll-behavior:\s*contain/);
+
+    const view = src("../views/ProjectView.vue");
+    const railRule = view.match(/\.project__rail\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+    expect(railRule).toContain("overflow-y: auto");
+    expect(railRule).toContain("overscroll-behavior: contain");
   });
 });

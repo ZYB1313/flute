@@ -100,6 +100,7 @@ function questionFor(index: number): string {
             v-if="message.content.trim()"
             :question="questionFor(index)"
             :answer="message.content"
+            :streaming="store.status === 'streaming' && index === store.messages.length - 1"
           />
         </template>
         <div v-else class="ai-panel__text">{{ message.content }}</div>

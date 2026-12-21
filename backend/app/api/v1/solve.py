@@ -36,7 +36,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, text
 
 from app.api.deps import CurrentUser
 from app.api.isolation import RequestScope, ResolvedSpace, space_isolation
@@ -462,6 +462,10 @@ async def recent_activity(
     该书界面。可见性与书目列表同口径：激活码白名单 ∪ 本人 private 书；
     题目须已发布且来源节点未软删（AI 题 node_id=NULL 保留）。三区各自按
     created_at 倒序，上限 12/8/8。V-F3 投影不变。
+
+    「最近新出」只收 created_at 在数据库当前时间往前 48 小时内的题（含边界），
+    时间窗只作用于 problems 区；attempts / error_items 不受影响。书内题列表、
+    开题接口也照旧不设时间窗——新题下榜后仍可从书内列表继续作答。
     """
     await require_solve_enabled(session)
     stmt = select(Space).where(Space.is_archived.is_(False))
@@ -492,6 +496,9 @@ async def recent_activity(
         }
 
     # 最近新出的题：已发布 + 节点未软删（AI 题无节点，外连接保留）。
+    # 时间窗由数据库时钟判定（与 created_at 的 now() 默认值同一时钟，timestamptz
+    # 绝对时刻比较，不受会话/浏览器时区影响）；先过滤再 ORDER/LIMIT，12 道上限只数
+    # 窗内新题。仅限本区：书内列表、attempts、error_items 均不加此条件。
     problem_rows = (
         (
             await session.execute(
@@ -500,6 +507,7 @@ async def recent_activity(
                 .where(
                     SolveProblem.space_id.in_(space_ids),
                     SolveProblem.status == SolveProblemStatus.PUBLISHED,
+                    SolveProblem.created_at >= func.now() - text("interval '48 hours'"),
                     or_(SolveProblem.node_id.is_(None), Node.deleted_at.is_(None)),
                     # V2.2.0：他人命制的 AI 题不出现在我的最近列表（历史公共题保留）。
                     or_(

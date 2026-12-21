@@ -82,6 +82,13 @@ export function snakeLayout(count: number, width: number): SnakeLayout {
   return { columns, rows, cells };
 }
 
+/** 竖向思路轨：每张卡独占一行，不再按可用宽度折回。 */
+export function columnLayout(count: number): SnakeLayout {
+  const cells: SnakeCell[] = [];
+  for (let index = 0; index < count; index += 1) cells.push({ row: index, col: 0 });
+  return { columns: 1, rows: count, cells };
+}
+
 /**
  * 相邻两张卡从哪条边进出：行内横向走；行尾从该行最外侧的边向下弯成 U 形，
  * 下一行从同一侧进入后反向行进；只有一列时 U 形左右交替。
@@ -162,6 +169,8 @@ const props = defineProps<{
   at?: number | null;
   glow?: string | null;
   readonly?: boolean;
+  /** snake = 原有的按宽折回；column = 强制竖向一列（第二幕右栏）。 */
+  mode?: "snake" | "column";
 }>();
 const emit = defineEmits<{ change: [placed: string[], excluded: string[]] }>();
 
@@ -253,7 +262,12 @@ const broken = computed(() => (line.value.length > 0 ? (props.at ?? -1) : -1));
 /* ---------------- 蛇形布局与连线 ---------------- */
 
 const availableWidth = ref(0);
-const layout = computed(() => snakeLayout(line.value.length, availableWidth.value));
+const vertical = computed(() => props.mode === "column");
+const layout = computed(() =>
+  vertical.value
+    ? columnLayout(line.value.length)
+    : snakeLayout(line.value.length, availableWidth.value),
+);
 const columns = computed(() => layout.value.columns);
 const flowStyle = computed<CSSProperties>(() => ({
   gridTemplateColumns: `repeat(${columns.value}, minmax(0, 1fr))`,
@@ -278,7 +292,7 @@ const tailVisible = computed(
 const linksSummary = computed(() => {
   const count = line.value.length;
   if (count < 2) return "";
-  let text = `思路线共 ${count} 张卡，按蛇形顺序依次连线。`;
+  let text = `思路线共 ${count} 张卡，${vertical.value ? "按从上到下的顺序依次连线。" : "按蛇形顺序依次连线。"}`;
   const cut = broken.value;
   if (cut > 0 && cut < count) text += `第 ${cut + 1} 张前面接不上，入边用虚线标出。`;
   else if (cut === count) text += "最后一张后面还差一步。";
@@ -366,7 +380,7 @@ function scheduleReflow(): void {
   });
 }
 
-watch([line, columns, held, () => Boolean(props.readonly)], () => scheduleReflow(), {
+watch([line, columns, held, () => Boolean(props.readonly), () => props.mode], () => scheduleReflow(), {
   flush: "post",
 });
 
@@ -476,7 +490,11 @@ onBeforeUnmount(() => {
   <div
     ref="canvasRef"
     class="canvas"
-    :class="{ 'canvas--holding': held, 'canvas--single': readonly && !aside.length }"
+    :class="{
+      'canvas--holding': held,
+      'canvas--single': readonly && !aside.length,
+      'canvas--rail': mode === 'column',
+    }"
   >
     <p v-if="held" class="canvas__status" role="status">
       拿着「{{ heldTitle }}」，点一个落点放下，或再点它一次取消。
@@ -699,6 +717,8 @@ onBeforeUnmount(() => {
 .canvas {
   display: flex;
   flex-direction: column;
+  /* 第二幕里它是 .micro__main 的 flex 子项：有剩余高度时由米色纸面吃掉。 */
+  flex: 1 0 auto;
   gap: var(--sp-3);
   min-width: 0;
   padding: 10px 12px;
@@ -998,6 +1018,84 @@ button.canvas__face {
   .canvas__tools button {
     min-width: 44px;
     min-height: 44px;
+  }
+}
+
+/**
+ * 第二幕「理思路」的两栏画布：左栏备选卡一张一行，右栏思路卡竖向排开。
+ * 断点看的是 .micro--thread .micro__layout 的容器宽度（见 PblMicroView），
+ * 不是窗口宽度，所以滚动条、页面留白不会把两栏判错。
+ */
+@container (min-width: 640px) {
+  .canvas--rail {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    column-gap: var(--sp-3);
+    row-gap: var(--sp-2);
+  }
+  .canvas--rail > .canvas__status {
+    flex: 0 0 100%;
+  }
+  .canvas--rail > .canvas__pools {
+    order: 1;
+    flex: 0 0 clamp(216px, 26%, 300px);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .canvas--rail > .canvas__line {
+    order: 2;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .canvas--rail > .canvas__pools .canvas__tray,
+  .canvas--rail > .canvas__pools .canvas__aside {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .canvas--rail > .canvas__pools .canvas__aside {
+    padding-top: var(--sp-2);
+    border-top: 1px dashed var(--c-paper-rule);
+  }
+  .canvas--rail .canvas__title {
+    margin-bottom: 4px;
+  }
+  .canvas--rail .canvas__flow {
+    gap: var(--sp-2);
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+  /* 思路卡：操作键挪到右侧同一行，不再每张卡下面多占一条工具栏。 */
+  .canvas--rail .canvas__card--placed {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .canvas--rail .canvas__card--placed .canvas__face {
+    min-width: 0;
+    min-height: 40px;
+    padding: 6px 8px;
+  }
+  .canvas--rail .canvas__card--placed .canvas__no {
+    width: 22px;
+    height: 22px;
+    line-height: 22px;
+  }
+  .canvas--rail .canvas__card--placed .canvas__tools {
+    flex-wrap: nowrap;
+    align-self: center;
+    margin-top: 0;
+    padding: 0 6px 0 0;
+  }
+  .canvas--rail .canvas__card--placed .canvas__tools button {
+    padding: 0 6px;
+  }
+  .canvas--rail .canvas__pools .canvas__face {
+    padding: 6px 8px;
+  }
+  .canvas--rail .canvas__pools .canvas__tools {
+    padding: 0 6px 4px;
   }
 }
 </style>

@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 
+import { expectWideBasicLayout, expectWideScientificLayout } from "./calculator-layout";
 import { installApiMocks } from "./mocks";
 
 test.describe.configure({ timeout: 120_000 });
@@ -556,27 +557,39 @@ for (const { name, viewport } of TABLETS) {
       await expect(page.locator('[data-test="header-nav-graph-tags"]')).toHaveText("图谱和标签");
 
       await page.evaluate(() => {
-        const el = document.querySelector(".app-header__nav-group--learn")!;
-        (window as any).__learnTransitionRuns = 0;
+        const el = document.querySelector(".app-header__nav-stack")!;
+        (window as any).__stackWidthTransitionRuns = 0;
         el.addEventListener("transitionrun", (event) => {
           if ((event as TransitionEvent).propertyName === "width") {
-            (window as any).__learnTransitionRuns += 1;
+            (window as any).__stackWidthTransitionRuns += 1;
           }
         });
       });
-      const learnGroup = page.locator(".app-header__nav-group--learn");
-      const width0 = (await learnGroup.boundingBox())!.width;
+      const learnStack = page.locator(".app-header__nav-stack");
+      const foldedWidth = (await learnStack.boundingBox())!.width;
+      const foldedClusterWidth = (await page.locator(".app-header__nav-cluster.is-current").boundingBox())!
+        .width;
+      expect(Math.abs(foldedWidth - foldedClusterWidth)).toBeLessThanOrEqual(1.5);
       await page.locator('[data-test="header-nav-learn"]').click();
       await expect(page).toHaveURL(/\/learning$/);
       await expect(page.locator('[data-test="header-nav-starred"]')).toBeVisible();
       await expect(page.locator('[data-test="header-nav-read"]')).toBeVisible();
       await expect(page.locator('[data-test="header-nav-highlights"]')).toBeVisible();
-      // v2.4.0：三套学组按钮共用最宽那套的固定轨道，不再通过改变导航宽度来展开。
-      // 这消除了交叉淡化被裁切、底块回弹和相邻按钮逐帧位移；切换只改变可见内容。
+      // v3.1.2：学组容器宽度只跟随当前那套按钮（量 rect，不再被隐藏的最宽一套撑住）。
+      // 切换时宽度以 420ms 缓入缓出过渡，所以最终宽度应等于展开后的 cluster 宽。
       await expect
-        .poll(async () => Math.abs((await learnGroup.boundingBox())!.width - width0))
+        .poll(async () => {
+          const stackBox = await learnStack.boundingBox();
+          const curBox = await page.locator(".app-header__nav-cluster.is-current").boundingBox();
+          return stackBox && curBox ? Math.abs(stackBox.width - curBox.width) : 99;
+        })
         .toBeLessThanOrEqual(1.5);
-      expect(await page.evaluate(() => (window as any).__learnTransitionRuns)).toBe(0);
+      await expect
+        .poll(async () => (await learnStack.boundingBox())!.width)
+        .toBeGreaterThan(foldedWidth + 20);
+      expect(
+        await page.evaluate(() => (window as any).__stackWidthTransitionRuns),
+      ).toBeGreaterThan(0);
       await expect(page.locator(".app-header__nav-cluster.is-current")).toHaveCount(1);
       await noPageOverflow(page);
 
@@ -593,8 +606,8 @@ for (const { name, viewport } of TABLETS) {
       await expect(page.locator('[data-test="header-nav-graph-tags"]')).toHaveText("图谱和标签");
       await expect(page.locator(".nav-swap-leave-active")).toHaveCount(0);
       await expect
-        .poll(async () => Math.abs((await learnGroup.boundingBox())!.width - width0))
-        .toBeLessThan(2);
+        .poll(async () => Math.abs((await learnStack.boundingBox())!.width - foldedWidth))
+        .toBeLessThanOrEqual(1.5);
 
       await page.goto("/app");
       await expect(page.locator(".app-header")).toBeVisible();
@@ -604,6 +617,9 @@ for (const { name, viewport } of TABLETS) {
       const panel = page.locator('[data-test="scientific-calculator"]');
       await expect(panel).toBeVisible();
       const initial = await boxInsideViewport(page, panel);
+      // Issue 4：普通模式必须是基础键占满舞台，科学键区（DOM 第一子元素）
+      // 收成 0 宽的第一列——修复前它占着 366px，键区被挤到 10px 宽并溢出面板。
+      await expectWideBasicLayout(panel);
       const head = panel.locator(".pbl-float__head");
       const headBox = (await head.boundingBox())!;
       await page.mouse.move(headBox.x + 36, headBox.y + 22);
@@ -617,6 +633,7 @@ for (const { name, viewport } of TABLETS) {
 
       await panel.locator('[data-test="calc-mode-scientific"]').click();
       await expect(panel.locator('[data-test="calc-scientific-keys"]')).toBeVisible();
+      await expectWideScientificLayout(panel);
       for (const label of ["sin", "3", "0", ")", "="]) {
         await panel.locator(`[data-key="${label}"]`).click();
       }
@@ -636,6 +653,10 @@ for (const { name, viewport } of TABLETS) {
       if (viewport.width === 768 || viewport.width === 1024) {
         await page.screenshot({ path: `../screenshots/tablet-fixes-${viewport.width}-calculator.png` });
       }
+      // 科学模式看完了再切回普通模式：等过渡落定后几何必须恢复（不是只在首次打开时对）。
+      await panel.locator('[data-test="calc-mode-basic"]').click();
+      await expectWideBasicLayout(panel);
+      await boxInsideViewport(page, panel);
       await panel.locator('[data-test="scientific-calculator-close"]').click();
       await expect(panel).toBeHidden();
       await noPageOverflow(page);
@@ -897,7 +918,10 @@ for (const { name, viewport } of LANDSCAPE_TABLETS) {
       await expect(page.locator(".micro__main")).toBeVisible({ timeout: 20_000 });
       const vp = await viewportOf(page);
       const mainBox = await page.locator(".micro__main").boundingBox();
-      expect(mainBox!.width).toBeGreaterThan(vp.width * 0.82);
+      // 第三幕的阅读列有意封顶 60rem（pbl-v230.spec.ts 同款契约），宽于
+      // 1170px 的横屏里它不应无限拉长；未封顶时仍须占满 82% 视口。
+      expect(mainBox!.width).toBeGreaterThan(Math.min(vp.width * 0.82, 960) - 2);
+      expect(mainBox!.width).toBeLessThanOrEqual(962);
       await noPageOverflow(page);
       await page.locator('[data-test="pbl-open-scenario"]').click();
       const scenario = page.locator('[data-test="pbl-floating-scenario"]');

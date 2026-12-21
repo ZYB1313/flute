@@ -18,6 +18,11 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
+    watch: {
+      // Playwright writes its result/trace directory while tests are running.
+      // It must never look like an application source edit to the dev server.
+      ignored: ["**/.playwright/**"],
+    },
     proxy: {
       "/api": {
         // 127.0.0.1, not localhost: on this Windows host localhost resolves to

@@ -53,6 +53,12 @@ function notifyCreditsChanged(): void {
   }
 }
 
+/** The server may already include a refund note; never append it twice. */
+function refundMessage(text: string, refunded: boolean): string {
+  if (!refunded || text.includes("已退回")) return text;
+  return `${text}（Credits 已退回）`;
+}
+
 export const useChartStore = defineStore("charts", () => {
   const meta = ref<ChartMeta | null>(null);
   const metaLoading = ref(false);
@@ -64,8 +70,12 @@ export const useChartStore = defineStore("charts", () => {
   const price = computed(() => meta.value?.price ?? 0);
   const enabled = computed(() => meta.value?.enabled === true);
 
-  async function loadMeta(): Promise<void> {
-    if (meta.value) return;
+  /**
+   * Load price/kind/trial metadata. `force` refetches even when cached, while
+   * an in-flight request is always shared so forced refreshes cannot pile up.
+   */
+  async function loadMeta(force = false): Promise<void> {
+    if (meta.value && !force) return;
     if (metaPromise) return metaPromise;
     metaLoading.value = true;
     metaPromise = fetchChartMeta()
@@ -73,7 +83,8 @@ export const useChartStore = defineStore("charts", () => {
         meta.value = value;
       })
       .catch(() => {
-        meta.value = null;
+        // Keep the last known metadata if a background refresh fails; the
+        // initial load simply stays null so the card can explain the failure.
       })
       .finally(() => {
         metaPromise = null;
@@ -147,7 +158,7 @@ export const useChartStore = defineStore("charts", () => {
           notifyCreditsChanged();
         } else if (event.type === "error") {
           current.status = "error";
-          current.message = event.refunded ? `${event.text}（Credits 已退回）` : event.text;
+          current.message = refundMessage(event.text, event.refunded);
           notifyCreditsChanged();
         }
       }
@@ -172,6 +183,9 @@ export const useChartStore = defineStore("charts", () => {
       }
     } finally {
       controllers.delete(key);
+      // Generation (including failures/refunds) can change trial quota and
+      // credits; always pull the server's latest view after it settles.
+      await loadMeta(true);
     }
   }
 

@@ -48,6 +48,7 @@ export interface SolveProblem {
   /** V2.1.1（契约1）：最近新出（跨书）投影附带的归属与时间；书内列表不带。 */
   space_slug?: string;
   space_name?: string;
+  /** 最近列表只收 created_at 在最近 48 小时内的题（后端按数据库时钟判定）。 */
   created_at?: string | null;
 }
 
@@ -63,7 +64,8 @@ export interface SolveRecentAttempt {
   steps_done: number;
 }
 
-/** GET /solve/recent 响应（契约1）：三个区各自按时间倒序，前端按返回顺序渲染。 */
+/** GET /solve/recent 响应（契约1）：三个区各自按时间倒序，前端按返回顺序渲染。
+ *  problems 只含最近 48 小时内发布的题（服务端过滤）；attempts/error_items 不受时间窗影响。 */
 export interface SolveRecentResult {
   problems: SolveProblem[];
   attempts: SolveRecentAttempt[];
@@ -254,8 +256,9 @@ export function fetchSolveProblems(slug: string): Promise<{ problems: SolveProbl
 
 /**
  * V2.1.1（契约1）：未选书时的「最近」聚合（跨书，无 slug）。
- * problems ≤12、attempts ≤8、error_items ≤8，均按时间倒序；
- * 可见性=授权书 ∪ 本人私有书，由后端过滤，前端照单渲染。
+ * problems ≤12 且只含最近 48 小时内发布的题（created_at，服务端按数据库时钟过滤）、
+ * attempts ≤8、error_items ≤8，均按时间倒序；可见性=授权书 ∪ 本人私有书，
+ * 由后端过滤，前端照单渲染，不再按本机时间二次筛选。
  */
 export function fetchSolveRecent(): Promise<SolveRecentResult> {
   return apiGet<SolveRecentResult>("/solve/recent");

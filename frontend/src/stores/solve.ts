@@ -341,6 +341,7 @@ export const useSolveStore = defineStore("solve", () => {
   /**
    * V2.1.1（契约1）：拉未选书时的最近聚合。失败静默降级为空态提示，
    * 不影响「选书后看该书题目列表」的原通路（loadProblems 才是那条路）。
+   * 「最近新出」的 48 小时窗口由后端权威过滤，这里按返回顺序照单渲染。
    */
   async function loadRecent(): Promise<void> {
     recentLoading.value = true;

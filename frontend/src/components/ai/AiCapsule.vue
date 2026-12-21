@@ -256,6 +256,8 @@ function onKeydown(event: KeyboardEvent): void {
 /** 展开完整面板（广播给 DocView 的 AiDock，旗标供布局让位）。 */
 function expandPanel(tab?: "chat" | "feynman"): void {
   const target = tab ?? (mode.value === "feynman" ? "feynman" : "chat");
+  // 抽屉锚定在输入条上；输入条收起后若抽屉还开着，会留下没有锚点的浮层。
+  drawerOpen.value = false;
   // 需求4/10：展开边栏时气泡层与胶囊条都以渐隐动画收起，收起后不占交互。
   capsuleRetracted.value = true;
   ui.setAiRailOpen(!isCompact.value);
@@ -340,51 +342,6 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
     :class="{ 'ai-capsule--compact': isCompact, 'ai-capsule--narrow': isNarrow }"
     data-test="ai-capsule"
   >
-    <!-- 模式抽屉：胶囊上方拉出，不铺遮罩。 -->
-    <Transition name="capsule-drawer">
-      <div
-        v-if="drawerOpen"
-        class="ai-capsule__drawer"
-        data-test="capsule-drawer"
-        role="dialog"
-        aria-label="请任意调用一个模式"
-      >
-        <p class="ai-capsule__drawer-title">请任意调用一个模式</p>
-        <div class="ai-capsule__modes">
-          <button
-            type="button"
-            class="ai-capsule__mode"
-            data-test="capsule-mode-chat"
-            @click="selectMode('chat')"
-          >
-            <span class="ai-capsule__mode-mark" aria-hidden="true">问</span>
-            <span class="ai-capsule__mode-name">问答</span>
-            <span class="ai-capsule__mode-desc">针对本书内容自由提问</span>
-          </button>
-          <button
-            type="button"
-            class="ai-capsule__mode"
-            data-test="capsule-mode-quiz"
-            @click="selectMode('quiz')"
-          >
-            <span class="ai-capsule__mode-mark" aria-hidden="true">测</span>
-            <span class="ai-capsule__mode-name">命题测验</span>
-            <span class="ai-capsule__mode-desc">AI 命题，浮窗内逐题作答</span>
-          </button>
-          <button
-            type="button"
-            class="ai-capsule__mode"
-            data-test="capsule-mode-feynman"
-            @click="selectMode('feynman')"
-          >
-            <span class="ai-capsule__mode-mark" aria-hidden="true">讲</span>
-            <span class="ai-capsule__mode-name">费曼模式</span>
-            <span class="ai-capsule__mode-desc">你来讲，AI 追问找薄弱点</span>
-          </button>
-        </div>
-      </div>
-    </Transition>
-
     <!-- 对话气泡：半透明玻璃 + 顶部小条渐隐，可上下滚动（需求4）。
          展开完整面板时整层以渐隐+下移动画收起，收起后不占交互。 -->
     <Transition name="capsule-fade">
@@ -421,99 +378,149 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
       </div>
     </Transition>
 
-    <!-- 胶囊本体：长条胶囊形，液态玻璃。边栏/抽屉开着时渐隐收起（需求10）。 -->
-    <Transition name="capsule-fade">
-      <div
-        v-if="!barHidden"
-        class="ai-capsule__bar"
-        :class="{ 'ai-capsule__bar--pick': mode === null }"
-        data-test="capsule-bar"
-        @click="onCapsuleClick"
-      >
-        <button
-          v-if="mode"
-          type="button"
-          class="ai-capsule__chip"
-          data-test="capsule-chip"
-          :aria-label="`当前模式：${chipLabel}，点击更换`"
-          @click.stop="toggleDrawer"
+    <!-- 输入锚点：模式抽屉与输入条共用同一 relative 包裹层。
+         抽屉的 bottom:100% + var(--sp-2) 始终落在输入条上方 8px，
+         不再以含气泡列表的整个胶囊为锚点（气泡多时不会飘到顶部）。 -->
+    <div class="ai-capsule__composer">
+      <!-- 模式抽屉：输入条上方拉出，不铺遮罩。 -->
+      <Transition name="capsule-drawer">
+        <div
+          v-if="drawerOpen"
+          class="ai-capsule__drawer"
+          data-test="capsule-drawer"
+          role="dialog"
+          aria-label="请任意调用一个模式"
         >
-          {{ chipLabel }}
-          <svg viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true">
-            <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-          </svg>
-        </button>
-        <button
-          v-else
-          type="button"
-          class="ai-capsule__spark"
-          data-test="capsule-spark"
-          aria-label="选择 AI 模式"
-          @click.stop="toggleDrawer"
+          <p class="ai-capsule__drawer-title">请任意调用一个模式</p>
+          <div class="ai-capsule__modes">
+            <button
+              type="button"
+              class="ai-capsule__mode"
+              data-test="capsule-mode-chat"
+              @click="selectMode('chat')"
+            >
+              <span class="ai-capsule__mode-mark" aria-hidden="true">问</span>
+              <span class="ai-capsule__mode-name">问答</span>
+              <span class="ai-capsule__mode-desc">针对本书内容自由提问</span>
+            </button>
+            <button
+              type="button"
+              class="ai-capsule__mode"
+              data-test="capsule-mode-quiz"
+              @click="selectMode('quiz')"
+            >
+              <span class="ai-capsule__mode-mark" aria-hidden="true">测</span>
+              <span class="ai-capsule__mode-name">命题测验</span>
+              <span class="ai-capsule__mode-desc">AI 命题，浮窗内逐题作答</span>
+            </button>
+            <button
+              type="button"
+              class="ai-capsule__mode"
+              data-test="capsule-mode-feynman"
+              @click="selectMode('feynman')"
+            >
+              <span class="ai-capsule__mode-mark" aria-hidden="true">讲</span>
+              <span class="ai-capsule__mode-name">费曼模式</span>
+              <span class="ai-capsule__mode-desc">你来讲，AI 追问找薄弱点</span>
+            </button>
+          </div>
+        </div>
+      </Transition>
+
+      <!-- 胶囊本体：长条胶囊形，液态玻璃。边栏/抽屉开着时渐隐收起（需求10）。 -->
+      <Transition name="capsule-fade">
+        <div
+          v-if="!barHidden"
+          class="ai-capsule__bar"
+          :class="{ 'ai-capsule__bar--pick': mode === null }"
+          data-test="capsule-bar"
+          @click="onCapsuleClick"
         >
-          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
-            <path
-              d="M8 1.5l1.6 4.2L14 7.3l-4.4 1.6L8 13.1 6.4 8.9 2 7.3l4.4-1.6L8 1.5z"
-              fill="currentColor"
-            />
-          </svg>
-        </button>
-        <input
-          ref="inputRef"
-          v-model="text"
-          class="ai-capsule__input"
-          data-test="capsule-input"
-          type="text"
-          :disabled="!canInput"
-          :placeholder="placeholder"
-          autocomplete="off"
-          enterkeyhint="send"
-          @keydown="onKeydown"
-          @click.stop
-        />
-        <!-- 需求7：命题会话存在（无论浮窗是否隐藏）时显示，点击重开答题浮窗。 -->
-        <button
-          v-if="quizSessionActive"
-          type="button"
-          class="ai-capsule__quiz-window"
-          data-test="capsule-quiz-window"
-          aria-label="打开答题窗口"
-          @click.stop="openQuizWindow"
-        >
-          答题窗口
-        </button>
-        <!-- v2.0.5 需求2：「回到费曼模式」入条，与「答题窗口」按钮同构
-             （原 bar 外独立浮按钮已移除）。显隐仍由 showResumeFeynman 决定。 -->
-        <button
-          v-if="showResumeFeynman"
-          type="button"
-          class="ai-capsule__resume"
-          data-test="capsule-resume-feynman"
-          aria-label="回到费曼模式"
-          @click.stop="resumeFeynman"
-        >
-          回到费曼模式
-        </button>
-        <button
-          type="button"
-          class="ai-capsule__send"
-          data-test="capsule-send"
-          :disabled="!canInput || text.trim() === ''"
-          aria-label="发送"
-          @click.stop="submit"
-        >
-          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
-            <path
-              d="M2.5 8h10M8.5 4l4 4-4 4"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </button>
-      </div>
-    </Transition>
+          <button
+            v-if="mode"
+            type="button"
+            class="ai-capsule__chip"
+            data-test="capsule-chip"
+            :aria-label="`当前模式：${chipLabel}，点击更换`"
+            @click.stop="toggleDrawer"
+          >
+            {{ chipLabel }}
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true">
+              <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button
+            v-else
+            type="button"
+            class="ai-capsule__spark"
+            data-test="capsule-spark"
+            aria-label="选择 AI 模式"
+            @click.stop="toggleDrawer"
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+              <path
+                d="M8 1.5l1.6 4.2L14 7.3l-4.4 1.6L8 13.1 6.4 8.9 2 7.3l4.4-1.6L8 1.5z"
+                fill="currentColor"
+              />
+            </svg>
+          </button>
+          <input
+            ref="inputRef"
+            v-model="text"
+            class="ai-capsule__input"
+            data-test="capsule-input"
+            type="text"
+            :disabled="!canInput"
+            :placeholder="placeholder"
+            autocomplete="off"
+            enterkeyhint="send"
+            @keydown="onKeydown"
+            @click.stop
+          />
+          <!-- 需求7：命题会话存在（无论浮窗是否隐藏）时显示，点击重开答题浮窗。 -->
+          <button
+            v-if="quizSessionActive"
+            type="button"
+            class="ai-capsule__quiz-window"
+            data-test="capsule-quiz-window"
+            aria-label="打开答题窗口"
+            @click.stop="openQuizWindow"
+          >
+            答题窗口
+          </button>
+          <!-- v2.0.5 需求2：「回到费曼模式」入条，与「答题窗口」按钮同构
+               （原 bar 外独立浮按钮已移除）。显隐仍由 showResumeFeynman 决定。 -->
+          <button
+            v-if="showResumeFeynman"
+            type="button"
+            class="ai-capsule__resume"
+            data-test="capsule-resume-feynman"
+            aria-label="回到费曼模式"
+            @click.stop="resumeFeynman"
+          >
+            回到费曼模式
+          </button>
+          <button
+            type="button"
+            class="ai-capsule__send"
+            data-test="capsule-send"
+            :disabled="!canInput || text.trim() === ''"
+            aria-label="发送"
+            @click.stop="submit"
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+              <path
+                d="M2.5 8h10M8.5 4l4 4-4 4"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+        </div>
+      </Transition>
+    </div>
   </div>
 </template>
 
@@ -531,6 +538,12 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   flex-direction: column;
   align-items: stretch;
   gap: var(--sp-2);
+}
+
+/* 输入锚点：抽屉与输入条共用的 relative 包裹层。drawer 的 bottom:100% 相对此层，
+   因此抽屉始终停在输入条上方 8px，与气泡列表高度无关。 */
+.ai-capsule__composer {
+  position: relative;
 }
 
 /* ---- 胶囊本体：液态玻璃（项目既有配方 blur(28px) saturate(1.6)） ---- */
@@ -686,8 +699,9 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
 }
 
 /* ---- 模式抽屉 ----
-   悬浮层：absolute 锚定胶囊容器（fixed）顶边上方 8px，不再参与 flex 布局、
-   不撑高胶囊；z-index 高于气泡浮层，打开时浮在对话内容之上。
+   悬浮层：absolute 锚定 composer（输入条）顶边上方 8px，不再参与 flex 布局、
+   不撑高输入条；z-index 高于气泡浮层，打开时浮在气泡历史底部之上
+   （不改变布局，滚轮仍可滚气泡历史）。
    宽度随胶囊容器（left/right 0），圆角卡片 + 阴影，配色全部走 tokens，
    深浅色自动跟随 html[data-theme]。外点收起仍由 document pointerdown 处理。 */
 .ai-capsule__drawer {

@@ -106,21 +106,61 @@ const allNavItems = computed(() => [
  */
 const navRef = ref<HTMLElement | null>(null);
 const indicator = ref({ x: 0, width: 0, ready: false });
+/**
+ * 学组三套内容叠在同一个网格里，但容器宽度只跟随当前那套（模板里绑到
+ * `.app-header__nav-stack` 的 width）。null 表示还没量到，先按 grid 自然宽度走。
+ */
+const stackWidth = ref<number | null>(null);
 
-/** 量出当前激活按钮的位置，把高亮块移过去。 */
+/** 量出当前激活按钮的位置和当前学组的宽度。 */
 function syncIndicator(): void {
   const nav = navRef.value;
   if (!nav) return;
+
+  const stack = nav.querySelector<HTMLElement>(".app-header__nav-stack");
+  const current = stack?.querySelector<HTMLElement>(".app-header__nav-cluster.is-current");
+  let widthDelta = 0;
+  if (stack && current) {
+    const next = Math.round(current.getBoundingClientRect().width);
+    if (next > 0) {
+      // 新宽度还没生效（或正在过渡）时，stack 仍是旧宽度；排在其后的按钮会整体
+      // 位移这么多。把它算进目标 x，高亮块的过渡就和宽度收放走同一条曲线。
+      widthDelta = next - stack.getBoundingClientRect().width;
+      if (stackWidth.value !== next) stackWidth.value = next;
+    }
+  }
+
   const active = nav.querySelector<HTMLElement>("[data-active='true']");
   if (!active) {
     indicator.value = { ...indicator.value, ready: false };
     return;
   }
-  indicator.value = {
-    x: active.offsetLeft,
-    width: active.offsetWidth,
+
+  // 不能用 offsetLeft：切换动画里新 cluster 还带着 translateY(3px)，会临时
+  // 成为按钮的 offsetParent，offsetLeft 直接变成 0。rect 不受 transform 影响；
+  // 窄屏 nav 是横向滚动容器，补上 scrollLeft 才是 nav 的内容坐标。
+  const navRect = nav.getBoundingClientRect();
+  const rect = active.getBoundingClientRect();
+  const afterStack = Boolean(
+    stack &&
+      !stack.contains(active) &&
+      (stack.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING),
+  );
+  const next = {
+    x: Math.round((rect.left - navRect.left + nav.scrollLeft + (afterStack ? widthDelta : 0)) * 100) / 100,
+    width: Math.round(rect.width * 100) / 100,
     ready: true,
   };
+  // ResizeObserver 在宽度过渡的每一帧都会回调；只有真的变了才赋值，避免同一目标
+  // 被反复写入导致 CSS transition 每帧重启。
+  const prev = indicator.value;
+  if (
+    !prev.ready ||
+    Math.abs(prev.x - next.x) > 0.05 ||
+    Math.abs(prev.width - next.width) > 0.05
+  ) {
+    indicator.value = next;
+  }
 }
 
 /**
@@ -349,6 +389,11 @@ onMounted(() => {
   if (typeof ResizeObserver !== "undefined" && navRef.value) {
     navObserver = new ResizeObserver(() => syncIndicator());
     navObserver.observe(navRef.value);
+    // 字体加载/字号变化会让某个 cluster 自身变宽（nav 因 stack 宽度已固定而不变），
+    // 所以三套内容也要观察，才能把 stack 的宽度重新量准。
+    navRef.value
+      .querySelectorAll<HTMLElement>(".app-header__nav-cluster")
+      .forEach((el) => navObserver?.observe(el));
   }
   window.addEventListener("resize", onResize);
   document.addEventListener("pointerdown", onDocPointer);
@@ -462,7 +507,10 @@ watch(
           >
             <span class="app-header__nav-label">阅读</span>
           </button>
-          <span class="app-header__nav-stack">
+          <span
+            class="app-header__nav-stack"
+            :style="stackWidth !== null ? { width: `${stackWidth}px` } : undefined"
+          >
             <span
               class="app-header__nav-cluster app-header__nav-cluster--stack"
               :class="{ 'is-current': learnMode === null }"
@@ -714,9 +762,9 @@ watch(
   transform-origin: top right;
   pointer-events: none;
   transition:
-    grid-template-rows 320ms cubic-bezier(0.25, 1, 0.35, 1),
-    opacity 240ms cubic-bezier(0.25, 1, 0.35, 1),
-    transform 320ms cubic-bezier(0.25, 1, 0.35, 1);
+    grid-template-rows var(--t-nav),
+    opacity 260ms cubic-bezier(0.4, 0, 0.2, 1),
+    transform var(--t-nav);
   z-index: calc(var(--z-header) + 1);
 }
 
@@ -797,7 +845,9 @@ watch(
   padding: 0;
   color: var(--c-text);
   font-family: inherit;
-  flex: none;
+  /* 长站点标题（VITE_APP_TITLE）可以被压缩成省略号，不能把右侧控件挤出视口。 */
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 16rem;
 }
 
@@ -891,6 +941,8 @@ watch(
   display: grid;
   flex: none;
   align-items: center;
+  /* 只在当前那套按钮的宽度上占位；收放与高亮块同步、中速缓入缓出。 */
+  transition: width var(--t-nav);
 }
 
 .app-header__nav-stack > .app-header__nav-cluster {
@@ -904,9 +956,9 @@ watch(
   transform: translateY(3px);
   pointer-events: none;
   transition:
-    opacity 140ms ease,
-    transform 170ms ease,
-    visibility 0s linear 140ms;
+    opacity 200ms cubic-bezier(0.4, 0, 1, 1),
+    transform 300ms cubic-bezier(0.4, 0, 1, 1),
+    visibility 0s linear 200ms;
 }
 
 .app-header__nav-cluster--stack.is-current {
@@ -915,8 +967,8 @@ watch(
   transform: none;
   pointer-events: auto;
   transition:
-    opacity 150ms ease 30ms,
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1) 30ms,
+    opacity var(--t-nav-fade) 40ms,
+    transform 380ms cubic-bezier(0.22, 1, 0.36, 1) 40ms,
     visibility 0s linear 0s;
 }
 
@@ -948,9 +1000,9 @@ watch(
   opacity: 0;
   pointer-events: none;
   transition:
-    transform 250ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 250ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 150ms ease;
+    transform var(--t-nav),
+    width var(--t-nav),
+    opacity 220ms cubic-bezier(0.4, 0, 0.2, 1);
   z-index: 0;
 }
 
@@ -1150,8 +1202,9 @@ watch(
   }
 }
 
-/* 平板竖屏与窄窗口：导航独占第二行，绝不再把右侧按钮挤出视口。 */
-@media (max-width: 980px) {
+/* 平板横竖屏与窄笔记本：按钮加搜题/余额/试用徽标后一行放不下，导航独占第二行。
+   1360 覆盖 1024–1280 的平板横屏与 1280 笔记本；1366 以上单行仍有余量（品牌名可省略）。 */
+@media (max-width: 1360px) {
   .app-header {
     height: auto;
     min-height: var(--h-header);
@@ -1192,11 +1245,25 @@ watch(
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-header__nav-glide {
-    transition-duration: 1ms;
+  /* 必须同时点名 .is-current（0,2,0）：只写 .app-header__nav-cluster--stack 会被
+     .is-current 的 transition 简写按优先级盖回去，进场仍在 150/180ms 动画。
+     transition:none 同时清掉 delay（旧写法的 30/140ms 延迟会残留）。 */
+  .app-header__nav-glide,
+  .app-header__nav-cluster--stack,
+  .app-header__nav-cluster--stack.is-current,
+  .app-header__nav-stack,
+  .app-header__menu,
+  .app-header__more,
+  .app-header__icon-btn,
+  .app-header__credits {
+    transition: none;
   }
-  .app-header__nav-cluster--stack {
-    transition-duration: 1ms;
+  .app-header__nav-cluster--stack,
+  .app-header__menu,
+  .app-header__more:hover,
+  .app-header__icon-btn:hover,
+  .app-header__credits:hover {
+    transform: none;
   }
   .app-header__nav-item:active {
     transform: none;

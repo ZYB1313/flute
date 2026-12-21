@@ -20,6 +20,11 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e",
   testMatch: "**/*.spec.ts",
+  // Keep Playwright's per-test output outside the directories watched by the
+  // Vite dev server. Writing frontend/test-results during a run made Vite
+  // trigger a full page reload, which destroyed live geometry samples and
+  // intermittently reset the router back to /app.
+  outputDir: "./.playwright/test-results",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

@@ -477,6 +477,114 @@ async def test_recent_shapes_visibility_and_order(
     assert "standard_reason" not in resp.text
 
 
+@pytest.mark.asyncio
+async def test_recent_problems_limited_to_last_48_hours(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """Issue 3：最近新出只收 48h 内的题；书内列表/开题与 attempts/error_items 不受影响。"""
+    user = await _trial_user(db, email="v211-recent-window@example.com")
+    await _grant_licence(db, user)
+    space = await _make_space(db, slug="v211-recent-window", name="书")
+    now = datetime.now(UTC)
+    await _seed_problem(
+        db,
+        space=space,
+        title="47小时新题",
+        created_at=now - timedelta(hours=47),
+        with_refs=False,
+        ordinal=1,
+    )
+    stale = await _seed_problem(
+        db,
+        space=space,
+        title="49小时旧题",
+        created_at=now - timedelta(hours=49),
+        with_refs=False,
+        ordinal=2,
+    )
+    # 窗口外旧题的用户态数据：attempt 与 error_item 都不该被 48h 窗口误伤。
+    db.add_all(
+        [
+            SolveAttempt(
+                user_id=user.id,
+                space_id=space.id,
+                problem_id=stale.id,
+                status=SolveAttemptStatus.IN_PROGRESS,
+                created_at=now,
+            ),
+            SolveErrorItem(
+                user_id=user.id,
+                space_id=space.id,
+                problem_id=stale.id,
+                wrong_steps=[{"ordinal": 1, "latex": "x", "verdict": "incorrect"}],
+                first_error_idx=0,
+                stage=SolveErrorStage.NONE,
+                created_at=now,
+            ),
+        ]
+    )
+    await db.commit()
+    gateway = _FakeGateway()
+    async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
+        resp = await client.get("/api/v1/solve/recent")
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        # 47h 保留、49h 被挡在「最近新出」之外。
+        assert [row["title"] for row in data["problems"]] == ["47小时新题"]
+        # 最近做过 / 最近错题不过 48h 窗口：旧题照常出现。
+        assert [row["title"] for row in data["attempts"]] == ["49小时旧题"]
+        assert [row["problem_title"] for row in data["error_items"]] == ["49小时旧题"]
+
+        # 书内列表不设时间窗：新旧题都还能看到。
+        listed = await client.get(f"/api/v1/solve/spaces/{space.slug}/problems")
+        assert listed.status_code == 200, listed.text
+        book_titles = [row["title"] for row in listed.json()["data"]["problems"]]
+        assert set(book_titles) == {"47小时新题", "49小时旧题"}
+
+        # 窗口外旧题仍可开答（开题接口只校验已发布，不校验 48h）。
+        started = await client.post(
+            f"/api/v1/solve/spaces/{space.slug}/attempts",
+            json={"problem_id": str(stale.id)},
+        )
+        assert started.status_code == 200, started.text
+        assert started.json()["data"]["attempt_id"]
+
+
+@pytest.mark.asyncio
+async def test_recent_problems_cap_12_after_window_filter(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """Issue 3：先过 48h 窗口再 ORDER/LIMIT，12 道上限只数窗内新题。"""
+    user = await _trial_user(db, email="v211-recent-cap@example.com")
+    await _grant_licence(db, user)
+    space = await _make_space(db, slug="v211-recent-cap", name="书")
+    now = datetime.now(UTC)
+    for i in range(1, 14):
+        await _seed_problem(
+            db,
+            space=space,
+            title=f"窗内{i}",
+            created_at=now - timedelta(minutes=i),
+            with_refs=False,
+            ordinal=i,
+        )
+    await _seed_problem(
+        db,
+        space=space,
+        title="窗外旧题",
+        created_at=now - timedelta(hours=49),
+        with_refs=False,
+        ordinal=14,
+    )
+    gateway = _FakeGateway()
+    async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
+        resp = await client.get("/api/v1/solve/recent")
+    assert resp.status_code == 200, resp.text
+    titles = [row["title"] for row in resp.json()["data"]["problems"]]
+    # 窗内最新 12 道按 created_at 倒序；第 13 道与窗外旧题都不能占掉名额。
+    assert titles == [f"窗内{i}" for i in range(1, 13)]
+
+
 # ---------------------------------------------------------------------------
 # Idea guidance (契约2)
 # ---------------------------------------------------------------------------

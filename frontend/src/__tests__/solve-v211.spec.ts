@@ -702,6 +702,70 @@ describe("SolveView：V2.1.1 深链恢复与 paper toast（契约14）", () => {
   });
 });
 
+describe("SolveView：Issue 3「最近新出」48 小时窗口文案与空态", () => {
+  it("有窗内新题：标题/说明写明 48 小时，题目按后端返回渲染", async () => {
+    mockedRecent.mockResolvedValue(
+      recentPayload({
+        problems: [
+          {
+            ...structuredClone(PROBLEM),
+            space_slug: "book-a",
+            space_name: "数学分析",
+            created_at: "2026-12-20T20:00:00+00:00",
+          },
+        ] as never,
+      }),
+    );
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    const section = wrapper.find('[data-test="solve-recent-problems"]');
+    expect(section.exists()).toBe(true);
+    expect(section.attributes("aria-label")).toBe("最近 48 小时新出");
+    expect(section.find(".solve__recent-title").text()).toBe("最近 48 小时新出");
+    expect(section.text()).toContain("求极限");
+    expect(section.text()).toContain("数学分析");
+    expect(wrapper.find('[data-test="solve-recent-window"]').text()).toContain("48 小时");
+    expect(wrapper.find('[data-test="solve-recent-problems-empty"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("窗内无新题但最近做过有数据：显示「最近 48 小时暂无新发布的题目」，最近做过照常渲染", async () => {
+    mockedRecent.mockResolvedValue(
+      recentPayload({ attempts: [structuredClone(RECENT_ATTEMPT)] as never }),
+    );
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-recent-problems"]').exists()).toBe(false);
+    const hint = wrapper.find('[data-test="solve-recent-problems-empty"]');
+    expect(hint.exists()).toBe(true);
+    expect(hint.text()).toBe("最近 48 小时暂无新发布的题目");
+    expect(hint.classes()).toContain("solve__recent-empty");
+    expect(wrapper.find('[data-test="solve-recent-attempts"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="solve-recent-window"]').text()).toContain("48 小时");
+    wrapper.unmount();
+  });
+
+  it("三区全空：原空态标题保留，48 小时提示与窗内新题说明可见", async () => {
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    expect(wrapper.text()).toContain("先选一本书，或直接出题");
+    expect(wrapper.find('[data-test="solve-recent-problems-empty"]').text()).toBe(
+      "最近 48 小时暂无新发布的题目",
+    );
+    expect(wrapper.find('[data-test="solve-recent-window"]').text()).toContain("最近 48 小时");
+    wrapper.unmount();
+  });
+
+  it("最近聚合失败：不误报「暂无新发布」，保留原引导空态", async () => {
+    mockedRecent.mockRejectedValue(new ApiError("网络异常", -1, null, null));
+    const wrapper = mount(SolveView, { global: { plugins: [makeViewRouter()] } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="solve-recent-problems-empty"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("先选一本书，或直接出题");
+    wrapper.unmount();
+  });
+});
+
 describe("AppHeader / UserSettingsDialog：V2.1.1 设置入口与分组（契约14）", () => {
   it("导航分「学」「练」「做」三组小标；了解更多/深浅色/字号按钮保留", async () => {
     const { useSiteStore } = await import("@/stores/site");

@@ -1331,6 +1331,16 @@ watch(
   width: 100%;
 }
 
+/* 窄屏 / 平板竖屏时 AI 胶囊横跨底部，目录浮标原来与右侧发送按钮重叠并被它盖住。
+   把目录入口抬到胶囊上方，保留 44px 触控区与安全区距离。 */
+@media (max-width: 900px) {
+  .doc-view__toc-fab {
+    bottom: calc(
+      var(--sp-3) + 52px + var(--sp-2) + env(safe-area-inset-bottom, 0px)
+    );
+  }
+}
+
 @media (max-width: 640px) {
   .doc-view {
     padding: var(--sp-4) var(--sp-4) calc(var(--sp-7) + env(safe-area-inset-bottom, 0px));

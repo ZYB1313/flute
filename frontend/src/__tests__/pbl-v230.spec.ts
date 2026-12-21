@@ -51,6 +51,7 @@ import PlotBoard from "@/components/pbl/PlotBoard.vue";
 import StepAnswerPanel from "@/components/pbl/StepAnswer.vue";
 import StepInput from "@/components/pbl/StepInput.vue";
 import ThreadCanvas, {
+  columnLayout,
   snakeColumns,
   snakeLayout,
   snakeLinkPath,
@@ -535,6 +536,20 @@ describe("ThreadCanvas 蛇形折返布局", () => {
     expect(snakeColumns(0, 1200)).toBe(1);
   });
 
+  it("强制竖向：columnLayout 每张卡独占一行、列恒为 1", () => {
+    expect(columnLayout(4)).toEqual({
+      columns: 1,
+      rows: 4,
+      cells: [
+        { row: 0, col: 0 },
+        { row: 1, col: 0 },
+        { row: 2, col: 0 },
+        { row: 3, col: 0 },
+      ],
+    });
+    expect(columnLayout(0)).toEqual({ columns: 1, rows: 0, cells: [] });
+  });
+
   it("坐标：逐行蛇形，奇数行反向，末行不满时从同侧接入", () => {
     const layout = snakeLayout(5, 1200);
     expect(layout.columns).toBe(3);
@@ -729,6 +744,43 @@ describe("ThreadCanvas 蛇形折返布局", () => {
     } finally {
       Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
     }
+  });
+
+  it("组件：mode=column 无视宽度强制竖向，切回 snake 恢复按宽折回", async () => {
+    await withFlowWidth(1200, async () => {
+      const w = mount(ThreadCanvas, {
+        props: { thread: fiveCards, placed: ids, excluded: [], mode: "column" },
+      });
+      await nextTick();
+      await nextTick();
+      const steps = () =>
+        w.findAll(".canvas__flow > li.canvas__step:not(.canvas__step--tail)");
+      expect(w.find(".canvas").classes()).toContain("canvas--rail");
+      expect(steps().map((step) => step.attributes("data-col"))).toEqual([
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+      ]);
+      expect(steps().map((step) => step.attributes("data-row"))).toEqual(["0", "1", "2", "3", "4"]);
+      expect(w.find(T("pbl-thread-line")).attributes("style")).toContain(
+        "repeat(1, minmax(0, 1fr))",
+      );
+      expect(w.find(T("pbl-thread-links")).text()).toContain("从上到下");
+
+      await w.setProps({ mode: "snake" });
+      await nextTick();
+      expect(w.find(".canvas").classes()).not.toContain("canvas--rail");
+      expect(steps().map((step) => step.attributes("data-col"))).toEqual([
+        "0",
+        "1",
+        "2",
+        "2",
+        "1",
+      ]);
+      w.unmount();
+    });
   });
 
   it("只读回看：主线与用不上的卡都保留全文，没有操作按钮", () => {
@@ -1196,6 +1248,41 @@ describe("PBL 布局与入口", () => {
     await w.find(T("pbl-open-scenario")).trigger("click");
     expect(w.find(T("pbl-floating-scenario")).exists()).toBe(true);
     w.unmount();
+  });
+
+  it("第二幕带 micro--thread 标记并强制竖向画布；第三幕回看仍是默认蛇形", async () => {
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 2 } });
+    api.fetchRun.mockResolvedValue(makeRun());
+    const act2 = await openMicro();
+    expect(act2.find(".micro").classes()).toContain("micro--thread");
+    expect(act2.find(".micro").classes()).not.toContain("micro--steps");
+    const canvas = act2.findComponent(ThreadCanvas);
+    expect(canvas.props("mode")).toBe("column");
+    expect(act2.find(".canvas").classes()).toContain("canvas--rail");
+    act2.unmount();
+
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 3 } });
+    api.fetchRun.mockResolvedValue(makeRun({ act: 3, steps: [step()] }));
+    const act3 = await openMicro();
+    expect(act3.find(".micro").classes()).not.toContain("micro--thread");
+    const recap = act3.find(".micro__recap .canvas");
+    expect(recap.exists()).toBe(true);
+    expect(recap.classes()).not.toContain("canvas--rail");
+    act3.unmount();
+
+    const viewSource = src("../views/PblMicroView.vue");
+    expect(viewSource).toMatch(
+      /\.micro--thread\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/s,
+    );
+    expect(viewSource).toMatch(
+      /\.micro--thread \.micro__layout\s*\{[^}]*flex:\s*1 0 auto[^}]*container-type:\s*inline-size/s,
+    );
+    expect(viewSource).toMatch(/\.micro--thread \.micro__main\s*\{[^}]*flex:\s*1 0 auto/s);
+    const canvasSource = src("../components/pbl/ThreadCanvas.vue");
+    expect(canvasSource).toMatch(/\.canvas\s*\{[^}]*flex:\s*1 0 auto/s);
+    expect(canvasSource).toMatch(
+      /@container \(min-width: 640px\)\s*\{[\s\S]*?\.canvas--rail\s*\{[^}]*flex-direction:\s*row[^}]*flex-wrap:\s*wrap/s,
+    );
   });
 
   it("问题库的项目本入口紧跟头部，位于筛选、列表、加载和空态之前并保留跳转", async () => {

@@ -15,10 +15,18 @@ export interface ChartKindOption {
   label: string;
 }
 
+export interface ChartTrial {
+  limit: number;
+  used: number;
+  remaining: number;
+}
+
 export interface ChartMeta {
   enabled: boolean;
   price: number;
   kinds: ChartKindOption[];
+  /** Lifetime AI-chart allowance for trial accounts; null for activated accounts. */
+  trial: ChartTrial | null;
 }
 
 export interface ChartSummary {

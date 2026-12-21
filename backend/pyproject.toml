@@ -1,6 +1,6 @@
 [project]
 name = "kb-site-backend"
-version = "1.0.0"
+version = "3.1.2"
 description = "Hosted Markdown knowledge base backend (FastAPI)"
 requires-python = ">=3.12"
 

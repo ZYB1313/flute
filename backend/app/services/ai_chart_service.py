@@ -22,9 +22,10 @@ from typing import Any, Final
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import BadRequest, Conflict, NotFound, ServiceUnavailable
+from app.core.errors import AiChartTrialLimit, BadRequest, Conflict, NotFound, ServiceUnavailable
 from app.models.ai_chart import AiChart
 from app.models.credit import CreditAccount, CreditTransaction
+from app.models.user import User
 from app.services import credit_service
 from app.services.config_service import get_config
 from app.services.rag_context import estimate_tokens, truncate_to_tokens
@@ -32,14 +33,17 @@ from app.services.rag_context import estimate_tokens, truncate_to_tokens
 __all__ = [
     "CHART_KINDS",
     "DEFAULT_CHART_PRICE",
+    "DEFAULT_TRIAL_CHART_LIMIT",
     "ChartGenerationError",
     "ChartPricing",
+    "ChartTrialQuota",
     "ChartUnsupportedError",
     "ChartValidationError",
     "build_chart_messages",
     "chart_detail",
     "chart_pricing",
     "chart_summary",
+    "chart_trial_quota",
     "create_chart",
     "expire_stale_charts",
     "get_chart",
@@ -68,6 +72,7 @@ DEFAULT_TARGET_MARGIN: Final[float] = 0.45
 DEFAULT_MAX_INPUT_TOKENS: Final[int] = 7000
 DEFAULT_MAX_OUTPUT_TOKENS: Final[int] = 1600
 DEFAULT_MAX_ATTEMPTS: Final[int] = 2
+DEFAULT_TRIAL_CHART_LIMIT: Final[int] = 3
 _STALE_AFTER: Final[timedelta] = timedelta(minutes=5)
 _FALLBACK_YUAN_PER_CREDIT: Final[float] = 9.90 / 5000
 _MAX_GENERATED_CHARTS_PER_USER: Final[int] = 200
@@ -110,6 +115,25 @@ class ChartPricing:
     break_even_credits: int
     below_cost: bool
     yuan_per_credit: float
+
+
+@dataclass(frozen=True, slots=True)
+class ChartTrialQuota:
+    """Lifetime AI-chart allowance visible to one trial account.
+
+    Attributes:
+        limit: configured maximum number of charts for the trial account.
+        used: delivered charts plus still-generating reservations.
+        remaining: ``max(0, limit - used)`` for display.
+    """
+
+    limit: int
+    used: int
+    remaining: int
+
+    def as_dict(self) -> dict[str, int]:
+        """Wire shape used by ``GET /ai/charts/meta``."""
+        return {"limit": self.limit, "used": self.used, "remaining": self.remaining}
 
 
 def _cfg_int(raw: Any, default: int, low: int, high: int) -> int:
@@ -217,6 +241,56 @@ async def chart_pricing(session: AsyncSession) -> ChartPricing:
     )
 
 
+async def chart_trial_quota(
+    session: AsyncSession, user: User
+) -> ChartTrialQuota | None:
+    """Return the trial account's lifetime chart allowance, or ``None``.
+
+    The access state is derived by :func:`access_service.get_access`, the
+    single authority for trial/activated/expired. Activated, admin and legacy
+    accounts are unlimited (``None``). For a trial account the quota is
+    counted from the user's own chart rows created since the trial started:
+
+    * ``ready`` — a delivered learning experience; counts against the quota.
+    * ``generating`` — an in-flight reservation; counts so concurrent tabs
+      cannot overrun it. Failed generations move to ``failed`` and stop
+      counting, so a model/validation failure never burns a trial slot.
+
+    Args:
+        session: database session used for the access lookup and count.
+        user: the authenticated account.
+
+    Returns:
+        ChartTrialQuota | None: quota for trial accounts, otherwise ``None``.
+    """
+    from app.services.access_service import STATE_TRIAL, get_access
+
+    info = await get_access(session, user)
+    if info.state != STATE_TRIAL:
+        return None
+    limit = _cfg_int(
+        await get_config(
+            session, "ai_chart_trial_limit", default=DEFAULT_TRIAL_CHART_LIMIT
+        ),
+        DEFAULT_TRIAL_CHART_LIMIT,
+        0,
+        1000,
+    )
+    stmt = (
+        select(func.count())
+        .select_from(AiChart)
+        .where(
+            AiChart.user_id == user.id,
+            AiChart.status.in_(("generating", "ready")),
+        )
+    )
+    started = getattr(user, "trial_started_at", None)
+    if started is not None:
+        stmt = stmt.where(AiChart.created_at >= started)
+    used = int(await session.scalar(stmt) or 0)
+    return ChartTrialQuota(limit=limit, used=used, remaining=max(0, limit - used))
+
+
 # ---------------------------------------------------------------------------
 # Validators. They normalise into a fresh dict, so unknown model fields never
 # reach storage (and therefore never reach the renderer).
@@ -230,7 +304,7 @@ def _clean_text(value: Any, name: str, *, max_len: int, min_len: int = 1) -> str
     if len(text) < min_len:
         raise ChartValidationError(f"{name} 不能为空")
     if len(text) > max_len:
-        raise ChartValidationError(f"{name} 超过 {max_len} 字")
+        raise ChartValidationError(f"{name} 超过 {max_len} 字（实际 {len(text)} 字）")
     return text
 
 
@@ -251,13 +325,17 @@ def _number(
         raise ChartValidationError(f"{name} 必须是数字")
     number = float(value)
     if not math.isfinite(number) or number < low or number > high:
-        raise ChartValidationError(f"{name} 超出范围")
+        raise ChartValidationError(f"{name} 超出范围（允许 {low} 到 {high}）")
     return round(number, 6)
 
 
 def _list(value: Any, name: str, *, low: int, high: int) -> list[Any]:
-    if not isinstance(value, list) or not (low <= len(value) <= high):
-        raise ChartValidationError(f"{name} 数量必须在 {low} 到 {high} 之间")
+    if not isinstance(value, list):
+        raise ChartValidationError(f"{name} 必须是数组，数量在 {low} 到 {high} 之间")
+    if not (low <= len(value) <= high):
+        raise ChartValidationError(
+            f"{name} 数量必须在 {low} 到 {high} 之间（实际 {len(value)} 个）"
+        )
     return value
 
 
@@ -489,6 +567,72 @@ def _sample_frames(
     return frames
 
 
+_PARAM_FRAME_LIMIT: Final[int] = 9
+
+
+def _parameter_values(
+    low: float, high: float, step: float, default: float
+) -> tuple[list[float], float]:
+    """Return at most nine slider stops that include both ends and the default.
+
+    Hand-written parameter ranges such as 0..1 in steps of 0.1 naturally
+    produce eleven stops. Rejecting those wastes a valid chart, so the grid is
+    sampled evenly down to :data:`_PARAM_FRAME_LIMIT` stops instead; the
+    renderer only needs ordered values and picks the stop nearest to
+    ``parameter.default``.
+
+    Args:
+        low: parameter minimum.
+        high: parameter maximum (may equal ``low``).
+        step: positive requested grid step.
+        default: requested default, already inside ``[low, high]``.
+
+    Returns:
+        tuple[list[float], float]: ordered stops (<= 9) and the effective
+        default, always present in the stops.
+    """
+    if high <= low + 1e-9:
+        return [round(low, 6)], round(low, 6)
+
+    span = high - low
+    grid_size = max(2, int(math.floor(span / step + 1e-9)) + 1)
+
+    def grid_value(index: int) -> float:
+        if index >= grid_size - 1:
+            return round(high, 6)
+        return round(min(high, low + index * step), 6)
+
+    if grid_size <= _PARAM_FRAME_LIMIT:
+        values = [grid_value(index) for index in range(grid_size)]
+        if abs(values[-1] - high) > 1e-6:
+            if len(values) >= _PARAM_FRAME_LIMIT:
+                values[-1] = round(high, 6)
+            else:
+                values.append(round(high, 6))
+    else:
+        last = _PARAM_FRAME_LIMIT - 1
+        picks = [
+            round(index * (grid_size - 1) / last)
+            for index in range(_PARAM_FRAME_LIMIT)
+        ]
+        values = [grid_value(index) for index in picks]
+        values[-1] = round(high, 6)
+
+    values = sorted({round(value, 6) for value in values})
+    default = round(default, 6)
+    if not any(abs(value - default) <= 1e-6 for value in values):
+        if len(values) < _PARAM_FRAME_LIMIT:
+            values = sorted({*values, default})
+        else:
+            interior = list(range(1, len(values) - 1))
+            if interior:
+                nearest = min(interior, key=lambda index: abs(values[index] - default))
+                values[nearest] = default
+                values = sorted(set(values))
+    effective_default = min(values, key=lambda value: abs(value - default))
+    return values[:_PARAM_FRAME_LIMIT], effective_default
+
+
 def _validate_function_plot(raw: dict[str, Any]) -> dict[str, Any]:
     title, summary = _base(raw)
     expression = _clean_text(raw.get("expression"), "函数表达式", max_len=100)
@@ -507,19 +651,7 @@ def _validate_function_plot(raw: dict[str, Any]) -> dict[str, Any]:
         default = _number(param.get("default"), "参数默认值", low=low, high=high)
         if high < low or high - low > 50:
             raise ChartValidationError("参数范围不合法")
-        values = [low]
-        while values[-1] + step <= high + 1e-9 and len(values) < 10:
-            values.append(round(values[-1] + step, 6))
-        if abs(values[-1] - high) > 1e-6 and len(values) < 10:
-            values.append(high)
-        if len(values) > 9:
-            raise ChartValidationError("参数档位超过 9 个")
-        if not any(abs(item - default) < 1e-6 for item in values):
-            if len(values) >= 9:
-                default = values[0]
-            else:
-                values.append(default)
-                values.sort()
+        values, default = _parameter_values(low, high, step, default)
         symbol = symbol or ""
         config = {"symbol": symbol, "min": low, "max": high, "step": step, "default": default}
     else:
@@ -668,10 +800,11 @@ def _validate_geometry(raw: dict[str, Any]) -> dict[str, Any]:
             continue
         vertex_ids = element.get("points", [])
         coords = [points[item] for item in vertex_ids]
+        # Only the polygon's own label/detail is a shape claim. Step narration
+        # often mentions squares/rectangles while explaining a proof around a
+        # non-special polygon; treating those words as a claim rejected correct
+        # diagrams. A wrong coordinate claim on the polygon itself still fails.
         claimed = element.get("label", "") + element.get("detail", "")
-        claimed += " ".join(
-            step["title"] + step["text"] for step in steps if element["id"] in step["element_ids"]
-        )
         if any(word in claimed for word in ("正方形", "矩形", "长方形", "菱形", "直角三角形")):
             if len(coords) < 3 or len(set(vertex_ids)) != len(vertex_ids):
                 raise ChartValidationError("标注了特殊四边形的 polygon 顶点不合法")
@@ -794,6 +927,8 @@ _GENERAL_RULES: Final[str] = (
     '{"unsupported":true,"reason":"一句不超过40字的原因"}。'
     "只输出一个 JSON 对象，不要 Markdown 代码围栏，不要解释文字，不要 HTML、CSS、JavaScript、"
     "SVG 代码、链接或图片地址。所有文字用简体中文，公式只用给定语法。"
+    "所有文字按字符计数：标题不超过40字，图注不超过160字；本类型另有更严格上限的，"
+    "按本类型说明执行。超过任何字数或数量上限都会被校验拒绝。"
 )
 
 _KIND_RULES: Final[dict[str, str]] = {
@@ -821,13 +956,20 @@ _KIND_RULES: Final[dict[str, str]] = {
         '"expression":"a*sin(x)","x_min":-6.28,"x_max":6.28,'
         '"y_min":-3,"y_max":3,"x_label":"x","y_label":"y",'
         '"parameter":{"symbol":"a","min":0.5,"max":2,"step":0.5,"default":1},'
-        '"marks":[]}。expression 只写等号右边，变量必须是 x，可用 + - * / ** 和 '
+        '"marks":[]}。expression 只写等号右边，不超过100字符，变量必须是 x，可用 + - * / ** 和 '
         "sin cos tan asin acos atan sqrt abs exp log 与 pi、e；"
-        "可含一个参数字母，参数对象给出合理范围、正步长、默认值，最多9档；"
-        "若不需要参数可省略 parameter。"
-        "坐标范围必须能看见回答讨论的关键形状，数字必须在 -1000 到 1000 之间且范围不为空。"
+        "乘方写 **（不要写 ^），乘法写 2*x（不要写 2x），不要用 LaTeX。"
+        "可含一个参数字母（不能是 x 或 e），参数对象给出 min、max、step、default："
+        "min/max 在 -100 到 100 之间、跨度不超过 50；step 为正且不超过 50；"
+        "default 在 min 与 max 之间。"
+        "系统会把参数档位等距抽稀到最多 9 档（始终包含两端与 default），按自然步长填写即可，"
+        "不必为了凑档数改步长；若不需要参数可省略 parameter。"
+        "x_min、x_max、y_min、y_max 必须在 -1000 到 1000 之间，上下界之差不超过 1000 且范围不为空；"
+        "坐标范围必须能看见回答讨论的关键形状。"
+        "x_label、y_label 不超过16字；标题不超过40字，图注不超过160字。"
         "不要自己输出采样点或曲线坐标，系统会计算。"
-        'marks 可为空或最多3个 {"x":数字,"label":"标记"}。'
+        'marks 可为空或最多3个 {"x":数字,"label":"标记"}；'
+        "x 必须在 x_min 到 x_max 之间，label 不超过20字。"
         "如回答没有明确的函数或参数关系，返回 unsupported。"
     ),
     "geometry": (
@@ -839,8 +981,13 @@ _KIND_RULES: Final[dict[str, str]] = {
         '{"id":"ang","type":"angle","vertex":"A","from":"B","to":"C","label":"角"}],'
         '"steps":[{"title":"观察","element_ids":["tri"],"text":"引导学生看什么"}]}。'
         "坐标是 0到100 的 SVG 画布，x 向右、y 向下；必须让图形在画布内且比例合理。"
-        "elements 2到14个，type 只能是 point、segment、circle、polygon、angle；引用必须存在。"
-        "id 可用字母、数字、下划线、短横线或撇号，且所有引用必须与某个点的 id 完全一致。"
+        "elements 总数（含 point、segment 等全部元素）2到14个，type 只能是 point、segment、circle、"
+        "polygon、angle；引用必须存在。修复重试时也不得超过 14 个，优先删减次要元素与冗长说明，"
+        "不要靠不断新增元素来补图。"
+        "id 可用字母、数字、下划线、短横线或撇号（最长24字符），"
+        "且所有引用必须与某个点的 id 完全一致。"
+        "字数硬上限（按字符计）：title 不超过40字、summary 不超过160字、元素 label 不超过18字、"
+        "元素 detail 不超过120字、步骤 title 不超过28字、步骤 text 不超过180字；超限会被校验拒绝。"
         "没有弧线工具，禁止用 segment 冒充弧线；需要正方形或矩形时必须用 polygon 的真实顶点表示，"
         "不能用一条线段配文字冒充。输出前逐个检查：每个图形都要忠于回答中的几何关系，"
         "画不准确的关系宁可只在步骤文字中说明或省略该元素，也不要画错图。"
@@ -849,7 +996,11 @@ _KIND_RULES: Final[dict[str, str]] = {
         "若这些点超出画布或不能确定，宁可不画该正方形，只保留准确的原图并在步骤文字中解释。"
         "遇到需要拼接多个正方形或辅助线才能完成的面积证明，若无法逐个核准顶点坐标，就省略拼接图，"
         "只画能确定的基础图形；仍无法准确表达时返回 unsupported，不要编造。"
-        "steps 2到5步，element_ids 每次引用1到8个存在的元素，逐步引导学生观察或推导。"
+        "steps 2到5步，element_ids 每次引用1到8个存在的元素（必须已定义），逐步引导学生观察或推导。"
+        "步骤文字只用于解说，不要在其中把普通图形称作正方形、矩形或菱形；"
+        "polygon 自身的 label/detail "
+        "如果声称是正方形、矩形、长方形、菱形或直角三角形，系统会按坐标严格校验直角与边长，"
+        "坐标不达标会被拒绝。"
         "数字与关系必须忠于回答，不要声称未给出的平行、垂直、相切或全等。"
     ),
 }
@@ -874,6 +1025,8 @@ def build_chart_messages(
 
     Returns:
         list[dict[str, str]]: OpenAI-compatible system and user messages.
+        A repair round reuses the same prompt plus the previous output and the
+        concrete validation/transport complaint.
     """
     if kind not in CHART_KINDS:
         raise BadRequest("不支持的图解类型")
@@ -885,23 +1038,29 @@ def build_chart_messages(
         + truncate_to_tokens(answer.strip(), 3000)
     )
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    if not previous_output and not validation_error:
+        return messages
+    reason = (validation_error or "JSON 结构不符合要求")[:400].strip()
+    repair = (
+        "上一版未通过校验或生成中断："
+        + reason
+        + "。请逐项核对所有字数、数量上下限、引用关系与数值范围，修正后重新输出完整 JSON 对象；"
+        "不要输出解释文字、不要用代码围栏、不要把 JSON 截断。若无法兼顾，先保留准确结构与关键内容，"
+        "删减次要说明或元素。"
+    )
     if previous_output:
         messages.append(
             {
                 "role": "assistant",
-                "content": truncate_to_tokens(previous_output, 1200),
+                "content": truncate_to_tokens(previous_output, 1600),
             }
         )
-        messages.append(
-            {
-                "role": "user",
-                "content": (
-                    "上一版未通过结构校验："
-                    + (validation_error or "JSON 结构不符合要求")[:160]
-                    + "。请修正后重新输出完整 JSON 对象，不要输出任何其他文字。"
-                ),
-            }
-        )
+        messages.append({"role": "user", "content": repair})
+    else:
+        # No assistant text to quote (e.g. an empty completion or a transport
+        # error). Put the repair hint in the same user turn so providers that
+        # dislike two consecutive user messages stay happy.
+        messages[-1] = {"role": "user", "content": user + "\n\n【上一次生成的问题】\n" + repair}
     return messages
 
 
@@ -918,7 +1077,8 @@ def messages_within_budget(messages: list[dict[str, str]], limit: int) -> bool:
 async def create_chart(
     session: AsyncSession,
     *,
-    user_id: uuid.UUID,
+    user: User | None = None,
+    user_id: uuid.UUID | None = None,
     kind: str,
     question: str,
     answer_markdown: str,
@@ -926,8 +1086,16 @@ async def create_chart(
     """Reserve a chart row and charge its price in the caller's transaction.
 
     The wallet row is locked, so concurrent clicks cannot both pass the balance
-    check. The caller must commit before opening the SSE stream.
+    or trial-quota check. Trial accounts get a lifetime allowance counted from
+    their ``ready`` + ``generating`` rows; failed/refunded generations never
+    consume it. The caller must commit before opening the SSE stream.
     """
+    if user is not None and user_id is not None and user.id != user_id:
+        raise BadRequest("用户信息不一致")
+    target_user_id = user.id if user is not None else user_id
+    if target_user_id is None:
+        raise BadRequest("缺少用户信息")
+    uid = target_user_id
     if kind not in CHART_KINDS:
         raise BadRequest("不支持的图解类型")
     question_clean = question.strip()
@@ -946,7 +1114,7 @@ async def create_chart(
             select(func.count())
             .select_from(AiChart)
             .where(
-                AiChart.user_id == user_id,
+                AiChart.user_id == uid,
                 AiChart.status.in_(("generating", "ready")),
             )
         )
@@ -954,16 +1122,31 @@ async def create_chart(
     )
     if existing >= _MAX_GENERATED_CHARTS_PER_USER:
         raise BadRequest("你的图表数量已达上限，请稍后再试")
-    await credit_service.get_or_create_account(session, user_id=user_id)
+    await credit_service.get_or_create_account(session, user_id=uid)
     await session.execute(
         select(CreditAccount)
-        .where(CreditAccount.user_id == user_id)
+        .where(CreditAccount.user_id == uid)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    await credit_service.can_afford(session, user_id=user_id, amount=pricing.price)
+    if user is None:
+        user = await session.get(User, uid)
+        if user is None:
+            raise BadRequest("用户不存在")
+    # A crashed worker can leave a "generating" row behind. Expire those first
+    # so the in-flight reservation in the quota count cannot block the account
+    # forever; expire_stale_charts refunds them and marks them failed.
+    await expire_stale_charts(session, user_id=uid)
+    quota = await chart_trial_quota(session, user)
+    if quota is not None and quota.used >= quota.limit:
+        if quota.limit <= 0:
+            raise AiChartTrialLimit("试用期内暂不可用 AI 生图，激活账号后可继续使用")
+        raise AiChartTrialLimit(
+            f"试用期内 AI 生图可用 {quota.limit} 次，已全部用完。激活账号后可继续使用"
+        )
+    await credit_service.can_afford(session, user_id=uid, amount=pricing.price)
     chart = AiChart(
-        user_id=user_id,
+        user_id=uid,
         kind=kind,
         title=CHART_KINDS[kind],
         question=question_clean,
@@ -976,7 +1159,7 @@ async def create_chart(
     await session.flush()
     moved = await credit_service.spend(
         session,
-        user_id=user_id,
+        user_id=uid,
         amount=pricing.price,
         reason="ai_chart_spend",
         ref_key=f"ai_chart:{chart.id}:spend",

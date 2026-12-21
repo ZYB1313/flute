@@ -25,6 +25,7 @@ from app.core.trace import get_trace_id
 
 __all__ = [
     "AccountExpired",
+    "AiChartTrialLimit",
     "AppError",
     "BadRequest",
     "Conflict",
@@ -115,6 +116,9 @@ class ErrorCode:
     #: V2.3.0 Micro PBL：免费「相似题示范」次数用完且 Credits 不足。前端弹
     #: 补充 Credits / 激活的引导，闭环环节本身永不受此限制。
     PBL_TRIAL_LIMIT: Final[int] = 40314
+    #: v3.1.2 AI 图解试用额度：试用期内累计 3 次成功/进行中的生成用完（403）。
+    #: 失败并退款的生成不占额度；激活账号不受此限制。
+    AI_CHART_TRIAL_LIMIT: Final[int] = 40315
 
     # 404xx
     NOT_FOUND: Final[int] = 40400
@@ -290,6 +294,19 @@ class PblTrialLimit(Forbidden):
 
     code = ErrorCode.PBL_TRIAL_LIMIT
     default_msg = "免费示范次数已用完，补充 Credits 后可继续解锁；学习闭环本身始终免费"
+
+
+class AiChartTrialLimit(Forbidden):
+    """Trial AI-chart allowance exhausted (403).
+
+    Trial accounts may create a fixed lifetime number of interactive charts
+    (default 3). Only delivered charts and in-flight reservations count;
+    failed/refunded generations do not consume the allowance. Activated and
+    admin accounts are unlimited and never reach this error.
+    """
+
+    code = ErrorCode.AI_CHART_TRIAL_LIMIT
+    default_msg = "试用期内 AI 生图次数已用完，激活账号后可继续使用"
 
 
 class NotFound(AppError):

@@ -445,7 +445,11 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     class="micro"
-    :class="{ 'micro--reading': act === 1 || done, 'micro--steps': act === 3 && !done }"
+    :class="{
+      'micro--reading': act === 1 || done,
+      'micro--steps': act === 3 && !done,
+      'micro--thread': act === 2 && !done,
+    }"
   >
     <div v-if="loading" class="micro__loading"><NSpin /></div>
     <div v-else-if="loadError" class="micro__missing" role="alert">
@@ -539,6 +543,7 @@ onBeforeUnmount(() => {
               :excluded="excluded"
               :at="at"
               :glow="glow"
+              mode="column"
               @change="onCanvas"
             />
             <p v-if="ask" class="micro__ask" role="status" data-test="pbl-ask">{{ ask }}</p>
@@ -1323,6 +1328,100 @@ onBeforeUnmount(() => {
   }
   .micro__paper {
     padding: var(--sp-4);
+  }
+}
+
+/* ---------------- 第二幕：理思路铺满剩余高度 ---------------- */
+
+.micro--thread {
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-2) var(--sp-4) calc(var(--sp-3) + env(safe-area-inset-bottom, 0px));
+}
+.micro--thread > .micro__head {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-3);
+  width: 100%;
+  margin: 0 auto var(--sp-2);
+}
+.micro--thread .micro__back {
+  flex: none;
+  min-height: 24px;
+  font-size: var(--fs-xs);
+}
+.micro--thread .micro__head h1 {
+  flex: 1 1 240px;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+  font-size: var(--fs-lg);
+  line-height: 1.35;
+}
+.micro--thread .micro__meta {
+  display: none;
+}
+.micro--thread .micro__acts {
+  flex: none;
+  gap: var(--sp-3);
+  margin: 0;
+}
+.micro--thread .micro__acts li {
+  flex: none;
+  max-width: none;
+  padding: 0;
+  border-top: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+.micro--thread .micro__layout {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  width: 100%;
+  container-type: inline-size;
+}
+.micro--thread .micro__main {
+  flex: 1 0 auto;
+  gap: var(--sp-2);
+}
+.micro--thread .micro__lead {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.micro--thread .micro__tools {
+  margin-bottom: 0;
+  padding: 0;
+}
+.micro--thread .micro__tools-group {
+  padding: 0;
+}
+.micro--thread .micro__ask {
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+/* 版权与来源在阅读幕与完成页都看得到；理思路时先让位给推理画布。 */
+.micro--thread .micro__foot {
+  display: none;
+}
+@media (min-width: 720px) {
+  /* 工具条叠在引导语同一行的右侧，不再单独占一条工具栏。 */
+  .micro--thread .micro__tools {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: auto;
+    z-index: 8;
+  }
+  .micro--thread .micro__lead {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding-right: 248px;
   }
 }
 </style>
