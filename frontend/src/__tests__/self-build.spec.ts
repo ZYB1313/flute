@@ -696,36 +696,31 @@ describe("自建库页：进度与失败重试", () => {
     }
   });
 
-  it("v1.2.4 J：额度区展示当前解析模式（全视觉）", async () => {
-    vi.mocked(api.fetchQuota).mockResolvedValue({
-      ...QUOTA,
-      parse_engine: "vision",
-    } as never);
-    const wrapper = mount(SelfBuildView);
-    await flushPromises();
-    const badge = wrapper.find("[data-test='sb-engine']");
-    expect(badge.exists()).toBe(true);
-    expect(badge.text()).toContain("全视觉模型");
-    // v2.0.5：删去「当前解析模式」说明文字，仅保留模式名。
-    expect(badge.text()).not.toContain("当前解析模式");
-    wrapper.unmount();
+  it("用户界面不显示内部解析引擎，额度与计费说明仍完整", async () => {
+    for (const parse_engine of ["vision", "mineru_vision", "mineru"]) {
+      vi.mocked(api.fetchQuota).mockResolvedValue({
+        ...QUOTA,
+        parse_engine,
+      } as never);
+      const wrapper = mount(SelfBuildView);
+      await flushPromises();
+      expect(wrapper.find("[data-test='sb-engine']").exists()).toBe(false);
+      expect(wrapper.find(".sb__quota").text()).toContain("失败与重试不扣");
+      expect(wrapper.text()).not.toContain("MinerU");
+      expect(wrapper.text()).not.toContain("回退");
+      expect(wrapper.text()).not.toContain("全视觉");
+      expect(wrapper.text()).not.toContain("仅 MinerU");
+      wrapper.unmount();
+    }
   });
 
-  it("v1.2.4 J：MinerU＋视觉模式如实标注，旧后端无字段则不显示", async () => {
-    vi.mocked(api.fetchQuota).mockResolvedValue({
-      ...QUOTA,
-      parse_engine: "mineru_vision",
-    } as never);
+  it("旧后端没有解析引擎字段时界面保持一致，不出现引擎徽标", async () => {
+    vi.mocked(api.fetchQuota).mockResolvedValue(QUOTA as never);
     const wrapper = mount(SelfBuildView);
     await flushPromises();
-    expect(wrapper.find("[data-test='sb-engine']").text()).toContain("MinerU");
+    expect(wrapper.find("[data-test='sb-engine']").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("MinerU");
+    expect(wrapper.text()).not.toContain("回退");
     wrapper.unmount();
-
-    // 旧后端：额度响应没有 parse_engine 字段 → 不显示徽标。
-    vi.mocked(api.fetchQuota).mockResolvedValue(QUOTA as never);
-    const legacy = mount(SelfBuildView);
-    await flushPromises();
-    expect(legacy.find("[data-test='sb-engine']").exists()).toBe(false);
-    legacy.unmount();
   });
 });

@@ -17,6 +17,7 @@ from fastapi import APIRouter
 from app.api.v1 import (
     afdian,
     ai,
+    ai_charts,
     assets,
     auth,
     content,
@@ -97,6 +98,7 @@ api_router.include_router(results.router)
 # in app.services.ai_gateway, never in the handler -- this only translates
 # gateway events into SSE frames and does the pre-stream availability check.
 api_router.include_router(ai.router)
+api_router.include_router(ai_charts.router)
 
 # E 组命题模式：出题是 AI 入口（SSE，A1），与对话共用同一套网关策略与 H1 依赖。
 api_router.include_router(quiz.router)

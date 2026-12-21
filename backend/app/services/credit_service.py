@@ -46,6 +46,8 @@ from app.models.credit import (
 from app.services.config_service import get_config
 
 __all__ = [
+    "DEFAULT_AI_CHART_PRICE",
+    "FEATURE_AI_CHART",
     "FEATURE_PARSE_PAGE",
     "CreditView",
     "can_afford",
@@ -63,6 +65,10 @@ __all__ = [
 #: Feature identifiers. Prices are config-driven so a new feature needs no code
 #: change to be priced — only a config key and a row in the rate table.
 FEATURE_PARSE_PAGE: Final[str] = "parse_page"
+#: One generated interactive learning diagram (v2.4.0). Priced high enough for
+#: two capped structured-output attempts; failures are refunded in full.
+FEATURE_AI_CHART: Final[str] = "ai_chart"
+DEFAULT_AI_CHART_PRICE: Final[int] = 70
 
 #: Default monthly ceiling in Credits: 500 pages x 10 = the v1.3 monthly cap.
 DEFAULT_MONTHLY_CREDITS: Final[int] = 5000
@@ -550,6 +556,14 @@ async def price_for(session: AsyncSession, *, feature: str, units: int = 1) -> i
         return 0
     if feature == FEATURE_PARSE_PAGE:
         return await credits_per_page(session) * units
+    if feature == FEATURE_AI_CHART:
+        raw = await get_config(
+            session, "ai_chart_price_credits", default=DEFAULT_AI_CHART_PRICE
+        )
+        try:
+            return max(1, min(10_000, int(raw))) * units
+        except (TypeError, ValueError):
+            return DEFAULT_AI_CHART_PRICE * units
     return 0
 
 
@@ -615,6 +629,13 @@ async def rate_table(session: AsyncSession) -> list[dict[str, Any]]:
             "unit": "每次",
             "credits": pbl["path_review"],
             "note": "按四项标准点评整条路径；生成失败自动退回。",
+        },
+        {
+            "feature": FEATURE_AI_CHART,
+            "label": "AI 生图演示 · 学习图解",
+            "unit": "每张图",
+            "credits": await price_for(session, feature=FEATURE_AI_CHART),
+            "note": "生成后可反复交互查看；生成失败自动退回，再次查看不重复收费。",
         },
     ]
 

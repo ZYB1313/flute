@@ -39,7 +39,7 @@ from app.core.errors import BadRequest, ErrorCode, NotFound
 from app.core.ratelimit import check_rate
 from app.models.enums import PaymentChannel, PaymentOrderStatus
 from app.schemas.common import ok
-from app.services import shop_service
+from app.services import order_cancel_service, shop_service
 from app.services.config_service import get_config
 from app.services.credit_service import credit_view, list_transactions, rate_table
 
@@ -102,6 +102,9 @@ async def overview(session: DbSession, current: CurrentUser) -> dict[str, Any]:
             "sales_paused": await shop_service.sales_paused(session),
             "afdian_home_url": str(
                 await get_config(session, "afdian_home_url", default="") or ""
+            ),
+            "cancel_quota": await order_cancel_service.get_cancel_quota(
+                session, user_id=current.user_id
             ),
         }
     )
@@ -242,6 +245,7 @@ async def my_topup_orders(session: DbSession, current: CurrentUser) -> dict[str,
         .limit(10)
     )
     rows = list((await session.execute(stmt)).scalars().all())
+    quota = await order_cancel_service.get_cancel_quota(session, user_id=current.user_id)
     return ok(
         [
             {
@@ -253,10 +257,48 @@ async def my_topup_orders(session: DbSession, current: CurrentUser) -> dict[str,
                 "product_id": r.product_id,
                 "created_at": r.created_at.isoformat() if r.created_at else None,
                 "paid_at": r.paid_at.isoformat() if r.paid_at else None,
+                "cancelled_at": r.cancelled_at.isoformat() if r.cancelled_at else None,
+                "expires_at": r.expire_at.isoformat() if r.expire_at else None,
+                "can_cancel": bool(
+                    r.status is PaymentOrderStatus.PENDING
+                    and r.channel is PaymentChannel.MANUAL
+                    and quota["remaining"] > 0
+                ),
             }
             for r in rows
         ]
     )
+
+
+@router.get(
+    "/orders/{out_trade_no}/cancel-preview",
+    summary="取消加量包订单前的实时确认信息",
+)
+async def preview_topup_cancel(
+    out_trade_no: str, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Read-only: current eligibility, live weekly chance and reset time."""
+    result = await order_cancel_service.cancel_preview(
+        session, user_id=current.user_id, out_trade_no=out_trade_no
+    )
+    return ok(result)
+
+
+@router.post("/orders/{out_trade_no}/cancel", summary="取消本人待支付加量包订单")
+async def cancel_topup(
+    out_trade_no: str,
+    session: DbSession,
+    current: CurrentUser,
+    request: Request,
+) -> dict[str, Any]:
+    """Cancel one own unpaid manual top-up; the weekly chance is atomic."""
+    result = await order_cancel_service.cancel_topup_order(
+        session,
+        user_id=current.user_id,
+        out_trade_no=out_trade_no,
+        ip=request_ip(request),
+    )
+    return ok(result)
 
 
 @router.get("/orders/{out_trade_no}", summary="查询加量包订单状态")

@@ -60,8 +60,8 @@ __all__ = [
     "create_topup_order",
     "find_product",
     "match_afdian_topup",
-    "sanitize_title",
     "sales_paused",
+    "sanitize_title",
     "settle_topup",
 ]
 
@@ -420,6 +420,23 @@ async def settle_topup(
             ip=ip,
         )
         return CallbackResult.DUPLICATE
+    if order.status == PaymentOrderStatus.CANCELLED:
+        # A buyer-cancelled order is terminal. A late manual confirmation or
+        # platform callback must never grant Credits after cancellation.
+        await _log_callback(
+            session,
+            channel=order.channel,
+            order_id=order.id,
+            out_trade_no=order.out_trade_no,
+            direction=direction,
+            raw_payload=raw_payload,
+            signature_valid=signature_valid,
+            amount_matched=amount_matched,
+            result=CallbackResult.REJECTED_STATUS,
+            error_detail="order already cancelled",
+            ip=ip,
+        )
+        return CallbackResult.REJECTED_STATUS
 
     if order.user_id is None or order.credits_amount <= 0:
         # A top-up with no target account or no amount cannot be fulfilled. Log

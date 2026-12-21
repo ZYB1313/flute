@@ -257,6 +257,24 @@ async def _settle_paid(
         if the order was already paid, or ``ERROR`` if the order had no code to
         bind (a corrupt state, logged for an operator).
     """
+    if order.status == PaymentOrderStatus.CANCELLED:
+        # Cancelled is terminal for both licence and Credits products. Reject a
+        # late confirmation instead of binding a code or granting credits.
+        await _log_callback(
+            session,
+            channel=order.channel,
+            order_id=order.id,
+            out_trade_no=order.out_trade_no,
+            direction=direction,
+            raw_payload=raw_payload,
+            signature_valid=signature_valid,
+            amount_matched=amount_matched,
+            result=CallbackResult.REJECTED_STATUS,
+            error_detail="order already cancelled",
+            ip=ip,
+        )
+        return CallbackResult.REJECTED_STATUS
+
     # v1.4: a Credits top-up settles through its own path -- grant the balance to
     # the account, not bind a licence code. The discriminator is credits_amount,
     # NOT product_id: licence orders carry product_id="licence" by default, so a
@@ -382,7 +400,9 @@ async def create_order(
     """
     if not bool(await config_service.get_config(session, "manual_pay_enabled", default=False)):
         raise Forbidden("支付渠道未开启", code=ErrorCode.FORBIDDEN)
-    qr_url = str(await config_service.get_config(session, "manual_pay_qr_url", default="") or "").strip()
+    qr_url = str(
+        await config_service.get_config(session, "manual_pay_qr_url", default="") or ""
+    ).strip()
     if not qr_url:
         raise ServiceUnavailable("收款码未配置", code=ErrorCode.SERVICE_UNAVAILABLE)
     price = config_service._as_price(
@@ -769,6 +789,13 @@ async def admin_confirm_manual(
             detail={"channel": order.channel.value},
         )
 
+    if order.status == PaymentOrderStatus.CANCELLED:
+        return {
+            "order_id": str(order.id),
+            "out_trade_no": order.out_trade_no,
+            "status": order.status.value,
+            "result": CallbackResult.REJECTED_STATUS.value,
+        }
     if order.status != PaymentOrderStatus.PENDING:
         # Already terminal. Nothing to confirm; report the state as-is so the
         # operator sees why nothing changed.

@@ -17,10 +17,11 @@
  * overscroll-behavior:contain），底部留 env(safe-area-inset-bottom)。
  * 断点只用既有 900/640：≤900 右栏折叠为抽屉，≤640 左栏变横向 chip 条。
  */
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 
 import EmptyState from "@/components/common/EmptyState.vue";
+import ProjectBookDialog from "@/components/project/ProjectBookDialog.vue";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
 import {
   BLOCKER_STATUS_LABELS,
@@ -58,14 +59,26 @@ function cancelCreate(): void {
 const hasProjects = computed(() => store.projects.length > 0);
 const project = computed(() => store.activeProject);
 
-/** 项目切换下拉（多项目时出现）。 */
-const projectOptions = computed(() =>
-  store.projects.map((p) => ({ value: p.id, label: p.title })),
-);
+/* ---------------- 项目本管理（v2.4.0） ---------------- */
 
-function onProjectChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value;
-  store.selectProject(value);
+const bookOpen = ref(false);
+const bookTrigger = ref<HTMLButtonElement | null>(null);
+
+function setBookOpen(open: boolean): void {
+  bookOpen.value = open;
+  if (!open) void nextTick(() => bookTrigger.value?.focus());
+}
+
+function selectBook(id: string): void {
+  store.selectProject(id);
+  setBookOpen(false);
+}
+
+function deleteBook(id: string): void {
+  store.removeProject(id);
+  // Store selects the next remaining project (or null). Closing after the last
+  // deletion lets the empty state take over without a dangling dialog.
+  if (store.projects.length === 0) setBookOpen(false);
 }
 
 /* ---------------- 卡点 ---------------- */
@@ -215,17 +228,23 @@ onMounted(() => {
     <!-- 三栏工作台：左清单 / 中画布 / 右日志。 -->
     <div v-if="hasProjects && project" class="project__work">
       <header class="project__head">
-        <select
-          v-if="store.projects.length > 1"
-          class="project__switch"
-          :value="store.activeProjectId"
-          aria-label="切换项目"
-          data-test="project-switch"
-          @change="onProjectChange"
-        >
-          <option v-for="o in projectOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
-        </select>
-        <h1 v-else class="project__title">{{ project.title }}</h1>
+        <h1 class="project__title">
+          <button
+            ref="bookTrigger"
+            type="button"
+            class="project__switch project__book-trigger"
+            aria-haspopup="dialog"
+            :aria-expanded="bookOpen"
+            data-test="project-switch"
+            @click="bookOpen = true"
+          >
+            <span class="project__book-name">{{ project.title }}</span>
+            <span class="project__book-meta">我的项目本 · {{ store.projects.length }}</span>
+            <svg viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
+              <path d="m2.5 4.5 3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </h1>
         <span v-if="project.source" class="project__source">{{ project.source }}</span>
         <span class="project__head-spacer" />
         <button class="project__btn" type="button" data-test="project-new" @click="openCreate">
@@ -457,6 +476,15 @@ onMounted(() => {
         </aside>
       </div>
     </div>
+
+    <ProjectBookDialog
+      :open="bookOpen"
+      :projects="store.projects"
+      :active-id="store.activeProjectId"
+      @update:open="setBookOpen"
+      @select="selectBook"
+      @delete="deleteBook"
+    />
   </div>
 </template>
 
@@ -615,14 +643,53 @@ onMounted(() => {
 }
 
 .project__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
   min-height: 36px;
   padding: 0 var(--sp-3);
   border: 1px solid var(--c-border-strong);
   border-radius: var(--r-md);
   background: var(--c-bg-elevated);
   color: var(--c-text);
+  font-family: inherit;
   font-size: var(--fs-base);
   font-weight: 620;
+  text-align: left;
+  cursor: pointer;
+}
+
+.project__book-trigger {
+  transition: border-color 200ms ease, background 200ms ease;
+}
+
+.project__book-trigger:hover,
+.project__book-trigger[aria-expanded="true"] {
+  border-color: var(--c-project);
+  background: color-mix(in srgb, var(--c-project) 8%, var(--c-bg-elevated));
+}
+
+.project__book-trigger:focus-visible {
+  outline: 2px solid var(--c-project);
+  outline-offset: 2px;
+}
+
+.project__book-name {
+  overflow: hidden;
+  max-width: 24rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project__book-meta {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-project) 13%, transparent);
+  color: var(--c-project);
+  font-size: 11px;
+  font-weight: 650;
 }
 
 .project__source {

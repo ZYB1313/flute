@@ -174,6 +174,15 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "credits_per_page",
         "credits_signup_grant",
         "credits_monthly_cap",
+        # ---------- AI 学习图解（v2.4.0）----------
+        # 一张交互图解的价格与最坏成本测算参数；低于成本线时暂停新生成。
+        "ai_chart_price_credits",
+        "ai_chart_input_cost_per_m",
+        "ai_chart_output_cost_per_m",
+        "ai_chart_target_margin",
+        "ai_chart_max_input_tokens",
+        "ai_chart_max_output_tokens",
+        "ai_chart_max_attempts",
         # Cost guardrail. MinerU is free today but may charge later; the operator
         # sets the real per-page cost then, and the console shows live margin.
         # ``pause_on_negative_margin`` stops NEW purchases (never existing usage)
@@ -203,6 +212,8 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "manual_pay_qr_url",
         "manual_pay_payee_name",
         "manual_pay_notice",
+        # v2.4.0：待支付 Credits 收款码订单由本人取消的每周次数上限。
+        "payment_cancel_weekly_limit",
         # Licence price/title for the own-QR channel (v2.2.1). Kept in config so
         # a price change is a console edit, not a deploy -- same rationale as the
         # catalogue above.

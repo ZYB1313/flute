@@ -5,8 +5,11 @@
  * 断网与并发不丢作答。
  */
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
 import { createMemoryHistory, createRouter, type Router } from "vue-router";
 
 vi.mock("naive-ui", () => ({ NSpin: { template: "<i class='spin' />" } }));
@@ -47,13 +50,20 @@ import CoachRail from "@/components/pbl/CoachRail.vue";
 import PlotBoard from "@/components/pbl/PlotBoard.vue";
 import StepAnswerPanel from "@/components/pbl/StepAnswer.vue";
 import StepInput from "@/components/pbl/StepInput.vue";
-import ThreadCanvas from "@/components/pbl/ThreadCanvas.vue";
+import ThreadCanvas, {
+  snakeColumns,
+  snakeLayout,
+  snakeLinkPath,
+  snakeLinkSides,
+} from "@/components/pbl/ThreadCanvas.vue";
 import PblLibraryView from "@/views/PblLibraryView.vue";
 import PblMicroView from "@/views/PblMicroView.vue";
 import PblPathView from "@/views/PblPathView.vue";
 import PblReviewView from "@/views/PblReviewView.vue";
 
 const T = (name: string): string => `[data-test="${name}"]`;
+const src = (rel: string): string =>
+  readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 
 const HEAD: MicroDetail = {
   code: "demo",
@@ -474,6 +484,278 @@ describe("ThreadCanvas", () => {
   });
 });
 
+describe("ThreadCanvas 蛇形折返布局", () => {
+  const thread = makeRun().thread!;
+  const ids = ["a", "b", "c", "d", "e"];
+  const cards = ids.map((id, index) => ({
+    id,
+    title: `步骤 ${index + 1}`,
+    detail: `第 ${index + 1} 步的完整说明`,
+  }));
+  const fiveCards = { ...thread, cards, placed: [], excluded: [], pinned: [], whys: [] };
+
+  function domRect(left: number, top: number, width: number, height: number): DOMRect {
+    return {
+      left,
+      top,
+      width,
+      height,
+      right: left + width,
+      bottom: top + height,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    } as DOMRect;
+  }
+
+  /** 在 jsdom 里给画布网格一个可用宽度，模拟真实浏览器里测到的内容宽度。 */
+  function withFlowWidth(width: number, task: () => Promise<void>): Promise<void> {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList?.contains("canvas__flow") ? width : 0;
+      },
+    });
+    return task().finally(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+    });
+  }
+
+  it("列数：桌面最多 4 列，5 张卡用 3 列，平板 3 列，手机 1 列", () => {
+    expect(snakeColumns(4, 1200)).toBe(4);
+    expect(snakeColumns(5, 1200)).toBe(3);
+    expect(snakeColumns(6, 1200)).toBe(3);
+    expect(snakeColumns(8, 1200)).toBe(4);
+    expect(snakeColumns(9, 1200)).toBe(3);
+    expect(snakeColumns(13, 1200)).toBe(4);
+    expect(snakeColumns(5, 700)).toBe(3);
+    expect(snakeColumns(8, 700)).toBe(3);
+    expect(snakeColumns(5, 360)).toBe(1);
+    expect(snakeColumns(5, 0)).toBe(1);
+    expect(snakeColumns(0, 1200)).toBe(1);
+  });
+
+  it("坐标：逐行蛇形，奇数行反向，末行不满时从同侧接入", () => {
+    const layout = snakeLayout(5, 1200);
+    expect(layout.columns).toBe(3);
+    expect(layout.rows).toBe(2);
+    expect(layout.cells).toEqual([
+      { row: 0, col: 0 },
+      { row: 0, col: 1 },
+      { row: 0, col: 2 },
+      { row: 1, col: 2 },
+      { row: 1, col: 1 },
+    ]);
+    const seven = snakeLayout(7, 1200);
+    expect(seven.columns).toBe(4);
+    expect(seven.cells.slice(4)).toEqual([
+      { row: 1, col: 3 },
+      { row: 1, col: 2 },
+      { row: 1, col: 1 },
+    ]);
+  });
+
+  it("重排：增删卡片或可用宽度改变后按新列数重新落格", () => {
+    const five = snakeLayout(5, 1200);
+    const six = snakeLayout(6, 1200);
+    expect(six.columns).toBe(3);
+    expect(six.cells.slice(0, 5)).toEqual(five.cells);
+    expect(six.cells[5]).toEqual({ row: 1, col: 0 });
+
+    const four = snakeLayout(4, 1200);
+    expect(four.columns).toBe(4);
+    expect(four.cells.map((cell) => [cell.row, cell.col])).toEqual([
+      [0, 0],
+      [0, 1],
+      [0, 2],
+      [0, 3],
+    ]);
+
+    const tablet = snakeLayout(8, 700);
+    expect(tablet.columns).toBe(3);
+    expect(tablet.cells[3]).toEqual({ row: 1, col: 2 });
+    expect(tablet.cells[5]).toEqual({ row: 1, col: 0 });
+    expect(tablet.cells[6]).toEqual({ row: 2, col: 0 });
+    expect(tablet.cells[7]).toEqual({ row: 2, col: 1 });
+
+    const desktop = snakeLayout(8, 1200);
+    expect(desktop.columns).toBe(4);
+    expect(desktop.cells[7]).toEqual({ row: 1, col: 0 });
+
+    const phone = snakeLayout(5, 360);
+    expect(phone.columns).toBe(1);
+    expect(phone.cells).toEqual([0, 1, 2, 3, 4].map((row) => ({ row, col: 0 })));
+  });
+
+  it("端点：行内从右进左，行尾在左右外侧 U 形折返，单列左右交替", () => {
+    expect(snakeLinkSides(0, 3)).toEqual({ kind: "across", exit: "right", entry: "left" });
+    expect(snakeLinkSides(1, 3)).toEqual({ kind: "across", exit: "right", entry: "left" });
+    expect(snakeLinkSides(2, 3)).toEqual({ kind: "turn", exit: "right", entry: "right" });
+    expect(snakeLinkSides(3, 3)).toEqual({ kind: "across", exit: "left", entry: "right" });
+    expect(snakeLinkSides(5, 3)).toEqual({ kind: "turn", exit: "left", entry: "left" });
+    expect(snakeLinkSides(6, 3)).toEqual({ kind: "across", exit: "right", entry: "left" });
+    expect(snakeLinkSides(0, 1)).toEqual({ kind: "turn", exit: "right", entry: "right" });
+    expect(snakeLinkSides(1, 1)).toEqual({ kind: "turn", exit: "left", entry: "left" });
+  });
+
+  it("路径：从实际卡片边缘中点进出，折返线向外鼓出 U 形", () => {
+    const first = { left: 16, top: 4, width: 200, height: 80 };
+    const second = { left: 238, top: 4, width: 200, height: 80 };
+    const across = snakeLinkPath(first, second, snakeLinkSides(0, 3));
+    expect(across.start).toEqual({ x: 216, y: 44 });
+    expect(across.end).toEqual({ x: 238, y: 44 });
+    expect(across.d).toBe("M 216 44 C 227 44, 227 44, 238 44");
+
+    const third = { left: 454, top: 4, width: 200, height: 80 };
+    const fourth = { left: 454, top: 104, width: 200, height: 80 };
+    const turn = snakeLinkPath(third, fourth, snakeLinkSides(2, 3));
+    expect(turn.start).toEqual({ x: 654, y: 44 });
+    expect(turn.end).toEqual({ x: 654, y: 144 });
+    expect(turn.control1).toEqual({ x: 670, y: 44 });
+    expect(turn.control2).toEqual({ x: 670, y: 144 });
+    expect(turn.d).toBe("M 654 44 C 670 44, 670 144, 654 144");
+
+    const leftTurn = snakeLinkPath(
+      { left: 16, top: 4, width: 200, height: 80 },
+      { left: 16, top: 104, width: 200, height: 80 },
+      { kind: "turn", exit: "left", entry: "left" },
+    );
+    expect(leftTurn.start).toEqual({ x: 16, y: 44 });
+    expect(leftTurn.end).toEqual({ x: 16, y: 144 });
+    expect(leftTurn.control1).toEqual({ x: 0, y: 44 });
+    expect(leftTurn.control2).toEqual({ x: 0, y: 144 });
+  });
+
+  it("组件：按实测宽度摆成蛇形网格，DOM 顺序与 data-test 不变", async () => {
+    await withFlowWidth(1200, async () => {
+      const w = mount(ThreadCanvas, {
+        props: { thread: fiveCards, placed: ids, excluded: [] },
+      });
+      await nextTick();
+      await nextTick();
+      const steps = w.findAll(".canvas__flow > li.canvas__step:not(.canvas__step--tail)");
+      expect(steps).toHaveLength(5);
+      expect(steps.map((step) => step.attributes("data-row"))).toEqual(["0", "0", "0", "1", "1"]);
+      expect(steps.map((step) => step.attributes("data-col"))).toEqual(["0", "1", "2", "2", "1"]);
+      expect(steps.map((step) => step.find(".canvas__card--placed").attributes("data-test"))).toEqual(
+        ids.map((id) => `pbl-placed-${id}`),
+      );
+      expect(w.findAll("[data-test^='pbl-slot-']").map((slot) => slot.attributes("data-test"))).toEqual([
+        "pbl-slot-0",
+        "pbl-slot-1",
+        "pbl-slot-2",
+        "pbl-slot-3",
+        "pbl-slot-4",
+        "pbl-slot-end",
+      ]);
+      for (const card of cards) {
+        const text = w.find(T(`pbl-placed-${card.id}`)).text();
+        expect(text).toContain(card.title);
+        expect(text).toContain(card.detail);
+      }
+      w.unmount();
+    });
+  });
+
+  it("组件：按实际卡片矩形画连线，断点入边用虚线并保留可访问说明", async () => {
+    const boxes: Record<string, [number, number, number, number]> = {
+      aa: [16, 4, 200, 80],
+      bb: [238, 4, 200, 80],
+      cc: [460, 4, 200, 80],
+    };
+    const original = Element.prototype.getBoundingClientRect;
+    Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value(this: HTMLElement): DOMRect {
+        if (this.classList?.contains("canvas__flow-wrap")) return domRect(0, 0, 700, 300);
+        const name = this.getAttribute("data-test") ?? "";
+        const key = name.startsWith("pbl-placed-") ? name.slice("pbl-placed-".length) : "";
+        const box = boxes[key];
+        return box ? domRect(...box) : original.call(this);
+      },
+    });
+    try {
+      await withFlowWidth(1200, async () => {
+        const w = mount(ThreadCanvas, {
+          props: { thread, placed: ["aa", "bb", "cc"], excluded: [], at: 2 },
+        });
+        await nextTick();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        await nextTick();
+        const paths = w.findAll(".canvas__link");
+        expect(paths).toHaveLength(2);
+        expect(paths[0].attributes("d")).toBe("M 216 44 C 227 44, 227 44, 238 44");
+        expect(paths[1].attributes("d")).toBe("M 438 44 C 449 44, 449 44, 460 44");
+        expect(paths[0].classes()).not.toContain("canvas__link--broken");
+        expect(paths[1].classes()).toContain("canvas__link--broken");
+        expect(w.find(".canvas__links").attributes("aria-hidden")).toBe("true");
+        expect(w.find(T("pbl-thread-links")).text()).toContain("第 3 张前面接不上");
+        expect(w.find(T("pbl-thread-links")).text()).toContain("虚线");
+        w.unmount();
+      });
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, "getBoundingClientRect");
+      Object.defineProperty(Element.prototype, "getBoundingClientRect", {
+        configurable: true,
+        value: original,
+      });
+    }
+  });
+
+  it("组件：宽度变窄后按单列重排", async () => {
+    let width = 1200;
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList?.contains("canvas__flow") ? width : 0;
+      },
+    });
+    try {
+      const w = mount(ThreadCanvas, {
+        props: { thread: fiveCards, placed: ids, excluded: [] },
+      });
+      await nextTick();
+      await nextTick();
+      const steps = () => w.findAll(".canvas__flow > li.canvas__step:not(.canvas__step--tail)");
+      expect(steps().map((step) => step.attributes("data-col"))).toEqual(["0", "1", "2", "2", "1"]);
+
+      width = 360;
+      window.dispatchEvent(new Event("resize"));
+      await vi.waitFor(() => {
+        expect(steps().map((step) => step.attributes("data-col"))).toEqual(["0", "0", "0", "0", "0"]);
+      });
+      expect(steps().map((step) => step.attributes("data-row"))).toEqual(["0", "1", "2", "3", "4"]);
+      w.unmount();
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+    }
+  });
+
+  it("只读回看：主线与用不上的卡都保留全文，没有操作按钮", () => {
+    const longTitle = "把题目给出的每一个条件先翻译成数学对象再逐一核对是否用得上";
+    const longDetail =
+      "这段说明故意写得很长，用来确认只读回看时不会出现省略号或行数上限：" + "前后衔接的条件还要逐个检查。".repeat(4);
+    const richThread = {
+      ...thread,
+      cards: [
+        { id: "aa", title: longTitle, detail: longDetail },
+        { id: "bb", title: "算弹性", detail: "相对变化之比" },
+        { id: "cc", title: "查天气", detail: longDetail },
+      ],
+    };
+    const w = mount(ThreadCanvas, {
+      props: { thread: richThread, placed: ["aa", "bb"], excluded: ["cc"], readonly: true },
+    });
+    const placed = w.find(T("pbl-placed-aa")).text();
+    expect(placed).toContain(longTitle);
+    expect(placed).toContain(longDetail);
+    expect(w.find(".canvas__aside").text()).toContain(longDetail);
+    expect(w.find(T("pbl-tray-cc")).exists()).toBe(false);
+    expect(w.find(T("pbl-slot-0")).exists()).toBe(false);
+    expect(w.findAll("button")).toHaveLength(0);
+  });
+});
+
 describe("步骤看答案", () => {
   it("先点看答案只出现二次确认；取消不请求，确认后才请求并展开", async () => {
     const w = mount(StepAnswerPanel, {
@@ -767,5 +1049,209 @@ describe("复习与路径", () => {
     await flushPromises();
     expect(w.text()).toContain("你想得很清楚");
     expect(w.text()).toContain("还可以写 2 次");
+  });
+});
+
+describe("PBL 布局与入口", () => {
+  it("按幕约束头与正文列宽：第一幕/完成页 46rem，第三幕 60rem，第二幕保持宽画布", async () => {
+    const source = src("../views/PblMicroView.vue");
+    expect(source).toMatch(
+      /\.micro--reading\s+\.micro__head,\s*\.micro--reading\s+\.micro__layout\s*\{[^}]*max-width:\s*var\(--prose-max\)/,
+    );
+    expect(source).toMatch(
+      /\.micro--steps\s+\.micro__head,\s*\.micro--steps\s+\.micro__layout\s*\{[^}]*max-width:\s*60rem/,
+    );
+    expect(source).toMatch(/\.micro__layout\s*\{[^}]*max-width:\s*1520px/);
+
+    const act1 = await openMicro();
+    expect(act1.find(".micro").classes()).toContain("micro--reading");
+    expect(act1.find(".micro").classes()).not.toContain("micro--steps");
+    act1.unmount();
+
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 2 } });
+    api.fetchRun.mockResolvedValue(makeRun());
+    const act2 = await openMicro();
+    expect(act2.find(".micro").classes()).not.toContain("micro--reading");
+    expect(act2.find(".micro").classes()).not.toContain("micro--steps");
+    act2.unmount();
+
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 3 } });
+    api.fetchRun.mockResolvedValue(makeRun({ act: 3, steps: [step()] }));
+    const act3 = await openMicro();
+    expect(act3.find(".micro").classes()).toContain("micro--steps");
+    expect(act3.find(".micro").classes()).not.toContain("micro--reading");
+    act3.unmount();
+
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 4 } });
+    api.fetchRun.mockResolvedValue(
+      makeRun({
+        status: "completed",
+        act: 4,
+        delivery: "结论",
+        summary: { knowledge: [], sample: "", next: [], path: null },
+      }),
+    );
+    const completed = await openMicro();
+    expect(completed.find(".micro").classes()).toContain("micro--reading");
+    expect(completed.find(".micro").classes()).not.toContain("micro--steps");
+    expect(completed.find(T("pbl-summary")).exists()).toBe(true);
+    completed.unmount();
+  });
+
+  it("第三幕宽容器两栏：当前步在左列跨行，其余步骤按索引进右列且内容只渲染一次", async () => {
+    const first = step({
+      id: "s1",
+      title: "已完成的第一步",
+      status: "done",
+      answer: { e: "1" },
+      success_md: "第一步回顾",
+    });
+    const open = step({
+      id: "s2",
+      title: "正在作答的第二步",
+      prompt_md: "请写出推导。",
+      fields: [{ id: "x", label: "", unit: "" }],
+    });
+    const locked = { id: "s3", title: "未来才解锁的第三步", block_title: "", locked: true as const };
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 3 } });
+    api.fetchRun.mockResolvedValue(makeRun({ act: 3, steps: [first, open, locked] }));
+
+    const w = await openMicro();
+    expect(w.find(".micro").classes()).toContain("micro--steps");
+    const steps = w.find(".steps");
+    expect(steps.classes()).toContain("steps--split");
+    expect(steps.attributes("style")).toContain("--step-count: 3");
+    expect(w.findAll(".steps__item")).toHaveLength(3);
+    expect(w.findAll(".steps__item--now")).toHaveLength(1);
+    expect(w.find(".steps__item--now").attributes("data-step")).toBe("s2");
+    expect(w.find('[data-step="s1"]').attributes("style")).toContain("--step-row: 1");
+    expect(w.find('[data-step="s3"]').attributes("style")).toContain("--step-row: 2");
+
+    // 双栏只改摆放：已完成、当前、未来步骤和思路概览都还在，且各出现一次。
+    expect(w.find('[data-step="s1"]').text()).toContain("已完成的第一步");
+    expect(w.find('[data-step="s1"]').text()).toContain("第一步回顾");
+    expect(w.find('[data-step="s2"]').text()).toContain("正在作答的第二步");
+    expect(w.find('[data-step="s2"]').text()).toContain("请写出推导");
+    expect(w.find('[data-step="s2"]').find(T("pbl-field-x")).exists()).toBe(true);
+    expect(w.find('[data-step="s3"]').text()).toContain("未来才解锁的第三步");
+    expect(w.findAll(".micro__recap summary").map((el) => el.text())).toContain("看看我的思路");
+
+    const source = src("../views/PblMicroView.vue");
+    expect(source).toMatch(/\.micro--steps \.micro__layout\s*\{[^}]*container-type:\s*inline-size/);
+    expect(source).toMatch(
+      /@container \(min-width: 900px\)\s*\{[\s\S]*?\.steps--split\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*minmax\(0,\s*1\.6fr\)\s*minmax\(15rem,\s*1fr\)/,
+    );
+    expect(source).toMatch(
+      /\.steps--split\s*>\s*\.steps__item--now\s*\{[^}]*grid-column:\s*1;[^}]*grid-row:\s*1\s*\/\s*-1/,
+    );
+    expect(source).toMatch(
+      /\.steps--split\s*>\s*\.steps__item:not\(\.steps__item--now\)\s*\{[^}]*grid-column:\s*2;[^}]*grid-row:\s*var\(--step-row\)/,
+    );
+    const defaultSteps = source.match(/\.steps\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(defaultSteps).not.toContain("display: grid");
+    w.unmount();
+  });
+
+  it("单步或没有当前开放步骤时不启用双栏，避免留下空的右侧列", async () => {
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 3 } });
+    api.fetchRun.mockResolvedValue(makeRun({ act: 3, steps: [step()] }));
+    const single = await openMicro();
+    expect(single.find(".steps").classes()).not.toContain("steps--split");
+    expect(single.find(".steps__item--now").exists()).toBe(true);
+    single.unmount();
+
+    const done = step({ id: "s1", status: "done", answer: { e: "1" }, success_md: "完成回顾" });
+    api.fetchRun.mockResolvedValue(
+      makeRun({ act: 3, steps: [done], ready_to_deliver: true }),
+    );
+    const finished = await openMicro();
+    expect(finished.find(".steps__item--now").exists()).toBe(false);
+    expect(finished.find(".steps").classes()).not.toContain("steps--split");
+    expect(finished.find('[data-step="s1"]').text()).toContain("完成回顾");
+    expect(finished.find(T("pbl-closing")).exists()).toBe(true);
+    finished.unmount();
+  });
+
+  it("顶部工具条的透明外层只包按钮群，按钮仍能打开悬浮面板", async () => {
+    api.fetchMicro.mockResolvedValue({ ...HEAD, active: { id: "run-1", act: 2 } });
+    api.fetchRun.mockResolvedValue(makeRun());
+    const w = await openMicro();
+    const tools = w.find(".micro__tools");
+    const group = w.find(".micro__tools > .micro__tools-group");
+    expect(tools.exists()).toBe(true);
+    expect(group.exists()).toBe(true);
+    expect(tools.findAll(":scope > button")).toHaveLength(0);
+    expect(group.findAll("button").map((b) => b.attributes("data-test"))).toEqual([
+      "pbl-open-scenario",
+      "pbl-open-coach",
+    ]);
+
+    const source = src("../views/PblMicroView.vue");
+    expect(source).toMatch(
+      /\.micro__tools\s*\{[^}]*position:\s*sticky[^}]*background:\s*transparent[^}]*pointer-events:\s*none/s,
+    );
+    expect(source).toMatch(
+      /\.micro__tools-group\s*\{[^}]*flex-wrap:\s*wrap[^}]*width:\s*fit-content[^}]*margin-left:\s*auto[^}]*background:[^;]+;[^}]*backdrop-filter:\s*blur[^}]*pointer-events:\s*auto/s,
+    );
+    await w.find(T("pbl-open-scenario")).trigger("click");
+    expect(w.find(T("pbl-floating-scenario")).exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("问题库的项目本入口紧跟头部，位于筛选、列表、加载和空态之前并保留跳转", async () => {
+    let release!: (value: unknown) => void;
+    api.listMicros.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const router = await makeRouter("/app/project?q=火箭");
+    const w = mount(PblLibraryView, { global: { plugins: [router] } });
+    await flushPromises();
+
+    expect(w.find(".library__loading").exists()).toBe(true);
+    const children = Array.from(w.find(".library").element.children);
+    const headerAt = children.findIndex((el) => el.matches("header.library__head"));
+    const ownAt = children.findIndex((el) => el.matches("section.library__own"));
+    const allAt = children.findIndex((el) => el.matches('section[aria-label="全部问题"]'));
+    expect(headerAt).toBeGreaterThanOrEqual(0);
+    expect(ownAt).toBe(headerAt + 1);
+    expect(ownAt).toBeLessThan(allAt);
+
+    const link = w.find(T("pbl-own-workbench"));
+    expect(w.find(".library__own").element.tagName).toBe("SECTION");
+    expect(link.text()).toBe("打开我的项目本");
+    expect(link.attributes("href")).toBe("/app/project/workbench");
+
+    release({ items: [], meta: { page: 1, size: 24, total: 0, pages: 1 } });
+    await flushPromises();
+    expect(w.find(T("pbl-empty")).exists()).toBe(true);
+    const linkEl = link.element;
+    for (const selector of [
+      ".library__bar",
+      T("pbl-filter-subject"),
+      T("pbl-empty"),
+    ]) {
+      const target = w.find(selector).element;
+      expect(
+        Boolean(linkEl.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+    }
+
+    await link.trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe("project-workbench");
+    w.unmount();
+  });
+
+  it("项目本入口是紧凑但醒目的卡片，原底部页脚入口已移走", () => {
+    const source = src("../views/PblLibraryView.vue");
+    expect(source).not.toContain('<footer class="library__own"');
+    expect(source).toMatch(
+      /\.library__own\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap[^}]*border-left:\s*4px solid var\(--c-project\)/s,
+    );
+    expect(source).toMatch(
+      /\.library__own-action\s*\{[^}]*min-height:\s*44px[^}]*background:\s*var\(--c-project\)/s,
+    );
   });
 });

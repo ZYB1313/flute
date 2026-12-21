@@ -65,6 +65,40 @@ export interface ShopOverview {
   sales_paused: boolean;
   /** 爱发电作者主页（afdian 渠道下单后跳转）。 */
   afdian_home_url: string;
+  /** v2.4.0：每周主动取消待支付收款码订单的次数。 */
+  cancel_quota: CancelQuota;
+}
+
+export interface CancelQuota {
+  limit: number;
+  used: number;
+  remaining: number;
+  week_start: string;
+  reset_at: string;
+  timezone: string;
+}
+
+export interface CancelPreview {
+  out_trade_no: string;
+  status: string;
+  channel: string;
+  credits: number;
+  amount: string;
+  title: string;
+  can_cancel: boolean;
+  already_cancelled: boolean;
+  blocked_reason: string | null;
+  will_consume_quota: boolean;
+  requires_manual_review: boolean;
+  cancel_quota: CancelQuota;
+}
+
+export interface CancelOrderOut {
+  out_trade_no: string;
+  status: string;
+  cancelled_at: string | null;
+  already_cancelled: boolean;
+  cancel_quota: CancelQuota;
 }
 
 /** 创建加量包订单的返回。 */
@@ -113,6 +147,7 @@ export const TX_LABELS: Record<string, string> = {
   refund: "退款",
   pbl_l4_demo: "微项目相似题示范",
   pbl_path_review: "学习路径结项评审",
+  ai_chart_spend: "AI 生图演示",
 };
 
 export function fetchShopOverview(): Promise<ShopOverview> {
@@ -155,9 +190,27 @@ export interface MyTopupOrder {
   product_id: string;
   created_at: string | null;
   paid_at: string | null;
+  cancelled_at: string | null;
+  expires_at: string | null;
+  can_cancel: boolean;
 }
 
 /** 我的最近加量包订单，新到旧，最多 10 条。 */
 export function fetchMyTopupOrders(): Promise<MyTopupOrder[]> {
   return apiGet<MyTopupOrder[]>("/shop/my-orders");
+}
+
+/** 取消前读取最新资格与本周剩余次数（只读，不扣次数）。 */
+export function previewCancelTopup(outTradeNo: string): Promise<CancelPreview> {
+  return apiGet<CancelPreview>(
+    `/shop/orders/${encodeURIComponent(outTradeNo)}/cancel-preview`,
+  );
+}
+
+/** 取消本人待支付的收款码加量包订单；服务端原子扣每周次数。 */
+export function cancelTopupOrder(outTradeNo: string): Promise<CancelOrderOut> {
+  return apiPost<CancelOrderOut>(
+    `/shop/orders/${encodeURIComponent(outTradeNo)}/cancel`,
+    {},
+  );
 }

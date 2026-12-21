@@ -15,6 +15,7 @@ import { useRoute, useRouter } from "vue-router";
 import { fetchShopOverview } from "@/api/shop";
 import FeedbackDialog from "@/components/common/FeedbackDialog.vue";
 import InviteDialog from "@/components/invite/InviteDialog.vue";
+import CommandPalette from "@/components/search/CommandPalette.vue";
 import TrialPill from "@/components/trial/TrialPill.vue";
 import UserSettingsDialog from "@/components/UserSettingsDialog.vue";
 import { clearRenderCache } from "@/composables/useMarkdown";
@@ -38,7 +39,7 @@ const router = useRouter();
  */
 type LearnMode = "learn" | "graph" | null;
 
-const LEARN_ROUTES = new Set(["learning", "starred", "highlights"]);
+const LEARN_ROUTES = new Set(["learning", "starred", "highlights", "charts", "chart-detail"]);
 const GRAPH_ROUTES = new Set(["graph", "tags", "tag-detail"]);
 
 /** 「学」组依据当前路由在折叠态和两个展开态之间切换。 */
@@ -57,6 +58,7 @@ const expandedLearnItems = [
   { route: "learning", label: "我的学习" },
   { route: "starred", label: "收藏" },
   { route: "highlights", label: "划线" },
+  { route: "charts", label: "我的图表" },
 ] as const;
 const expandedGraphItems = [
   { route: "graph", label: "图谱" },
@@ -137,51 +139,18 @@ function goRoute(name: string): void {
   void router.push({ name });
 }
 
-/** 折叠态的一级「学习 / 图谱和标签」入口：进入后展开对应子按钮。 */
-function goParent(kind: "learn" | "graph"): void {
-  const name = kind === "learn" ? "learning" : "graph";
-  if (route.name === name) return;
-  ui.setNavDirection("forward");
-  void router.push({ name });
-}
-
 function isGroupItemActive(name: string): boolean {
   if (name === "tags" && route.name === "tag-detail") return true;
+  if (name === "charts" && route.name === "chart-detail") return true;
   return route.name === name;
 }
 
-/** 「学」组三套内容的自然宽度：折叠内容变化时只动宽度、不挤压其它导航。 */
-const learnGroupRef = ref<HTMLElement | null>(null);
-const graphGroupRef = ref<HTMLElement | null>(null);
-const learnContentRef = ref<HTMLElement | null>(null);
-const graphContentRef = ref<HTMLElement | null>(null);
-const groupWidths = ref<{ learn: number | null; graph: number | null }>({
-  learn: null,
-  graph: null,
-});
-
-function measureGroup(key: "learn" | "graph"): void {
-  const el = key === "learn" ? learnContentRef.value : graphContentRef.value;
-  if (!el) return;
-  const raw = el.getBoundingClientRect().width;
-  if (raw > 0) groupWidths.value[key] = Math.ceil(raw + 2);
-}
-
-function captureGroupWidth(key: "learn" | "graph"): void {
-  const el = key === "learn" ? learnGroupRef.value : graphGroupRef.value;
-  if (!el) return;
-  const raw = el.getBoundingClientRect().width;
-  if (raw > 0) groupWidths.value[key] = Math.ceil(raw);
-}
-
-function measureGroupsAndIndicator(): void {
-  measureGroup("learn");
-  measureGroup("graph");
-  syncIndicator();
-}
-
+/**
+ * v2.4.0：三套导航内容共用同一网格占位，容器宽度恒为最宽的那一套。
+ * 不再逐帧量宽、不再裁切交叉淡出的两套按钮，也就没有文字半遮和底块回弹。
+ */
 function onResize(): void {
-  measureGroupsAndIndicator();
+  syncIndicator();
 }
 
 /**
@@ -360,7 +329,7 @@ function openSearch(): void {
 }
 
 function goHome(): void {
-  void router.push({ name: "home" });
+  goRoute("home");
 }
 
 /**
@@ -375,12 +344,11 @@ onMounted(() => {
   // V2.0.0：solve 入口显隐依据公共配置。store.load 内部吞错降级，
   // 配置拉不到时按开启处理（后端端点仍是真闸），不阻塞顶栏渲染。
   void site.load();
-  void nextTick(measureGroupsAndIndicator);
-  requestAnimationFrame(measureGroupsAndIndicator);
+  void nextTick(syncIndicator);
+  requestAnimationFrame(syncIndicator);
   if (typeof ResizeObserver !== "undefined" && navRef.value) {
-    navObserver = new ResizeObserver(() => measureGroupsAndIndicator());
+    navObserver = new ResizeObserver(() => syncIndicator());
     navObserver.observe(navRef.value);
-    if (learnContentRef.value) navObserver.observe(learnContentRef.value);
   }
   window.addEventListener("resize", onResize);
   document.addEventListener("pointerdown", onDocPointer);
@@ -412,11 +380,8 @@ onBeforeUnmount(() => {
 watch(
   () => route.name,
   async () => {
-    // 先钉住旧宽度，Vue 换上另一套按钮后量出新内容宽度，CSS 再从旧值过渡到新值。
-    captureGroupWidth("learn");
-    captureGroupWidth("graph");
     await nextTick();
-    requestAnimationFrame(measureGroupsAndIndicator);
+    requestAnimationFrame(syncIndicator);
     await nextTick(syncIndicator);
   },
 );
@@ -429,7 +394,7 @@ watch(
 
 watch(
   () => ui.fontScale,
-  () => void nextTick(measureGroupsAndIndicator),
+  () => void nextTick(syncIndicator),
 );
 </script>
 
@@ -479,15 +444,10 @@ watch(
         :style="{ transform: `translateX(${indicator.x}px)`, width: `${indicator.width}px` }"
         aria-hidden="true"
       />
-      <!-- 「学」组：折叠为 学习 / 图谱和标签；进入后交叉渐隐为原子按钮，
-           宽度由实测自然宽度驱动过渡，返回上一级时反向恢复。 -->
-      <span
-        ref="learnGroupRef"
-        class="app-header__nav-group app-header__nav-group--learn"
-        :style="groupWidths.learn !== null ? { width: `${groupWidths.learn}px` } : undefined"
-        @transitionend="syncIndicator"
-      >
-        <span ref="learnContentRef" class="app-header__nav-group-content">
+      <!-- 「学」组：三套内容叠在同一个网格里，组宽恒为最宽的一套；
+           只淡入当前套，避免宽度裁切、文字重叠和底块反复回弹。 -->
+      <span class="app-header__nav-group app-header__nav-group--learn">
+        <span class="app-header__nav-group-content">
           <span class="app-header__nav-group-label" aria-hidden="true">学</span>
           <button
             class="app-header__nav-item"
@@ -502,20 +462,30 @@ watch(
           >
             <span class="app-header__nav-label">阅读</span>
           </button>
-          <Transition name="nav-swap">
-            <span v-if="learnMode === null" key="learn-folded" class="app-header__nav-cluster">
+          <span class="app-header__nav-stack">
+            <span
+              class="app-header__nav-cluster app-header__nav-cluster--stack"
+              :class="{ 'is-current': learnMode === null }"
+              :inert="learnMode !== null"
+              :aria-hidden="learnMode !== null"
+            >
               <button
                 v-for="item in foldedLearnItems"
                 :key="item.route"
                 class="app-header__nav-item"
                 :data-test="item.route === 'learning' ? 'header-nav-learn' : 'header-nav-graph-tags'"
                 type="button"
-                @click="item.route === 'learning' ? goParent('learn') : goParent('graph')"
+                @click="goRoute(item.route)"
               >
                 <span class="app-header__nav-label">{{ item.label }}</span>
               </button>
             </span>
-            <span v-else-if="learnMode === 'learn'" key="learn-expanded" class="app-header__nav-cluster">
+            <span
+              class="app-header__nav-cluster app-header__nav-cluster--stack"
+              :class="{ 'is-current': learnMode === 'learn' }"
+              :inert="learnMode !== 'learn'"
+              :aria-hidden="learnMode !== 'learn'"
+            >
               <button
                 v-for="item in expandedLearnItems"
                 :key="item.route"
@@ -530,7 +500,12 @@ watch(
                 <span class="app-header__nav-label">{{ item.label }}</span>
               </button>
             </span>
-            <span v-else key="graph-expanded" class="app-header__nav-cluster">
+            <span
+              class="app-header__nav-cluster app-header__nav-cluster--stack"
+              :class="{ 'is-current': learnMode === 'graph' }"
+              :inert="learnMode !== 'graph'"
+              :aria-hidden="learnMode !== 'graph'"
+            >
               <button
                 v-for="item in expandedGraphItems"
                 :key="item.route"
@@ -545,7 +520,7 @@ watch(
                 <span class="app-header__nav-label">{{ item.label }}</span>
               </button>
             </span>
-          </Transition>
+          </span>
         </span>
       </span>
       <span v-if="solveNavItems.length" class="app-header__nav-group">
@@ -581,7 +556,7 @@ watch(
       </span>
     </nav>
 
-    <button class="app-header__search" type="button" @click="openSearch">
+    <button class="app-header__search" type="button" data-search-trigger @click="openSearch">
       <svg class="app-header__search-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
         <circle cx="7" cy="7" r="4.2" stroke="currentColor" stroke-width="1.5" />
         <path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -686,6 +661,7 @@ watch(
     <FeedbackDialog v-model="feedbackOpen" />
     <InviteDialog v-model:open="inviteOpen" />
     <UserSettingsDialog v-model:open="settingsOpen" />
+    <CommandPalette />
   </header>
 </template>
 
@@ -890,10 +866,7 @@ watch(
 
 .app-header__nav-group--learn {
   padding: 0;
-  overflow: hidden;
   white-space: nowrap;
-  transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: width;
 }
 
 .app-header__nav-group-content {
@@ -913,28 +886,38 @@ watch(
   white-space: nowrap;
 }
 
-.nav-swap-enter-active,
-.nav-swap-leave-active {
-  transition:
-    opacity 170ms ease,
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+/* 三个模式共用同一个网格尺寸（最宽那套决定宽度），不再改变 nav 宽度。 */
+.app-header__nav-stack {
+  display: grid;
+  flex: none;
+  align-items: center;
 }
 
-.nav-swap-leave-active {
-  position: absolute;
-  top: 0;
-  left: var(--sp-1);
+.app-header__nav-stack > .app-header__nav-cluster {
+  grid-area: 1 / 1;
+  justify-self: start;
+}
+
+.app-header__nav-cluster--stack {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(3px);
   pointer-events: none;
+  transition:
+    opacity 140ms ease,
+    transform 170ms ease,
+    visibility 0s linear 140ms;
 }
 
-.nav-swap-enter-from {
-  opacity: 0;
-  transform: translateY(4px);
-}
-
-.nav-swap-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
+.app-header__nav-cluster--stack.is-current {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
+  transition:
+    opacity 150ms ease 30ms,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1) 30ms,
+    visibility 0s linear 0s;
 }
 
 .app-header__nav-group-label {
@@ -952,8 +935,7 @@ watch(
   color: var(--c-project);
 }
 
-/* 滑动高亮块：一个实体在按钮之间平移，而不是各自闪变背景。
-   缓动带轻微过冲（cubic-bezier 的 1.06），让方向感更明确。 */
+/* 滑动高亮块：一个实体在按钮之间平移，不再带过冲，避免底块越过目标再回弹。 */
 .app-header__nav-glide {
   position: absolute;
   left: 0;
@@ -966,9 +948,9 @@ watch(
   opacity: 0;
   pointer-events: none;
   transition:
-    transform 420ms cubic-bezier(0.34, 1.06, 0.4, 1),
-    width 420ms cubic-bezier(0.34, 1.06, 0.4, 1),
-    opacity 200ms ease;
+    transform 250ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 250ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease;
   z-index: 0;
 }
 
@@ -990,6 +972,7 @@ watch(
   cursor: pointer;
   font-family: inherit;
   font-size: var(--fs-sm);
+  font-weight: 600;
   white-space: nowrap;
   transition:
     color 240ms ease,
@@ -1007,7 +990,6 @@ watch(
 
 .app-header__nav-item--active {
   color: var(--c-accent);
-  font-weight: 560;
 }
 
 .app-header__nav-label {
@@ -1213,9 +1195,7 @@ watch(
   .app-header__nav-glide {
     transition-duration: 1ms;
   }
-  .app-header__nav-group--learn,
-  .nav-swap-enter-active,
-  .nav-swap-leave-active {
+  .app-header__nav-cluster--stack {
     transition-duration: 1ms;
   }
   .app-header__nav-item:active {

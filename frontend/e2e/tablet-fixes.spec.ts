@@ -546,7 +546,7 @@ for (const { name, viewport } of TABLETS) {
       ).toBe(true);
       const nav = page.locator(".app-header__nav");
       expect(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-      for (const item of await page.locator(".app-header__nav-item").all()) {
+      for (const item of await page.locator(".app-header__nav-item:visible").all()) {
         await boxInsideViewport(page, item);
       }
       await boxInsideViewport(page, page.locator(".app-header__actions"));
@@ -571,13 +571,13 @@ for (const { name, viewport } of TABLETS) {
       await expect(page.locator('[data-test="header-nav-starred"]')).toBeVisible();
       await expect(page.locator('[data-test="header-nav-read"]')).toBeVisible();
       await expect(page.locator('[data-test="header-nav-highlights"]')).toBeVisible();
+      // v2.4.0：三套学组按钮共用最宽那套的固定轨道，不再通过改变导航宽度来展开。
+      // 这消除了交叉淡化被裁切、底块回弹和相邻按钮逐帧位移；切换只改变可见内容。
       await expect
-        .poll(async () => {
-          const box = await learnGroup.boundingBox();
-          return Math.abs((box?.width ?? width0) - width0);
-        })
-        .toBeGreaterThan(2);
-      await expect.poll(() => page.evaluate(() => (window as any).__learnTransitionRuns)).toBeGreaterThan(0);
+        .poll(async () => Math.abs((await learnGroup.boundingBox())!.width - width0))
+        .toBeLessThanOrEqual(1.5);
+      expect(await page.evaluate(() => (window as any).__learnTransitionRuns)).toBe(0);
+      await expect(page.locator(".app-header__nav-cluster.is-current")).toHaveCount(1);
       await noPageOverflow(page);
 
       await page.locator('[data-test="header-nav-starred"]').click();

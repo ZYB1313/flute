@@ -25,6 +25,7 @@ import {
 import { computed, onMounted, ref, watch } from "vue";
 
 import CodeFloatingWidget from "@/components/common/CodeFloatingWidget.vue";
+import ChartNotifier from "@/components/ai/charts/ChartNotifier.vue";
 import WelcomeOverlay from "@/components/common/WelcomeOverlay.vue";
 import TrialExpiredModal from "@/components/trial/TrialExpiredModal.vue";
 import TrialFloatingBar from "@/components/trial/TrialFloatingBar.vue";
@@ -139,6 +140,7 @@ watch(
           <!-- v1.9 到期常驻弹窗（不可 ESC/遮罩关闭）与底部悬浮条（D8）。 -->
           <TrialExpiredModal />
           <TrialFloatingBar />
+          <ChartNotifier />
         </n-message-provider>
       </n-dialog-provider>
     </n-loading-bar-provider>

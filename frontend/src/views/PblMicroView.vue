@@ -420,6 +420,12 @@ function day(iso: string | null): string {
   return iso ? new Date(iso).toLocaleDateString("zh-CN", { month: "long", day: "numeric" }) : "";
 }
 
+/** 宽屏双栏时，右侧步骤按去掉当前步后的顺序紧凑排列，不留空行。 */
+function sideRow(index: number): number {
+  const openAt = (run.value?.steps ?? []).findIndex((s) => !s.locked && s.status === "open");
+  return openAt >= 0 && index > openAt ? index : index + 1;
+}
+
 watch(() => props.code, load, { immediate: true });
 watch([act, done], ([currentAct, finished]) => {
   if (currentAct < 2 || finished) {
@@ -436,7 +442,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="micro">
+  <div
+    ref="root"
+    class="micro"
+    :class="{ 'micro--reading': act === 1 || done, 'micro--steps': act === 3 && !done }"
+  >
     <div v-if="loading" class="micro__loading"><NSpin /></div>
     <div v-else-if="loadError" class="micro__missing" role="alert">
       <p>{{ loadError }}</p>
@@ -468,12 +478,14 @@ onBeforeUnmount(() => {
 
       <div class="micro__layout">
         <div v-if="run && act >= 2 && !done" class="micro__tools" aria-label="学习辅助面板">
-          <button type="button" data-test="pbl-open-scenario" @click="scenarioOpen = true">
-            题目概况
-          </button>
-          <button type="button" data-test="pbl-open-coach" @click="coachOpen = true">
-            问教练 · 提示
-          </button>
+          <div class="micro__tools-group">
+            <button type="button" data-test="pbl-open-scenario" @click="scenarioOpen = true">
+              题目概况
+            </button>
+            <button type="button" data-test="pbl-open-coach" @click="coachOpen = true">
+              问教练 · 提示
+            </button>
+          </div>
         </div>
         <main class="micro__main" :class="{ 'micro__main--reading': act === 1 || done }">
           <!-- 第一幕 -->
@@ -552,7 +564,11 @@ onBeforeUnmount(() => {
                 readonly
               />
             </details>
-            <ol class="steps">
+            <ol
+              class="steps"
+              :class="{ 'steps--split': current && run.steps.length > 1 }"
+              :style="{ '--step-count': Math.max(run.steps.length, 1) }"
+            >
               <li
                 v-for="(step, i) in run.steps"
                 :key="step.id"
@@ -561,6 +577,7 @@ onBeforeUnmount(() => {
                   'steps__item--locked': step.locked,
                   'steps__item--now': !step.locked && step.status === 'open',
                 }"
+                :style="{ '--step-row': sideRow(i) }"
                 :data-step="step.id"
               >
                 <p class="steps__head">
@@ -864,18 +881,41 @@ onBeforeUnmount(() => {
   max-width: 1520px;
   margin: 0 auto;
 }
+.micro--reading .micro__head,
+.micro--reading .micro__layout {
+  max-width: var(--prose-max);
+}
+.micro--steps .micro__head,
+.micro--steps .micro__layout {
+  max-width: 60rem;
+}
+.micro--steps .micro__layout {
+  container-type: inline-size;
+}
 .micro__tools {
   position: sticky;
   top: 0;
   z-index: 8;
   display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-1) 0;
+  background: transparent;
+  pointer-events: none;
+}
+.micro__tools-group {
+  display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--sp-2);
-  margin-bottom: var(--sp-3);
-  padding: var(--sp-2) 0;
+  width: fit-content;
+  max-width: 100%;
+  margin-left: auto;
+  padding: var(--sp-1);
+  border-radius: var(--r-lg);
   background: color-mix(in srgb, var(--c-bg) 88%, transparent);
   backdrop-filter: blur(10px);
+  pointer-events: auto;
 }
 .micro__tools button {
   min-height: 44px;
@@ -901,6 +941,9 @@ onBeforeUnmount(() => {
 }
 .micro__main > * {
   width: 100%;
+}
+.micro--reading .micro__main {
+  align-items: center;
 }
 .micro__main > .btn-main,
 .micro__main > .btn-ghost {
@@ -1124,6 +1167,51 @@ onBeforeUnmount(() => {
 }
 .steps__item .micro__ask {
   margin-top: var(--sp-3);
+}
+/* 第三幕：容器够宽时当前作答在左，其余步骤紧凑收进右列；窄屏或 AI 栏占位时自动回到单列。 */
+@container (min-width: 900px) {
+  .steps--split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(15rem, 1fr);
+    grid-template-rows: repeat(var(--step-count), auto);
+    column-gap: var(--sp-6);
+    align-items: start;
+  }
+  .steps--split > .steps__item {
+    padding-bottom: var(--sp-4);
+  }
+  .steps--split > .steps__item--now {
+    grid-column: 1;
+    grid-row: 1 / -1;
+  }
+  .steps--split > .steps__item:not(.steps__item--now) {
+    grid-column: 2;
+    grid-row: var(--step-row);
+    min-width: 0;
+    padding: var(--sp-3) var(--sp-3) var(--sp-3) 44px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-md);
+    background: color-mix(in srgb, var(--c-bg-elev) 72%, transparent);
+  }
+  .steps--split > .steps__item:not(.steps__item--now)::before {
+    display: none;
+  }
+  .steps--split > .steps__item:not(.steps__item--now) .steps__no {
+    top: var(--sp-3);
+    left: var(--sp-3);
+    width: 24px;
+    height: 24px;
+    line-height: 22px;
+  }
+  .steps--split > .steps__item:not(.steps__item--now) .steps__head {
+    margin-bottom: 0;
+    font-size: var(--fs-sm);
+  }
+  .steps--split > .steps__item:not(.steps__item--now) .steps__success {
+    margin: var(--sp-2) 0 0;
+    font-size: var(--fs-sm);
+    line-height: 1.65;
+  }
 }
 .compare {
   display: grid;

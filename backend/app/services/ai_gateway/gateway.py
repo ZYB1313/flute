@@ -437,6 +437,7 @@ class AIGateway:
         request_id: str | None = None,
         enable_search: bool = False,
         enable_thinking: bool | None = None,
+        max_tokens: int | None = None,
         preferred_channel_id: str | None = None,
         preferred_models: Sequence[str] | None = None,
     ) -> AsyncIterator[GatewayEvent]:
@@ -451,6 +452,8 @@ class AIGateway:
             enable_thinking: v2.0.1 命题提速：非 None 时透传给上游客户端的
                 ``enable_thinking``（False 关思考省 reasoning tokens）。默认
                 None 不传该参数，既有调用形状与请求体零变化。
+            max_tokens: v2.4.0 AI 图解的单次输出上限。None 保持既有调用形状；
+                非 None 时透传给上游，也用作图解成本上限。
             preferred_channel_id: V2.0.3 大题陪写专属通道 id，透传 :meth:`_rank_for`。
             preferred_models: V2.0.3 大题陪写模型池（权重降序），透传 :meth:`_rank_for`。
                 两者默认 None，既有调用形状与路由结果零变化。
@@ -542,6 +545,7 @@ class AIGateway:
                     client, channel, breaker, keys[channel.id], messages, rid,
                     enable_search=enable_search,
                     enable_thinking=enable_thinking,
+                    max_tokens=max_tokens,
                 ):
                     yield event
                 return
@@ -570,6 +574,7 @@ class AIGateway:
         *,
         enable_search: bool = False,
         enable_thinking: bool | None = None,
+        max_tokens: int | None = None,
     ) -> AsyncIterator[GatewayEvent]:
         """对一条已获准入的通道发流式请求并转成网关事件（A1/A2/C7）。
 
@@ -584,6 +589,7 @@ class AIGateway:
                 严格签名的测试替身不认识它，False 路径保持原调用形状。
             enable_thinking: 思考开关。仅非 None 时才向客户端传该参数 ——
                 同 enable_search，None 路径保持原调用形状（严格签名替身不认识它）。
+            max_tokens: 单次输出上限。None 路径保持既有调用形状。
 
         Yields:
             AsyncIterator[GatewayEvent]: 事件流。
@@ -596,7 +602,17 @@ class AIGateway:
         usage: TokenUsage | None = None
         # 只在真的要开启时才带对应参数：既有严格签名的测试替身不认识新键，
         # 默认路径（search=False / thinking=None）必须保持原调用形状。
-        if enable_thinking is not None:
+        if max_tokens is not None:
+            stream = client.stream(
+                channel,
+                messages=messages,
+                api_key=api_key,
+                request_id=request_id,
+                enable_search=enable_search,
+                enable_thinking=enable_thinking,
+                max_tokens=max_tokens,
+            )
+        elif enable_thinking is not None:
             stream = client.stream(
                 channel, messages=messages, api_key=api_key, request_id=request_id,
                 enable_search=enable_search, enable_thinking=enable_thinking,

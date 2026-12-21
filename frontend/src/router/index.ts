@@ -104,6 +104,20 @@ const routes = [
         meta: { title: "我的学习" },
       },
       {
+        // v2.4.0：账号内的 AI 交互图解。列表与详情都在服务端按 user_id 收窄。
+        path: "/app/charts",
+        name: "charts",
+        component: () => import("@/views/MyChartsView.vue"),
+        meta: { title: "我的图表" },
+      },
+      {
+        path: "/app/charts/:id",
+        name: "chart-detail",
+        component: () => import("@/views/ChartDetailView.vue"),
+        meta: { title: "互动图解" },
+        props: true,
+      },
+      {
         // 订阅（v1.4）：Credits 余额、页数与 Credits 对照表、加量包。
         // 入口有两处：自建库页与用户头像下拉菜单。
         path: "/subscription",

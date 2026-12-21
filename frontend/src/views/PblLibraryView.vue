@@ -182,6 +182,20 @@ onMounted(() => {
       </div>
     </header>
 
+    <section class="library__own" aria-label="我的项目本">
+      <div class="library__own-copy">
+        <p class="library__own-title">有自己的课题要推进？</p>
+        <p class="library__own-note">把资料、笔记和阶段产出收进同一个项目本，按自己的节奏推进。</p>
+      </div>
+      <router-link
+        class="library__own-action"
+        :to="{ name: 'project-workbench' }"
+        data-test="pbl-own-workbench"
+      >
+        打开我的项目本
+      </router-link>
+    </section>
+
     <section v-if="!filtered && (mine?.active.length || reviewCount)" class="library__resume">
       <router-link
         v-for="a in (mine?.active ?? []).slice(0, 2)"
@@ -281,12 +295,6 @@ onMounted(() => {
       </button>
     </section>
 
-    <footer class="library__own">
-      有自己的课题要推进？
-      <router-link :to="{ name: 'project-workbench' }" data-test="pbl-own-workbench">
-        打开我的项目本
-      </router-link>
-    </footer>
   </div>
 </template>
 
@@ -484,11 +492,62 @@ onMounted(() => {
   padding: 0 var(--sp-6);
 }
 .library__own {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3) var(--sp-5);
+  padding: var(--sp-4) var(--sp-5);
+  border: 1px solid color-mix(in srgb, var(--c-project) 26%, transparent);
+  border-left: 4px solid var(--c-project);
+  border-radius: var(--r-lg);
+  background: linear-gradient(
+    100deg,
+    var(--c-project-soft),
+    color-mix(in srgb, var(--c-project-soft) 35%, var(--c-bg-elev))
+  );
+}
+.library__own-copy {
+  min-width: 0;
+}
+.library__own-title {
+  margin: 0 0 var(--sp-1);
+  color: var(--c-text);
+  font-size: var(--fs-lg);
+  font-weight: 650;
+  line-height: 1.45;
+}
+.library__own-note {
+  margin: 0;
   color: var(--c-text-muted);
   font-size: var(--fs-sm);
+  line-height: 1.65;
 }
-.library__own a {
-  color: var(--c-project);
+.library__own-action {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 var(--sp-5);
+  border: 1px solid var(--c-project);
+  border-radius: var(--r-md);
+  background: var(--c-project);
+  color: var(--c-text-inverse);
+  font-weight: 650;
+  text-decoration: none;
+  box-shadow: var(--shadow-1);
+  transition:
+    transform var(--t-fast),
+    box-shadow var(--t-fast);
+}
+.library__own-action:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-2);
+}
+.library__own-action:focus-visible {
+  outline: 2px solid var(--c-project);
+  outline-offset: 2px;
 }
 @media (max-width: 640px) {
   .library {
@@ -504,6 +563,13 @@ onMounted(() => {
   }
   .library__chips button {
     flex: none;
+  }
+  .library__own {
+    align-items: flex-start;
+    padding: var(--sp-3) var(--sp-4);
+  }
+  .library__own-action {
+    width: 100%;
   }
 }
 @media (pointer: coarse) {

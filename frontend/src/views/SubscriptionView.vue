@@ -32,6 +32,7 @@ import {
 import { toApiError } from "@/api/client";
 import { getInviteOverview, type InviteOverview } from "@/api/invite";
 import TopupDialog from "@/components/shop/TopupDialog.vue";
+import CancelOrderDialog from "@/components/shop/CancelOrderDialog.vue";
 
 const router = useRouter();
 const data = ref<ShopOverview | null>(null);
@@ -64,7 +65,17 @@ async function onSettled(): Promise<void> {
 
 /** v1.2.2：最近一笔加量包订单——购买结果展示 + 刷新/跳转回来后的轮询恢复。 */
 const myOrders = ref<MyTopupOrder[]>([]);
-const lastOrder = computed(() => myOrders.value[0] ?? null);
+const cancelQuota = computed(
+  () =>
+    data.value?.cancel_quota ?? {
+      limit: 0,
+      used: 0,
+      remaining: 0,
+      week_start: "",
+      reset_at: "",
+      timezone: "Asia/Shanghai",
+    },
+);
 const pendingOrder = computed(
   () => myOrders.value.find((o) => o.status === "pending") ?? null,
 );
@@ -106,6 +117,7 @@ function syncResume(): void {
         await loadMyOrders();
       } else if (st.status === "cancelled") {
         stopResume();
+        await load();
         await loadMyOrders();
       }
     } catch {
@@ -115,6 +127,52 @@ function syncResume(): void {
 }
 
 onBeforeUnmount(stopResume);
+
+/** v2.4.0：待支付收款码订单的二次确认取消。 */
+const cancelOpen = ref(false);
+const cancelTradeNo = ref<string | null>(null);
+
+function askCancelOrder(outTradeNo: string): void {
+  cancelTradeNo.value = outTradeNo;
+  cancelOpen.value = true;
+}
+
+async function onOrderCancelled(): Promise<void> {
+  stopResume();
+  await loadMyOrders();
+  await load();
+}
+
+async function onTopupChanged(): Promise<void> {
+  await loadMyOrders();
+  await load();
+}
+
+function orderStatusText(status: string): string {
+  if (status === "paid") return "已到账";
+  if (status === "pending") return "待付款";
+  if (status === "cancelled") return "已取消";
+  return status;
+}
+
+function orderStatusClass(status: string): string {
+  if (status === "paid") return "is-paid";
+  if (status === "pending") return "is-pending";
+  return "is-cancelled";
+}
+
+function orderDate(value: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
 
 /** 收款码或爱发电任一渠道启用即放行购买入口。 */
 const anyChannel = computed(
@@ -303,39 +361,69 @@ onMounted(() => {
           </p>
           <p v-if="data.notice" class="sub__notice">{{ data.notice }}</p>
 
-          <!-- v1.2.2：最近一笔购买结果；待付订单自动轮询，付完这里变「已到账」。 -->
-          <div v-if="lastOrder" class="sub__last-order" role="status">
-            <template v-if="lastOrder.status === 'paid'">
-              <NTag type="success" size="small">已到账</NTag>
-              <span>
-                +{{ lastOrder.credits }} Credits · ¥{{ lastOrder.amount }}
-                <template v-if="lastOrder.channel === 'afdian'"> · 爱发电</template>
-                · {{ (lastOrder.paid_at ?? "").slice(0, 16).replace("T", " ") }}
-              </span>
-            </template>
-            <template v-else-if="lastOrder.status === 'pending'">
-              <NTag type="warning" size="small">待付款</NTag>
-              <span>
-                ¥{{ lastOrder.amount }} · {{ lastOrder.credits }} Credits
-                <template v-if="lastOrder.channel === 'afdian'"> · 爱发电</template>
-              </span>
-              <NButton
-                v-if="lastOrder.channel === 'afdian' && data.afdian_home_url"
-                size="tiny"
-                secondary
-                tag="a"
-                :href="data.afdian_home_url"
-                target="_blank"
-              >
-                去爱发电支付
-              </NButton>
-              <span class="sub__hint">支付完成后本页自动更新，无需刷新。</span>
-            </template>
-            <template v-else>
-              <NTag size="small">已取消</NTag>
-              <span>订单 {{ lastOrder.out_trade_no }} 未付款已关闭。</span>
-            </template>
+        </section>
+
+        <!-- v2.4.0：全部近期加量包订单；待支付收款码订单可取消。 -->
+        <section class="sub__block" data-test="topup-orders">
+          <div class="sub__block-head">
+            <h2 class="sub__block-title">我的加量包订单</h2>
+            <NButton size="tiny" secondary @click="loadMyOrders">刷新订单</NButton>
           </div>
+          <p class="sub__hint">
+            待支付的<strong>扫码收款订单</strong>可以取消。每人每周最多取消
+            {{ cancelQuota.limit }} 次，北京时间每周一 00:00 恢复；只统计成功取消，
+            取消后订单不可恢复。爱发电订单由平台流程处理，暂不支持自助取消。
+          </p>
+          <ul v-if="myOrders.length" class="sub__orders" aria-label="最近的加量包订单">
+            <li
+              v-for="item in myOrders"
+              :key="item.out_trade_no"
+              class="sub__order"
+              :data-test="`topup-order-${item.out_trade_no}`"
+            >
+              <div class="sub__order-main">
+                <span class="sub__order-status" :class="orderStatusClass(item.status)">
+                  {{ orderStatusText(item.status) }}
+                </span>
+                <strong>¥{{ item.amount }}</strong>
+                <span>{{ item.credits }} Credits</span>
+                <span class="sub__order-channel">
+                  {{ item.channel === "afdian" ? "爱发电" : "扫码支付" }}
+                </span>
+                <time class="sub__order-time">
+                  {{ orderDate(item.paid_at ?? item.cancelled_at ?? item.created_at) }}
+                </time>
+              </div>
+              <code class="sub__order-no">{{ item.out_trade_no }}</code>
+              <div class="sub__order-actions">
+                <template v-if="item.status === 'pending'">
+                  <NButton
+                    v-if="item.channel === 'afdian' && data.afdian_home_url"
+                    size="tiny"
+                    secondary
+                    tag="a"
+                    :href="data.afdian_home_url"
+                    target="_blank"
+                  >
+                    去爱发电支付
+                  </NButton>
+                  <NButton
+                    v-if="item.channel === 'manual'"
+                    size="tiny"
+                    type="error"
+                    secondary
+                    data-test="topup-order-cancel"
+                    @click="askCancelOrder(item.out_trade_no)"
+                  >
+                    {{ item.can_cancel ? "取消订单" : "本周取消次数已用完" }}
+                  </NButton>
+                </template>
+                <span v-else-if="item.status === 'paid'" class="sub__order-done">Credits 已入账</span>
+                <span v-else class="sub__order-done">{{ orderDate(item.cancelled_at) }} 已关闭</span>
+              </div>
+            </li>
+          </ul>
+          <p v-else class="sub__hint">暂无加量包订单。</p>
         </section>
 
         <!-- 流水 -->
@@ -395,6 +483,12 @@ onMounted(() => {
       :channels="data?.channels ?? { afdian: false, manual: false }"
       :sales-paused="data?.sales_paused ?? false"
       @settled="onSettled"
+      @changed="onTopupChanged"
+    />
+    <CancelOrderDialog
+      v-model:open="cancelOpen"
+      :out-trade-no="cancelTradeNo"
+      @cancelled="onOrderCancelled"
     />
   </section>
 </template>
@@ -574,18 +668,97 @@ onMounted(() => {
   line-height: 1.8;
 }
 
-.sub__last-order {
+.sub__orders {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sub__order {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px var(--sp-3);
+  padding: 11px 13px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+}
+
+.sub__order-main {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
   flex-wrap: wrap;
-  margin-top: var(--sp-3);
-  padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-sm);
-  background: var(--c-bg-sunken);
-  font-size: var(--fs-xs);
+  gap: 5px 9px;
+  min-width: 0;
   color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.sub__order-main strong {
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+}
+
+.sub__order-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 21px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--c-bg-sunken);
+  color: var(--c-text-muted);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.sub__order-status.is-paid {
+  background: color-mix(in srgb, var(--c-success) 13%, transparent);
+  color: var(--c-success);
+}
+
+.sub__order-status.is-pending {
+  background: color-mix(in srgb, var(--c-warning) 15%, transparent);
+  color: var(--c-warning);
+}
+
+.sub__order-time {
+  margin-left: auto;
+  color: var(--c-text-faint);
+  font-size: 11px;
+}
+
+.sub__order-no {
+  grid-column: 1 / -1;
+  color: var(--c-text-faint);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.sub__order-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: 3px;
+}
+
+.sub__order-done {
+  color: var(--c-text-faint);
+  font-size: 11.5px;
+}
+
+@media (max-width: 640px) {
+  .sub__order {
+    grid-template-columns: 1fr;
+  }
+  .sub__order-time {
+    margin-left: 0;
+  }
 }
 
 .sub__error {

@@ -300,7 +300,7 @@ function bearerHeader(): Record<string, string> {
  *   Promise<ApiError>: 带 code、message、traceId 的错误。body 解析失败时退回到用
  *   HTTP 状态码兜底，绝不抛「解析错误」把真正的失败原因盖掉。
  */
-async function errorFromResponse(response: Response): Promise<ApiError> {
+export async function errorFromResponse(response: Response): Promise<ApiError> {
   let code = response.status * 100;
   let msg = friendlyHttpMessage(response.status);
   let traceId: string | null = null;

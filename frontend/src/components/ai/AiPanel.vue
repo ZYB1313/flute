@@ -26,6 +26,7 @@ import { computed } from "vue";
 import { NButton, NInput } from "naive-ui";
 
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
+import AiChartLauncher from "@/components/ai/charts/AiChartLauncher.vue";
 import { AI_INPUT_MAX_CHARS, useAiStore } from "@/stores/ai";
 
 const store = useAiStore();
@@ -70,6 +71,15 @@ function onKeydown(event: KeyboardEvent): void {
     }
   }
 }
+
+/** Nearest preceding learner question: the chart is saved with this answer. */
+function questionFor(index: number): string {
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const previous = store.messages[cursor];
+    if (previous?.role === "user") return previous.content;
+  }
+  return "";
+}
 </script>
 
 <template>
@@ -84,11 +94,14 @@ function onKeydown(event: KeyboardEvent): void {
         :class="`ai-panel__bubble--${message.role}`"
       >
         <!-- v1.7 需求4：assistant 走 markdown/数学渲染；用户输入保持纯文本。 -->
-        <AiMarkdown
-          v-if="message.role === 'assistant'"
-          class="ai-panel__text"
-          :text="message.content"
-        />
+        <template v-if="message.role === 'assistant'">
+          <AiMarkdown class="ai-panel__text" :text="message.content" />
+          <AiChartLauncher
+            v-if="message.content.trim()"
+            :question="questionFor(index)"
+            :answer="message.content"
+          />
+        </template>
         <div v-else class="ai-panel__text">{{ message.content }}</div>
         <!-- 打字光标只挂在最后一条、且正在出字的 assistant 气泡上（K2：首字到达前
              显示打字光标占位）。 -->

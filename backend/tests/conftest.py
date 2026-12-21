@@ -207,6 +207,24 @@ async def _clear_rate_limit_keys() -> None:
         await client.aclose()
 
 
+def _discard_global_db_engine() -> None:
+    """Drop pooled asyncpg connections created on an earlier test's event loop.
+
+    Every test gets a fresh asyncio loop, while the app-level engine is a
+    process singleton. Reusing one of its pooled connections on a later loop
+    produces Windows proactor ``NoneType.send`` errors under the full suite.
+    ``close=False`` only drops this process's references without awaiting on a
+    closed loop; the engine is lazily rebuilt on the next use.
+    """
+    from app.db import session as db_session
+
+    engine = db_session._engine
+    if engine is not None:
+        engine.sync_engine.dispose(close=False)
+    db_session._engine = None
+    db_session._session_factory = None
+
+
 @pytest.fixture(autouse=True)
 def _reset_process_singletons() -> Iterator[None]:
     """Reset rate-limit state around every test.
@@ -226,10 +244,12 @@ def _reset_process_singletons() -> Iterator[None]:
     Yields:
         Iterator[None]: the test runs between the two resets.
     """
+    _discard_global_db_engine()
     reset_cache()
     reset_rate_limiter()
     asyncio.run(_clear_rate_limit_keys())
     yield
+    _discard_global_db_engine()
     reset_cache()
     reset_rate_limiter()
     asyncio.run(_clear_rate_limit_keys())

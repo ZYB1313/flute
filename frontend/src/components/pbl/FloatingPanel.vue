@@ -4,8 +4,11 @@
  *
  * 位置以视口像素保存，拖动和窗口尺寸变化时都会夹回可视范围；折叠只收内容，
  * 头部仍可作为拖动把手。关闭后由父级 v-model:open 卸载内容。
+ *
+ * `variant="calculator"` 仅给科学计算器使用：宽度变化时带过渡并在变宽后重新
+ * 夹回视口，拖动期间不保留 left 过渡，避免指针位置与面板错位。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from "vue";
 
 const props = withDefaults(
   defineProps<{
@@ -13,31 +16,65 @@ const props = withDefaults(
     title: string;
     width?: number;
     testId?: string;
+    variant?: "default" | "calculator";
   }>(),
-  { width: 400, testId: "pbl-floating-panel" },
+  { width: 400, testId: "pbl-floating-panel", variant: "default" },
 );
 const emit = defineEmits<{ "update:open": [value: boolean] }>();
 
 const panel = ref<HTMLElement | null>(null);
 const collapsed = ref(false);
 const pos = ref({ x: 24, y: 96 });
+const dragging = ref(false);
+const animateLayout = ref(false);
 let drag: { dx: number; dy: number } | null = null;
+let layoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+const isCalculator = computed(() => props.variant === "calculator");
 
 const effectiveWidth = computed(() => {
   if (typeof window === "undefined") return props.width;
   return Math.min(props.width, Math.max(280, window.innerWidth - 16));
 });
 
-const panelStyle = computed(() => ({
-  left: `${pos.value.x}px`,
-  top: `${pos.value.y}px`,
-  width: `${effectiveWidth.value}px`,
-}));
+const panelStyle = computed<CSSProperties>(() => {
+  const style: CSSProperties = {
+    left: `${pos.value.x}px`,
+    top: `${pos.value.y}px`,
+    width: `${effectiveWidth.value}px`,
+  };
+  if (animateLayout.value && !dragging.value) {
+    style.transition =
+      "left 260ms cubic-bezier(0.22, 1, 0.36, 1), width 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+  }
+  return style;
+});
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function clearLayoutTimer(): void {
+  if (layoutTimer !== null) {
+    clearTimeout(layoutTimer);
+    layoutTimer = null;
+  }
+}
+
+/** Calculator width is driven by props (manual resize is disabled). */
+function currentWidth(el: HTMLElement | null): number {
+  if (isCalculator.value) return effectiveWidth.value;
+  return el?.offsetWidth || effectiveWidth.value;
+}
 
 function clamp(): void {
   if (typeof window === "undefined") return;
   const el = panel.value;
-  const w = el?.offsetWidth || effectiveWidth.value;
+  const w = currentWidth(el);
   const h = el?.offsetHeight || 80;
   const maxX = Math.max(8, window.innerWidth - w - 8);
   const maxY = Math.max(8, window.innerHeight - Math.min(h, window.innerHeight - 16) - 8);
@@ -62,6 +99,10 @@ function startDrag(event: PointerEvent): void {
   const el = panel.value;
   if (!el) return;
   const rect = el.getBoundingClientRect();
+  // A running width transition must never lag behind the pointer.
+  clearLayoutTimer();
+  animateLayout.value = false;
+  dragging.value = true;
   drag = { dx: event.clientX - rect.left, dy: event.clientY - rect.top };
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", endDrag);
@@ -73,7 +114,7 @@ function onMove(event: PointerEvent): void {
   if (!drag) return;
   const el = panel.value;
   if (!el) return;
-  const w = el.offsetWidth;
+  const w = currentWidth(el);
   const h = el.offsetHeight;
   const x = event.clientX - drag.dx;
   const y = event.clientY - drag.dy;
@@ -88,6 +129,7 @@ function onMove(event: PointerEvent): void {
 
 function endDrag(): void {
   drag = null;
+  dragging.value = false;
   window.removeEventListener("pointermove", onMove);
   window.removeEventListener("pointerup", endDrag);
   window.removeEventListener("pointercancel", endDrag);
@@ -110,6 +152,26 @@ watch(
   },
 );
 
+// Only the calculator variant animates its width; other PBL callers never
+// change `width` and must keep the previous instant positioning.
+watch(
+  () => effectiveWidth.value,
+  () => {
+    if (!isCalculator.value) return;
+    clearLayoutTimer();
+    animateLayout.value = !prefersReducedMotion();
+    void nextTick(clamp);
+    if (animateLayout.value) {
+      layoutTimer = setTimeout(() => {
+        layoutTimer = null;
+        animateLayout.value = false;
+        // The keypad may still have changed the panel height (narrow layout).
+        clamp();
+      }, 280);
+    }
+  },
+);
+
 onMounted(() => {
   window.addEventListener("resize", clamp);
   if (props.open) placeInitially();
@@ -117,6 +179,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   endDrag();
+  clearLayoutTimer();
   window.removeEventListener("resize", clamp);
 });
 </script>
@@ -128,7 +191,12 @@ onBeforeUnmount(() => {
         v-if="open"
         ref="panel"
         class="pbl-float"
-        :class="{ 'pbl-float--collapsed': collapsed }"
+        :class="{
+          'pbl-float--collapsed': collapsed,
+          'pbl-float--calculator': isCalculator,
+          'pbl-float--dragging': dragging,
+        }"
+        :data-variant="variant"
         :style="panelStyle"
         role="dialog"
         :aria-label="title"
@@ -186,6 +254,11 @@ onBeforeUnmount(() => {
   color: var(--c-text);
   overflow: hidden;
   resize: both;
+}
+/* The calculator picks its width from the current mode, so native resize is off. */
+.pbl-float--calculator {
+  resize: none;
+  will-change: left, width;
 }
 .pbl-float__head {
   flex: none;

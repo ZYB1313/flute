@@ -20,7 +20,6 @@ import AiCapsule from "@/components/ai/AiCapsule.vue";
 import AppHeader from "@/components/layout/AppHeader.vue";
 import AppSidebar from "@/components/layout/AppSidebar.vue";
 import WatermarkLayer from "@/components/layout/WatermarkLayer.vue";
-import CommandPalette from "@/components/search/CommandPalette.vue";
 import ScientificCalculator from "@/components/common/ScientificCalculator.vue";
 import { useAuthStore } from "@/stores/auth";
 import { useReaderStore } from "@/stores/reader";
@@ -176,10 +175,10 @@ watch(
           class="reader-layout__main"
           :class="{ 'reader-layout__main--ai-open': ui.aiRailOpen }"
         >
-          <!-- 方向性转场：往右导航时新页从右侧滑入、旧页往左退出，反之镜像。
-               mode=out-in 保证同一时刻只有一个页面在位，不会两页叠着抢滚动条。 -->
+          <!-- 方向性转场：v2.4.0 改为短重叠。旧页绝对定位淡出、新页立即占位，
+               不再先完全透明 240ms 再淡入，消除导航时中间一整段空白/骨架闪烁。 -->
           <router-view v-slot="{ Component }">
-            <transition :name="`page-${ui.navDirection}`" mode="out-in">
+            <transition :name="`page-${ui.navDirection}`">
               <component :is="Component" />
             </transition>
           </router-view>
@@ -204,7 +203,6 @@ watch(
     <!-- v2.0.0：笔记阅读时底部常驻的液态玻璃 AI 胶囊（模式抽屉 + 渐隐气泡）。 -->
     <AiCapsule :slug="capsuleSlug" />
 
-    <CommandPalette />
     <ScientificCalculator />
     <WatermarkLayer />
   </div>
@@ -224,16 +222,23 @@ watch(
    进场用减速曲线（快出慢停），离场用加速曲线，符合物理直觉。 */
 .page-forward-enter-active,
 .page-back-enter-active {
+  position: relative;
+  z-index: 1;
   transition:
-    opacity 300ms ease,
-    transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 200ms ease,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .page-forward-leave-active,
 .page-back-leave-active {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
   transition:
-    opacity 180ms ease,
-    transform 240ms cubic-bezier(0.4, 0, 1, 1);
+    opacity 140ms ease,
+    transform 180ms cubic-bezier(0.4, 0, 1, 1);
 }
 
 .page-forward-enter-from {
@@ -300,6 +305,7 @@ watch(
    instead of growing to fit content, which is the only way `height: 100%` inside
    a view resolves to something bounded. */
 .reader-layout__main {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;

@@ -15,6 +15,7 @@ from __future__ import annotations
 from app.models.activation import ActivationCode, License
 from app.models.afdian import AfdianOrder
 from app.models.ai_channel import ChannelUsage, ModelChannel
+from app.models.ai_chart import AiChart
 from app.models.ai_message import AiUserMessage
 from app.models.credit import CreditAccount, CreditTransaction
 from app.models.highlight import Highlight
@@ -23,6 +24,7 @@ from app.models.link import Link
 from app.models.log import AccessLog, AuditLog
 from app.models.node import Frontmatter, Node, NodeContent, NodeVersion
 from app.models.payment import PaymentCallback, PaymentOrder
+from app.models.payment_cancel import PaymentCancelUsage
 from app.models.pbl import (
     ContentSource,
     PblEvent,
@@ -91,9 +93,12 @@ __all__ = [
     "AfdianOrder",
     "PaymentOrder",
     "PaymentCallback",
+    "PaymentCancelUsage",
     # AI gateway (A 组) -- 通道注册与用量账本
     "ModelChannel",
     "ChannelUsage",
+    # AI 交互图解（v2.4.0）-- 仅语义 JSON，与用户文字回答绑定保存
+    "AiChart",
     # skill 转写 (D 组) -- 压缩提示的版本与内容哈希，配置类不属用户态
     "PromptTemplate",
     # Credits (v1.4) -- 平台通用货币与只追加流水

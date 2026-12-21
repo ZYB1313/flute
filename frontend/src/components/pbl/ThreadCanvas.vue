@@ -1,3 +1,142 @@
+<script lang="ts">
+/**
+ * ThreadCanvas 内的蛇形折返布局。
+ *
+ * 主线卡片在 DOM 里始终按逻辑顺序排列，这里只负责算它们在网格里的行列与连线路径，
+ * 用纯函数表达，方便单测覆盖列数、蛇形坐标、端点与重排。
+ */
+export interface SnakeCell {
+  row: number;
+  col: number;
+}
+export interface SnakeLayout {
+  columns: number;
+  rows: number;
+  cells: SnakeCell[];
+}
+export interface SnakeLinkSides {
+  kind: "across" | "turn";
+  exit: "left" | "right";
+  entry: "left" | "right";
+}
+export interface SnakeBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+export interface SnakePoint {
+  x: number;
+  y: number;
+}
+export interface SnakeLinkPath {
+  start: SnakePoint;
+  end: SnakePoint;
+  control1: SnakePoint;
+  control2: SnakePoint;
+  d: string;
+}
+
+function maxSnakeColumns(width: number): number {
+  if (width >= 1040) return 4;
+  if (width >= 640) return 3;
+  return 1;
+}
+
+/**
+ * 按可用内容宽度和卡片数选列数：桌面最多 4 列，平板最多 3 列，手机 1 列。
+ * 行数相同时优先让各行长度更均衡，所以 5 张卡在桌面排 3 列（3+2）而不是 4 列（4+1）。
+ */
+export function snakeColumns(count: number, width: number): number {
+  if (count <= 0) return 1;
+  const ceiling = Math.min(maxSnakeColumns(width), count);
+  let best = 1;
+  let bestRows = count;
+  let bestSpread = 0;
+  for (let cols = 1; cols <= ceiling; cols += 1) {
+    const rows = Math.ceil(count / cols);
+    const last = count - (rows - 1) * cols;
+    const spread = cols - last;
+    if (rows < bestRows || (rows === bestRows && spread < bestSpread)) {
+      best = cols;
+      bestRows = rows;
+      bestSpread = spread;
+    }
+  }
+  return best;
+}
+
+/** 第 index 张卡在蛇形序里的格子：偶数行从左到右，奇数行从右到左。 */
+export function snakeCell(index: number, columns: number): SnakeCell {
+  const cols = Math.max(1, Math.floor(columns));
+  const row = Math.floor(index / cols);
+  const offset = index % cols;
+  return { row, col: row % 2 === 0 ? offset : cols - 1 - offset };
+}
+
+export function snakeLayout(count: number, width: number): SnakeLayout {
+  const columns = snakeColumns(count, width);
+  const rows = count > 0 ? Math.ceil(count / columns) : 0;
+  const cells: SnakeCell[] = [];
+  for (let index = 0; index < count; index += 1) cells.push(snakeCell(index, columns));
+  return { columns, rows, cells };
+}
+
+/**
+ * 相邻两张卡从哪条边进出：行内横向走；行尾从该行最外侧的边向下弯成 U 形，
+ * 下一行从同一侧进入后反向行进；只有一列时 U 形左右交替。
+ */
+export function snakeLinkSides(fromIndex: number, columns: number): SnakeLinkSides {
+  const cols = Math.max(1, Math.floor(columns));
+  const row = Math.floor(fromIndex / cols);
+  const even = row % 2 === 0;
+  if ((fromIndex + 1) % cols === 0) {
+    const side = even ? "right" : "left";
+    return { kind: "turn", exit: side, entry: side };
+  }
+  return even
+    ? { kind: "across", exit: "right", entry: "left" }
+    : { kind: "across", exit: "left", entry: "right" };
+}
+
+function linkAnchor(box: SnakeBox, side: "left" | "right"): SnakePoint {
+  return {
+    x: side === "right" ? box.left + box.width : box.left,
+    y: box.top + box.height / 2,
+  };
+}
+
+/** 用相邻卡片的实际矩形算三次贝塞尔：行内横向衔接，行尾向通道外侧鼓出 U 形。 */
+export function snakeLinkPath(
+  from: SnakeBox,
+  to: SnakeBox,
+  sides: SnakeLinkSides,
+  bend = 16,
+): SnakeLinkPath {
+  const start = linkAnchor(from, sides.exit);
+  const end = linkAnchor(to, sides.entry);
+  let control1: SnakePoint;
+  let control2: SnakePoint;
+  if (sides.kind === "turn") {
+    const direction = sides.exit === "right" ? 1 : -1;
+    control1 = { x: start.x + direction * bend, y: start.y };
+    control2 = { x: end.x + direction * bend, y: end.y };
+  } else {
+    const middle = (end.x - start.x) / 2;
+    control1 = { x: start.x + middle, y: start.y };
+    control2 = { x: end.x - middle, y: end.y };
+  }
+  const n = (value: number): string => String(Math.round(value * 10) / 10);
+  return {
+    start,
+    end,
+    control1,
+    control2,
+    d: `M ${n(start.x)} ${n(start.y)} C ${n(control1.x)} ${n(control1.y)}, ${n(control2.x)} ${n(control2.y)}, ${n(end.x)} ${n(end.y)}`,
+  };
+}
+</script>
+
 <script setup lang="ts">
 /**
  * 第二幕「理思路」画布：把卡片排成一条能走通的路。
@@ -5,10 +144,13 @@
  * 操作有三套，结果完全一样：点卡片再点落点（触屏）、拖拽（鼠标）、每张卡自带的
  * 按钮（键盘与读屏）。没放的卡留在「备选」，觉得无关的放进「用不上」。
  *
+ * 主线是蛇形折返网格：DOM 按逻辑顺序排列，列数随可用宽度与卡片数计算，奇数行反向，
+ * 连线用的是相邻卡片经测量后的真实位置，所以换列、增删卡、字体加载后都能对齐。
+ *
  * 画布不提示哪张是干扰项——服务端也没有告诉前端。标出来的卡（glow）来自判定结果
  * 或学生主动求助。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from "vue";
 
 import type { ThreadCard, ThreadView } from "@/api/pbl";
 
@@ -26,6 +168,8 @@ const emit = defineEmits<{ change: [placed: string[], excluded: string[]] }>();
 const held = ref<string | null>(null);
 const over = ref<string | null>(null);
 const canvasRef = ref<HTMLElement | null>(null);
+const wrapRef = ref<HTMLElement | null>(null);
+const flowRef = ref<HTMLElement | null>(null);
 
 /** 拖动卡片时，靠近滚动容器上下边缘就按距离加速滚动。 */
 let dragY: number | null = null;
@@ -106,6 +250,126 @@ const whyOf = computed(() => new Map(props.thread.whys.map((w) => [w.id, w.why])
 const heldTitle = computed(() => (held.value ? byId.value.get(held.value)?.title : ""));
 const broken = computed(() => (line.value.length > 0 ? (props.at ?? -1) : -1));
 
+/* ---------------- 蛇形布局与连线 ---------------- */
+
+const availableWidth = ref(0);
+const layout = computed(() => snakeLayout(line.value.length, availableWidth.value));
+const columns = computed(() => layout.value.columns);
+const flowStyle = computed<CSSProperties>(() => ({
+  gridTemplateColumns: `repeat(${columns.value}, minmax(0, 1fr))`,
+}));
+const links = ref<{ key: string; d: string; broken: boolean }[]>([]);
+
+function cellStyle(cell: SnakeCell | undefined): CSSProperties {
+  if (!cell) return {};
+  return { gridColumn: String(cell.col + 1), gridRow: String(cell.row + 1) };
+}
+
+const tailCell = computed(() =>
+  line.value.length ? snakeCell(line.value.length, columns.value) : null,
+);
+const tailStyle = computed<CSSProperties>(() =>
+  tailCell.value ? cellStyle(tailCell.value) : { gridColumn: "1 / -1", gridRow: "1" },
+);
+const tailVisible = computed(
+  () => held.value !== null || line.value.length === 0 || broken.value === line.value.length,
+);
+
+const linksSummary = computed(() => {
+  const count = line.value.length;
+  if (count < 2) return "";
+  let text = `思路线共 ${count} 张卡，按蛇形顺序依次连线。`;
+  const cut = broken.value;
+  if (cut > 0 && cut < count) text += `第 ${cut + 1} 张前面接不上，入边用虚线标出。`;
+  else if (cut === count) text += "最后一张后面还差一步。";
+  return text;
+});
+
+let disposed = false;
+let framePending = false;
+let frame = 0;
+let resizeObserver: ResizeObserver | null = null;
+let fontSet: FontFaceSet | null = null;
+
+/** 取相邻卡片实测矩形的中心边点重建 SVG 路径；任一张量不到尺寸时先不画。 */
+function measureLinks(): void {
+  if (disposed) return;
+  const wrap = wrapRef.value;
+  const count = line.value.length;
+  if (!wrap || count < 2) {
+    if (links.value.length) links.value = [];
+    return;
+  }
+  const origin = wrap.getBoundingClientRect();
+  const nodes = wrap.querySelectorAll<HTMLElement>(".canvas__card--placed");
+  if (nodes.length !== count) {
+    if (links.value.length) links.value = [];
+    return;
+  }
+  const boxes: SnakeBox[] = [];
+  nodes.forEach((node) => {
+    const rect = node.getBoundingClientRect();
+    boxes.push({
+      left: rect.left - origin.left,
+      top: rect.top - origin.top,
+      width: rect.width,
+      height: rect.height,
+    });
+  });
+  if (boxes.some((box) => box.width < 1 || box.height < 1)) {
+    if (links.value.length) links.value = [];
+    return;
+  }
+  const next: { key: string; d: string; broken: boolean }[] = [];
+  for (let index = 0; index < count - 1; index += 1) {
+    const sides = snakeLinkSides(index, columns.value);
+    const path = snakeLinkPath(boxes[index], boxes[index + 1], sides);
+    next.push({
+      key: `${line.value[index].id}->${line.value[index + 1].id}`,
+      d: path.d,
+      broken: broken.value === index + 1,
+    });
+  }
+  links.value = next;
+}
+
+/** 可用宽度要扣掉网格左右给 U 形连线留的通道内边距。 */
+function readAvailableWidth(): number {
+  const el = flowRef.value;
+  if (!el) return 0;
+  const style = getComputedStyle(el);
+  const inset = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+  return Math.max(0, el.clientWidth - inset);
+}
+
+function refreshLayout(): void {
+  if (disposed) return;
+  const nextWidth = readAvailableWidth();
+  if (Math.abs(nextWidth - availableWidth.value) > 0.5) availableWidth.value = nextWidth;
+  void nextTick(() => {
+    if (!disposed) measureLinks();
+  });
+}
+
+function scheduleReflow(): void {
+  if (disposed) return;
+  if (typeof window.requestAnimationFrame !== "function") {
+    refreshLayout();
+    return;
+  }
+  if (framePending) return;
+  framePending = true;
+  frame = window.requestAnimationFrame(() => {
+    framePending = false;
+    frame = 0;
+    refreshLayout();
+  });
+}
+
+watch([line, columns, held, () => Boolean(props.readonly)], () => scheduleReflow(), {
+  flush: "post",
+});
+
 function isPinned(id: string): boolean {
   return props.thread.pinned.includes(id);
 }
@@ -171,10 +435,40 @@ function onDragEnd(): void {
   endEdgeScroll();
 }
 
-onMounted(() => window.addEventListener("dragover", onWindowDragOver));
+onMounted(() => {
+  window.addEventListener("dragover", onWindowDragOver);
+  window.addEventListener("resize", scheduleReflow);
+  const el = flowRef.value;
+  if (el && typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(() => scheduleReflow());
+    resizeObserver.observe(el);
+  }
+  if (typeof document !== "undefined" && document.fonts) {
+    fontSet = document.fonts;
+    fontSet.addEventListener("loadingdone", scheduleReflow);
+    void fontSet.ready
+      .then(() => {
+        if (!disposed) scheduleReflow();
+      })
+      .catch(() => undefined);
+  }
+  refreshLayout();
+});
+
 onBeforeUnmount(() => {
+  disposed = true;
   endEdgeScroll();
   window.removeEventListener("dragover", onWindowDragOver);
+  window.removeEventListener("resize", scheduleReflow);
+  if (framePending && typeof window.cancelAnimationFrame === "function") {
+    window.cancelAnimationFrame(frame);
+  }
+  framePending = false;
+  frame = 0;
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+  fontSet?.removeEventListener("loadingdone", scheduleReflow);
+  fontSet = null;
 });
 </script>
 
@@ -188,15 +482,36 @@ onBeforeUnmount(() => {
       拿着「{{ heldTitle }}」，点一个落点放下，或再点它一次取消。
     </p>
 
-    <section aria-label="思路线">
+    <section class="canvas__line" aria-label="思路线">
       <h3 class="canvas__title">我的思路</h3>
-      <ol class="canvas__flow" data-test="pbl-thread-line">
-        <template v-for="(card, index) in line" :key="card.id">
-          <li class="canvas__slot-row">
+      <div ref="wrapRef" class="canvas__flow-wrap">
+        <svg class="canvas__links" aria-hidden="true" focusable="false">
+          <path
+            v-for="link in links"
+            :key="link.key"
+            class="canvas__link"
+            :class="{ 'canvas__link--broken': link.broken }"
+            :d="link.d"
+          />
+        </svg>
+        <ol
+          ref="flowRef"
+          class="canvas__flow"
+          data-test="pbl-thread-line"
+          :style="flowStyle"
+        >
+          <li
+            v-for="(card, index) in line"
+            :key="card.id"
+            class="canvas__step"
+            :data-row="layout.cells[index]?.row"
+            :data-col="layout.cells[index]?.col"
+            :style="cellStyle(layout.cells[index])"
+          >
             <button
               v-if="!readonly"
               type="button"
-              class="canvas__slot"
+              class="canvas__slot canvas__slot--before"
               :class="{
                 'canvas__slot--over': over === `s${index}`,
                 'canvas__slot--broken': broken === index,
@@ -211,87 +526,94 @@ onBeforeUnmount(() => {
             >
               {{ held ? "放在这里" : broken === index ? "这里接不上" : "" }}
             </button>
+            <article
+              class="canvas__card canvas__card--placed"
+              :class="{
+                'canvas__card--held': held === card.id,
+                'canvas__card--glow': glow === card.id,
+              }"
+              :draggable="!readonly"
+              :data-test="`pbl-placed-${card.id}`"
+              @dragstart="onDragStart($event, card.id)"
+              @dragend="onDragEnd"
+            >
+              <component
+                :is="readonly ? 'div' : 'button'"
+                :type="readonly ? undefined : 'button'"
+                class="canvas__face"
+                @click="pick(card.id)"
+              >
+                <span class="canvas__no">{{ index + 1 }}</span>
+                <span class="canvas__text">
+                  <strong>{{ card.title }}</strong>
+                  <small>{{ card.detail }}</small>
+                  <em v-if="isPinned(card.id)">提示帮你落定的</em>
+                </span>
+              </component>
+              <span v-if="!readonly" class="canvas__tools">
+                <button
+                  type="button"
+                  :disabled="index === 0"
+                  :aria-label="`把「${card.title}」往前移`"
+                  @click="move(card.id, -1)"
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  :disabled="index === line.length - 1"
+                  :aria-label="`把「${card.title}」往后移`"
+                  @click="move(card.id, 1)"
+                >
+                  ↓
+                </button>
+                <button
+                  v-if="!isPinned(card.id)"
+                  type="button"
+                  :aria-label="`把「${card.title}」放回备选`"
+                  @click="putBack(card.id)"
+                >
+                  取下
+                </button>
+              </span>
+            </article>
           </li>
           <li
-            class="canvas__card canvas__card--placed"
-            :class="{
-              'canvas__card--held': held === card.id,
-              'canvas__card--glow': glow === card.id,
-            }"
-            :draggable="!readonly"
-            :data-test="`pbl-placed-${card.id}`"
-            @dragstart="onDragStart($event, card.id)"
-            @dragend="onDragEnd"
+            v-if="!readonly"
+            class="canvas__step canvas__step--tail"
+            :class="{ 'is-visible': tailVisible, 'canvas__step--empty': line.length === 0 }"
+            :style="tailStyle"
           >
-            <component
-              :is="readonly ? 'div' : 'button'"
-              :type="readonly ? undefined : 'button'"
-              class="canvas__face"
-              @click="pick(card.id)"
+            <button
+              type="button"
+              class="canvas__slot"
+              :class="{
+                'canvas__slot--over': over === 'end',
+                'canvas__slot--empty': line.length === 0,
+                'canvas__slot--broken': broken === line.length,
+              }"
+              :disabled="!held"
+              data-test="pbl-slot-end"
+              aria-label="接在最后"
+              @click="held && place(held, line.length)"
+              @dragover.prevent="over = 'end'"
+              @dragleave="over = null"
+              @drop.prevent="onDrop(line.length)"
             >
-              <span class="canvas__no">{{ index + 1 }}</span>
-              <span class="canvas__text">
-                <strong>{{ card.title }}</strong>
-                <small>{{ card.detail }}</small>
-                <em v-if="isPinned(card.id)">提示帮你落定的</em>
-              </span>
-            </component>
-            <span v-if="!readonly" class="canvas__tools">
-              <button
-                type="button"
-                :disabled="index === 0"
-                :aria-label="`把「${card.title}」往前移`"
-                @click="move(card.id, -1)"
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                :disabled="index === line.length - 1"
-                :aria-label="`把「${card.title}」往后移`"
-                @click="move(card.id, 1)"
-              >
-                ↓
-              </button>
-              <button
-                v-if="!isPinned(card.id)"
-                type="button"
-                :aria-label="`把「${card.title}」放回备选`"
-                @click="putBack(card.id)"
-              >
-                取下
-              </button>
-            </span>
+              <template v-if="held">放在这里</template>
+              <template v-else-if="line.length === 0">挑一张卡，作为思路的第一步</template>
+              <template v-else-if="broken === line.length">后面还差一步</template>
+            </button>
           </li>
-        </template>
-        <li v-if="!readonly" class="canvas__slot-row canvas__slot-row--end">
-          <button
-            type="button"
-            class="canvas__slot"
-            :class="{
-              'canvas__slot--over': over === 'end',
-              'canvas__slot--empty': line.length === 0,
-              'canvas__slot--broken': broken === line.length,
-            }"
-            :disabled="!held"
-            data-test="pbl-slot-end"
-            aria-label="接在最后"
-            @click="held && place(held, line.length)"
-            @dragover.prevent="over = 'end'"
-            @dragleave="over = null"
-            @drop.prevent="onDrop(line.length)"
-          >
-            <template v-if="held">放在这里</template>
-            <template v-else-if="line.length === 0">挑一张卡，作为思路的第一步</template>
-            <template v-else-if="broken === line.length">后面还差一步</template>
-          </button>
-        </li>
-      </ol>
+        </ol>
+        <p class="canvas__sr" data-test="pbl-thread-links">{{ linksSummary }}</p>
+      </div>
     </section>
 
     <div v-if="!readonly || aside.length" class="canvas__pools">
       <section
         v-if="!readonly"
+        class="canvas__tray"
         aria-label="备选卡片"
         @dragover.prevent="over = 'tray'"
         @drop.prevent="onDrop('tray')"
@@ -375,100 +697,144 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .canvas {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: var(--sp-5);
-  padding: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: 10px 12px;
   border: 1px solid var(--c-border);
   border-radius: var(--r-lg);
   background-color: var(--c-paper-bg);
   background-image: radial-gradient(circle, var(--c-paper-dot) 1.1px, transparent 1.2px);
   background-size: var(--paper-dot-gap-canvas) var(--paper-dot-gap-canvas);
 }
-.canvas--single {
-  grid-template-columns: minmax(0, 1fr);
-}
 .canvas__status {
   position: sticky;
   top: 0;
   z-index: 2;
-  grid-column: 1 / -1;
   margin: 0;
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--sp-1) var(--sp-3);
   border-radius: var(--r-sm);
   background: var(--c-project);
   color: var(--c-text-inverse);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
 }
 .canvas__title {
-  margin: 0 0 var(--sp-2);
+  margin: 0 0 6px;
   font-size: var(--fs-sm);
   font-weight: 650;
+}
+.canvas__line {
+  min-width: 0;
+}
+.canvas__flow-wrap {
+  position: relative;
+  min-width: 0;
+}
+.canvas__links {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.canvas__link {
+  fill: none;
+  stroke: var(--c-project);
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.55;
+}
+.canvas__link--broken {
+  stroke: var(--co-notice-title);
+  stroke-dasharray: 5 4;
+  opacity: 0.9;
 }
 .canvas__flow {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: 20px 22px;
   margin: 0;
-  padding: 0;
+  /* 左右留 16px 通道，让行尾的 U 形连线从网格外侧绕到下一行。 */
+  padding: 4px 16px 2px;
   list-style: none;
 }
-.canvas__slot-row {
-  position: relative;
-  min-height: 18px;
+.canvas__step {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
-/* 装订线：把放好的卡串成一条路。 */
-.canvas__slot-row:not(:first-child, .canvas__slot-row--end)::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 27px;
-  border-left: 2px solid var(--c-paper-rule);
+.canvas__step .canvas__card--placed {
+  flex: 1 1 auto;
+}
+.canvas__step--tail {
+  display: none;
+}
+.canvas__step--tail.is-visible {
+  display: flex;
 }
 .canvas__slot {
-  position: relative;
+  display: none;
+  align-items: center;
+  justify-content: center;
   width: 100%;
-  min-height: 18px;
-  padding: 0 0 0 48px;
-  border: 0;
-  background: none;
-  color: var(--c-text-muted);
   font: inherit;
-  font-size: var(--fs-sm);
-  text-align: left;
-}
-.canvas__slot--empty {
-  min-height: 72px;
-  padding: var(--sp-3);
-  border: 1px dashed var(--c-paper-rule);
-  border-radius: var(--r-md);
+  font-size: var(--fs-xs);
   text-align: center;
+  cursor: pointer;
+}
+.canvas__slot--broken,
+.canvas__slot--empty {
+  display: flex;
 }
 .canvas__slot--broken {
-  min-height: 32px;
+  min-height: 22px;
+  margin: 0 0 4px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
   color: var(--co-notice-title);
   font-weight: 650;
+  line-height: 1.35;
+}
+.canvas__slot--empty {
+  min-height: 60px;
+  padding: 10px 12px;
+  border: 1px dashed var(--c-paper-rule);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--c-text-muted);
+  line-height: 1.45;
 }
 .canvas--holding .canvas__slot {
+  display: flex;
   min-height: 44px;
-  margin: var(--sp-1) 0;
-  padding: var(--sp-2);
+  margin: 0 0 4px;
+  padding: 4px 8px;
   border: 1px dashed var(--c-project);
   border-radius: var(--r-md);
   background: var(--c-project-soft);
   color: var(--c-project);
-  text-align: center;
-  cursor: pointer;
+  font-weight: 400;
+  line-height: 1.35;
 }
 .canvas--holding .canvas__slot--over {
   border-style: solid;
+  box-shadow: inset 0 0 0 1px var(--c-project);
 }
 .canvas__card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   border: 1px solid var(--c-border-strong);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-1);
-}
-.canvas__pools .canvas__card + .canvas__card {
-  margin-top: var(--sp-2);
 }
 .canvas__card--held {
   border-color: var(--c-project);
@@ -481,10 +847,10 @@ onBeforeUnmount(() => {
 .canvas__face {
   display: flex;
   align-items: flex-start;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   width: 100%;
   min-height: 44px;
-  padding: var(--sp-3);
+  padding: 8px 10px;
   border: 0;
   background: none;
   color: inherit;
@@ -496,50 +862,60 @@ button.canvas__face {
 }
 .canvas__no {
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--c-project);
   color: var(--c-text-inverse);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   font-weight: 650;
-  line-height: 28px;
+  line-height: 24px;
   text-align: center;
 }
 .canvas__text {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  overflow-wrap: anywhere;
+}
+.canvas__text strong {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.35;
 }
 .canvas__text small {
   color: var(--c-text-muted);
-  font-size: var(--fs-sm);
-  line-height: 1.6;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
 }
 .canvas__text em {
   color: var(--c-project);
-  font-size: var(--fs-xs);
+  font-size: 11px;
   font-style: normal;
+  line-height: 1.35;
 }
 .canvas__tools {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-1);
-  padding: 0 var(--sp-2) var(--sp-2);
+  margin-top: auto;
+  padding: 0 8px 6px;
 }
 .canvas__card--placed .canvas__tools {
-  padding-left: 52px;
+  padding-left: 42px;
 }
 .canvas__tools button {
-  min-width: 36px;
-  min-height: 32px;
-  padding: 0 var(--sp-2);
+  min-width: 34px;
+  min-height: 30px;
+  padding: 0 7px;
   border: 1px solid var(--c-border);
   border-radius: var(--r-sm);
   background: var(--c-bg);
   color: var(--c-text-muted);
   font: inherit;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
+  line-height: 1.2;
   cursor: pointer;
 }
 .canvas__tools button:hover:not(:disabled) {
@@ -551,30 +927,74 @@ button.canvas__face {
   cursor: default;
 }
 .canvas__pools {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-5);
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.canvas__tray {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  align-content: start;
+  align-items: stretch;
+  gap: var(--sp-2);
+  min-width: 0;
 }
 .canvas__aside {
-  padding-top: var(--sp-4);
-  border-top: 1px dashed var(--c-paper-rule);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  align-content: start;
+  align-items: stretch;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.canvas__tray > .canvas__title,
+.canvas__tray > .canvas__empty,
+.canvas__aside > .canvas__title,
+.canvas__aside > .canvas__empty {
+  grid-column: 1 / -1;
 }
 .canvas__aside--over {
   outline: 2px dashed var(--c-project);
-  outline-offset: var(--sp-2);
+  outline-offset: var(--sp-1);
 }
 .canvas__empty {
   margin: 0;
   color: var(--c-text-muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+.canvas__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 @media (max-width: 900px) {
   .canvas {
+    padding: 8px;
+  }
+  .canvas__pools {
     grid-template-columns: minmax(0, 1fr);
-    padding: var(--sp-3);
+  }
+  .canvas__aside {
+    padding-top: var(--sp-2);
+    border-top: 1px dashed var(--c-paper-rule);
   }
 }
-@media (pointer: coarse) {
+@media (max-width: 640px) {
+  .canvas__flow {
+    gap: 16px 16px;
+  }
+}
+@media (pointer: coarse), (any-pointer: coarse), (max-width: 1080px) {
   .canvas__tools button {
     min-width: 44px;
     min-height: 44px;

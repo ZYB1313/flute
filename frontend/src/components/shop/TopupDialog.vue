@@ -28,6 +28,7 @@ import {
   type Product,
   type TopupOrderOut,
 } from "@/api/shop";
+import CancelOrderDialog from "@/components/shop/CancelOrderDialog.vue";
 
 const props = defineProps<{
   open: boolean;
@@ -39,10 +40,12 @@ const emit = defineEmits<{
   "update:open": [value: boolean];
   /** 到账成功，通知订阅页刷新余额。 */
   settled: [];
+  /** 取消或状态变化，通知订阅页刷新订单列表。 */
+  changed: [];
 }>();
 
 // 收款码为默认渠道；爱发电保留为备选——下单拿匹配邮箱/金额，跳转赞助后轮询到账。
-type Step = "choose" | "pay" | "afdian" | "done" | "error";
+type Step = "choose" | "pay" | "afdian" | "done" | "cancelled" | "error";
 const step = ref<Step>("choose");
 const channel = ref<"manual" | "afdian">("manual");
 const creating = ref(false);
@@ -50,6 +53,7 @@ const errText = ref("");
 const order = ref<TopupOrderOut | null>(null);
 const paid = ref(false);
 const pollStopped = ref(false);
+const cancelOpen = ref(false);
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -81,6 +85,7 @@ watch(
     order.value = null;
     paid.value = false;
     pollStopped.value = false;
+    cancelOpen.value = false;
     channel.value = props.channels.manual ? "manual" : "afdian";
   },
 );
@@ -130,6 +135,10 @@ function startPolling(outTradeNo: string, capSeconds = 600): void {
         paid.value = true;
         step.value = "done";
         emit("settled");
+      } else if (status.status === "cancelled") {
+        stopPolling();
+        step.value = "cancelled";
+        emit("changed");
       }
     } catch {
       // 轮询失败不致命：站长确认仍会落库，下一次轮询重试。
@@ -141,6 +150,12 @@ function startPolling(outTradeNo: string, capSeconds = 600): void {
 function openAfdian(): void {
   const url = order.value?.afdian_home_url;
   if (url) window.open(url, "_blank", "noopener");
+}
+
+function onOrderCancelled(): void {
+  stopPolling();
+  step.value = "cancelled";
+  emit("changed");
 }
 
 </script>
@@ -217,6 +232,7 @@ function openAfdian(): void {
         </p>
         <p v-else class="tp__hint" role="status">正在等待付款确认…（每 3 秒自动检查）</p>
         <div class="tp__actions">
+          <n-button size="small" secondary @click="cancelOpen = true">取消订单</n-button>
           <n-button size="small" secondary @click="close">稍后查看</n-button>
         </div>
       </section>
@@ -242,6 +258,23 @@ function openAfdian(): void {
           暂未收到付款。支付完成后重新打开本弹窗或刷新订阅页即可看到结果；仍有问题联系站长。
         </p>
         <p v-else class="tp__hint" role="status">正在等待付款到账…（每 3 秒自动检查）</p>
+      </section>
+
+      <!-- 订单已取消 -->
+      <section v-else-if="step === 'cancelled'" class="tp__step" data-test="topup-cancelled">
+        <div class="tp__done">
+          <NTag size="large">订单已取消</NTag>
+          <p class="tp__done-text">
+            本订单已关闭，不会继续等待付款或入账；需要购买时请重新下单。
+          </p>
+          <p class="tp__hint">
+            如果此前已经扫码或转账，请先联系站长核实，不要重复付款。
+          </p>
+        </div>
+        <div class="tp__actions">
+          <n-button size="small" secondary @click="close">关闭</n-button>
+          <n-button size="small" type="primary" @click="step = 'choose'">重新选择</n-button>
+        </div>
       </section>
 
       <!-- 到账成功 -->
@@ -270,6 +303,11 @@ function openAfdian(): void {
       </section>
     </template>
   </n-modal>
+  <CancelOrderDialog
+    v-model:open="cancelOpen"
+    :out-trade-no="order?.out_trade_no ?? null"
+    @cancelled="onOrderCancelled"
+  />
 </template>
 
 <style scoped>
