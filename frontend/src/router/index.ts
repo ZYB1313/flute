@@ -289,6 +289,12 @@ const routes = [
         meta: { admin: true, title: "大题陪写" },
       },
       {
+        path: "welfare",
+        name: "admin-welfare",
+        component: () => import("@/views/admin/AdminWelfareView.vue"),
+        meta: { admin: true, title: "发福利" },
+      },
+      {
         // 自建库控制台（v1.3）：MinerU 令牌与拥堵、解析任务、用户额度、用量估算。
         path: "self-build",
         name: "admin-self-build",

@@ -111,6 +111,8 @@ const CONFIG_ITEMS = [
   { key: "solve_hint_timeout_seconds", value: 45 },
   { key: "solve_feedback_enabled", value: true },
   { key: "solve_system_prompt", value: "你是陪写老师" },
+  { key: "solve_practice_price_credits", value: 120 },
+  { key: "solve_correction_price_credits", value: 100 },
   { key: "apk_mirror_enabled", value: true },
   { key: "apk_github_repo", value: "owner/repo" },
   { key: "apk_current_version", value: "1.2.3" },
@@ -304,6 +306,8 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
         "solve_gen_timeout_seconds",
         "solve_hint_timeout_seconds",
         "solve_model_pool",
+        "solve_correction_price_credits",
+        "solve_practice_price_credits",
         "solve_system_prompt",
       ].sort(),
     );
@@ -316,6 +320,8 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
     expect(payload.solve_hint_timeout_seconds).toBe(45);
     expect(payload.solve_feedback_enabled).toBe(true);
     expect(payload.solve_system_prompt).toBe("你是陪写老师");
+    expect(payload.solve_practice_price_credits).toBe(120);
+    expect(payload.solve_correction_price_credits).toBe(100);
     // v2.1.1（契约9）：APK 全部键（含开关）都不再由本页提交。
     expect(payload).not.toHaveProperty("apk_mirror_enabled");
     expect(payload).not.toHaveProperty("apk_github_repo");
@@ -343,6 +349,19 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
 });
 
 describe("V2.0.4：模型池行表单", () => {
+  it("大题陪写页可修改两种模式的 Credits 定价并提交", async () => {
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    await wrapper.find("[data-test='solve-practice-price']").setValue("150");
+    await wrapper.find("[data-test='solve-correction-price']").setValue("90");
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0][0];
+    expect(payload.solve_practice_price_credits).toBe(150);
+    expect(payload.solve_correction_price_credits).toBe(90);
+    wrapper.unmount();
+  });
+
   it("添加/移除行；模型名没填的空行保存时被过滤", async () => {
     const wrapper = mount(AdminSolveView);
     await flushPromises();

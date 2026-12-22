@@ -68,7 +68,7 @@ from app.services import credit_service
 from app.services.ai_gateway.gateway import GatewayEvent, GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
 from app.services.solve import ai_problem, billing
-from app.services.solve_service import solve_trial_usage
+from app.services.solve_service import SOLVE_TRIAL_LIMIT, solve_trial_usage
 from tests._migrated_db import build_migrated_url, create_database, drop_database, migrate_blocking
 from tests.test_stage_p1_4_rag import _auth_context, _grant_licence, _make_node, _make_space
 
@@ -479,14 +479,14 @@ async def test_generate_solve_shape_and_persistence(
 
 
 @pytest.mark.asyncio
-async def test_generate_sixth_is_40313(
+async def test_generate_third_is_40313(
     db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
     user = await _trial_user(db, email="gen-cap@example.com")
     space = await _seed_book(db, slug="gen-cap")
     gateway = _FakeGateway()
     async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
-        for i in range(5):
+        for i in range(SOLVE_TRIAL_LIMIT):
             resp = await client.post(
                 f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
             )
@@ -499,11 +499,11 @@ async def test_generate_sixth_is_40313(
             assert attempt.status_code == 200, attempt.text
             quota = (await client.get("/api/v1/solve/trial-quota")).json()["data"]
             assert quota["practice_used"] == i + 1
-        sixth = await client.post(
+        third = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
         )
-    assert sixth.status_code == 403
-    assert sixth.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
+    assert third.status_code == 403
+    assert third.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
 
 
 @pytest.mark.asyncio
@@ -514,7 +514,7 @@ async def test_trial_generation_counts_even_before_starting_an_attempt(
     space = await _seed_book(db, slug="gen-no-attempt")
     gateway = _FakeGateway()
     async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
-        for used in range(1, 6):
+        for used in range(1, SOLVE_TRIAL_LIMIT + 1):
             resp = await client.post(
                 f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
             )
@@ -522,20 +522,20 @@ async def test_trial_generation_counts_even_before_starting_an_attempt(
             data = resp.json()["data"]
             assert data["credits_charged"] == 0
             assert data["quota"]["practice_used"] == used
-        calls_before_sixth = len(gateway.calls)
-        sixth = await client.post(
+        calls_before_third = len(gateway.calls)
+        third = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
         )
-    assert sixth.status_code == 403
-    assert sixth.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
-    assert len(gateway.calls) == calls_before_sixth
+    assert third.status_code == 403
+    assert third.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
+    assert len(gateway.calls) == calls_before_third
     assert (
         await db.scalar(
             select(func.count())
             .select_from(SolveProblem)
             .where(SolveProblem.space_id == space.id, SolveProblem.source == "ai")
         )
-        == 5
+        == SOLVE_TRIAL_LIMIT
     )
     assert (
         await db.scalar(
@@ -875,7 +875,7 @@ async def test_corrections_generate_falls_back_to_ai(
 async def test_solve_generation_pricing_has_40_percent_margin_and_rate_rows(
     db: AsyncSession,
 ) -> None:
-    for mode, expected_price in (("practice", 420), ("correction", 400)):
+    for mode, expected_price in (("practice", 120), ("correction", 100)):
         pricing = await billing.generation_pricing(db, mode)
         assert pricing.price == expected_price
         assert pricing.below_cost is False
@@ -883,19 +883,19 @@ async def test_solve_generation_pricing_has_40_percent_margin_and_rate_rows(
         assert pricing.break_even_credits <= pricing.price
     table = await credit_service.rate_table(db)
     rows = {row["feature"]: row for row in table}
-    assert rows[credit_service.FEATURE_SOLVE_PRACTICE]["credits"] == 420
-    assert rows[credit_service.FEATURE_SOLVE_CORRECTION]["credits"] == 400
+    assert rows[credit_service.FEATURE_SOLVE_PRACTICE]["credits"] == 120
+    assert rows[credit_service.FEATURE_SOLVE_CORRECTION]["credits"] == 100
     assert (
         await credit_service.price_for(
             db, feature=credit_service.FEATURE_SOLVE_PRACTICE
         )
-        == 420
+        == 120
     )
     assert (
         await credit_service.price_for(
             db, feature=credit_service.FEATURE_SOLVE_CORRECTION
         )
-        == 400
+        == 100
     )
 
 
@@ -909,20 +909,20 @@ async def test_activated_generate_really_deducts_credits_for_both_modes(
     await db.commit()
     space = await _seed_book(db, slug="bill-both")
     before = await _credit_balance(session_factory, user.id)
-    assert before > 820
+    assert before > 220
     gateway = _FakeGateway()
     async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
         practice = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
         )
         assert practice.status_code == 200, practice.text
-        assert practice.json()["data"]["credits_charged"] == 420
+        assert practice.json()["data"]["credits_charged"] == 120
         correction = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "correct"}
         )
         assert correction.status_code == 200, correction.text
-        assert correction.json()["data"]["credits_charged"] == 400
-    assert await _credit_balance(session_factory, user.id) == before - 820
+        assert correction.json()["data"]["credits_charged"] == 100
+    assert await _credit_balance(session_factory, user.id) == before - 220
     async with session_factory() as check:
         txs = (
             await check.execute(
@@ -933,8 +933,8 @@ async def test_activated_generate_really_deducts_credits_for_both_modes(
         ).scalars().all()
     spends = [tx for tx in txs if tx.reason in {"solve_practice_spend", "solve_correction_spend"}]
     assert [(tx.reason, tx.delta) for tx in spends] == [
-        ("solve_practice_spend", -420),
-        ("solve_correction_spend", -400),
+        ("solve_practice_spend", -120),
+        ("solve_correction_spend", -100),
     ]
     assert all(tx.detail.get("credits") == -tx.delta for tx in spends)
 
@@ -991,9 +991,9 @@ async def test_auto_correction_charges_once_and_reuses_existing_for_free(
             f"/api/v1/solve/spaces/{space.slug}/corrections/generate"
         )
         assert first.status_code == 200, first.text
-        assert first.json()["data"]["credits_charged"] == 400
+        assert first.json()["data"]["credits_charged"] == 100
         mid = await _credit_balance(session_factory, user.id)
-        assert mid == before - 400
+        assert mid == before - 100
         second = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/corrections/generate"
         )
@@ -1019,8 +1019,8 @@ async def test_activated_correction_ai_fallback_also_charges(
             f"/api/v1/solve/spaces/{space.slug}/corrections/generate"
         )
     assert resp.status_code == 200, resp.text
-    assert resp.json()["data"]["credits_charged"] == 400
-    assert await _credit_balance(session_factory, user.id) == before - 400
+    assert resp.json()["data"]["credits_charged"] == 100
+    assert await _credit_balance(session_factory, user.id) == before - 100
     assert any(mode == RoutingMode.SOLVE for mode, _ in gateway.calls)
 
 

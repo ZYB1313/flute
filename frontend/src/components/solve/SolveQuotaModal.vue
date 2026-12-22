@@ -60,7 +60,7 @@ async function onCodeAcquired(code: string): Promise<void> {
         </span>
         <h2 class="sqm__title">刷题试用额度已用完</h2>
         <p class="sqm__desc">
-          试用账号的大题陪写与改错题各有 5 道免费额度。购买激活码解锁完整版后，
+          试用账号的大题陪写与改错题各有 2 道免费额度。购买激活码解锁完整版后，
           两个模式可按页面标示的 Credits 定价继续生成，已练记录全部保留。
         </p>
         <n-button

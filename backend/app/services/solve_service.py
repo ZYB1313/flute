@@ -65,8 +65,8 @@ __all__ = [
 #: Step text ceiling handed to the symbolic checker (mirrors whitelist cap).
 _STEP_LATEX_MAX = 2000
 
-#: Trial quota per solve mode, LIFETIME total (not daily): 5 problems each.
-SOLVE_TRIAL_LIMIT: Final[int] = 5
+#: Trial quota per solve mode, LIFETIME total (not daily): 2 problems each.
+SOLVE_TRIAL_LIMIT: Final[int] = 2
 
 #: V2.2.1（需求②）：每道改错题恰好注入一个典型错误步（典型可解释，绝不乱改）。
 _MAX_ERROR_STEPS: Final[int] = 1

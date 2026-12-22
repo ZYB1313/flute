@@ -2,8 +2,8 @@
 
 What each case pins down:
 
-* **Quota (lifetime, per mode)** -- a trial account gets 5 practice problems
-  and 5 auto corrections; the 6th of either answers 40313. Resuming an
+* **Quota (lifetime, per mode)** -- a trial account gets 2 practice problems
+  and 2 auto corrections; the 3rd of either answers 40313. Resuming an
   in-progress attempt never consumes a second slot. Soft-deleted rows still
   count (deleting data must not refund quota). Non-trial accounts unlimited.
 * **Auto composition (V-D4)** -- zero model calls: a KEY step is mutated by
@@ -232,36 +232,39 @@ async def test_quota_view_trial_vs_activated(
         "limit": SOLVE_TRIAL_LIMIT,
         "practice_used": 0,
         "correction_used": 0,
-        "pricing": {"practice": 420, "correction": 400},
+        "pricing": {"practice": 120, "correction": 100},
     }
     async with _client(_app(session_factory, _auth_context(activated))) as client:
         body = (await client.get("/api/v1/solve/trial-quota")).json()["data"]
     assert body["trial"] is False
-    assert body["pricing"] == {"practice": 420, "correction": 400}
+    assert body["pricing"] == {"practice": 120, "correction": 100}
 
 
 @pytest.mark.asyncio
-async def test_practice_sixth_problem_is_40313_and_resume_is_free(
+async def test_practice_third_problem_is_40313_and_resume_is_free(
     db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
     user = await _trial_user(db, email="practice-cap@example.com")
     space = await _make_space(db, slug="practice-cap", name="书")
-    problems = [await _seed_concept_problem(db, space=space, ordinal=i) for i in range(1, 7)]
+    problems = [
+        await _seed_concept_problem(db, space=space, ordinal=i)
+        for i in range(1, SOLVE_TRIAL_LIMIT + 2)
+    ]
     await db.commit()
     app = _app(session_factory, _auth_context(user))
     async with _client(app) as client:
-        for problem in problems[:5]:
+        for problem in problems[:SOLVE_TRIAL_LIMIT]:
             resp = await client.post(
                 f"/api/v1/solve/spaces/{space.slug}/attempts",
                 json={"problem_id": str(problem.id)},
             )
             assert resp.status_code == 200, resp.text
-        sixth = await client.post(
+        third = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/attempts",
-            json={"problem_id": str(problems[5].id)},
+            json={"problem_id": str(problems[SOLVE_TRIAL_LIMIT].id)},
         )
-        assert sixth.status_code == 403
-        assert sixth.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
+        assert third.status_code == 403
+        assert third.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
         # 续用既有作答不扣额：额度用尽后仍可回到第一题继续写。
         resumed = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/attempts",
@@ -270,7 +273,7 @@ async def test_practice_sixth_problem_is_40313_and_resume_is_free(
         assert resumed.status_code == 200
         assert resumed.json()["data"]["resumed"] is True
         quota = (await client.get("/api/v1/solve/trial-quota")).json()["data"]
-        assert quota["practice_used"] == 5
+        assert quota["practice_used"] == SOLVE_TRIAL_LIMIT
 
 
 @pytest.mark.asyncio
@@ -297,10 +300,13 @@ async def test_soft_deleted_attempts_still_count(
 ) -> None:
     user = await _trial_user(db, email="practice-softdel@example.com")
     space = await _make_space(db, slug="practice-softdel", name="书")
-    problems = [await _seed_concept_problem(db, space=space, ordinal=i) for i in range(1, 7)]
+    problems = [
+        await _seed_concept_problem(db, space=space, ordinal=i)
+        for i in range(1, SOLVE_TRIAL_LIMIT + 2)
+    ]
     await db.commit()
     async with _client(_app(session_factory, _auth_context(user))) as client:
-        for problem in problems[:5]:
+        for problem in problems[:SOLVE_TRIAL_LIMIT]:
             await client.post(
                 f"/api/v1/solve/spaces/{space.slug}/attempts",
                 json={"problem_id": str(problem.id)},
@@ -314,7 +320,7 @@ async def test_soft_deleted_attempts_still_count(
     async with _client(_app(session_factory, _auth_context(user))) as client:
         resp = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/attempts",
-            json={"problem_id": str(problems[5].id)},
+            json={"problem_id": str(problems[SOLVE_TRIAL_LIMIT].id)},
         )
         assert resp.status_code == 403
         assert resp.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
@@ -365,24 +371,24 @@ async def test_generate_correction_shape_and_idempotency(
 
 
 @pytest.mark.asyncio
-async def test_correction_sixth_generate_is_40313(
+async def test_correction_third_generate_is_40313(
     db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
     user = await _trial_user(db, email="corr-cap@example.com")
     space = await _make_space(db, slug="corr-cap", name="书")
-    for i in range(1, 7):
+    for i in range(1, SOLVE_TRIAL_LIMIT + 2):
         await _seed_concept_problem(db, space=space, ordinal=i)
     await db.commit()
     async with _client(_app(session_factory, _auth_context(user))) as client:
         seen: set[str] = set()
-        for _ in range(5):
+        for _ in range(SOLVE_TRIAL_LIMIT):
             resp = await client.post(f"/api/v1/solve/spaces/{space.slug}/corrections/generate")
             assert resp.status_code == 200, resp.text
             seen.add(resp.json()["data"]["item"]["problem_id"])
-        assert len(seen) == 5  # 每题只命制一次
-        sixth = await client.post(f"/api/v1/solve/spaces/{space.slug}/corrections/generate")
-        assert sixth.status_code == 403
-        assert sixth.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
+        assert len(seen) == SOLVE_TRIAL_LIMIT  # 每题只命制一次
+        third = await client.post(f"/api/v1/solve/spaces/{space.slug}/corrections/generate")
+        assert third.status_code == 403
+        assert third.json()["code"] == ErrorCode.SOLVE_TRIAL_LIMIT
 
 
 @pytest.mark.asyncio
@@ -391,11 +397,11 @@ async def test_modes_are_independent_and_attempt_items_do_not_count(
 ) -> None:
     user = await _trial_user(db, email="corr-independent@example.com")
     space = await _make_space(db, slug="corr-independent", name="书")
-    for i in range(1, 7):
+    for i in range(1, SOLVE_TRIAL_LIMIT + 2):
         await _seed_concept_problem(db, space=space, ordinal=i)
     await db.commit()
     async with _client(_app(session_factory, _auth_context(user))) as client:
-        for _ in range(5):
+        for _ in range(SOLVE_TRIAL_LIMIT):
             resp = await client.post(f"/api/v1/solve/spaces/{space.slug}/corrections/generate")
             assert resp.status_code == 200, resp.text
         # 改错额度用尽不影响陪写：仍可新开作答。
@@ -407,7 +413,7 @@ async def test_modes_are_independent_and_attempt_items_do_not_count(
         assert attempt.status_code == 200
         quota = (await client.get("/api/v1/solve/trial-quota")).json()["data"]
         assert quota["practice_used"] == 1
-        assert quota["correction_used"] == 5
+        assert quota["correction_used"] == SOLVE_TRIAL_LIMIT
 
 
 @pytest.mark.asyncio

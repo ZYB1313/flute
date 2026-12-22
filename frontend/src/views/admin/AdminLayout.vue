@@ -50,6 +50,7 @@ const menuOptions: MenuOption[] = [
   { label: "上传知识库", key: "admin-imports" },
   { label: "支付订单", key: "admin-payments" },
   { label: "账号安全", key: "admin-security" },
+  { label: "发福利", key: "admin-welfare" },
   // v1.2.4：爱发电售卖恢复启用口径；订单页横幅按实际配置显示状态并可一键开启。
   { label: "爱发电订单", key: "admin-orders" },
 ];

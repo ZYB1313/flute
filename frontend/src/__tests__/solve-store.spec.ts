@@ -425,7 +425,7 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     try {
       mockedGenSolve.mockResolvedValueOnce({
         ...structuredClone(GEN),
-        credits_charged: 420,
+        credits_charged: 120,
       });
       await store.generateSolving();
       expect(fired).toBe(1);

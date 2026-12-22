@@ -47,7 +47,8 @@ DEFAULT_OUTPUT_COST_PER_M: Final[float] = 8.0
 
 #: Generation loop limits shared with ``ai_problem.generate_ai_problem``. Each
 #: logical attempt can try up to three dedicated-pool entries plus one
-#: default-gateway fallback, so the priced worst-case is 2 * 4 = 8 calls.
+#: default-gateway fallback. The normal budget bills one call per logical
+#: attempt (initial + one repair); rare pool failover is not prepaid.
 GENERATE_MAX_ATTEMPTS: Final[int] = 2
 GENERATE_MAX_POOL_ATTEMPTS: Final[int] = 3
 GENERATE_MAX_POOL_CALLS: Final[int] = GENERATE_MAX_POOL_ATTEMPTS + 1
@@ -67,13 +68,13 @@ MAX_SOLVE_TARGET_MARGIN: Final[float] = 0.70
 #: cheapest pack (29.90 CNY / 20000 Credits).
 _FALLBACK_YUAN_PER_CREDIT: Final[float] = 29.90 / 20000
 
-DEFAULT_SOLVE_PRACTICE_PRICE: Final[int] = 420
-DEFAULT_SOLVE_CORRECTION_PRICE: Final[int] = 400
+DEFAULT_SOLVE_PRACTICE_PRICE: Final[int] = 120
+DEFAULT_SOLVE_CORRECTION_PRICE: Final[int] = 100
 
 
 @dataclass(frozen=True, slots=True)
 class SolveGenerationPricing:
-    """Price and conservative worst-case model cost for one generated problem.
+    """Price and planned model cost for one generated problem.
 
     Attributes:
         mode: ``practice`` or ``correction``.
@@ -83,11 +84,12 @@ class SolveGenerationPricing:
         max_output_tokens: Output-token ceiling per model call.
         max_attempts: Logical generation attempts (initial + repair retry).
         max_pool_calls: Model calls one logical attempt can make at most.
-        total_calls: ``max_attempts * max_pool_calls`` worst-case call count.
+        total_calls: ``max_attempts * max_pool_calls`` hard retry ceiling.
+        priced_calls: Calls covered by the cost budget (initial + one repair).
         input_cost_per_m: Input price in CNY per million tokens.
         output_cost_per_m: Output price in CNY per million tokens.
         target_margin: Required gross margin (at least 40%).
-        estimated_cost_cny: Worst-case model spend for all calls.
+        estimated_cost_cny: Model spend covered by the normal generation budget.
         break_even_credits: Lowest price meeting ``target_margin``.
         below_cost: True when the configured price is below that floor.
         yuan_per_credit: Conservative revenue value of one Credit.
@@ -101,6 +103,7 @@ class SolveGenerationPricing:
     max_attempts: int
     max_pool_calls: int
     total_calls: int
+    priced_calls: int
     input_cost_per_m: float
     output_cost_per_m: float
     target_margin: float
@@ -232,7 +235,10 @@ async def generation_pricing(session: AsyncSession, mode: str) -> SolveGeneratio
     )
     ypc = await _yuan_per_credit(session)
     total_calls = attempts * pool_calls
-    cost = (max_in / 1_000_000 * in_cost + max_out / 1_000_000 * out_cost) * total_calls
+    # 站主的陪写/改错题走专属 deepseek-flash 池，正常首次调用即可交付；
+    # 最多按「首次 + 一次修正」两次调用计成本，不把罕见的池故障转移全部转嫁进题价。
+    priced_calls = attempts
+    cost = (max_in / 1_000_000 * in_cost + max_out / 1_000_000 * out_cost) * priced_calls
     break_even = math.ceil(cost / ypc / (1.0 - margin)) if ypc > 0 else price
     return SolveGenerationPricing(
         mode=mode,
@@ -243,6 +249,7 @@ async def generation_pricing(session: AsyncSession, mode: str) -> SolveGeneratio
         max_attempts=attempts,
         max_pool_calls=pool_calls,
         total_calls=total_calls,
+        priced_calls=priced_calls,
         input_cost_per_m=in_cost,
         output_cost_per_m=out_cost,
         target_margin=margin,

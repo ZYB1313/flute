@@ -39,6 +39,7 @@ from app.api.v1 import (
     solve,
     sponsor,
     views,
+    welfare,
 )
 from app.api.v1.admin.router import admin_router
 
@@ -144,6 +145,9 @@ api_router.include_router(me.router)
 # 赞助发码查询（v1.9 D6）：公开端点，凭据哈希精确匹配 + 同 IP 每日限流，
 # 绝不模糊匹配、绝不返回「存在但不匹配」的暗示。
 api_router.include_router(sponsor.router)
+
+# 发福利：登录用户查看当前活动并领取 Credits；每轮每人只发一次。
+api_router.include_router(welfare.router)
 
 # Admin console (E-series). Every handler declares CurrentAdmin itself, so the
 # requirement is visible at each call site rather than inherited silently.

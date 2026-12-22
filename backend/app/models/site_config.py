@@ -281,6 +281,16 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "solve_input_cost_per_m",
         "solve_output_cost_per_m",
         "solve_target_margin",
+        # ---------- V3.2.2 发福利 ----------
+        # 管理员在「发福利」页设置；用户首次打开站点弹窗领取，每轮每人一次。
+        "welfare_enabled",
+        "welfare_campaign_id",
+        "welfare_title",
+        "welfare_message",
+        "welfare_button_text",
+        "welfare_credits",
+        "welfare_audience",
+        "welfare_expires_at",
         # ---------- V2.0.3 APK 本站镜像 ----------
         # 巡检总开关：false 时定时任务与手动检查都只读不下载。
         "apk_mirror_enabled",

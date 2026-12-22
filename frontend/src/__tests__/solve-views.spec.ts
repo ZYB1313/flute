@@ -186,7 +186,7 @@ beforeEach(() => {
     limit: 5,
     practice_used: 0,
     correction_used: 0,
-    pricing: { practice: 420, correction: 400 },
+    pricing: { practice: 120, correction: 100 },
   });
   // V2.1.1：两视图挂载即拉最近聚合；默认空三区，既有用例仍见引导空态。
   mockedRecent.mockResolvedValue({ problems: [], attempts: [], error_items: [] });
@@ -520,7 +520,7 @@ describe("刷题大模式：小模式切换、试用额度与自动命制（补�
     await flushPromises();
     const solvePrice = solveWrapper.find('[data-test="solve-generate-price"]');
     expect(solvePrice.exists()).toBe(true);
-    expect(solvePrice.text()).toContain("420 Credits");
+    expect(solvePrice.text()).toContain("120 Credits");
     expect(solvePrice.text()).toContain("生成失败不扣");
     solveWrapper.unmount();
 
@@ -528,7 +528,7 @@ describe("刷题大模式：小模式切换、试用额度与自动命制（补�
     await flushPromises();
     const correctPrice = correctWrapper.find('[data-test="correct-generate-price"]');
     expect(correctPrice.exists()).toBe(true);
-    expect(correctPrice.text()).toContain("400 Credits");
+    expect(correctPrice.text()).toContain("100 Credits");
     expect(correctPrice.text()).toContain("生成失败不扣");
     correctWrapper.unmount();
   });

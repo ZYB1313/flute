@@ -78,8 +78,8 @@ DEFAULT_AI_CHART_PRICE: Final[int] = 70
 #: failover); the conservative cost guardrail is in ``solve.billing``.
 FEATURE_SOLVE_PRACTICE: Final[str] = "solve_practice_generate"
 FEATURE_SOLVE_CORRECTION: Final[str] = "solve_correction_generate"
-DEFAULT_SOLVE_PRACTICE_PRICE: Final[int] = 420
-DEFAULT_SOLVE_CORRECTION_PRICE: Final[int] = 400
+DEFAULT_SOLVE_PRACTICE_PRICE: Final[int] = 120
+DEFAULT_SOLVE_CORRECTION_PRICE: Final[int] = 100
 
 #: Default monthly ceiling in Credits: 500 pages x 10 = the v1.3 monthly cap.
 DEFAULT_MONTHLY_CREDITS: Final[int] = 5000

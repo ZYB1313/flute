@@ -6,7 +6,7 @@
  * 顶栏只保留一个「刷题」入口，模式切换在这里完成 —— 与 AI Agent 里
  * 大工具下选子技能的心智一致。
  *
- * 试用额度条：两小模式各 5 道、终身制。非试用态（quota.trial=false）
+ * 试用额度条：两小模式各 2 道、终身制。非试用态（quota.trial=false）
  * 不渲染额度条；额度只是表现层，真正的锁在后端 40313。
  *
  * 平板/电脑适配：触控目标 ≥44px，窄屏额度条换行不挤压 tab。
@@ -61,9 +61,9 @@ function usedOf(mode: "solve" | "correct"): number {
       </button>
     </div>
     <p v-if="showQuota" class="smt__quota" data-test="solve-quota-bar">
-      试用额度：大题陪写 {{ usedOf("solve") }}/{{ store.quota?.limit ?? 5 }} ·
-      改错题 {{ usedOf("correct") }}/{{ store.quota?.limit ?? 5 }}
-      <span class="smt__quota-note">（各 5 道；激活后按页面定价使用 Credits）</span>
+      试用额度：大题陪写 {{ usedOf("solve") }}/{{ store.quota?.limit ?? 2 }} ·
+      改错题 {{ usedOf("correct") }}/{{ store.quota?.limit ?? 2 }}
+      <span class="smt__quota-note">（各 2 道；激活后按页面定价使用 Credits）</span>
     </p>
   </div>
 </template>

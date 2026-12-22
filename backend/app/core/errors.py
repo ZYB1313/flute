@@ -110,7 +110,7 @@ class ErrorCode:
     #: v1.9 试用态访问自建库：功能锁定，前端按此码跳试用锁落地页
     #: （TRIAL_BLOCKED 语义）。
     TRIAL_BLOCKED: Final[int] = 40312
-    #: V2.0.0 刷题试用额度：大题陪写/改错题各 5 道（终身总量），用完前端
+    #: 刷题试用额度：大题陪写/改错题各 2 道（终身总量），用完前端
     #: 弹与自建库同款购买激活码弹窗（SOLVE_TRIAL_LIMIT 语义）。
     SOLVE_TRIAL_LIMIT: Final[int] = 40313
     #: V2.3.0 Micro PBL：免费「相似题示范」次数用完且 Credits 不足。前端弹
@@ -275,14 +275,14 @@ class TrialBlocked(Forbidden):
 
 
 class SolveTrialLimit(Forbidden):
-    """Trial solve quota exhausted: 5 problems per mode, lifetime (403).
+    """Trial solve quota exhausted: 2 problems per mode, lifetime (403).
 
-    V2.0.0：大题陪写与改错题对试用账号各限 5 道。前端收到此码弹与自建库
+    大题陪写与改错题对试用账号各限 2 道。前端收到此码弹与自建库
     同款的购买激活码弹窗，兑换激活后不限次。
     """
 
     code = ErrorCode.SOLVE_TRIAL_LIMIT
-    default_msg = "试用额度已用完（每个模式各 5 道题），购买激活码后不限次"
+    default_msg = "试用额度已用完（每个模式各 2 道题），购买激活码后不限次"
 
 
 class PblTrialLimit(Forbidden):

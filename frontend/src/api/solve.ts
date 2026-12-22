@@ -99,7 +99,7 @@ export interface SolveErrorItem {
 }
 
 /**
- * 刷题试用额度（V2.0.0 补充需求）：两小模式各 5 道、终身制（非每日）。
+ * 刷题试用额度：两小模式各 2 道、终身制（非每日）。
  * 非试用账号 trial=false，used 恒 0，前端不展示额度条。
  */
 export interface SolveTrialQuota {
@@ -352,7 +352,7 @@ export function fetchSolveErrorItems(slug: string): Promise<{ items: SolveErrorI
   );
 }
 
-/** 刷题试用额度：两小模式各 5 道、终身制。非试用态 trial=false。 */
+/** 刷题试用额度：两小模式各 2 道、终身制。非试用态 trial=false。 */
 export function fetchSolveTrialQuota(): Promise<SolveTrialQuota> {
   return apiGet<SolveTrialQuota>("/solve/trial-quota");
 }

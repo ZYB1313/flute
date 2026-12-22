@@ -27,6 +27,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import CodeFloatingWidget from "@/components/common/CodeFloatingWidget.vue";
 import ChartNotifier from "@/components/ai/charts/ChartNotifier.vue";
 import WelcomeOverlay from "@/components/common/WelcomeOverlay.vue";
+import WelfareClaimDialog from "@/components/common/WelfareClaimDialog.vue";
 import TrialExpiredModal from "@/components/trial/TrialExpiredModal.vue";
 import TrialFloatingBar from "@/components/trial/TrialFloatingBar.vue";
 import { useAccessStore } from "@/stores/access";
@@ -141,6 +142,7 @@ watch(
           <TrialExpiredModal />
           <TrialFloatingBar />
           <ChartNotifier />
+          <WelfareClaimDialog />
         </n-message-provider>
       </n-dialog-provider>
     </n-loading-bar-provider>

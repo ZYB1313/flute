@@ -55,6 +55,8 @@ interface SolveConfig {
   solve_hint_timeout_seconds: number | null;
   solve_feedback_enabled: boolean;
   solve_system_prompt: string;
+  solve_practice_price_credits: number | null;
+  solve_correction_price_credits: number | null;
 }
 
 function emptyConfig(): SolveConfig {
@@ -65,6 +67,8 @@ function emptyConfig(): SolveConfig {
     solve_hint_timeout_seconds: 30,
     solve_feedback_enabled: true,
     solve_system_prompt: "",
+    solve_practice_price_credits: 120,
+    solve_correction_price_credits: 100,
   };
 }
 
@@ -131,6 +135,12 @@ function applyConfig(items: { key: string; value: unknown }[]): void {
         break;
       case "solve_feedback_enabled":
         next.solve_feedback_enabled = Boolean(item.value);
+        break;
+      case "solve_practice_price_credits":
+        if (typeof item.value === "number") next.solve_practice_price_credits = item.value;
+        break;
+      case "solve_correction_price_credits":
+        if (typeof item.value === "number") next.solve_correction_price_credits = item.value;
         break;
     }
   }
@@ -223,6 +233,14 @@ async function save(): Promise<void> {
       solve_hint_timeout_seconds: Math.max(10, Math.min(60, c.solve_hint_timeout_seconds ?? 30)),
       solve_feedback_enabled: c.solve_feedback_enabled,
       solve_system_prompt: c.solve_system_prompt,
+      solve_practice_price_credits: Math.max(
+        1,
+        Math.min(100000, Math.round(c.solve_practice_price_credits ?? 120)),
+      ),
+      solve_correction_price_credits: Math.max(
+        1,
+        Math.min(100000, Math.round(c.solve_correction_price_credits ?? 100)),
+      ),
     });
     message.success("已保存大题陪写配置");
     await refresh();
@@ -261,7 +279,7 @@ onMounted(() => {
       <div>
         <h1 class="asv__title">大题陪写</h1>
         <p class="asv__subtitle">
-          陪写 AI 通道与模型池、生成/提示超时、讲后反馈开关、系统提示词
+          陪写 AI 通道与模型池、生成/提示超时、讲后反馈、系统提示词与 Credits 定价
         </p>
       </div>
       <NButton size="small" secondary data-test="solve-refresh" @click="refresh">刷新</NButton>
@@ -422,6 +440,36 @@ onMounted(() => {
         <p v-if="!cfg.solve_model_pool.length" class="asv__hint" data-test="solve-pool-empty">
           未配置模型池：出题、判分与填充全部走上方通道（单通道）。
         </p>
+      </section>
+
+      <section class="asv__block" data-test="solve-group-pricing">
+        <h2 class="asv__block-title">Credits 定价</h2>
+        <p class="asv__hint">
+          每次成功新建一道题扣一次；失败随事务回滚不扣。按专属 deepseek-flash
+          通道「首次生成 + 最多一次修正」估算成本，低于 40% 毛利保本线时后端会拒绝生成。
+        </p>
+        <div class="asv__form">
+          <label class="asv__field">
+            <span>大题陪写 · 每道（Credits）</span>
+            <NInputNumber
+              v-model:value="cfg.solve_practice_price_credits"
+              :min="1"
+              :max="100000"
+              :step="10"
+              data-test="solve-practice-price"
+            />
+          </label>
+          <label class="asv__field">
+            <span>改错题 · 每道（Credits）</span>
+            <NInputNumber
+              v-model:value="cfg.solve_correction_price_credits"
+              :min="1"
+              :max="100000"
+              :step="10"
+              data-test="solve-correction-price"
+            />
+          </label>
+        </div>
       </section>
 
       <div class="asv__save">
