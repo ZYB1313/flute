@@ -248,6 +248,7 @@ describe("ProjectView：三栏工作台装配（需求6）", () => {
     const routerSrc = src("../router/index.ts");
     expect(routerSrc).toContain('path: "/app/project"');
     expect(routerSrc).toContain('name: "project"');
-    expect(routerSrc).toContain("ProjectView.vue");
+    // v3.4.0：入口换成带试用锁的外壳，由它渲染 ProjectView。
+    expect(routerSrc).toContain("ProjectWorkbenchView.vue");
   });
 });

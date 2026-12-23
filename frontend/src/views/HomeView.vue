@@ -35,11 +35,13 @@ const router = useRouter();
 /* ------------------------------------------------------------------ */
 
 /** 第一个有未解决卡点的项目；没有则退回第一个项目。 */
-const homeProject = computed(
-  () =>
-    projects.projects.find((p) => p.blockers.some((b) => b.status !== "resolved")) ??
-    projects.projects[0] ??
-    null,
+const homeProject = computed(() =>
+  // 项目本激活专属：试用态不露出本机旧项目，项目条改为引导去问题库。
+  access.isTrial
+    ? null
+    : (projects.projects.find((p) => p.blockers.some((b) => b.status !== "resolved")) ??
+      projects.projects[0] ??
+      null),
 );
 
 /** 该项目当前卡点：第一个未解决的。 */

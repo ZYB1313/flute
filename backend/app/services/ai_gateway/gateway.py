@@ -85,6 +85,7 @@ from app.services.ai_gateway.stream import (
     default_policy,
     feynman_policy,
 )
+from app.services.ai_guard import OutputGuard, harden
 
 __all__ = [
     "DEFAULT_QUEUE_WAIT_SECONDS",
@@ -474,6 +475,8 @@ class AIGateway:
             只会让前端看到一条断流，而 ERROR 事件能带人话消息）。
         """
         rid = request_id or uuid.uuid4().hex
+        # v3.4.0：平台底线在这里统一加，所有 AI 功能都经过，单个入口忘了写也不漏。
+        messages = harden(messages)
         ranked, slots_map, keys = await self._rank_for(
             mode,
             preferred_channel_id=preferred_channel_id,
@@ -626,16 +629,25 @@ class AIGateway:
             stream = client.stream(
                 channel, messages=messages, api_key=api_key, request_id=request_id
             )
+        guard = OutputGuard()
         async for event in stream:
             if event.kind is EventKind.DELTA:
                 if first_token_at is None:
                     first_token_at = _now()
-                yield GatewayEvent(GatewayEventKind.DELTA, text=event.text)
+                if guard.tripped:
+                    # 已换成固定文案。剩下的只读不发，好拿到末尾的真实用量。
+                    continue
+                visible = guard.feed(event.text)
+                if visible:
+                    yield GatewayEvent(GatewayEventKind.DELTA, text=visible)
             elif event.kind is EventKind.USAGE and event.usage is not None:
                 # C7：token 一律取响应体 usage，禁止自估。
                 usage = event.usage
                 yield GatewayEvent(GatewayEventKind.USAGE, tokens=usage.total_tokens)
             elif event.kind is EventKind.DONE:
+                rest = guard.flush()
+                if rest:
+                    yield GatewayEvent(GatewayEventKind.DELTA, text=rest)
                 yield GatewayEvent(GatewayEventKind.DONE)
 
         # 走到这里说明流正常读完（DONE）：清连续失败、上报用量（C7）。

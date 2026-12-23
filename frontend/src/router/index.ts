@@ -196,10 +196,10 @@ const routes = [
         meta: { title: "复习" },
       },
       {
-        // V2.1.2 的项目工作台：学生自己的课题，数据只在本机（stores/project）。
+        // 学生自己的课题。激活专属：试用态显示锁页，后端 /projects 同步 403。
         path: "/app/project/workbench",
         name: "project-workbench",
-        component: () => import("@/views/ProjectView.vue"),
+        component: () => import("@/views/ProjectWorkbenchView.vue"),
         meta: { title: "我的项目本" },
       },
     ],

@@ -30,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from jose import JWTError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -82,6 +82,7 @@ from app.schemas.auth import (
 )
 from app.services.audit import write_audit, write_audit_durable
 from app.services.email import send_code_with_db_settings
+from app.services.email_reputation import canonical_email, is_disposable, is_mainstream
 from app.services.totp_service import (
     begin_enrolment as totp_begin_enrolment,
 )
@@ -445,6 +446,43 @@ def _reject_demo_account_offline(addr: str, cfg: Settings) -> None:
         )
 
 
+async def _reject_disposable(session: AsyncSession, addr: str, cfg: Settings, store: Cache) -> None:
+    """Refuse throwaway mailboxes wherever an account can be created.
+
+    提示不暴露判定机制。后台名单与内置名单合并生效，再加 MX 识别。
+
+    Raises:
+        Forbidden: the domain is blocked or served by a disposable-mail host.
+    """
+    from app.services.access_service import trial_config
+
+    extra = (await trial_config(session, cfg)).domain_blacklist
+    if await is_disposable(_email_domain(addr), extra=extra, cache=store):
+        raise Forbidden("请使用常用邮箱注册", code=ErrorCode.EMAIL_DOMAIN_BLOCKED)
+
+
+async def _reject_alias_of_trial(session: AsyncSession, addr: str) -> None:
+    """Refuse a second trial through an alias of an already used mailbox."""
+    target = canonical_email(addr)
+    gmail = target.endswith("@gmail.com")
+    domain = func.split_part(User.email, "@", 2)
+    local = func.split_part(func.split_part(User.email, "@", 1), "+", 1)
+    if gmail:
+        local = func.replace(local, ".", "")
+    domains = ("gmail.com", "googlemail.com") if gmail else (_email_domain(addr),)
+    taken = await session.scalar(
+        select(User.id)
+        .where(
+            domain.in_(domains),
+            local == target.rsplit("@", 1)[0],
+            User.trial_started_at.is_not(None),
+        )
+        .limit(1)
+    )
+    if taken is not None:
+        raise Conflict("该邮箱已注册，请直接登录", code=ErrorCode.EMAIL_ALREADY_REGISTERED)
+
+
 async def send_verification_code(
     session: AsyncSession,
     *,
@@ -522,6 +560,7 @@ async def send_verification_code(
                 "该邮箱域名不被允许注册",
                 code=ErrorCode.EMAIL_DOMAIN_BLOCKED,
             )
+        await _reject_disposable(session, addr, cfg, store)
     elif purpose == "purchase":
         # The domain policy applies, because paying binds a licence to an account
         # this flow creates -- an operator who restricts domains wants that to
@@ -536,6 +575,7 @@ async def send_verification_code(
                 "该邮箱域名不被允许购买",
                 code=ErrorCode.EMAIL_DOMAIN_BLOCKED,
             )
+        await _reject_disposable(session, addr, cfg, store)
     elif purpose == "trial":
         # v1.9 试用发码：总开关 + 注册开关 + 临时邮箱黑名单（D4）。
         # 拦在发信之前，机器人不该先烧掉发信额度再被拒。提示不暴露
@@ -548,12 +588,12 @@ async def send_verification_code(
                 "当前未开放注册",
                 code=ErrorCode.REGISTRATION_DISABLED,
             )
-        domain = addr.rsplit("@", 1)[-1].lower()
-        if domain in trial_cfg.domain_blacklist or not cfg.email_domain_allowed(addr):
+        if not cfg.email_domain_allowed(addr):
             raise Forbidden(
                 "请使用常用邮箱注册",
                 code=ErrorCode.EMAIL_DOMAIN_BLOCKED,
             )
+        await _reject_disposable(session, addr, cfg, store)
 
     # Hourly mail cap per address. incr returns -1 when Redis is down; a
     # telemetry-grade counter failing open is acceptable here because the
@@ -680,13 +720,23 @@ async def verify_code_row(
         raise Unauthorized("验证码已使用，请重新获取", code=ErrorCode.CODE_EXPIRED)
     if row.expire_at <= now:
         raise Unauthorized("验证码已过期，请重新获取", code=ErrorCode.CODE_EXPIRED)
-    if row.attempts >= cfg.verify_code_max_attempts:
+    # 次数必须先记、且记在 Redis：输错会抛异常，get_db 随即回滚本请求的全部写入，
+    # 只写 row.attempts 等于从来没记过，6 位验证码可以无限猜。INCR 是原子的，
+    # 并发猜测也挤不过去。Redis 故障时（-1）退回数据库计数。
+    store = get_cache(cfg)
+    tried = await store.incr(
+        # 带上创建时间：恢复备份后自增 id 会重复，不能继承旧计数。
+        store.key("codetry", f"{row.id}-{row.created_at.timestamp():.6f}"),
+        ttl=max(60, int((row.expire_at - now).total_seconds()) + 60),
+    )
+    attempts = max(tried, row.attempts + 1)
+    if attempts > cfg.verify_code_max_attempts:
         raise Unauthorized("验证码错误次数过多，请重新获取", code=ErrorCode.CODE_EXHAUSTED)
 
     if not verify_verification_code(addr, code, row.code_hash):
-        row.attempts += 1
+        row.attempts = attempts
         await session.flush()
-        if row.attempts >= cfg.verify_code_max_attempts:
+        if attempts >= cfg.verify_code_max_attempts:
             raise Unauthorized(
                 "验证码错误次数过多，请重新获取",
                 code=ErrorCode.CODE_EXHAUSTED,
@@ -990,10 +1040,11 @@ async def register_trial_user(
     if not cfg.registration_enabled:
         raise Forbidden("当前未开放注册", code=ErrorCode.REGISTRATION_DISABLED)
 
-    # D4 临时邮箱黑名单：提示不暴露机制本身。
-    domain = addr.rsplit("@", 1)[-1].lower()
-    if domain in trial_cfg.domain_blacklist or not cfg.email_domain_allowed(addr):
+    # D4 临时邮箱：提示不暴露机制本身。
+    domain = _email_domain(addr)
+    if not cfg.email_domain_allowed(addr):
         raise Forbidden("请使用常用邮箱注册", code=ErrorCode.EMAIL_DOMAIN_BLOCKED)
+    await _reject_disposable(session, addr, cfg, get_cache(cfg))
 
     # D4 同 IP 24h 上限：复用现有 Lua 固定窗口（86400s），第 N+1 个拒绝。
     ip = request_ip or "unknown"
@@ -1014,7 +1065,21 @@ async def register_trial_user(
             code=ErrorCode.EMAIL_ALREADY_REGISTERED,
         )
 
+    await _reject_alias_of_trial(session, addr)
     await verify_code_row(session, email=addr, purpose="trial", code=code, settings=cfg)
+
+    # 小众域名按域名限速，拦住「一个新域名批量开号」。放在验证码之后计数：
+    # 只有真收到信的人才占额度，外人没法替别人的域名把额度刷满。
+    if not is_mainstream(domain):
+        allowed, _current, retry_after = await get_rate_limiter(cfg).hit(
+            "trial_domain", f"domain:{domain}", cfg.trial_domain_register_limit, 86400
+        )
+        if not allowed:
+            raise TooManyRequests(
+                "该邮箱域名注册过于频繁，请换常用邮箱或稍后再试",
+                code=ErrorCode.RATE_LIMITED,
+                headers={"Retry-After": str(max(1, retry_after))},
+            )
 
     now = _now()
     user = User(

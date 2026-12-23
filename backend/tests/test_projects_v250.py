@@ -165,7 +165,9 @@ async def test_deepseek_thinking_uses_provider_field_not_enable_thinking() -> No
     assert upstream.bodies[0]["thinking"] == {"type": "disabled"}
     assert "enable_thinking" not in upstream.bodies[0]
 
-    zhipu = _channel()
+    # v3.4.0：智谱也只认 thinking.type；原断言钉的正是「思考没关掉」的旧行为。
+    zhipu = _channel(model="glm-4.7-flash")
+    zhipu.provider = "zhipu"
     upstream_z = FakeUpstream(script=(sse_delta("ok"), sse_done()))
     zclient = UpstreamClient(transport=upstream_z.transport(), policy=fast)
     _ = [
@@ -174,5 +176,5 @@ async def test_deepseek_thinking_uses_provider_field_not_enable_thinking() -> No
             zhipu, messages=[{"role": "user", "content": "hi"}], enable_thinking=False
         )
     ]
-    assert upstream_z.bodies[0]["enable_thinking"] is False
-    assert "thinking" not in upstream_z.bodies[0]
+    assert upstream_z.bodies[0]["thinking"] == {"type": "disabled"}
+    assert "enable_thinking" not in upstream_z.bodies[0]

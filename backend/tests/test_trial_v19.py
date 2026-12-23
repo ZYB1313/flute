@@ -189,8 +189,18 @@ async def test_trial_disabled_short_circuits_to_expired(db: AsyncSession) -> Non
 # ---------------------------------------------------------------------
 # AI 每日限额（D2）
 # ---------------------------------------------------------------------
+@pytest.fixture
+def no_ai_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """这两条测的是每日额度，一口气连打几十次；每分钟限速另有用例（v3.4.0）。"""
+
+    async def _open(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.services.access_service.check_ai_rate", _open)
+
+
 @pytest.mark.asyncio
-async def test_ai_daily_limit_51st_is_429(db: AsyncSession) -> None:
+async def test_ai_daily_limit_51st_is_429(db: AsyncSession, no_ai_rate: None) -> None:
     from app.core.errors import TooManyRequests
     from app.services.access_service import bump_ai_usage
 
@@ -211,7 +221,7 @@ async def test_ai_daily_limit_51st_is_429(db: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_activated_user_not_counted(db: AsyncSession) -> None:
+async def test_activated_user_not_counted(db: AsyncSession, no_ai_rate: None) -> None:
     from app.services.access_service import bump_ai_usage
 
     user = await _add_user(db, role=UserRole.ADMIN)

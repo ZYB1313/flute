@@ -255,6 +255,22 @@ def _reset_process_singletons() -> Iterator[None]:
     asyncio.run(_clear_rate_limit_keys())
 
 
+@pytest.fixture(autouse=True)
+def _offline_mx() -> Iterator[None]:
+    """Never query real DNS from a test; unknown MX means "let it through".
+
+    不用共享的 ``monkeypatch``：那会让它先于单例重置夹具建立、晚于它撤销，改过的
+    环境变量就会漏进收尾阶段。
+    """
+
+    async def _unknown(_domain: str) -> None:
+        return None
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("app.services.email_reputation._lookup_mx", _unknown)
+        yield
+
+
 @pytest.fixture
 def settings() -> Settings:
     """Provide test settings to code that takes an explicit override.

@@ -410,10 +410,10 @@ def _client_ip(request: Request) -> str:
     Returns:
         str: remote address.
     """
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "-"
+    # 与限流同一口径（延迟导入：ratelimit 依赖本模块）。
+    from app.core.ratelimit import client_ip
+
+    return client_ip(request)
 
 
 #: 字段名 → 读者能看懂的说法。K4 要求错误人话化，而字段名本身是英文标识符，

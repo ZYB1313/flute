@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.cache import get_cache
 from app.core.config import get_settings
 from app.core.security import decrypt_secret, derive_fernet_key
+from app.services.ai_guard import harden
 
 __all__ = [
     "acquire_slot",
@@ -267,7 +268,7 @@ async def call_entry_http(
     api_key = str(entry.get("api_key") or fallback_key)
     body = {
         "model": entry["model"],
-        "messages": messages,
+        "messages": harden(messages),  # 直连不经网关，平台底线要自己加
         "max_tokens": _MAX_OUTPUT_TOKENS,
         "stream": False,
         "enable_thinking": bool(entry.get("enable_thinking", False)),

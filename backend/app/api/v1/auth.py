@@ -23,11 +23,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import CurrentAccount, CurrentAdmin, CurrentUser
 from app.core.config import get_settings
 from app.core.deps import DbSession, request_ip
-from app.core.errors import BadRequest, ErrorCode, NotFound, Unauthorized
+from app.core.errors import BadRequest, ErrorCode, NotFound, TooManyRequests, Unauthorized
 from app.core.ratelimit import (
     check_not_blocked,
     check_rate,
     clear_failures,
+    get_rate_limiter,
     record_failure,
 )
 from app.core.session_cookies import (
@@ -143,6 +144,12 @@ async def _rate_send_code(request: Request) -> None:
         TooManyRequests: when the per-IP send-code limit is exceeded.
     """
     await check_rate("send_code", request, "rate_limit_send_code")
+    await check_rate("send_code_hourly", request, "rate_limit_send_code_hourly")
+
+
+#: 同一邮箱、同一用途两次发码的最短间隔。前端倒计时更长，正常用户碰不到；
+#: 服务端不限的话，直接调接口就能轰炸别人的邮箱，还会不断作废对方刚收到的码。
+_RESEND_SECONDS = 55
 
 
 async def _rate_login(request: Request) -> None:
@@ -290,6 +297,14 @@ async def send_code(
         dev mail mode the code is echoed for local testing; in production
         ``dev_code`` is null.
     """
+    limiter = get_rate_limiter()
+    actor = f"{str(payload.email).strip().lower()}:{payload.purpose}"
+    if await limiter.remaining("resend", actor, 1, _RESEND_SECONDS) <= 0:
+        raise TooManyRequests(
+            "验证码刚刚发送过，请稍后再试",
+            code=ErrorCode.CODE_RESEND_TOO_SOON,
+            headers={"Retry-After": str(_RESEND_SECONDS)},
+        )
     dev_code, resend_after = await send_verification_code(
         session,
         email=str(payload.email),
@@ -297,6 +312,8 @@ async def send_code(
         request_ip=request_ip(request),
         captcha_verify_param=payload.captcha_verify_param,
     )
+    # 发送成功才开始计时：被验证码或域名规则拒绝的用户可以马上改正重试。
+    await limiter.hit("resend", actor, 1, _RESEND_SECONDS)
     body = SendCodeOut(sent=True, resend_after=resend_after, dev_code=dev_code)
     return ok(body.model_dump())
 

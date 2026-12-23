@@ -74,7 +74,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.deps import CurrentUser
 from app.api.isolation import RequestScope, ResolvedSpace, space_isolation
 from app.core.deps import DbSession
+from app.services.access_service import check_ai_rate
 from app.services.ai_gateway.gateway import AIGateway, GatewayEvent, GatewayEventKind
+from app.services.ai_guard import clean_history, screen
 from app.services.config_service import get_config
 from app.services.rag_context import (
     CHAT_CONTEXT_BUDGET_TOKENS,
@@ -311,16 +313,21 @@ def _split_current_turn(
 
 
 def _refusal_body() -> AsyncIterator[str]:
-    """Yield the C4 refusal as a normal SSE stream (delta then done).
+    """Yield the C4 refusal as a normal SSE stream (delta then done)."""
+    return _fixed_body(REFUSAL_TEMPLATE)
+
+
+def _fixed_body(text: str) -> AsyncIterator[str]:
+    """Yield a server-written reply as a normal SSE stream (delta then done).
 
     Args:
-        None.
+        text: the whole reply.
 
     Yields:
-        AsyncIterator[str]: 两帧 —— 固定拒答文案，然后 done。
+        AsyncIterator[str]: 两帧 —— 文案，然后 done。
     """
     async def _frames() -> AsyncIterator[str]:
-        yield _serialize(GatewayEvent(GatewayEventKind.DELTA, text=REFUSAL_TEMPLATE))
+        yield _serialize(GatewayEvent(GatewayEventKind.DELTA, text=text))
         yield _serialize(GatewayEvent(GatewayEventKind.DONE))
 
     return _frames()
@@ -402,6 +409,18 @@ async def chat(
     # 给「正常长度提问」的兜底，不是 8000 字长文的通行证 —— 超长提问会把检索段
     # 与历史整块挤光，模型只能凭半截问题自由发挥。截断在台账之后：审计记原文，
     # 模型拿安全长度。省略标记让用户/模型都知道内容被裁过。
+    blocked = screen(query)
+    if blocked is not None:
+        # 套身份 / 套提示词：固定文案，不检索、不调模型。
+        await check_ai_rate(current.user)
+        await record_ai_reply(session, message_id=message_id, reply=blocked)
+        await session.commit()
+        return StreamingResponse(
+            _fixed_body(blocked),
+            media_type="text/event-stream; charset=utf-8",
+            headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"},
+        )
+    history = clean_history(history)
     query = truncate_to_tokens(query, _QUERY_MAX_TOKENS)
 
     # C4：检索强制带 space_id（服务端注入的那个），跨书内容根本进不来。

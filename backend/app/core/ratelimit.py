@@ -104,8 +104,11 @@ def client_ip(request: Request) -> str:
 
     ``X-Forwarded-For`` is attacker-controlled when there is no trusted
     proxy in front, so it is only consulted when ``TRUST_PROXY`` is set.
-    The leftmost entry is the original client; the rest are proxies that
-    appended their own view.
+
+    v3.4.0：不再取最左一项。nginx 用 ``$proxy_add_x_forwarded_for`` **追加**地址，
+    最左边正是客户端自己写的内容——伪造一个头就能绕过全部按 IP 的限流。
+    ``X-Real-IP`` 由 nginx 用 ``$remote_addr`` 覆盖写入，伪造不了；没有它时取
+    最右一项，也就是离我们最近的那层代理亲眼看到的地址。
 
     Args:
         request: incoming request.
@@ -115,14 +118,13 @@ def client_ip(request: Request) -> str:
     """
     settings = get_settings()
     if settings.trust_proxy:
-        forwarded = request.headers.get("x-forwarded-for", "")
-        if forwarded:
-            candidate = forwarded.split(",")[0].strip()
-            if candidate:
-                return candidate
         real_ip = request.headers.get("x-real-ip", "").strip()
         if real_ip:
             return real_ip
+        forwarded = request.headers.get("x-forwarded-for", "")
+        candidate = forwarded.rsplit(",", 1)[-1].strip()
+        if candidate:
+            return candidate
     return request.client.host if request.client else "unknown"
 
 

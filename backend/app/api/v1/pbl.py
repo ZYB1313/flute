@@ -40,8 +40,10 @@ from app.models.pbl import (
     PblTakedown,
 )
 from app.schemas.common import ok
+from app.services.access_service import check_ai_rate
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import NoChannelAvailable, RoutingMode
+from app.services.ai_guard import screen
 from app.services.config_service import get_config
 from app.services.mastery_service import add_to_review_queue
 from app.services.pbl import billing, coach, library, links, sessions
@@ -727,6 +729,16 @@ async def ask_coach(
         raise TooManyRequests(f"这个微项目里已经问了 {limit} 次，先用提示把这一步走完吧")
     persona = coach.pick_persona(run.act, body.persona)
     question = body.question.strip()
+    blocked = screen(question)
+    if blocked is not None:
+        # 不调模型、不扣 Credits，也不占这个微项目的提问次数。
+        await session.rollback()
+        await check_ai_rate(current.user)
+        return StreamingResponse(
+            _fixed_reply(blocked),
+            media_type="text/event-stream; charset=utf-8",
+            headers=_SSE_HEADERS,
+        )
     run_id, user_id = run.id, current.user.id
     channel_id = await pbl_settings.ai_channel_id(session)
     prefs: dict[str, Any] = {"preferred_channel_id": channel_id} if channel_id else {}

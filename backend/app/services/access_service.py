@@ -51,6 +51,7 @@ __all__ = [
     "compute_trial_end",
     "get_access",
     "trial_config",
+    "check_ai_rate",
     "try_consume_web_search",
 ]
 
@@ -440,6 +441,28 @@ async def check_access(
     return info
 
 
+async def check_ai_rate(user: User, *, settings: Settings | None = None) -> None:
+    """Cap how fast one account may call any AI feature, whatever its plan.
+
+    Raises:
+        TooManyRequests: too many AI requests within the window.
+    """
+    from app.core.errors import ErrorCode, TooManyRequests
+    from app.core.ratelimit import get_rate_limiter
+
+    cfg = settings or get_settings()
+    limit, window = cfg.rate("rate_limit_ai_user")
+    allowed, _current, retry_after = await get_rate_limiter(cfg).hit(
+        "ai_user", f"user:{user.id}", limit, window
+    )
+    if not allowed:
+        raise TooManyRequests(
+            "提问太快了，歇一会儿再继续",
+            code=ErrorCode.RATE_LIMITED,
+            headers={"Retry-After": str(max(1, retry_after))},
+        )
+
+
 async def bump_ai_usage(
     session: AsyncSession,
     user: User,
@@ -470,6 +493,7 @@ async def bump_ai_usage(
     from app.core.errors import ErrorCode, TooManyRequests
 
     cfg = settings or get_settings()
+    await check_ai_rate(user, settings=cfg)
     store = cache or get_cache(cfg)
     instant = now or datetime.now(UTC)
     info = await get_access(session, user, settings=cfg, cache=store, now=instant)

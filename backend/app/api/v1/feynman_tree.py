@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -38,6 +39,7 @@ from app.services.access_service import bump_ai_usage
 from app.services.ai_content_service import record_ai_reply, record_user_input
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
+from app.services.ai_guard import screen
 from app.services.config_service import get_config
 from app.services.feynman_tree_prompt import (
     ASK_PROMPT,
@@ -458,6 +460,9 @@ async def branch_turn(
     if node.kind != "branch":
         raise BadRequest("只有分叉可以自由追问")
     text = body.text.strip()
+    blocked = screen(text)
+    if blocked is not None:
+        raise BadRequest(blocked)
     history = list(node.messages)
     awaiting_reply = bool(history) and history[-1]["role"] == "user"
     if not text and history and not awaiting_reply:
@@ -634,12 +639,14 @@ class _Round:
         return found
 
     async def _write_question(self, ask: _Ask) -> list[str]:
-        """Write, check and store one question; returns its frames.
+        """Write, check and store one question; returns its frames."""
+        return await self._store_question(ask, await self._draft_question(ask))
+
+    async def _draft_question(self, ask: _Ask) -> str:
+        """Let the model write one question and check it; "" means use the fallback.
 
         出题不逐字下发：题目只有一两句，先检查再给用户看，比流式更重要。
         """
-        from app.db.session import get_session_factory
-
         messages = ask.messages
         text = ""
         for _ in range(2):
@@ -657,6 +664,12 @@ class _Round:
                     "content": f"{problem}。重写：只问「{'、'.join(ask.own)}」，一个问句。",
                 },
             ]
+        return text
+
+    async def _store_question(self, ask: _Ask, text: str) -> list[str]:
+        """Save the question and return its frames."""
+        from app.db.session import get_session_factory
+
         async with get_session_factory()() as db:
             _, node = await self._load(db, ask.node_id)
             if not node.question:
@@ -687,6 +700,9 @@ class _Round:
         """Verdict first (committed at once), then the comment, then the next question."""
         feedback = ""
         judged = False
+        # 下一题只看自己的知识点，与点评互不依赖：判定一落库就开始出题，用户读点评的
+        # 时候题目已经在写了。没判定成功就不出，避免本题要重答时白花一次调用。
+        drafting: asyncio.Task[str] | None = None
         try:
             if tree.is_refusal(said):
                 # 「不会」不需要模型来判，用户也不必等。
@@ -707,6 +723,8 @@ class _Round:
                                 for frame in await self._apply_main(node_id, verdict):
                                     yield frame
                                 judged = True
+                                if ask is not None:
+                                    drafting = asyncio.create_task(self._draft_question(ask))
                         elif kind == "text" and (feedback or value.strip()):
                             piece = value if feedback else value.lstrip()
                             feedback += piece
@@ -724,12 +742,18 @@ class _Round:
                 yield frame
             await _save_reply(self.message_id, feedback.strip())
             if ask is not None:
-                for frame in await self._write_question(ask):
+                draft = await (drafting or self._draft_question(ask))
+                for frame in await self._store_question(ask, draft):
                     yield frame
             yield _frame({"type": "done"})
         except Exception:
             self._log("判定")
             yield _frame({"type": "error", "text": _RETRY_TEXT})
+        finally:
+            if drafting is not None and not drafting.done():
+                # 用户中途离开：停掉出题，立刻归还通道槽位。
+                drafting.cancel()
+                await asyncio.gather(drafting, return_exceptions=True)
 
     async def _apply_main(self, node_id: uuid.UUID, verdict: tree.Judgement | None) -> list[str]:
         """Commit the verdict and its branch right away; return their frames."""

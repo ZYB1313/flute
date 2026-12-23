@@ -21,18 +21,32 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.deps import CurrentUser
 from app.api.v1.ai import get_gateway
 from app.core.deps import DbSession
-from app.core.errors import BadRequest
+from app.core.errors import BadRequest, TrialBlocked
 from app.schemas.common import ok
 from app.services import access_service, project_workspace_service
 from app.services.ai_content_service import record_ai_reply, record_user_input
 from app.services.ai_gateway.gateway import AIGateway, GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
+from app.services.ai_guard import clean_history, screen
 from app.services.project_coach_service import build_project_coach_messages
 
 __all__ = ["router"]
 
 logger = logging.getLogger("kbsite.api.projects")
-router = APIRouter(prefix="/projects", tags=["projects"])
+
+
+async def _block_trial(session: DbSession, current: CurrentUser) -> None:
+    """The personal project book is for activated accounts only (v3.4.0).
+
+    挂在 router 上，读、写、教练三个接口一起锁；前端锁页只是表现层。试用期之前
+    存过的项目不删除，激活后原样可用。
+    """
+    info = await access_service.get_access(session, current.user)
+    if info.state == access_service.STATE_TRIAL:
+        raise TrialBlocked("项目本为激活专属功能，购买激活码后即可使用")
+
+
+router = APIRouter(prefix="/projects", tags=["projects"], dependencies=[Depends(_block_trial)])
 Gateway = Annotated[AIGateway, Depends(get_gateway)]
 
 _SSE_HEADERS = {
@@ -89,6 +103,11 @@ def _frame(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+async def _fixed_reply(text: str) -> AsyncIterator[str]:
+    yield _frame({"type": "delta", "text": text})
+    yield _frame({"type": "done"})
+
+
 @router.get("/workspace", summary="读取账号同步的项目本")
 async def get_workspace(session: DbSession, current: CurrentUser) -> dict[str, Any]:
     """Return the signed-in account's current snapshot and revision."""
@@ -120,6 +139,9 @@ async def ask_project_coach(
     """Reuse the existing AI gateway and SSE contract for blocker coaching."""
     if payload.messages[-1].role != "user":
         raise BadRequest("最后一条消息必须是你发给 AI 的问题")
+    question = payload.messages[-1].content.strip()
+    blocked = screen(question)
+    history = [item.model_dump() for item in payload.messages]
     try:
         messages = build_project_coach_messages(
             project_title=payload.project_title,
@@ -131,13 +153,15 @@ async def ask_project_coach(
                 "next_step": payload.blocker.next_step,
                 "refs": payload.blocker.refs,
             },
-            history=[item.model_dump() for item in payload.messages],
+            history=history if blocked else clean_history(history),
         )
     except ValueError as exc:
         raise BadRequest("问题列表顺序不正确，请再发一次") from exc
-    await gateway.ensure_available(RoutingMode.CHAT)
-    await access_service.bump_ai_usage(session, current.user)
-    question = payload.messages[-1].content.strip()
+    if blocked is None:
+        await gateway.ensure_available(RoutingMode.CHAT)
+        await access_service.bump_ai_usage(session, current.user)
+    else:
+        await access_service.check_ai_rate(current.user)
     message_id = await record_user_input(
         session,
         user_id=current.user_id,
@@ -147,6 +171,14 @@ async def ask_project_coach(
         chapter=payload.project_title,
         round_id=(payload.project_id or payload.blocker_id or "project")[:64],
     )
+    if blocked is not None:
+        await record_ai_reply(session, message_id=message_id, reply=blocked)
+        await session.commit()
+        return StreamingResponse(
+            _fixed_reply(blocked),
+            media_type="text/event-stream; charset=utf-8",
+            headers=_SSE_HEADERS,
+        )
     await session.commit()
     request_id = uuid.uuid4().hex
 

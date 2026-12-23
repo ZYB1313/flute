@@ -51,8 +51,10 @@ import asyncio
 import enum
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -472,6 +474,47 @@ def _extract_delta(payload: dict[str, Any]) -> str:
     return ""
 
 
+#: 支持思考开关的 GLM：4.5 及以后。
+_GLM_THINKING_RE: Final = re.compile(r"glm-(?:4\.[5-9]|[5-9])", re.IGNORECASE)
+
+_shared_client: httpx.AsyncClient | None = None
+_shared_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _pooled_client() -> httpx.AsyncClient:
+    """The process-wide client, so consecutive calls reuse one TLS connection.
+
+    费曼答一题要连着调两到三次模型，每次新建客户端就要重新握手。Key 按请求头传，
+    不放在客户端上，不同通道共用不会串。连接绑定事件循环，换了循环就重建。
+    """
+    global _shared_client, _shared_loop
+    loop = asyncio.get_running_loop()
+    if _shared_client is None or _shared_client.is_closed or _shared_loop is not loop:
+        _shared_client = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=30)
+        )
+        _shared_loop = loop
+    return _shared_client
+
+
+async def close_pooled_client() -> None:
+    """Close the shared client on shutdown."""
+    global _shared_client
+    client, _shared_client = _shared_client, None
+    if client is not None and not client.is_closed:
+        await client.aclose()
+
+
+@asynccontextmanager
+async def _client_for(kwargs: dict[str, Any]) -> AsyncIterator[httpx.AsyncClient]:
+    """Shared client in production; a private one when a transport is injected."""
+    if "transport" in kwargs:
+        async with httpx.AsyncClient(**kwargs) as client:
+            yield client
+    else:
+        yield _pooled_client()
+
+
 class UpstreamClient:
     """对上游发流式请求并逐 chunk 转成 :class:`StreamEvent`（A1）。
 
@@ -568,8 +611,16 @@ class UpstreamClient:
             # 在长图解 prompt 上会把整个 max_tokens 花在 reasoning_content、
             # 正文为空；它识别的开关是 thinking.type（实测 disabled 才稳定）。
             # 其它供应商继续沿用既有 enable_thinking，None 时不写任何字段。
-            if (channel.provider or "").strip().lower() == "deepseek":
+            #
+            # v3.4.0：智谱同样只认 thinking.type，enable_thinking 会被忽略——费曼一直
+            # 以为关了思考，其实每次都在等推理跑完。4.5 之前的 GLM 没有思考模式，
+            # 什么都不传。
+            provider = (channel.provider or "").strip().lower()
+            if provider == "deepseek":
                 payload["thinking"] = {"type": "enabled" if enable_thinking else "disabled"}
+            elif provider == "zhipu" or "bigmodel.cn" in (channel.base_url or "").lower():
+                if _GLM_THINKING_RE.match(channel.model or ""):
+                    payload["thinking"] = {"type": "enabled" if enable_thinking else "disabled"}
             else:
                 payload["enable_thinking"] = enable_thinking
         if enable_search:
@@ -582,12 +633,12 @@ class UpstreamClient:
         # Key 取值：调用方显式传了明文就用它，否则退回通道登记值（仅测试会走到
         # 后者，因为测试的通道对象本就存明文；生产路径由网关解密后显式传入）。
         bearer = api_key if api_key is not None else channel.key_encrypted
+        auth = {"Authorization": f"Bearer {bearer}"}
         client_kwargs: dict[str, Any] = {
             # 连接超时交给 httpx；首字与总超时由下面的 deadline 管，所以 read
             # 设成 None（不限制），否则 httpx 自己的 read 超时会与我们的首字超时
             # 打架，报错类型取决于哪个先到，无法稳定区分。
             "timeout": httpx.Timeout(None, connect=self._policy.connect),
-            "headers": {"Authorization": f"Bearer {bearer}"},
         }
         if self._transport is not None:
             client_kwargs["transport"] = self._transport
@@ -595,12 +646,18 @@ class UpstreamClient:
         emitted = False
         started = time.monotonic()
 
-        async with httpx.AsyncClient(**client_kwargs) as client:
+        async with _client_for(client_kwargs) as client:
             try:
                 # send(stream=True) 而不是 client.stream() 上下文管理器：后者会在
                 # 退出时自动关流，而我们必须在**超时路径**上也关流并知道关过了，
                 # 手动掌握 response 才能做到（见 finally）。
-                request = client.build_request("POST", _endpoint(channel.base_url), json=payload)
+                request = client.build_request(
+                    "POST",
+                    _endpoint(channel.base_url),
+                    json=payload,
+                    headers=auth,
+                    timeout=client_kwargs["timeout"],
+                )
                 response = await client.send(request, stream=True)
             except httpx.TimeoutException as exc:
                 raise UpstreamConnectTimeout("连接上游超时", retryable=True, emitted=False) from exc

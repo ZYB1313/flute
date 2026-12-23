@@ -21,9 +21,11 @@ import {
 } from "@/api/pbl";
 import { toApiError } from "@/api/client";
 import MicroCard from "@/components/pbl/MicroCard.vue";
+import { useAccessStore } from "@/stores/access";
 
 const route = useRoute();
 const router = useRouter();
+const access = useAccessStore();
 
 const facets = ref<Facets | null>(null);
 const mine = ref<MyPbl | null>(null);
@@ -192,7 +194,7 @@ onMounted(() => {
         :to="{ name: 'project-workbench' }"
         data-test="pbl-own-workbench"
       >
-        打开我的项目本
+        {{ access.isTrial ? "激活后可用" : "打开我的项目本" }}
       </router-link>
     </section>
 

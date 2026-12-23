@@ -30,6 +30,7 @@ from app.middleware.admin_role_guard import AdminRoleGuardMiddleware
 from app.middleware.body_limit import BodyLimitMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.middleware.trace import TraceMiddleware
+from app.services.ai_gateway.stream import close_pooled_client
 
 __all__ = ["app", "create_app"]
 
@@ -101,6 +102,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     finally:
         flushed = await drain_queue(batch_size=1000)
         logger.info("shutdown: flushed %d queued access records", flushed)
+        await close_pooled_client()
         await cache.close()
         reset_cache()
         reset_rate_limiter()

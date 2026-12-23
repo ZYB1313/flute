@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     dev_mode: bool = True
     debug: bool = False
     app_name: str = "kb-site"
-    app_version: str = "3.3.1"
+    app_version: str = "3.4.0"
     api_prefix: str = "/api/v1"
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
@@ -463,6 +463,10 @@ class Settings(BaseSettings):
     # ---------- rate limits ----------
     rate_limit_login: str = "10/minute"
     rate_limit_send_code: str = "5/minute"
+    # 同一 IP 每小时发码总量：分钟级窗口拦不住「慢慢刷」。校园网共用出口，不宜过低。
+    rate_limit_send_code_hourly: str = "60/hour"
+    # 每个账号的 AI 请求频率（所有 AI 功能合计，激活账号同样适用）。
+    rate_limit_ai_user: str = "20/minute"
     rate_limit_search: str = "60/minute"
     rate_limit_export: str = "10/hour"
     # Buyer code retrieval is the most enumeration-sensitive endpoint: it takes
@@ -514,6 +518,8 @@ class Settings(BaseSettings):
     trial_ai_daily_limit: int = Field(default=50, ge=1, le=100000)
     # 同一 IP 24 小时内新注册试用账号上限（D4 轻量档，默认 3）。
     trial_ip_register_limit: int = Field(default=3, ge=1, le=100)
+    # 同一非主流邮箱域名 24 小时内新注册试用账号上限（qq/163/高校等不受限）。
+    trial_domain_register_limit: int = Field(default=5, ge=1, le=1000)
     # 临时邮箱域名黑名单（D4），CSV；后台 JSON 数组配置优先。
     # v1.2.4 需求14：补入本次刷号滥用实证域名 euploading.com 与常见一次性域。
     trial_email_domain_blacklist: str = (
@@ -577,6 +583,8 @@ class Settings(BaseSettings):
     @field_validator(
         "rate_limit_login",
         "rate_limit_send_code",
+        "rate_limit_send_code_hourly",
+        "rate_limit_ai_user",
         "rate_limit_search",
         "rate_limit_export",
         "rate_limit_buyer_code",

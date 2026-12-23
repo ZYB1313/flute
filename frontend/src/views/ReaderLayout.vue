@@ -21,6 +21,7 @@ import AppHeader from "@/components/layout/AppHeader.vue";
 import AppSidebar from "@/components/layout/AppSidebar.vue";
 import WatermarkLayer from "@/components/layout/WatermarkLayer.vue";
 import ScientificCalculator from "@/components/common/ScientificCalculator.vue";
+import { useAccessStore } from "@/stores/access";
 import { useAuthStore } from "@/stores/auth";
 import { useProjectStore } from "@/stores/project";
 import { useReaderStore } from "@/stores/reader";
@@ -29,6 +30,7 @@ import { FONT_FAMILY_STACKS, useUiStore } from "@/stores/ui";
 const reader = useReaderStore();
 const ui = useUiStore();
 const auth = useAuthStore();
+const access = useAccessStore();
 const projectBook = useProjectStore();
 const route = useRoute();
 const message = useMessage();
@@ -39,11 +41,12 @@ const message = useMessage();
 // cloud snapshot. ProjectView refreshes again later only when it isn't the
 // initial in-flight load.
 watch(
-  () => auth.user?.id,
-  (id) => {
+  // 试用账号没有项目本，不去拉（后端会 403）；激活后 isTrial 变化会补拉一次。
+  [() => auth.user?.id, () => access.isTrial] as const,
+  ([id, isTrial]) => {
     if (!id) return;
     projectBook.prepareAccount(id);
-    void projectBook.loadFromCloud(id);
+    if (!isTrial) void projectBook.loadFromCloud(id);
   },
   { immediate: true },
 );
