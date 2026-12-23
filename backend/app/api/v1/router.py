@@ -22,6 +22,7 @@ from app.api.v1 import (
     auth,
     content,
     feynman,
+    feynman_tree,
     filters,
     highlights,
     invite,
@@ -108,6 +109,8 @@ api_router.include_router(quiz.router)
 # D 组费曼模式：**每轮一条 SSE**（A10），答完即关流释放通道槽，用户思考期间不占槽。
 # 与命题是不同路由、不同请求契约、不同前端状态机（D8）。
 api_router.include_router(feynman.router)
+# v3.3.0 费曼对话树：会话存服务端，前端改走这组接口；上一行只为旧页面保留。
+api_router.include_router(feynman_tree.router)
 
 # V2.0.0 大题刷题与改错题（V-A1）：判定是确定性符号检查（V-D4 零模型调用），
 # 只有改错第二步的解释走 SSE 小模型。与问答/命题/费曼是第四套独立状态机（D8）。

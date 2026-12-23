@@ -102,6 +102,10 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # 命题输出契约与问答安全底线由代码恒追加（受保护后缀），管理员
         # 改正文删不掉契约。迁移 0038 预填现行常量全文，上线打开即见。
         "ai_feynman_system_prompt",
+        # v3.3.0 对话树：出题 / 判定 / 分叉辅导三份提示词，输出格式由代码恒追加。
+        "ai_feynman_ask_prompt",
+        "ai_feynman_judge_prompt",
+        "ai_feynman_branch_prompt",
         "ai_quiz_system_prompt",
         "ai_chat_system_prompt",
         # ---------- Activation-code pool watchdog ----------

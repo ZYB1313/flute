@@ -38,6 +38,7 @@ __all__ = [
     "Slot",
     "build_plan",
     "excerpt_for",
+    "is_generic_name",
     "rank_points",
     "round_rules",
     "score_slots",
@@ -172,6 +173,11 @@ def _clean(raw: str, chapter: str) -> str:
     if re.match(r"^(?:这|它|其|该|此|我们|你|如果|因为|所以|但是|当|若|既|也|不是|一个)", text):
         return ""
     return text
+
+
+def is_generic_name(name: str) -> bool:
+    """Whether a phrase is a structural label (练习 / 总结 / 目录 …), not a key point."""
+    return bool(_GENERIC_RE.match(name))
 
 
 def rank_points(bodies: Mapping[str, str]) -> list[Point]:

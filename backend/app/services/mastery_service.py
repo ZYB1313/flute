@@ -459,7 +459,9 @@ async def _feynman_tree_blocks(
     repo: UserScopedRepository,
     space_id: uuid.UUID,
 ) -> dict[str, Any]:
-    """1.8.0 步5：从 append-only 行实时聚合费曼树四板块（C8，不新增表）。
+    """改版前（v3.3.0 之前）的费曼轮次，只读展示。
+
+    新轮次存在 ``feynman_sessions``，由费曼接口直接下发，不经过这里。
 
     数据源只有两类行：``feynman``（轮次快照，定轮次清单与顺序）与
     ``feynman_tree``（轨迹节点）。旧轮次没有 tree 行 → ``has_trace=False``、
@@ -471,8 +473,7 @@ async def _feynman_tree_blocks(
         space_id: 归属书（双键第二半）。
 
     Returns:
-        dict[str, Any]: ``feynman_tracks`` / ``followup_hotspots`` /
-        ``drift_stats`` / ``concept_network`` 四键。
+        dict[str, Any]: 只有 ``feynman_tracks`` 一键。
     """
     snapshot_rows = (
         await session.execute(
@@ -510,7 +511,7 @@ async def _feynman_tree_blocks(
     tracks: list[dict[str, Any]] = []
     for chapter, payload, created_at in snapshot_rows:
         data = payload if isinstance(payload, dict) else {}
-        if data.get("parse_failed"):
+        if data.get("parse_failed") or data.get("source") == "feynman_tree":
             continue
         round_id = data.get("round_id")
         if not isinstance(round_id, str):
@@ -533,77 +534,7 @@ async def _feynman_tree_blocks(
         if len(tracks) >= 20:
             break
 
-    # ---- 跨轮聚合：热点 / 偏航 / 概念网络（时间升序，最新章覆盖节点章） ----
-    followup_counts: dict[str, int] = {}
-    drift_counts: dict[str, int] = {}
-    total_drifts = 0
-    mainline_total = 0
-    mainline_judged = 0
-    net_nodes: dict[str, str | None] = {}
-    edge_pairs: set[frozenset[str]] = set()
-    drift_per_round: list[dict[str, Any]] = []
-    for round_id, (nodes, chapter, _created) in trees_by_round.items():
-        per_round_drift = 0
-        index_to_concept: dict[int, str] = {}
-        for node in nodes:
-            concept = str(node["concept"])
-            index = node.get("index")
-            if isinstance(index, int) and not isinstance(index, bool):
-                index_to_concept[index] = concept
-            net_nodes[concept] = chapter
-            if node.get("is_followup") is True:
-                followup_counts[concept] = followup_counts.get(concept, 0) + 1
-            else:
-                mainline_total += 1
-                if node.get("verdict") is not None:
-                    mainline_judged += 1
-            if node.get("drift") is True:
-                total_drifts += 1
-                per_round_drift += 1
-                drift_counts[concept] = drift_counts.get(concept, 0) + 1
-        for node in nodes:
-            related = node.get("related")
-            if not isinstance(related, list):
-                continue
-            source = str(node["concept"])
-            for target_index in related:
-                if isinstance(target_index, bool) or not isinstance(target_index, int):
-                    continue
-                target = index_to_concept.get(target_index)
-                if target is None or target == source:
-                    continue  # 悬空引用与自环跳过
-                edge_pairs.add(frozenset((source, target)))
-        if per_round_drift:
-            drift_per_round.append({"round_id": round_id, "drift_count": per_round_drift})
-
-    def _ranked(counts: dict[str, int], limit: int) -> list[dict[str, Any]]:
-        return [
-            {"concept": concept, "count": count}
-            for concept, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
-        ]
-
-    return {
-        "feynman_tracks": tracks,
-        "followup_hotspots": _ranked(followup_counts, 10),
-        "drift_stats": {
-            "total_drifts": total_drifts,
-            "top_concepts": _ranked(drift_counts, 5),
-            "per_round": drift_per_round,
-            # 主线完成率口径：全部主线节点中已判定（verdict 非空）的占比。
-            "mainline_completion_pct": (
-                round(mainline_judged / mainline_total * 100, 1) if mainline_total else 0.0
-            ),
-        },
-        "concept_network": {
-            "nodes": [
-                {"concept": concept, "chapter": chapter} for concept, chapter in net_nodes.items()
-            ],
-            "edges": [
-                {"from": pair[0], "to": pair[1]}
-                for pair in sorted(tuple(sorted(p)) for p in edge_pairs)
-            ],
-        },
-    }
+    return {"feynman_tracks": tracks}
 
 
 async def compute_dashboard(
@@ -695,38 +626,16 @@ async def compute_dashboard(
                 # "quiz_review_queue". Older rows may lack the key -- None, not
                 # a guess, so the UI shows no badge rather than a wrong one.
                 "source": data.get("source"),
+                # v3.3.0：指向对话树里对应的节点，看板据此跳转；旧记录为 None。
+                "session_id": data.get("round_id") if data.get("node_id") else None,
+                "node_id": data.get("node_id"),
                 "created_at": created_at.isoformat() if created_at else None,
             }
         )
     # F56 ordering; unknown severities sort last rather than crashing the page.
     weaknesses.sort(key=lambda w: (rank.get(w["severity"], len(rank)), w["concept_name"]))
 
-    # 1.8.0（步5）：费曼树四板块，实时聚合、只读（C8）。
     tree_blocks = await _feynman_tree_blocks(session, repo=repo, space_id=space_id)
-
-    # 掌握度叠加「探究深度」：取最新一条含该概念的轨迹轮判定。仍在薄弱清单 →
-    # 仍未通过；该轮 passed 且无追问、全判对 → 一次通过；有追问且追问判对 →
-    # 追问后通过；其余 passed → 讲解后通过；无轨迹 → None（不猜，硬红线）。
-    weak_names = {w["concept_name"] for w in weaknesses}
-    for concept in base["concepts"]:
-        name = concept["concept_name"]
-        depth: str | None = None
-        if name in weak_names:
-            depth = "仍未通过"
-        else:
-            for track in tree_blocks["feynman_tracks"]:
-                nodes = [n for n in track["tree"] if n.get("concept") == name]
-                if not nodes or name not in track["passed"]:
-                    continue
-                followups = [n for n in nodes if n.get("is_followup") is True]
-                if not followups and all(n.get("verdict") == "correct" for n in nodes):
-                    depth = "一次通过"
-                elif any(n.get("verdict") == "correct" for n in followups):
-                    depth = "追问后通过"
-                else:
-                    depth = "讲解后通过"
-                break
-        concept["depth"] = depth
 
     stats = {
         **base["stats"],
@@ -931,6 +840,27 @@ async def export_learning_data(
         prefix = "," if index else ""
         yield prefix + json.dumps(record, ensure_ascii=False)
 
+    # v3.3.0：费曼对话树，整棵随导出走。
+    yield '],"feynman_sessions":['
+    from app.models.feynman_tree import FeynmanSession
+    from app.services.feynman_tree import list_nodes, session_out
+
+    tree_repo = UserScopedRepository(session, FeynmanSession, user_id=user_id)
+    rounds = list(
+        await session.scalars(
+            tree_repo.scope_select(
+                select(FeynmanSession)
+                .where(FeynmanSession.space_id == space_id)
+                .order_by(FeynmanSession.created_at.asc())
+            )
+        )
+    )
+    for index, owner in enumerate(rounds):
+        prefix = "," if index else ""
+        yield prefix + json.dumps(
+            session_out(owner, await list_nodes(session, owner.id)), ensure_ascii=False
+        )
+
     yield "]}"
 
 
@@ -1014,6 +944,17 @@ async def purge_learning_data(
             .where(SolveAttempt.space_id == space_id)
         ),
     )
+    # v3.3.0：费曼对话树；节点随会话级联删除。
+    from app.models.feynman_tree import FeynmanSession
+
+    tree_result = cast(
+        "CursorResult[Any]",
+        await session.execute(
+            delete(FeynmanSession)
+            .where(FeynmanSession.user_id == user_id)
+            .where(FeynmanSession.space_id == space_id)
+        ),
+    )
     removed = {
         "learning_entries": int(entry_result.rowcount or 0),
         # v2.0.1 需求12：划线保留，恒报 0（键保留以兼容前端契约形状）。
@@ -1022,6 +963,7 @@ async def purge_learning_data(
         "solve_steps": int(step_result.rowcount or 0),
         "solve_events": int(event_result.rowcount or 0),
         "solve_error_items": int(error_result.rowcount or 0),
+        "feynman_sessions": int(tree_result.rowcount or 0),
     }
     logger.info("用户主动清空学习数据 user=%s space=%s removed=%s", user_id, space_id, removed)
     return removed

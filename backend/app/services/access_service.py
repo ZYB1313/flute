@@ -575,6 +575,14 @@ async def restore_trial_data(session: AsyncSession, user_id: uuid.UUID) -> int:
         .where(LearningEntry.user_id == user_id, LearningEntry.deleted_at.is_not(None))
         .values(deleted_at=None)
     )
+    # v3.3.0：费曼对话树同口径恢复。
+    from app.models.feynman_tree import FeynmanSession
+
+    await session.execute(
+        update(FeynmanSession)
+        .where(FeynmanSession.user_id == user_id, FeynmanSession.deleted_at.is_not(None))
+        .values(deleted_at=None)
+    )
     # V2.0.0（V-C1）：solve 用户态两表同口径恢复。
     from app.models.solve import SolveAttempt, SolveErrorItem
 

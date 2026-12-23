@@ -1,27 +1,14 @@
 <script setup lang="ts">
 /**
- * 「我的学习」页（C8）：看板 + 薄弱点清单 + 复习队列 + 导出 + 一键清空。
+ * 「我的学习」（v3.3.0）：费曼对话树是主体，其余只留能指导下一步的内容。
  *
- * 看板是**每次进来实时聚合**，不是读某个生成好的文件
- * ------------------------------------------------
- * C2 明令学习数据不落文件，C8 要求看板由查询实时聚合。所以这个页面每次挂载都
- * `fetchDashboard()` 重新算，前端不缓存跨会话的统计值 —— 缓存会让「刚做完一轮
- * 费曼」的用户看到旧数字，而后端根本没有可失效的缓存文件。
+ * 从上到下：统计一行 → 我的费曼学习树（左树右对话，可直接在这里继续追问）→ 今日待复习
+ * （没掌握的知识点，点一下就到对应的分叉）→ 章节表现 → 已掌握 / 改版前记录（折叠）。
  *
- * 为什么按书取而不是全站一次取
- * --------------------------
- * 后端端点是 `/learning/spaces/{slug}/...`，学习记录带 space_id（C3 双键）。
- * 跨书混算会把两本书的「极限」当成同一个概念，正确率也就失去意义。所以这里先选书，
- * 再看这本书的看板。
- *
- * 一键清空的两次确认（假设⑧）
- * ------------------------
- * 不可逆操作，且清的是用户自己的全部学习痕迹。所以：先弹确认框说明清什么、不清什么
- * （账号与激活码不动），确认后才带 `confirm=true` 调后端。服务端的 `confirm` 参数是
- * 第二道闸，不是唯一一道 —— 前端不给确认机会的话，那个参数就形同虚设。
+ * 数据每次进入实时聚合，前端不缓存（C2 / C8）；一律按书查看，跨书混算没有意义。
  */
 import { NButton, NSelect, NSpin } from "naive-ui";
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 
 import { toApiError } from "@/api/client";
 import {
@@ -29,30 +16,28 @@ import {
   fetchAnswerHistory,
   fetchDashboard,
   fetchOverallStats,
-  fetchReviewDue,
+  listFeynmanSessions,
   purgeLearningData,
   type AnswerHistoryItem,
   type Dashboard,
-  type FeynmanTrack,
+  type DashboardWeakness,
+  type FeynmanSummary,
   type OverallStats,
-  type ReviewDue,
 } from "@/api/feynman";
+import FeynmanTalk from "@/components/ai/FeynmanTalk.vue";
+import FeynmanTree from "@/components/ai/FeynmanTree.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import { useReaderStore } from "@/stores/reader";
-import {
-  isForkNode,
-  layoutTree,
-  verdictLabel,
-  type LaidOutEdge,
-  type TreeLayout,
-} from "@/utils/feynmanTree";
+import { useFeynmanStore } from "@/stores/feynman";
+import { legacyNodes } from "@/utils/feynmanTree";
 import { zhLevel, zhStatus } from "@/utils/zhLabels";
 
 const store = useReaderStore();
+const feynman = useFeynmanStore();
 
 const slug = ref<string | null>(null);
 const dashboard = ref<Dashboard | null>(null);
-const reviewDue = ref<ReviewDue | null>(null);
+const trees = ref<FeynmanSummary[]>([]);
 const loading = ref(false);
 const errorMsg = ref<string | null>(null);
 /** 清空进行中标记（防连点造成两次删除请求）。 */
@@ -73,7 +58,7 @@ async function loadOverall(): Promise<void> {
   }
 }
 
-/** 历史弹层：点「累计作答/答对/答错」打开，分页看过去答过的题与自己的答案。 */
+/** 历史弹层：从统计行打开，分页看过去答过的题与自己的答案。 */
 const historyOpen = ref(false);
 const historyLoading = ref(false);
 const historyItems = ref<AnswerHistoryItem[]>([]);
@@ -109,8 +94,10 @@ async function loadHistoryPage(): Promise<void> {
   }
 }
 
-function openHistory(filter: "all" | "correct" | "wrong"): void {
-  historyFilter.value = filter;
+const HISTORY_FILTERS = { all: "全部", correct: "答对", wrong: "答错" } as const;
+
+function openHistory(): void {
+  historyFilter.value = "all";
   historyPage.value = 1;
   historyOpen.value = true;
   void loadHistoryPage();
@@ -132,113 +119,53 @@ function closeHistory(): void {
   historyOpen.value = false;
 }
 
-/**
- * v1.8 四新板块 + 概念掌握：全部来自后端聚合，前端不重算。
- * 旧后端可能整体缺这些键 → ?? 兜底空态，不报错（硬红线）。
- */
-const tracks = computed<FeynmanTrack[]>(() => dashboard.value?.feynman_tracks ?? []);
-const hotspots = computed(() => dashboard.value?.followup_hotspots ?? []);
-const driftStats = computed(
-  () =>
-    dashboard.value?.drift_stats ?? {
-      total_drifts: 0,
-      top_concepts: [],
-      per_round: [],
-      mainline_completion_pct: 0,
-    },
-);
-const network = computed(
-  () => dashboard.value?.concept_network ?? { nodes: [], edges: [] },
+/** 正在右侧展开的那棵树（只认当前这本书的）。 */
+const openTree = computed(() =>
+  feynman.spaceSlug === slug.value && feynman.status !== "setup" ? feynman.session : null,
 );
 
-/** 探究轨迹：点某轮入口展开该轮全树（确定性布局，与实时树同一套几何）。 */
-const selectedTrack = ref<FeynmanTrack | null>(null);
-const trackLayout = computed<TreeLayout>(() => layoutTree(selectedTrack.value?.tree ?? []));
-
-function selectTrack(track: FeynmanTrack): void {
-  // v2.0：再点同一轮收起（展开/收起可逆）。
-  selectedTrack.value = selectedTrack.value?.round_id === track.round_id ? null : track;
+/** 点开一棵树；nodeId 给定时直接停在那个分叉上。 */
+async function showTree(id: string, nodeId: string | null = null): Promise<void> {
+  const current = slug.value;
+  if (current === null) return;
+  await feynman.openSession(current, id, nodeId);
 }
 
-/** v2.0：轨迹画布宽度按标签估算——无分叉的窄树不再裁掉概念名。 */
-const trackCanvasWidth = computed<number>(() => {
-  const labelReserve = 240;
-  return Math.max(trackLayout.value.width + labelReserve, 560);
-});
-
-function trackDate(track: FeynmanTrack): string {
-  return track.created_at ? track.created_at.slice(0, 10) : "日期未知";
+/** 从待复习跳到对应分叉，并把树滚进视野。 */
+const treeBlock = ref<HTMLElement | null>(null);
+async function goToFork(item: DashboardWeakness): Promise<void> {
+  if (!item.session_id) return;
+  await showTree(item.session_id, item.node_id ?? null);
+  treeBlock.value?.scrollIntoView?.({ block: "start", behavior: "smooth" });
 }
 
-/** 轨迹树节点配色：判定→霓虹色（蓝=正确、紫=部分正确、偏航橙描边、★金）。 */
-const TRACK_COLORS: Record<string, string> = {
-  correct: "#5b8cff",
-  partial: "#9b6bff",
-  wrong: "#ff6b6b",
-  vague: "#ffa94d",
-  unanswered: "#8a93a6",
-};
-
-function trackNodeColor(verdict: string | null): string {
-  if (verdict === null) {
-    return "#5a6272";
-  }
-  return TRACK_COLORS[verdict] ?? "#5a6272";
-}
-
-const trackPoints = computed(() => {
-  const map = new Map<number, { x: number; y: number }>();
-  for (const p of trackLayout.value.nodes) {
-    map.set(p.data.index, { x: p.x, y: p.y });
-  }
-  return map;
-});
-
-function trackEdgeCoords(edge: LaidOutEdge): { x1: number; y1: number; x2: number; y2: number } {
-  const from = trackPoints.value.get(edge.from) ?? { x: 0, y: 0 };
-  const to = trackPoints.value.get(edge.to) ?? { x: 0, y: 0 };
-  return { x1: from.x, y1: from.y, x2: to.x, y2: to.y };
-}
-
-/** 概念网络：确定性网格（每行 4 个节点），不用力导，同数据同布局。 */
-const NETWORK_COLS = 4;
-const NETWORK_DX = 120;
-const NETWORK_DY = 80;
-
-function networkPos(i: number): { x: number; y: number } {
-  return {
-    x: 60 + (i % NETWORK_COLS) * NETWORK_DX,
-    y: 40 + Math.floor(i / NETWORK_COLS) * NETWORK_DY,
-  };
-}
-
-const networkIndex = computed(() => {
-  const map = new Map<string, number>();
-  network.value.nodes.forEach((n, i) => map.set(n.concept, i));
-  return map;
-});
-
-const networkWidth = computed(
-  () => Math.min(Math.max(network.value.nodes.length, 1), NETWORK_COLS) * NETWORK_DX + 40,
-);
-const networkHeight = computed(
-  () => Math.max(Math.ceil(network.value.nodes.length / NETWORK_COLS), 1) * NETWORK_DY + 20,
+// 在本页学完一轮、弄懂一个分叉后，列表与统计跟着更新。
+watch(
+  () => feynman.inFlight,
+  (busy, before) => {
+    if (before && !busy && openTree.value !== null) void refreshQuietly();
+  },
 );
 
-const networkEdges = computed(() => {
-  const out: { x1: number; y1: number; x2: number; y2: number; key: string }[] = [];
-  for (const e of network.value.edges) {
-    const a = networkIndex.value.get(e.from);
-    const b = networkIndex.value.get(e.to);
-    if (a === undefined || b === undefined) {
-      continue;
-    }
-    const p = networkPos(a);
-    const q = networkPos(b);
-    out.push({ x1: p.x, y1: p.y, x2: q.x, y2: q.y, key: `${e.from}-${e.to}` });
-  }
-  return out;
+function treeDate(value: string | null): string {
+  return value ? new Date(value).toLocaleDateString("zh-CN") : "";
+}
+
+/** 今日待复习：没掌握的知识点，配上最近一次的问题所在。 */
+const reviewItems = computed(() => {
+  const detail = new Map((dashboard.value?.weaknesses ?? []).map((w) => [w.concept_name, w]));
+  return (dashboard.value?.concepts ?? [])
+    .filter((c) => c.status !== "mastered")
+    .map((c) => ({ ...c, detail: detail.get(c.concept_name) ?? null }));
 });
+const mastered = computed(() =>
+  (dashboard.value?.concepts ?? []).filter((c) => c.status === "mastered"),
+);
+const legacy = computed(() =>
+  (dashboard.value?.feynman_tracks ?? [])
+    .map((track) => ({ track, nodes: legacyNodes(track) }))
+    .filter((item) => item.nodes.length > 0),
+);
 
 /** 书籍下拉选项。 */
 const spaceOptions = computed(() =>
@@ -254,34 +181,51 @@ const accuracyText = computed(() => {
   return `${stats.accuracy_pct}%`;
 });
 
-/**
- * 拉取当前书的看板与待复习（每次调用都实时聚合）。
- *
- * 两个请求并发发出：它们互不依赖，串行只会让页面多等一个往返。
- */
+/** 拉取当前书的看板与费曼树；互不依赖，并发发出。 */
 async function load(): Promise<void> {
   const current = slug.value;
-  if (!current) {
-    dashboard.value = null;
-    reviewDue.value = null;
-    return;
-  }
+  dashboard.value = null;
+  trees.value = [];
+  if (!current) return;
   loading.value = true;
   errorMsg.value = null;
-  selectedTrack.value = null;
   try {
-    const [board, due] = await Promise.all([
+    const [board, sessions] = await Promise.all([
       fetchDashboard(current),
-      fetchReviewDue(current),
+      listFeynmanSessions(current),
     ]);
+    if (slug.value !== current) return;
     dashboard.value = board;
-    reviewDue.value = due;
+    trees.value = sessions;
   } catch (err) {
-    errorMsg.value = toApiError(err).message;
-    dashboard.value = null;
-    reviewDue.value = null;
+    if (slug.value === current) errorMsg.value = toApiError(err).message;
+    return;
   } finally {
-    loading.value = false;
+    if (slug.value === current) loading.value = false;
+  }
+  // 从阅读页过来时，正在学的那棵树直接接上；否则展开最近一棵。
+  // 面板已关掉的那棵可能是旧镜像，重新取一次。
+  const kept = openTree.value;
+  if (kept !== null && feynman.status !== "idle") return;
+  const id = kept?.id ?? trees.value[0]?.id;
+  if (id !== undefined) await showTree(id);
+}
+
+/** 后台刷新：不闪加载态，失败就保留旧数据。 */
+async function refreshQuietly(): Promise<void> {
+  const current = slug.value;
+  if (!current) return;
+  try {
+    const [board, sessions] = await Promise.all([
+      fetchDashboard(current),
+      listFeynmanSessions(current),
+    ]);
+    if (slug.value === current) {
+      dashboard.value = board;
+      trees.value = sessions;
+    }
+  } catch {
+    // 统计晚一步更新不影响继续学。
   }
 }
 
@@ -346,6 +290,8 @@ async function doPurge(): Promise<void> {
     // V2.0.1 需求12：不再展示「已清空 X 条…」通知，只消费成功与否。
     // 删除范围＝学习记录（含刷题用户态）；划线保留不受影响，确认框已如实告知。
     await purgeLearningData(current);
+    // 树也一并清掉了，手里的镜像不能留着。
+    if (feynman.spaceSlug === current) feynman.reset();
     // 先按书重新聚合（看板应立刻归零），再刷新跨书总数。
     // 顺序由 learning-view.spec.ts 钉住：load() → loadOverall()。
     await load();
@@ -405,39 +351,6 @@ onMounted(async () => {
       </div>
     </header>
 
-    <!-- 跨书总统计（v1.2.4）：与选书无关；点前三个数字弹历史层。
-         独立类名 learning__overall-*，不复用按书统计的 .learning__stat-value。 -->
-    <div v-if="overall" class="learning__overall" aria-label="跨书总统计">
-      <button
-        type="button"
-        class="learning__overall-stat"
-        @click="openHistory('all')"
-      >
-        <span class="learning__overall-value">{{ overall.answered }}</span>
-        <span class="learning__overall-label">累计作答</span>
-      </button>
-      <button
-        type="button"
-        class="learning__overall-stat"
-        @click="openHistory('correct')"
-      >
-        <span class="learning__overall-value">{{ overall.correct }}</span>
-        <span class="learning__overall-label">累计答对</span>
-      </button>
-      <button
-        type="button"
-        class="learning__overall-stat"
-        @click="openHistory('wrong')"
-      >
-        <span class="learning__overall-value">{{ overall.wrong }}</span>
-        <span class="learning__overall-label">累计答错</span>
-      </button>
-      <div class="learning__overall-stat learning__overall-stat--static">
-        <span class="learning__overall-value">{{ overall.accuracy }}%</span>
-        <span class="learning__overall-label">总正确率</span>
-      </div>
-    </div>
-
     <!-- 答题历史弹层：过去答过的题、自己的答案、对错与来源书名，分页可翻。 -->
     <div v-if="historyOpen" class="learning__history" role="dialog" aria-label="答题历史">
       <div class="learning__history-head">
@@ -445,6 +358,19 @@ onMounted(async () => {
         <NButton size="small" secondary class="learning__history-close" @click="closeHistory">
           关闭
         </NButton>
+      </div>
+      <div class="learning__history-filters" role="group" aria-label="筛选">
+        <button
+          v-for="(label, key) in HISTORY_FILTERS"
+          :key="key"
+          type="button"
+          class="learning__history-filter"
+          :aria-pressed="historyFilter === key"
+          :data-test="`history-${key}`"
+          @click="historyFilter = key"
+        >
+          {{ label }}
+        </button>
       </div>
       <p v-if="historyFilter !== 'all'" class="learning__history-filter-note">
         仅显示当前页中{{ historyFilter === "correct" ? "答对" : "答错" }}的记录（翻页可查看更多）。
@@ -495,7 +421,7 @@ onMounted(async () => {
     <!-- 二次确认：说清删什么、不删什么（假设⑧）。 -->
     <div v-if="confirming" class="learning__confirm" role="alertdialog">
       <p class="learning__confirm-text">
-        将永久删除这本书的全部学习记录（含刷题作答与错题），无法恢复；划线保留，不受影响。账号、授权与激活码不受影响。确定继续吗？
+        将永久删除这本书的全部学习记录（含费曼对话树、刷题作答与错题），无法恢复；划线保留，不受影响。账号、授权与激活码不受影响。确定继续吗？
       </p>
       <div class="learning__confirm-actions">
         <NButton size="small" secondary @click="cancelPurge">取消</NButton>
@@ -508,48 +434,121 @@ onMounted(async () => {
     <NSpin v-if="loading" class="learning__spin" />
 
     <template v-else-if="dashboard">
-      <!-- 统计条：全部来自后端聚合，前端不重算。 -->
+      <!-- 统计：全部来自后端聚合，前端不重算。 -->
       <div class="learning__stats">
-        <div class="learning__stat">
-          <span class="learning__stat-value">{{ dashboard.stats.total_attempts }}</span>
-          <span class="learning__stat-label">累计作答</span>
-        </div>
-        <div class="learning__stat">
-          <span class="learning__stat-value">{{ accuracyText }}</span>
-          <span class="learning__stat-label">正确率</span>
-        </div>
         <div class="learning__stat">
           <span class="learning__stat-value">{{ dashboard.stats.feynman_rounds }}</span>
           <span class="learning__stat-label">费曼轮次</span>
         </div>
         <div class="learning__stat">
-          <span class="learning__stat-value">{{ dashboard.stats.weak_concept_count }}</span>
-          <span class="learning__stat-label">薄弱概念</span>
+          <span class="learning__stat-value">{{ dashboard.stats.mastered_concept_count }}</span>
+          <span class="learning__stat-label">已掌握</span>
         </div>
         <div class="learning__stat">
           <span class="learning__stat-value">{{ dashboard.stats.half_concept_count ?? 0 }}</span>
           <span class="learning__stat-label">半掌握</span>
         </div>
         <div class="learning__stat">
-          <span class="learning__stat-value">{{ dashboard.stats.mastered_concept_count }}</span>
-          <span class="learning__stat-label">已掌握</span>
+          <span class="learning__stat-value">{{ dashboard.stats.weak_concept_count }}</span>
+          <span class="learning__stat-label">薄弱概念</span>
         </div>
+        <div class="learning__stat">
+          <span class="learning__stat-value">{{ accuracyText }}</span>
+          <span class="learning__stat-label">正确率（{{ dashboard.stats.total_attempts }} 次作答）</span>
+        </div>
+        <!-- 跨书累计：点开看全部书的答题历史。 -->
+        <button
+          v-if="overall"
+          type="button"
+          class="learning__stat learning__stat--link"
+          data-test="open-history"
+          @click="openHistory"
+        >
+          <span class="learning__stat-value">{{ overall.answered }}</span>
+          <span class="learning__stat-label">全部书籍做题，对 {{ overall.accuracy }}% · 看历史</span>
+        </button>
       </div>
 
-      <!-- 今日待复习（C8）。 -->
-      <section class="learning__block">
+      <!-- 我的费曼学习树：选一次学习，左边看树，右边接着学。 -->
+      <section ref="treeBlock" class="learning__block" data-test="board-trees">
+        <h2 class="learning__block-title">我的费曼学习树</h2>
+        <EmptyState
+          v-if="trees.length === 0"
+          description="还没有费曼学习记录。打开一篇笔记，在 AI 胶囊里选「费曼」就能开始。"
+        />
+        <template v-else>
+          <div class="learning__tree-tabs" role="tablist" aria-label="费曼学习记录">
+            <button
+              v-for="item in trees"
+              :key="item.id"
+              type="button"
+              role="tab"
+              class="learning__tree-tab"
+              :aria-selected="openTree?.id === item.id"
+              :data-test="`tree-tab-${item.id}`"
+              @click="showTree(item.id)"
+            >
+              <span class="learning__tree-name">{{ item.title }}</span>
+              <span class="learning__tree-meta">
+                {{ treeDate(item.created_at) }} · 讲清 {{ item.mastered }}/{{ item.total }}
+                <template v-if="item.status === 'active'"> · 未完成</template>
+                <template v-if="item.branches_open > 0"> · {{ item.branches_open }} 条分叉</template>
+              </span>
+            </button>
+          </div>
+          <p v-if="openTree === null && feynman.error" class="learning__error" role="alert">
+            {{ feynman.error }}
+          </p>
+          <div v-if="openTree" class="learning__tree" data-test="open-tree">
+            <div class="learning__tree-map">
+              <FeynmanTree
+                :nodes="feynman.nodes"
+                :active-id="feynman.focusId ?? feynman.currentMain?.id"
+                @select="(id) => feynman.focusOn(id)"
+              />
+            </div>
+            <FeynmanTalk class="learning__tree-talk">
+              <p v-if="feynman.status === 'closed' && feynman.focusId === null" class="learning__hint">
+                这一轮已经结束。点左边任意节点看当时的问答，点分叉可以继续追问。
+              </p>
+            </FeynmanTalk>
+          </div>
+        </template>
+      </section>
+
+      <!-- 今日待复习：没掌握的知识点 + 差在哪 + 去哪补。 -->
+      <section class="learning__block" data-test="board-review">
         <h2 class="learning__block-title">
           今日待复习
-          <span class="learning__badge">{{ reviewDue?.count ?? 0 }}</span>
+          <span class="learning__badge">{{ reviewItems.length }}</span>
         </h2>
-        <EmptyState
-          v-if="!reviewDue || reviewDue.items.length === 0"
-          description="今天没有需要复习的概念。"
-        />
-        <ul v-else class="learning__list">
-          <li v-for="(item, index) in reviewDue.items" :key="index" class="learning__row">
-            <span class="learning__concept">{{ item.concept_name }}</span>
-            <span v-if="item.chapter" class="learning__chapter">{{ item.chapter }}</span>
+        <EmptyState v-if="reviewItems.length === 0" description="今天没有需要复习的知识点。" />
+        <ul v-else class="learning__review-list">
+          <li v-for="item in reviewItems" :key="item.concept_name" class="learning__review">
+            <div class="learning__review-head">
+              <span class="learning__concept">{{ item.concept_name }}</span>
+              <span class="learning__severity" :data-status="item.status">
+                {{ item.detail?.severity ?? zhStatus(item.status) }}
+              </span>
+              <!-- 来源标注：用户据此知道该回哪种模式重练；旧记录无来源则不显示。 -->
+              <span v-if="item.detail?.source" class="learning__source">
+                {{ item.detail.source === "feynman" ? "费曼讲解" : "命题测验" }}
+              </span>
+              <span v-if="item.chapter" class="learning__chapter">{{ item.chapter }}</span>
+              <NButton
+                v-if="item.detail?.session_id"
+                class="learning__review-go"
+                size="tiny"
+                data-test="go-fork"
+                @click="goToFork(item.detail)"
+              >
+                去弄懂
+              </NButton>
+            </div>
+            <p v-if="item.detail?.evidence" class="learning__evidence">{{ item.detail.evidence }}</p>
+            <p v-if="item.detail?.suggestion && !item.detail.session_id" class="learning__suggestion">
+              {{ item.detail.suggestion }}
+            </p>
           </li>
         </ul>
       </section>
@@ -583,224 +582,20 @@ onMounted(async () => {
         </table>
       </section>
 
-      <!-- 薄弱点清单（费曼 D7 落库后的样子）。 -->
-      <section class="learning__block">
-        <h2 class="learning__block-title">薄弱点清单</h2>
-        <EmptyState
-          v-if="dashboard.weaknesses.length === 0"
-          description="暂无薄弱点记录。"
-        />
-        <ol v-else class="learning__weak-list">
-          <li v-for="(item, index) in dashboard.weaknesses" :key="index" class="learning__weak">
-            <div class="learning__weak-head">
-              <span class="learning__concept">{{ item.concept_name }}</span>
-              <span class="learning__severity" :data-severity="item.severity">
-                {{ item.severity }}
-              </span>
-              <!-- 1.1（N08）：来源标注。费曼与命题共用这份薄弱点数据面，
-                   标出来源用户才知道该回哪种模式重练。旧记录无来源则不显示。 -->
-              <span v-if="item.source" class="learning__source" :data-source="item.source">
-                {{ item.source === "feynman" ? "费曼讲解" : "命题测验" }}
-              </span>
-              <span v-if="item.chapter" class="learning__chapter">{{ item.chapter }}</span>
-            </div>
-            <p class="learning__evidence">{{ item.evidence }}</p>
-            <p class="learning__suggestion">{{ item.suggestion }}</p>
-            <p v-if="item.ref_node_title" class="learning__ref">
-              延伸阅读：{{ item.ref_node_title }}
-            </p>
-          </li>
-        </ol>
-      </section>
+      <details v-if="mastered.length > 0" class="learning__fold" data-test="board-mastered">
+        <summary>已掌握的知识点（{{ mastered.length }}）</summary>
+        <p class="learning__mastered">{{ mastered.map((c) => c.concept_name).join("、") }}</p>
+      </details>
 
-      <!-- v1.8 概念掌握：状态中文映射 + 探究深度维度（后端判定，前端只展示）。 -->
-      <section class="learning__block" data-test="board-concepts">
-        <h2 class="learning__block-title">概念掌握</h2>
-        <EmptyState v-if="dashboard.concepts.length === 0" description="暂无概念掌握记录。" />
-        <table v-else class="learning__table">
-          <thead>
-            <tr>
-              <th>概念</th>
-              <th>章节</th>
-              <th>作答</th>
-              <th>状态</th>
-              <th>探究深度</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="row in dashboard.concepts"
-              :key="row.concept_name"
-              class="learning__concept-row"
-            >
-              <td>{{ row.concept_name }}</td>
-              <td>{{ row.chapter ?? "—" }}</td>
-              <td>{{ row.attempts }}</td>
-              <td>{{ zhStatus(row.status) }}</td>
-              <td>{{ row.depth ?? "—" }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-
-      <!-- v1.8 探究轨迹：每轮一个入口，点开看该轮全树；旧数据无轨迹给逐字文案。 -->
-      <section class="learning__block" data-test="board-trails">
-        <h2 class="learning__block-title">探究轨迹</h2>
-        <EmptyState v-if="tracks.length === 0" description="还没有费曼探究记录。" />
-        <template v-else>
-          <ul class="learning__track-list">
-            <li v-for="track in tracks" :key="track.round_id">
-              <button
-                type="button"
-                class="learning__track-item"
-                :data-active="selectedTrack?.round_id === track.round_id ? 'true' : 'false'"
-                @click="selectTrack(track)"
-              >
-                <span class="learning__track-chapter">{{ track.chapter ?? "综合" }}</span>
-                <span class="learning__track-date">{{ trackDate(track) }}</span>
-                <span class="learning__track-count">{{ track.tree.length }} 个节点</span>
-              </button>
-            </li>
-          </ul>
-          <Transition name="track-expand">
-            <div v-if="selectedTrack" class="learning__track-detail">
-              <p v-if="!selectedTrack.has_trace" class="learning__track-empty">
-                该轮无轨迹记录
-              </p>
-              <div v-else class="learning__track-scroll">
-                <svg
-                  class="learning__track-tree"
-                  :width="trackCanvasWidth"
-                  :height="trackLayout.height"
-                  role="img"
-                  aria-label="该轮费曼探究轨迹树"
-                >
-                  <line
-                    v-for="edge in trackLayout.edges"
-                    :key="`${edge.from}-${edge.to}-${edge.kind}`"
-                    :class="`learning__track-edge learning__track-edge--${edge.kind}`"
-                    v-bind="trackEdgeCoords(edge)"
-                  />
-                  <g v-for="p in trackLayout.nodes" :key="p.data.index">
-                    <circle
-                      :cx="p.x"
-                      :cy="p.y"
-                      r="10"
-                      :fill="trackNodeColor(p.data.verdict)"
-                      :stroke="p.data.drift ? '#ff9f43' : 'transparent'"
-                      stroke-width="2"
-                    />
-                    <text :x="p.x + 16" :y="p.y - 2" class="learning__track-label">
-                      {{ p.data.concept }}
-                    </text>
-                    <text :x="p.x + 16" :y="p.y + 14" class="learning__track-verdict">
-                      {{ verdictLabel(p.data.verdict) }}
-                    </text>
-                    <text
-                      v-if="isForkNode(p.data)"
-                      :x="p.x"
-                      :y="p.y + 4"
-                      text-anchor="middle"
-                      class="learning__track-fork"
-                    >
-                      ★
-                    </text>
-                  </g>
-                </svg>
-              </div>
-            </div>
-          </Transition>
-        </template>
-      </section>
-
-      <!-- v1.8 追问热点：被追问最多的概念排行（后端聚合，前 10）。 -->
-      <section class="learning__block" data-test="board-hotspots">
-        <h2 class="learning__block-title">追问热点</h2>
-        <EmptyState v-if="hotspots.length === 0" description="还没有分叉追问记录。" />
-        <ol v-else class="learning__hotspot-list">
-          <li v-for="item in hotspots" :key="item.concept" class="learning__hotspot">
-            <span class="learning__concept">{{ item.concept }}</span>
-            <span class="learning__hotspot-count">追问 {{ item.count }} 次</span>
-          </li>
-        </ol>
-      </section>
-
-      <!-- v1.8 偏航统计：总次数、主线完成率（已判定主线节点占比）、Top 与逐轮明细。 -->
-      <section class="learning__block" data-test="board-drift">
-        <h2 class="learning__block-title">偏航统计</h2>
-        <div class="learning__drift-summary">
-          <div class="learning__drift-stat">
-            <span class="learning__drift-value">{{ driftStats.total_drifts }}</span>
-            <span class="learning__drift-label">偏航总次数</span>
-          </div>
-          <div class="learning__drift-stat">
-            <span class="learning__drift-value">{{ driftStats.mainline_completion_pct }}%</span>
-            <span class="learning__drift-label">主线完成率</span>
-          </div>
+      <details v-if="legacy.length > 0" class="learning__fold" data-test="board-legacy">
+        <summary>改版前的费曼记录（{{ legacy.length }}，只能查看）</summary>
+        <div v-for="item in legacy" :key="item.track.round_id" class="learning__legacy">
+          <p class="learning__tree-meta">
+            {{ item.track.chapter ?? "综合" }} · {{ treeDate(item.track.created_at) }}
+          </p>
+          <FeynmanTree :nodes="item.nodes" readonly />
         </div>
-        <EmptyState v-if="driftStats.total_drifts === 0" description="还没有偏航记录，主线走得很稳。" />
-        <template v-else>
-          <ul class="learning__list">
-            <li v-for="item in driftStats.top_concepts" :key="item.concept" class="learning__row">
-              <span class="learning__concept">{{ item.concept }}</span>
-              <span class="learning__chapter">偏航 {{ item.count }} 次</span>
-            </li>
-          </ul>
-          <ul class="learning__drift-rounds">
-            <li
-              v-for="item in driftStats.per_round"
-              :key="item.round_id"
-              class="learning__drift-round"
-            >
-              轮次 {{ item.round_id }}：偏航 {{ item.drift_count }} 次
-            </li>
-          </ul>
-        </template>
-      </section>
-
-      <!-- v1.8 概念网络：跨章关联小图谱，确定性网格布局（每行 4 节点），虚线为关联边。 -->
-      <section class="learning__block" data-test="board-network">
-        <h2 class="learning__block-title">概念网络</h2>
-        <EmptyState v-if="network.nodes.length === 0" description="还没有跨章概念关联。" />
-        <svg
-          v-else
-          class="learning__network"
-          :width="networkWidth"
-          :height="networkHeight"
-          role="img"
-          aria-label="跨章概念关联网络"
-        >
-          <line
-            v-for="edge in networkEdges"
-            :key="edge.key"
-            class="learning__network-edge"
-            :x1="edge.x1"
-            :y1="edge.y1"
-            :x2="edge.x2"
-            :y2="edge.y2"
-          />
-          <g
-            v-for="(node, i) in network.nodes"
-            :key="node.concept"
-            class="learning__network-node"
-          >
-            <circle
-              :cx="networkPos(i).x"
-              :cy="networkPos(i).y"
-              r="10"
-              class="learning__network-dot"
-            />
-            <text
-              :x="networkPos(i).x"
-              :y="networkPos(i).y + 26"
-              text-anchor="middle"
-              class="learning__network-label"
-            >
-              {{ node.concept }}
-            </text>
-          </g>
-        </svg>
-      </section>
+      </details>
     </template>
 
     <EmptyState v-else-if="!errorMsg" description="选择一本书查看学习看板。" />
@@ -825,7 +620,7 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
-  max-width: 960px;
+  max-width: 1120px;
   margin: 0 auto;
 }
 
@@ -842,7 +637,8 @@ onMounted(async () => {
 }
 
 .learning__space {
-  min-width: 180px;
+  flex: 0 1 280px;
+  width: auto;
 }
 
 .learning__head-actions {
@@ -922,29 +718,11 @@ onMounted(async () => {
   font-size: var(--fs-xs);
 }
 
-.learning__list,
-.learning__weak-list {
-  margin: 0;
-  padding-left: var(--sp-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
-
-.learning__row,
-.learning__weak-head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex-wrap: wrap;
-}
-
 .learning__concept {
   font-weight: 600;
 }
 
-.learning__chapter,
-.learning__ref {
+.learning__chapter {
   font-size: var(--fs-xs);
   color: var(--c-text-faint);
 }
@@ -965,14 +743,8 @@ onMounted(async () => {
   color: var(--c-accent);
 }
 
-.learning__source[data-source="quiz_review_queue"] {
-  background: var(--c-bg-elev);
-  color: var(--c-text-muted);
-}
-
 .learning__evidence,
-.learning__suggestion,
-.learning__ref {
+.learning__suggestion {
   margin: var(--sp-1) 0 0;
   font-size: var(--fs-sm);
   line-height: 1.7;
@@ -1004,45 +776,6 @@ onMounted(async () => {
   align-self: center;
 }
 
-/* 跨书总统计条（v1.2.4）：前三个数字是按钮（点开历史层），正确率是静态格。 */
-.learning__overall {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: var(--sp-3);
-}
-
-.learning__overall-stat {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  padding: var(--sp-3);
-  border: 1px solid var(--c-border);
-  border-radius: var(--sp-3);
-  background: var(--c-bg-elev);
-  font: inherit;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.learning__overall-stat:not(.learning__overall-stat--static):hover {
-  border-color: var(--c-accent);
-}
-
-.learning__overall-stat--static {
-  cursor: default;
-}
-
-.learning__overall-value {
-  font-size: var(--fs-lg);
-  font-weight: 600;
-}
-
-.learning__overall-label {
-  font-size: var(--fs-xs);
-  color: var(--c-text-muted);
-}
-
 /* 答题历史弹层：页内卡片式，随外层滚动，不另起 fixed 遮罩。 */
 .learning__history {
   display: flex;
@@ -1070,6 +803,26 @@ onMounted(async () => {
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
+}
+
+.learning__history-filters {
+  display: flex;
+  gap: var(--sp-2);
+}
+.learning__history-filter {
+  min-height: 32px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.learning__history-filter[aria-pressed="true"] {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
 }
 
 .learning__history-list {
@@ -1143,208 +896,136 @@ onMounted(async () => {
   color: var(--c-text-muted);
 }
 
-/* v1.8 探究轨迹：轮次入口按钮 + 内联全树 SVG（确定性布局，与实时树同一套几何）。 */
-.learning__track-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
-
-.learning__track-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
-  border-radius: var(--sp-2);
-  background: var(--c-bg-elev);
-  font: inherit;
+.learning__stat--link {
+  background: none;
   color: inherit;
+  font: inherit;
   text-align: left;
   cursor: pointer;
 }
-
-.learning__track-item:hover,
-.learning__track-item[data-active="true"] {
+.learning__stat--link:hover {
   border-color: var(--c-accent);
 }
 
-.learning__track-chapter {
-  font-weight: 600;
-  font-size: var(--fs-sm);
-}
-
-.learning__track-date,
-.learning__track-count {
-  font-size: var(--fs-xs);
-  color: var(--c-text-muted);
-}
-
-.learning__track-count {
-  margin-left: auto;
-}
-
-.learning__track-empty {
-  margin: 0;
-  font-size: var(--fs-sm);
-  color: var(--c-text-muted);
-}
-
-.learning__track-detail {
-  margin-top: var(--sp-3);
-}
-
-/* v2.0：窄屏/平板横向滚动看全树，不再压缩裁切标签。 */
-.learning__track-scroll {
+/* 费曼学习树：上面选哪一次，下面左树右对话。 */
+.learning__tree-tabs {
+  display: flex;
+  gap: var(--sp-2);
   overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
+  padding-bottom: var(--sp-1);
 }
-
-.learning__track-tree {
-  display: block;
+.learning__tree-tab {
+  flex: none;
+  max-width: 260px;
+  min-height: 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--c-border);
-  border-radius: var(--sp-3);
+  border-radius: var(--r-lg);
+  background: var(--c-bg-elev);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.learning__tree-tab:hover,
+.learning__tree-tab[aria-selected="true"] {
+  border-color: var(--c-accent);
+}
+.learning__tree-tab[aria-selected="true"] {
+  background: var(--c-accent-soft);
+}
+.learning__tree-name {
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.learning__tree-meta {
+  margin: 0;
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+}
+.learning__tree {
+  display: grid;
+  grid-template-columns: minmax(260px, 2fr) 3fr;
+  height: min(560px, 66vh);
+  overflow: hidden;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
   background: var(--c-bg-elev);
 }
-
-/* v2.0：展开/收起动效（高度+透明度+轻位移）。 */
-.track-expand-enter-active,
-.track-expand-leave-active {
-  transition:
-    opacity 0.22s ease,
-    transform 0.22s ease;
-  overflow: hidden;
+.learning__tree-map {
+  overflow-y: auto;
+  padding: var(--sp-4) var(--sp-3);
+  border-right: 1px solid var(--c-border);
 }
-
-.track-expand-enter-from,
-.track-expand-leave-to {
-  opacity: 0;
-  transform: translateY(-6px);
+.learning__tree-talk {
+  min-width: 0;
+  min-height: 0;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .track-expand-enter-active,
-  .track-expand-leave-active {
-    transition: none;
+.learning__hint {
+  margin: 0;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+}
+@media (max-width: 900px) {
+  .learning__tree {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
+    height: 86vh;
+  }
+  .learning__tree-map {
+    border-right: 0;
+    border-bottom: 1px solid var(--c-border);
   }
 }
 
-.learning__track-edge {
-  stroke: rgba(91, 140, 255, 0.55);
-  stroke-width: 2;
-}
-
-.learning__track-edge--followup {
-  stroke: rgba(155, 107, 255, 0.65);
-}
-
-.learning__track-edge--drift {
-  stroke: rgba(255, 159, 67, 0.8);
-}
-
-.learning__track-edge--related {
-  stroke: rgba(155, 107, 255, 0.45);
-  stroke-dasharray: 4 4;
-}
-
-.learning__track-label {
-  font-size: 12px;
-  fill: var(--c-text);
-}
-
-.learning__track-verdict {
-  font-size: 10px;
-  fill: var(--c-text-muted);
-}
-
-.learning__track-fork {
-  font-size: 12px;
-  fill: #ffd76a;
-}
-
-/* v1.8 追问热点 / 偏航统计。 */
-.learning__hotspot-list {
-  margin: 0;
-  padding-left: var(--sp-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
-
-.learning__hotspot {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-}
-
-.learning__hotspot-count {
-  font-size: var(--fs-xs);
-  color: var(--c-text-muted);
-}
-
-.learning__drift-summary {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: var(--sp-3);
-}
-
-.learning__drift-stat {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  padding: var(--sp-3);
-  border: 1px solid var(--c-border);
-  border-radius: var(--sp-3);
-}
-
-.learning__drift-value {
-  font-size: var(--fs-lg);
-  font-weight: 600;
-}
-
-.learning__drift-label {
-  font-size: var(--fs-xs);
-  color: var(--c-text-muted);
-}
-
-.learning__drift-rounds {
+.learning__review-list {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+.learning__review {
+  padding: var(--sp-3) 0;
+  border-bottom: 1px solid var(--c-border);
+}
+.learning__review-head {
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.learning__review-go {
+  margin-left: auto;
+}
+.learning__severity[data-status="weak"] {
+  background: var(--co-danger-bg);
+  color: var(--co-danger-title);
+}
+.learning__severity[data-status="half"] {
+  background: var(--co-notice-bg);
+  color: var(--co-notice-title);
 }
 
-.learning__drift-round {
-  font-size: var(--fs-xs);
+.learning__fold summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
   color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  cursor: pointer;
 }
-
-/* v1.8 概念网络：确定性网格小图谱，虚线为跨章关联边。 */
-.learning__network {
-  max-width: 100%;
-  border: 1px solid var(--c-border);
-  border-radius: var(--sp-3);
-  background: var(--c-bg-elev);
+.learning__mastered {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.9;
 }
-
-.learning__network-edge {
-  stroke: rgba(155, 107, 255, 0.5);
-  stroke-width: 1.5;
-  stroke-dasharray: 5 4;
-}
-
-.learning__network-dot {
-  fill: rgba(91, 140, 255, 0.85);
-}
-
-.learning__network-label {
-  font-size: 11px;
-  fill: var(--c-text);
+.learning__legacy {
+  padding: var(--sp-3) 0;
 }
 </style>

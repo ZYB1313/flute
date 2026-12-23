@@ -100,7 +100,7 @@ const showResumeFeynman = computed(
   () => !barHidden.value && mode.value === "feynman" && feynmanResumable.value,
 );
 
-/** 费曼是否已开轮（setup/idle 之外才算有会话）。 */
+/** 费曼是否已有属于本书的会话（设置页不算）。 */
 const feynmanActive = computed(
   () =>
     feynman.status !== "idle" &&
@@ -111,63 +111,33 @@ const feynmanActive = computed(
 /** 问答是否有历史（含流式中的占位）。 */
 const chatActive = computed(() => ai.messages.length > 0 && ai.spaceSlug === props.slug);
 
-/** 输入是否可用：选了问答/费曼、且当前没有流在跑。 */
-const busy = computed(() => {
-  if (mode.value === "chat") {
-    return ai.status === "streaming" || ai.status === "queued";
-  }
-  if (mode.value === "feynman") {
-    return feynman.inFlight || feynman.status === "streaming";
-  }
-  return false;
-});
-
-const canInput = computed(() => {
-  if (!props.slug || mode.value === null || mode.value === "quiz") return false;
-  return !busy.value;
-});
+/** 输入是否可用：费曼与命题都在各自的面板里作答，胶囊只承担问答输入。 */
+const canInput = computed(
+  () =>
+    props.slug !== "" &&
+    mode.value === "chat" &&
+    ai.status !== "streaming" &&
+    ai.status !== "queued",
+);
 
 const placeholder = computed(() => {
   if (mode.value === null) return "请先选择模式";
   if (mode.value === "quiz") return "命题测验请在浮窗内作答";
-  if (mode.value === "feynman") {
-    if (!feynmanActive.value) return "输入任意内容，开启费曼讲解";
-    if (feynman.status === "awaiting") return "用自己的话讲一讲…";
-    return "费曼本轮进行中…";
-  }
+  if (mode.value === "feynman") return "费曼讲解请在面板内作答";
   return "向 AI 提问，回车发送";
 });
 
-/** 气泡浮层可见：有对话内容且对应模式会话属于当前书。 */
-const bubblesVisible = computed(() => {
-  if (mode.value === "chat") return chatActive.value;
-  if (mode.value === "feynman") return feynmanActive.value && feynmanBubbles.value.length > 0;
-  return false;
-});
+/** 气泡浮层可见：只有问答在胶囊里冒气泡。 */
+const bubblesVisible = computed(() => mode.value === "chat" && chatActive.value);
 
 interface Bubble {
   role: "user" | "assistant";
   content: string;
 }
 
-/** 费曼历史 + 当前助手正文映射成气泡（收尾清单不在胶囊里展开，去完整面板看）。 */
-const feynmanBubbles = computed<Bubble[]>(() => {
-  const items: Bubble[] = feynman.history
-    .filter((m) => m.content.trim() !== "")
-    .map((m) => ({
-      role: m.role === "user" ? "user" : "assistant",
-      content: m.content,
-    }));
-  if (feynman.assistantText.trim() !== "") {
-    items.push({ role: "assistant", content: feynman.assistantText });
-  }
-  return items;
-});
-
 /** 当前模式最近 6 条气泡（旧消息渐隐，最新一条最清晰）。 */
 const bubbles = computed<Bubble[]>(() => {
-  const source = mode.value === "feynman" ? feynmanBubbles.value : ai.messages;
-  return source
+  return ai.messages
     .filter((m) => m.content.trim() !== "")
     .slice(-6)
     .map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: m.content }));
@@ -201,6 +171,12 @@ function onCapsuleClick(): void {
   // 未选模式：点胶囊任意处拉抽屉；已选模式：聚焦输入（chip 单独处理换模式）。
   if (mode.value === null) {
     drawerOpen.value = true;
+    return;
+  }
+  // 费曼在面板里作答：点胶囊就回到面板，而不是对着不能输入的框发呆。
+  if (mode.value === "feynman") {
+    if (feynmanResumable.value) resumeFeynman();
+    else expandPanel("feynman");
     return;
   }
   if (canInput.value) inputRef.value?.focus();
@@ -241,32 +217,13 @@ function selectMode(next: "chat" | "feynman" | "quiz"): void {
   quiz.open(props.slug, chapterHint.value);
 }
 
-/** 发送：问答走 ai.send；费曼 setup 态首输开轮，awaiting 态提交讲述。 */
+/** 发送提问。 */
 async function submit(): Promise<void> {
   const value = text.value.trim();
   if (!value || !canInput.value) return;
-  if (mode.value === "chat") {
-    ai.setInput(value);
-    text.value = "";
-    await ai.send();
-    return;
-  }
-  if (mode.value === "feynman") {
-    if (!feynmanActive.value) {
-      // 首次输入：默认参数开轮（章节取当前笔记；无章节时提示去完整面板配置）。
-      if (chapterHint.value.trim() === "") {
-        feynman.open(props.slug, "");
-        return;
-      }
-      text.value = "";
-      await feynman.start();
-      return;
-    }
-    if (feynman.status === "awaiting") {
-      text.value = "";
-      await feynman.submitAnswer(value);
-    }
-  }
+  ai.setInput(value);
+  text.value = "";
+  await ai.send();
 }
 
 function onKeydown(event: KeyboardEvent): void {

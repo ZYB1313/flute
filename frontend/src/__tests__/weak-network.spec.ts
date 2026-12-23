@@ -19,28 +19,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const streamApi = vi.hoisted(() => ({ streamChat: vi.fn() }));
 vi.mock("@/api/aiStream", () => streamApi);
 
-const feynmanApi = vi.hoisted(() => ({ streamFeynmanTurn: vi.fn() }));
-// store 还从这个模块取常量与其他函数，mock 必须一并提供，
-// 否则加载 store 时就报 "No export defined on the mock"。
-vi.mock("@/api/feynman", () => ({
-  ...feynmanApi,
-  MIN_QUESTIONS: 3,
-  MAX_QUESTIONS: 10,
-  DEFAULT_QUESTIONS: 6,
-  DEFAULT_PERSONA: "student",
-  PERSONA_LABELS: { student: "好奇的学生", teacher: "循循善诱的教师" },
-  DEFAULT_GUIDE: "exam",
-  GUIDE_LABELS: { exam: "备考复习", explore: "深度探索" },
-  GUIDE_HINT: "深度探索模式下，AI 会更多地引导用户理解概念；备考复习模式下，AI 会更多地引导用户练习解题",
-  SEVERITY_VALUES: ["错误", "未作答", "讲后仍未通过", "含糊", "部分正确"],
-  LEVEL_LABELS: { beginner: "入门", intermediate: "进阶", advanced: "熟练" },
-  fetchDashboard: vi.fn(),
-  fetchReviewDue: vi.fn(),
-  signedExportUrl: vi.fn(async () => "/api/v1/learning/export?e=1&u=x&n=y&s=z"),
-  purgeLearningData: vi.fn(),
+const feynmanApi = vi.hoisted(() => ({
+  streamFeynman: vi.fn(),
+  fetchFeynmanSession: vi.fn(),
+  planFeynman: vi.fn(async () => null),
+  listFeynmanSessions: vi.fn(async () => []),
 }));
+vi.mock("@/api/feynman", async (load) => ({ ...(await load<object>()), ...feynmanApi }));
 
 import { ApiError } from "@/api/client";
+
+import { forked, node } from "./_feynman";
 
 type Ev =
   | { type: "delta"; text: string }
@@ -240,50 +229,36 @@ describe("费曼：弱网一次性渲染", () => {
     vi.unstubAllGlobals();
   });
 
-  /**
-   * 走真实状态机：open → start（第一题）→ submitAnswer（第二题）。
-   * 直接调内部的 runTurn 不行，它没导出，而且绕过状态前置条件的话
-   * 测的就不是用户真正走的那条路径。
-   */
-  async function runSecondTurn(weak: boolean): Promise<{
-    seen: string[];
-    store: Awaited<ReturnType<typeof import("@/stores/feynman")["useFeynmanStore"]>>;
-  }> {
+  /** 回答当前题，记录下一题文字每到一段时屏幕上的样子。 */
+  async function answer(weak: boolean) {
     weakNetwork(weak);
-    const seen: string[] = [];
     const { useFeynmanStore } = await import("@/stores/feynman");
-    const makeStream = (record: boolean) =>
-      (async function* () {
-        for (const part of ["第", "一", "题"]) {
-          yield { type: "delta" as const, text: part };
-          if (record) seen.push(useFeynmanStore().assistantText);
-        }
-        yield { type: "done" as const };
-      })();
-    feynmanApi.streamFeynmanTurn
-      .mockImplementationOnce(() => makeStream(false))
-      .mockImplementation(() => makeStream(true));
-
     const store = useFeynmanStore();
-    store.open("calc", "第一章");
-    await store.start();
-    store.setDraft("我的讲解");
-    await store.submitAnswer("我的讲解");
+    feynmanApi.fetchFeynmanSession.mockResolvedValue(forked());
+    await store.openSession("calc", "s1");
+    const seen: string[] = [];
+    feynmanApi.streamFeynman.mockImplementation(async function* () {
+      for (const text of ["第", "三", "题"]) {
+        yield { type: "delta", node_id: "m3", part: "question", text };
+        seen.push(store.nodes.find((n) => n.id === "m3")?.question ?? "");
+      }
+      yield { type: "node", node: node("m3", { status: "asked", question: "第三题" }) };
+      yield { type: "done" };
+    });
+    await store.submit("我的讲解");
     return { seen, store };
   }
 
   it("弱网下整轮收齐后一次性上屏，且按轮释放槽位", async () => {
-    const { seen, store } = await runSecondTurn(true);
+    const { seen, store } = await answer(true);
     expect(seen).toEqual(["", "", ""]);
-    expect(store.assistantText).toBe("第一题");
+    expect(store.nodes.find((n) => n.id === "m3")?.question).toBe("第三题");
     expect(store.inFlight).toBe(false);
-    expect(store.degradedRender).toBe(true);
   });
 
   it("好网下费曼仍逐字上屏", async () => {
-    const { seen, store } = await runSecondTurn(false);
-    expect(seen).toEqual(["第", "第一", "第一题"]);
-    expect(store.degradedRender).toBe(false);
+    const { seen } = await answer(false);
+    expect(seen).toEqual(["第", "第三", "第三题"]);
   });
 });
 
@@ -307,15 +282,15 @@ describe("费曼草稿持久化（K1）", () => {
 
   it("提交本轮后草稿清空（不残留到下一题）", async () => {
     weakNetwork(false);
-    feynmanApi.streamFeynmanTurn.mockImplementation(() =>
+    feynmanApi.fetchFeynmanSession.mockResolvedValue(forked());
+    feynmanApi.streamFeynman.mockImplementation(() =>
       fakeStream([{ type: "delta", text: "下一题" }, { type: "done" }]),
     );
     const { useFeynmanStore } = await import("@/stores/feynman");
     const store = useFeynmanStore();
-    store.open("calc", "第一章");
-    await store.start();
+    await store.openSession("calc", "s1");
     store.setDraft("本轮讲解");
-    await store.submitAnswer(store.draft);
+    await store.submit(store.draft);
     expect(store.draft).toBe("");
     expect(localStorage.getItem("kbsite.feynman.draft")).toBe("");
   });

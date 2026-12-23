@@ -43,22 +43,20 @@ async function setViewport(compact: boolean, narrow = false): Promise<void> {
 }
 
 vi.mock("@/api/aiStream", () => ({ streamChat: vi.fn() }));
-vi.mock("@/api/feynman", () => ({
-  LEVEL_LABELS: { beginner: "入门", intermediate: "进阶", advanced: "精通" },
-  PERSONA_LABELS: { student: "好奇的学生", teacher: "循循善诱的教师" },
-  DEFAULT_PERSONA: "student",
-  DEFAULT_GUIDE: "exam",
-  GUIDE_LABELS: { exam: "备考复习", explore: "深度探索" },
-  GUIDE_HINT: "引导档位说明",
-  MIN_QUESTIONS: 3,
-  MAX_QUESTIONS: 10,
-  DEFAULT_QUESTIONS: 6,
-  SEVERITY_VALUES: ["错误", "未作答", "讲后仍未通过", "含糊", "部分正确"],
-  streamFeynmanTurn: vi.fn(),
+vi.mock("@/api/feynman", async (load) => ({
+  ...(await load<object>()),
+  planFeynman: vi.fn(async () => null),
+  listFeynmanSessions: vi.fn(async () => []),
+  startFeynmanSession: vi.fn(),
+  fetchFeynmanSession: vi.fn(),
+  stopFeynmanSession: vi.fn(),
+  openFeynmanBranch: vi.fn(),
+  streamFeynman: vi.fn(),
   fetchDashboard: vi.fn(),
-  fetchReviewDue: vi.fn(),
-  signedExportUrl: vi.fn(async () => "/api/v1/learning/export"),
+  signedExportUrl: vi.fn(async (slug: string) => `/api/v1/learning/spaces/${slug}/export?e=1&u=x&n=y&s=z`),
   purgeLearningData: vi.fn(),
+  fetchOverallStats: vi.fn(),
+  fetchAnswerHistory: vi.fn(),
 }));
 vi.mock("@/api/quiz", () => ({
   QUIZ_LEVEL_LABELS: { understand: "概念辨析", apply: "知识应用", integrate: "综合运用" },
@@ -77,6 +75,8 @@ import { useAiStore } from "@/stores/ai";
 import { useFeynmanStore } from "@/stores/feynman";
 import { useQuizStore } from "@/stores/quiz";
 import { useUiStore } from "@/stores/ui";
+
+import { forked } from "./_feynman";
 
 const mockedStreamChat = vi.mocked(streamChat);
 
@@ -243,47 +243,23 @@ describe("费曼模式", () => {
     wrapper.unmount();
   });
 
-  it("setup 态首次输入触发开轮（章节来自文档广播）", async () => {
-    const { streamFeynmanTurn } = await import("@/api/feynman");
-    vi.mocked(streamFeynmanTurn).mockReturnValue(
-      (async function* () {
-        yield { type: "delta" as const, text: "第一题" };
-        yield { type: "done" as const, turn_index: 0 };
-      })(),
+  it("v3.3.0：费曼在面板里作答——胶囊不收输入，点胶囊条回到面板", async () => {
+    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
+    await wrapper.find("[data-test='capsule-bar']").trigger("click");
+    await wrapper.find("[data-test='capsule-mode-feynman']").trigger("click");
+    useUiStore().setAiRailOpen(false);
+    window.dispatchEvent(new CustomEvent("kbsite:dock-open", { detail: { open: false } }));
+    await nextTick();
+    const input = wrapper.find("[data-test='capsule-input']");
+    expect((input.element as HTMLInputElement).disabled).toBe(true);
+    const tabs: string[] = [];
+    window.addEventListener(
+      "kbsite:capsule-open-panel",
+      (e) => tabs.push((e as CustomEvent<{ tab: string }>).detail.tab),
+      { once: true },
     );
-    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
-    // 章节广播在挂载后到达（DocView 在 open() 完成后补发，见视图侧接线）。
-    window.dispatchEvent(new CustomEvent("kbsite:doc-chapter", { detail: { chapter: "极限" } }));
-    await nextTick();
     await wrapper.find("[data-test='capsule-bar']").trigger("click");
-    await wrapper.find("[data-test='capsule-mode-feynman']").trigger("click");
-    // 需求10：选费曼即展开边栏，胶囊条渐隐收起——输入改在边栏进行。
-    // submit 通路本身不变：边栏关闭胶囊返回后，setup 态首输仍触发开轮。
-    expect(wrapper.find("[data-test='capsule-input']").exists()).toBe(false);
-    useUiStore().setAiRailOpen(false);
-    window.dispatchEvent(new CustomEvent("kbsite:dock-open", { detail: { open: false } }));
-    await nextTick();
-    await wrapper.find("[data-test='capsule-input']").setValue("我来讲讲");
-    await wrapper.find("[data-test='capsule-input']").trigger("keydown", { key: "Enter" });
-    expect(vi.mocked(streamFeynmanTurn)).toHaveBeenCalledTimes(1);
-    wrapper.unmount();
-  });
-
-  it("awaiting 态输入走 submitAnswer", async () => {
-    const wrapper = mount(AiCapsule, { props: { slug: "book-a" } });
-    await wrapper.find("[data-test='capsule-bar']").trigger("click");
-    await wrapper.find("[data-test='capsule-mode-feynman']").trigger("click");
-    const feynman = useFeynmanStore();
-    const spy = vi.spyOn(feynman, "submitAnswer").mockResolvedValue(undefined);
-    // 直接摆到 awaiting：状态机本身由 feynman-store.spec 钉住。
-    feynman.status = "awaiting";
-    // 需求10：选费曼后胶囊收起；边栏关闭（dock-open:false）胶囊渐显返回。
-    useUiStore().setAiRailOpen(false);
-    window.dispatchEvent(new CustomEvent("kbsite:dock-open", { detail: { open: false } }));
-    await nextTick();
-    await wrapper.find("[data-test='capsule-input']").setValue("我的讲述");
-    await wrapper.find("[data-test='capsule-input']").trigger("keydown", { key: "Enter" });
-    expect(spy).toHaveBeenCalledWith("我的讲述");
+    expect(tabs).toEqual(["feynman"]);
     wrapper.unmount();
   });
 });
@@ -331,9 +307,10 @@ describe("V2.0.1 需求10：费曼边栏开合与胶囊收放", () => {
     await wrapper.find("[data-test='capsule-bar']").trigger("click");
     await wrapper.find("[data-test='capsule-mode-feynman']").trigger("click");
     const feynman = useFeynmanStore();
-    // 摆一个有内容的 awaiting 轮：close 会留快照（hasResumableRound）。
-    feynman.history.push({ role: "assistant", content: "第一题" });
-    feynman.status = "awaiting";
+    // 会话在服务端：关面板后随时能回来。
+    const { fetchFeynmanSession } = await import("@/api/feynman");
+    vi.mocked(fetchFeynmanSession).mockResolvedValue(forked());
+    await feynman.openSession("book-a", "s1");
     feynman.close();
     expect(feynman.hasResumableRound).toBe(true);
     // 边栏关闭：dock-open:false + 旗标复位 → 胶囊返回 + 恢复按钮出现。

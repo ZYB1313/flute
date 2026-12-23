@@ -161,6 +161,7 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
         "solve_attempts": 0,
         "solve_error_items": 0,
         "pbl_rows": 0,
+        "feynman_sessions": 0,
     }
     async with task_session(session) as db:
         cfg = await trial_config(db)
@@ -236,6 +237,15 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
                 )
                 pbl_rows += int(getattr(gone, "rowcount", 0) or 0)
             purged_rows["pbl_rows"] += pbl_rows
+            # v3.3.0：费曼对话树同口径逻辑删除（节点随会话不可见）。
+            from app.models.feynman_tree import FeynmanSession
+
+            trees = await db.execute(
+                update(FeynmanSession)
+                .where(FeynmanSession.user_id == user.id, FeynmanSession.deleted_at.is_(None))
+                .values(deleted_at=now)
+            )
+            purged_rows["feynman_sessions"] += int(getattr(trees, "rowcount", 0) or 0)
             user.trial_data_purged_at = now
             purged_accounts += 1
             await write_audit(
@@ -266,6 +276,7 @@ async def _purge_expired_trial_data_async(session: Any = None) -> dict[str, Any]
                 await db.execute(delete(SolveStep).where(SolveStep.attempt_id.in_(attempt_ids)))
                 await db.execute(delete(SolveErrorItem).where(SolveErrorItem.user_id == user.id))
                 await db.execute(delete(SolveAttempt).where(SolveAttempt.user_id == user.id))
+                await db.execute(delete(FeynmanSession).where(FeynmanSession.user_id == user.id))
                 await db.execute(delete(PblEvent).where(PblEvent.user_id == user.id))
                 await db.execute(delete(PblSession).where(PblSession.user_id == user.id))
                 await db.execute(delete(PblMastery).where(PblMastery.user_id == user.id))

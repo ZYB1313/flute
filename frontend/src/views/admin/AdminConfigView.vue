@@ -208,7 +208,9 @@ const GROUPS: GroupSchema[] = [
       "输出格式契约与问答安全底线由系统自动追加在末尾，改正文不会破坏它们；" +
       "整段清空保存则回退到代码内置版本。",
     fields: [
-      { key: "ai_feynman_system_prompt", label: "费曼模式提示词", control: "textarea", hint: "「好奇的学生」人设与判定/收尾规则；档位段与收尾契约系统自动追加" },
+      { key: "ai_feynman_ask_prompt", label: "费曼出题提示词", control: "textarea", hint: "怎么提问；考哪个知识点由系统指定" },
+      { key: "ai_feynman_judge_prompt", label: "费曼判定提示词", control: "textarea", hint: "怎么判断讲没讲清、怎么点评；输出格式系统自动追加" },
+      { key: "ai_feynman_branch_prompt", label: "费曼分叉提示词", control: "textarea", hint: "分叉里既答疑又请用户讲回来；输出格式系统自动追加" },
       { key: "ai_quiz_system_prompt", label: "命题模式提示词", control: "textarea", hint: "命题人角色与出题规则；JSON 输出契约系统自动追加" },
       { key: "ai_chat_system_prompt", label: "问答模式提示词", control: "textarea", hint: "书内问答角色与引用规则；安全底线（B1-B5）系统自动追加" },
     ],

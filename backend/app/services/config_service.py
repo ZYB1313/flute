@@ -108,6 +108,10 @@ _LONG_TEXT_KEYS: Final[frozenset[str]] = frozenset(
         "ai_system_prompt",
         # v1.2.6 需求4：费曼/命题/问答三模式提示词同为多段长文。
         "ai_feynman_system_prompt",
+        # v3.3.0 对话树：出题 / 判定 / 分叉辅导三份提示词，输出格式由代码恒追加。
+        "ai_feynman_ask_prompt",
+        "ai_feynman_judge_prompt",
+        "ai_feynman_branch_prompt",
         "ai_quiz_system_prompt",
         "ai_chat_system_prompt",
     }

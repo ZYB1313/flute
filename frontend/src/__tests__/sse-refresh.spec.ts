@@ -16,7 +16,7 @@ import type { AxiosRequestConfig } from "axios";
 
 import { streamChat } from "@/api/aiStream";
 import { http } from "@/api/client";
-import { streamFeynmanTurn } from "@/api/feynman";
+import { streamFeynman } from "@/api/feynman";
 import { streamQuiz } from "@/api/quiz";
 import { clearTokens, getAccessToken, setSession } from "@/api/token";
 
@@ -104,20 +104,8 @@ const CHANNELS: Array<{ name: string; open: () => AsyncGenerator<unknown> }> = [
     open: () => streamQuiz({ slug: "book-a", sessionType: "diagnostic", chapter: "极限" }),
   },
   {
-    name: "费曼 streamFeynmanTurn",
-    open: () =>
-      streamFeynmanTurn({
-        slug: "book-a",
-        chapter: "极限",
-        level: "beginner",
-        questionCount: 6,
-        turnIndex: 0,
-        userText: "",
-        history: [],
-        closing: false,
-        roundId: "r1",
-        persona: "student",
-      }),
+    name: "费曼 streamFeynman",
+    open: () => streamFeynman("book-a", "s1", "nodes/n1/answer", "我的讲解"),
   },
 ];
 

@@ -25,7 +25,8 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import AiPanel from "@/components/ai/AiPanel.vue";
 import FeynmanPanel from "@/components/ai/FeynmanPanel.vue";
-import FeynmanTree, { type FeynmanTreeNodeData } from "@/components/ai/FeynmanTree.vue";
+import FeynmanTree from "@/components/ai/FeynmanTree.vue";
+import FeynmanTreeWindow from "@/components/ai/FeynmanTreeWindow.vue";
 import QuizModal from "@/components/ai/QuizModal.vue";
 import BottomSheet from "@/components/common/BottomSheet.vue";
 import { useViewport } from "@/composables/useViewport";
@@ -41,7 +42,7 @@ const props = defineProps<{
   chapter?: string;
 }>();
 
-const { isCompact, isNarrow } = useViewport();
+const { isCompact } = useViewport();
 const ai = useAiStore();
 const feynman = useFeynmanStore();
 const quiz = useQuizStore();
@@ -85,8 +86,7 @@ function openTab(next: "chat" | "feynman"): void {
     ai.setMode("chat");
   } else if (
     feynman.spaceSlug !== props.slug ||
-    feynman.status === "idle" ||
-    feynman.status === "closed"
+    feynman.status === "idle"
   ) {
     // 只在无本书活轮时进 setup：resumeRound 恢复的轮次经胶囊事件重开边栏，
     // 不能被 open() 重置回 setup（V2.0.1 需求10）。
@@ -129,30 +129,23 @@ watch(
   },
 );
 
-/**
- * v1.8：对话树浮窗是否该出现——费曼标签开着且本轮已开跑（setup/idle 无轨迹）。
- * 宽屏悬浮笔记区上方（FeynmanTree 自带 fixed 液态玻璃）；≤900 抽屉内全屏覆盖。
- */
+/** 对话树该不该出现：正在学，且小结里没有已经展示着整棵树。 */
 const treeActive = computed(
   () =>
     open.value &&
     tab.value === "feynman" &&
+    feynman.session !== null &&
     feynman.status !== "idle" &&
-    feynman.status !== "setup",
+    feynman.status !== "setup" &&
+    (feynman.currentMain !== null || feynman.focusId !== null),
 );
 
-// ≤640 默认收起为角标（44px 命中区），点开才展开全屏树。
-watch(
-  isNarrow,
-  (narrow) => {
-    if (narrow) feynman.toggleTree(false);
-  },
-  { immediate: true },
-);
+/** 小屏上树会盖住对话，所以默认收起、点开才看；宽屏沿用用户上次的选择。 */
+const sheetTree = ref(false);
 
-/** 点 ★ 分叉（v1.8 §4.3）：恢复分叉时刻语境进入追问态，不占主题额度。 */
-function onTreeFork(node: FeynmanTreeNodeData): void {
-  feynman.startFollowup(node);
+function onTreeSelect(id: string): void {
+  sheetTree.value = false;
+  void feynman.focusOn(id);
 }
 
 defineExpose({ openTab, openQuiz, open });
@@ -196,29 +189,35 @@ defineExpose({ openTab, openQuiz, open });
         >
           费曼
         </button>
-      </div>
-      <div class="ai-dock__pane">
-        <AiPanel v-if="tab === 'chat'" />
-        <FeynmanPanel v-else />
-        <!-- v1.8：≤900 抽屉内全屏树覆盖层；收起留角标入口。 -->
-        <FeynmanTree
-          v-if="treeActive && feynman.treeVisible"
-          :nodes="feynman.treeNodes"
-          :chapter="feynman.chapter"
-          expanded
-          @toggle="feynman.toggleTree"
-          @fork="onTreeFork"
-        />
         <button
-          v-else-if="treeActive"
+          v-if="treeActive && !sheetTree"
           type="button"
           class="ai-dock__tree-launch ai-dock__tree-launch--sheet"
           data-test="tree-launch"
           aria-label="展开对话树"
-          @click="feynman.toggleTree(true)"
+          @click="sheetTree = true"
         >
-          对话树<span v-if="feynman.forkCount > 0" class="ai-dock__tree-badge">★{{ feynman.forkCount }}</span>
+          对话树<span v-if="feynman.openBranches.length > 0" class="ai-dock__tree-badge">{{
+            feynman.openBranches.length
+          }}</span>
         </button>
+      </div>
+      <div class="ai-dock__pane">
+        <AiPanel v-if="tab === 'chat'" />
+        <FeynmanPanel v-else />
+        <!-- ≤900：树盖满抽屉，点节点即回到对话。 -->
+        <FeynmanTreeWindow
+          v-if="treeActive && sheetTree"
+          cover
+          :title="feynman.session?.title ?? ''"
+          @close="sheetTree = false"
+        >
+          <FeynmanTree
+            :nodes="feynman.nodes"
+            :active-id="feynman.focusId ?? feynman.currentMain?.id"
+            @select="onTreeSelect"
+          />
+        </FeynmanTreeWindow>
       </div>
     </BottomSheet>
 
@@ -268,16 +267,19 @@ defineExpose({ openTab, openQuiz, open });
       </aside>
     </Transition>
 
-    <!-- v1.8：宽屏树浮窗——悬浮笔记区上方（组件 fixed 液态玻璃），不挤压布局。
-         收起后留明显角标入口（带 ★ 分叉数徽标）。 -->
+    <!-- 宽屏：树浮在笔记区上方，可拖、可收起，不挤压布局。 -->
     <template v-if="!isCompact && treeActive">
-      <FeynmanTree
+      <FeynmanTreeWindow
         v-if="feynman.treeVisible"
-        :nodes="feynman.treeNodes"
-        :chapter="feynman.chapter"
-        @toggle="feynman.toggleTree"
-        @fork="onTreeFork"
-      />
+        :title="feynman.session?.title ?? ''"
+        @close="feynman.toggleTree(false)"
+      >
+        <FeynmanTree
+          :nodes="feynman.nodes"
+          :active-id="feynman.focusId ?? feynman.currentMain?.id"
+          @select="onTreeSelect"
+        />
+      </FeynmanTreeWindow>
       <button
         v-else
         type="button"
@@ -286,7 +288,9 @@ defineExpose({ openTab, openQuiz, open });
         aria-label="展开对话树"
         @click="feynman.toggleTree(true)"
       >
-        对话树<span v-if="feynman.forkCount > 0" class="ai-dock__tree-badge">★{{ feynman.forkCount }}</span>
+        对话树<span v-if="feynman.openBranches.length > 0" class="ai-dock__tree-badge">{{
+          feynman.openBranches.length
+        }}</span>
       </button>
     </template>
 
@@ -456,56 +460,39 @@ defineExpose({ openTab, openQuiz, open });
   }
 }
 
-/* v1.8：树收起态的明显入口（宽屏浮角标；≤640 保证 44px 命中区）。
-   v2.0.5 需求4：默认浅色（站点默认态）——此前硬编码深底，浅色模式下
-   「展开对话树」角标颜色异常深（站主反馈）。深色值挪到文末
-   html[data-theme="dark"] 覆盖块，与 FeynmanTree 同款双主题范式。 */
+/* 对话树收起后的入口。 */
 .ai-dock__tree-launch {
   position: fixed;
   top: 84px;
-  right: calc(var(--w-ai-rail, 480px) + 12px);
-  z-index: var(--z-drawer, 40);
+  right: calc(var(--w-ai-rail) + 12px);
+  z-index: var(--z-drawer);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-width: 44px;
+  gap: var(--sp-2);
   min-height: 44px;
-  padding: 8px 14px;
-  font-size: 13px;
-  color: var(--c-text, #1f2328);
+  padding: 0 var(--sp-4);
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--c-text);
   cursor: pointer;
-  border: 1px solid rgb(15 19 33 / 12%);
-  border-radius: 14px;
-  background: rgb(255 255 255 / 78%);
-  backdrop-filter: blur(28px) saturate(1.6);
-  box-shadow: 0 8px 24px rgb(16 22 26 / 14%);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  background: var(--c-bg-elev);
+  box-shadow: var(--shadow-2);
 }
 
-/* 抽屉内角标：贴 pane 右上，不遮正文。 */
+/* 小屏：放在标签栏右侧，不压题目和判定。 */
 .ai-dock__tree-launch--sheet {
-  position: absolute;
-  top: 8px;
-  right: 8px;
+  position: static;
+  margin-left: auto;
+  box-shadow: none;
 }
 
 .ai-dock__tree-badge {
-  padding: 1px 7px;
-  font-size: 11px;
-  color: #b8860b;
-  border: 1px solid rgb(184 134 11 / 45%);
+  padding: 0 7px;
+  font-size: var(--fs-xs);
+  color: var(--co-summary-title);
+  background: var(--co-summary-bg);
   border-radius: 999px;
-}
-
-/* ---- 深色主题覆盖（v2.0.5）：站点深色由 html[data-theme="dark"] 驱动。 ---- */
-html[data-theme="dark"] .ai-dock__tree-launch {
-  color: var(--c-text, #e8ecf6);
-  border-color: rgb(255 255 255 / 14%);
-  background: rgb(15 19 33 / 55%);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 30%);
-}
-
-html[data-theme="dark"] .ai-dock__tree-badge {
-  color: #ffd76a;
-  border-color: rgb(255 215 106 / 45%);
 }
 </style>

@@ -17,20 +17,16 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/api/feynman", () => ({
-  LEVEL_LABELS: { beginner: "入门", intermediate: "进阶", advanced: "精通" },
-  PERSONA_LABELS: { student: "好奇的学生", teacher: "循循善诱的教师" },
-  DEFAULT_PERSONA: "student",
-  DEFAULT_GUIDE: "exam",
-  GUIDE_LABELS: { exam: "备考复习", explore: "深度探索" },
-  GUIDE_HINT: "深度探索模式下，AI 会更多地引导用户理解概念；备考复习模式下，AI 会更多地引导用户练习解题",
-  MIN_QUESTIONS: 3,
-  MAX_QUESTIONS: 10,
-  DEFAULT_QUESTIONS: 6,
-  SEVERITY_VALUES: ["错误", "未作答", "讲后仍未通过", "含糊", "部分正确"],
-  streamFeynmanTurn: vi.fn(),
+vi.mock("@/api/feynman", async (load) => ({
+  ...(await load<object>()),
+  planFeynman: vi.fn(async () => null),
+  listFeynmanSessions: vi.fn(async () => []),
+  startFeynmanSession: vi.fn(),
+  fetchFeynmanSession: vi.fn(),
+  stopFeynmanSession: vi.fn(),
+  openFeynmanBranch: vi.fn(),
+  streamFeynman: vi.fn(),
   fetchDashboard: vi.fn(),
-  fetchReviewDue: vi.fn(),
   signedExportUrl: vi.fn(async (slug: string) => `/api/v1/learning/spaces/${slug}/export?e=1&u=x&n=y&s=z`),
   purgeLearningData: vi.fn(),
   fetchOverallStats: vi.fn(),
@@ -46,6 +42,7 @@ vi.mock("naive-ui", () => ({
       '<button class="stub-button" :disabled="disabled" :data-href="href" @click="$emit(\'click\')"><slot /></button>',
   },
   NSpin: { name: "NSpin", template: '<div class="stub-spin" />' },
+  NInput: { name: "NInput", props: ["value", "autosize"], template: "<textarea />" },
   NSelect: {
     name: "NSelect",
     props: ["value", "options", "placeholder"],
@@ -61,19 +58,33 @@ import {
   fetchAnswerHistory,
   fetchDashboard,
   fetchOverallStats,
-  fetchReviewDue,
+  fetchFeynmanSession,
+  listFeynmanSessions,
   purgeLearningData,
   type Dashboard,
-  type ReviewDue,
 } from "@/api/feynman";
 import { useReaderStore } from "@/stores/reader";
 import LearningView from "@/views/LearningView.vue";
 
+import { forked } from "./_feynman";
+
 const mockedDashboard = vi.mocked(fetchDashboard);
-const mockedDue = vi.mocked(fetchReviewDue);
+const mockedTrees = vi.mocked(listFeynmanSessions);
+const mockedTree = vi.mocked(fetchFeynmanSession);
 const mockedPurge = vi.mocked(purgeLearningData);
 const mockedOverall = vi.mocked(fetchOverallStats);
 const mockedHistory = vi.mocked(fetchAnswerHistory);
+
+function concept(name: string, status: string): Dashboard["concepts"][number] {
+  return {
+    concept_name: name,
+    chapter: "极限与连续",
+    attempts: 1,
+    correct: 0,
+    status,
+    last_activity_at: null,
+  };
+}
 
 /** 一份可信的看板数据（非空，便于断言真的渲染了内容）。 */
 function board(): Dashboard {
@@ -81,7 +92,11 @@ function board(): Dashboard {
     chapters: [
       { chapter: "极限与连续", attempts: 8, correct: 5, accuracy: 63, level: "熟悉" },
     ],
-    concepts: [],
+    concepts: [
+      concept("极限的唯一性", "weak"),
+      concept("夹逼准则", "half"),
+      concept("连续", "mastered"),
+    ],
     stats: {
       total_attempts: 8,
       total_correct: 5,
@@ -109,16 +124,11 @@ function board(): Dashboard {
   };
 }
 
-const DUE: ReviewDue = {
-  count: 1,
-  items: [{ concept_name: "极限的唯一性", chapter: "极限与连续" }],
-};
-
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
   mockedDashboard.mockResolvedValue(board());
-  mockedDue.mockResolvedValue(DUE);
+  mockedTrees.mockResolvedValue([]);
   mockedPurge.mockResolvedValue({ learning_entries: 9, highlights: 4 });
   mockedOverall.mockResolvedValue({ answered: 30, correct: 24, wrong: 6, accuracy: 80 });
   mockedHistory.mockResolvedValue({ items: [], total: 0 });
@@ -131,28 +141,35 @@ beforeEach(() => {
 });
 
 describe("LearningView：看板实时聚合（C2/C8）", () => {
-  it("挂载即拉取看板与待复习，统计值来自后端不重算", async () => {
+  it("挂载即拉取看板与费曼树，统计值来自后端不重算", async () => {
     const wrapper = mount(LearningView);
     await flushPromises();
 
     expect(mockedDashboard).toHaveBeenCalledWith("book-a");
-    expect(mockedDue).toHaveBeenCalledWith("book-a");
-    const stats = wrapper.findAll(".learning__stat-value");
-    expect(stats[0].text()).toBe("8");
-    expect(stats[1].text()).toBe("63%");
-    expect(stats[2].text()).toBe("1");
+    expect(mockedTrees).toHaveBeenCalledWith("book-a");
+    const stats = wrapper.findAll(".learning__stat").map((s) => s.text());
+    expect(stats[0]).toContain("1");
+    expect(stats[0]).toContain("费曼轮次");
+    expect(stats[4]).toContain("63%");
+    expect(stats[4]).toContain("8 次作答");
   });
 
-  it("薄弱点四字段与延伸阅读都上屏", async () => {
+  it("今日待复习只列没掌握的知识点，带上问题所在；已掌握的收进折叠区", async () => {
     const wrapper = mount(LearningView);
     await flushPromises();
 
-    const item = wrapper.find(".learning__weak");
-    expect(item.find(".learning__concept").text()).toBe("极限的唯一性");
-    expect(item.find(".learning__severity").text()).toBe("错误");
-    expect(item.find(".learning__evidence").text()).toContain("第 2 题");
-    expect(item.find(".learning__suggestion").text()).toContain("量词顺序");
-    expect(item.find(".learning__ref").text()).toContain("极限定义");
+    expect(wrapper.find(".learning__badge").text()).toBe("2");
+    const items = wrapper.findAll(".learning__review");
+    expect(items.map((i) => i.find(".learning__concept").text())).toEqual([
+      "极限的唯一性",
+      "夹逼准则",
+    ]);
+    expect(items[0].find(".learning__severity").text()).toBe("错误");
+    expect(items[0].find(".learning__evidence").text()).toContain("第 2 题");
+    expect(items[0].find(".learning__suggestion").text()).toContain("量词顺序");
+    // 没有明细的概念退回状态文案，不留空。
+    expect(items[1].find(".learning__severity").text()).toBe("半掌握");
+    expect(wrapper.find("[data-test='board-mastered']").text()).toContain("连续");
   });
 
   it("切书重新聚合（不沿用上一本书的数字）", async () => {
@@ -164,14 +181,6 @@ describe("LearningView：看板实时聚合（C2/C8）", () => {
     await flushPromises();
 
     expect(mockedDashboard).toHaveBeenCalledWith("book-b");
-  });
-
-  it("今日待复习显示条数", async () => {
-    const wrapper = mount(LearningView);
-    await flushPromises();
-
-    expect(wrapper.find(".learning__badge").text()).toBe("1");
-    expect(wrapper.find(".learning__row").text()).toContain("极限的唯一性");
   });
 
   it("导出点击后签发签名 URL 交浏览器下载（不在前端造 blob）", async () => {
@@ -277,6 +286,7 @@ describe("LearningView：一键清空的两道闸（不可逆操作）", () => {
 describe("LearningView：1.1 来源标注与滚动结构", () => {
   it("薄弱点按来源标注：费曼讲解 / 命题测验；无来源不显示", async () => {
     const data = board();
+    data.concepts = ["费曼概念", "命题概念", "旧记录概念"].map((n) => concept(n, "weak"));
     data.weaknesses = [
       { ...data.weaknesses[0], concept_name: "费曼概念", source: "feynman" },
       {
@@ -290,7 +300,7 @@ describe("LearningView：1.1 来源标注与滚动结构", () => {
     const wrapper = mount(LearningView);
     await flushPromises();
 
-    const items = wrapper.findAll(".learning__weak");
+    const items = wrapper.findAll(".learning__review");
     expect(items.length).toBe(3);
     expect(items[0].find(".learning__source").text()).toBe("费曼讲解");
     expect(items[1].find(".learning__source").text()).toBe("命题测验");
@@ -310,7 +320,7 @@ describe("LearningView：1.1 来源标注与滚动结构", () => {
     expect(inner.element.parentElement).toBe(outer.element);
     // 统计条、清单等内容都在内层里。
     expect(inner.find(".learning__stats").exists()).toBe(true);
-    expect(inner.find(".learning__weak-list").exists()).toBe(true);
+    expect(inner.find(".learning__review-list").exists()).toBe(true);
   });
 });
 
@@ -356,42 +366,25 @@ describe("LearningView：跨书统计与答题历史（v1.2.4）", () => {
     };
   }
 
-  it("跨书统计条来自 overall 端点：累计作答/答对/答错/正确率，且与按书统计互不串位", async () => {
+  it("跨书统计与按书统计同在一行，切书时不变", async () => {
     const wrapper = mount(LearningView);
     await flushPromises();
-
-    expect(mockedOverall).toHaveBeenCalled();
-    const overall = wrapper.findAll(".learning__overall-value");
-    expect(overall.length).toBe(4);
-    expect(overall[0].text()).toBe("30");
-    expect(overall[1].text()).toBe("24");
-    expect(overall[2].text()).toBe("6");
-    expect(overall[3].text()).toBe("80%");
-    // 按书统计仍按原索引断言（新条不得复用 .learning__stat-value）。
-    const stats = wrapper.findAll(".learning__stat-value");
-    expect(stats[0].text()).toBe("8");
-    expect(stats[1].text()).toBe("63%");
-    expect(stats[2].text()).toBe("1");
-  });
-
-  it("切书不改变跨书统计（overall 与书无关）", async () => {
-    const wrapper = mount(LearningView);
-    await flushPromises();
+    const cell = () => wrapper.find("[data-test='open-history']").text();
+    expect(cell()).toContain("30");
+    expect(cell()).toContain("80%");
     mockedOverall.mockClear();
-
     await wrapper.find(".learning__space").setValue("book-b");
     await flushPromises();
-
     expect(mockedOverall).not.toHaveBeenCalled();
-    expect(wrapper.findAll(".learning__overall-value")[0].text()).toBe("30");
+    expect(cell()).toContain("30");
   });
 
-  it("点击「累计作答」弹出历史层：题目、用户答案、对错、书名都上屏", async () => {
+  it("从统计行打开历史层：题目、用户答案、对错、书名都上屏", async () => {
     mockedHistory.mockImplementation(async (page: number) => historyPage(page));
     const wrapper = mount(LearningView);
     await flushPromises();
 
-    await wrapper.findAll(".learning__overall-stat")[0].trigger("click");
+    await wrapper.find("[data-test='open-history']").trigger("click");
     await flushPromises();
 
     expect(mockedHistory).toHaveBeenCalledWith(1);
@@ -407,13 +400,14 @@ describe("LearningView：跨书统计与答题历史（v1.2.4）", () => {
     expect(rows[1].find(".learning__history-verdict").text()).toContain("答错");
   });
 
-  it("点击「累计答错」只展示答错记录，并注明按当前页过滤的口径", async () => {
+  it("切到「答错」只展示答错记录，并注明按当前页过滤的口径", async () => {
     mockedHistory.mockImplementation(async (page: number) => historyPage(page));
     const wrapper = mount(LearningView);
     await flushPromises();
 
-    await wrapper.findAll(".learning__overall-stat")[2].trigger("click");
+    await wrapper.find("[data-test='open-history']").trigger("click");
     await flushPromises();
+    await wrapper.find("[data-test='history-wrong']").trigger("click");
 
     const rows = wrapper.findAll(".learning__history-item");
     expect(rows.length).toBe(1);
@@ -426,7 +420,7 @@ describe("LearningView：跨书统计与答题历史（v1.2.4）", () => {
     const wrapper = mount(LearningView);
     await flushPromises();
 
-    await wrapper.findAll(".learning__overall-stat")[0].trigger("click");
+    await wrapper.find("[data-test='open-history']").trigger("click");
     await flushPromises();
     await wrapper.find(".learning__history-next").trigger("click");
     await flushPromises();
@@ -453,5 +447,81 @@ describe("LearningView：跨书统计与答题历史（v1.2.4）", () => {
     await flushPromises();
 
     expect(mockedOverall).toHaveBeenCalled();
+  });
+});
+
+describe("LearningView：费曼学习树（v3.3.0）", () => {
+  it("默认展开最近一棵；点节点就在本页看当时的问答", async () => {
+    mockedTrees.mockResolvedValue([forked()]);
+    mockedTree.mockResolvedValue(forked());
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    expect(mockedTree).toHaveBeenCalledWith("book-a", "s1");
+    expect(wrapper.find("[data-test='tree-tab-s1']").attributes("aria-selected")).toBe("true");
+    await wrapper.find("[data-test='tree-node-m1']").trigger("click");
+    const review = wrapper.find("[data-test='talk-review']");
+    expect(review.text()).toContain("用两边夹住");
+    expect(review.text()).toContain("漏了一个条件");
+  });
+
+  it("待复习的知识点一键跳到对应分叉", async () => {
+    const data = board();
+    data.weaknesses = [{ ...data.weaknesses[0], session_id: "s1", node_id: "b1" }];
+    mockedDashboard.mockResolvedValue(data);
+    mockedTrees.mockResolvedValue([forked()]);
+    const tree = forked();
+    tree.nodes[3] = { ...tree.nodes[3]!, messages: [{ role: "assistant", content: "先看这个" }] };
+    mockedTree.mockResolvedValue(tree);
+    const wrapper = mount(LearningView);
+    await flushPromises();
+
+    await wrapper.find("[data-test='go-fork']").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test='tree-node-b1']").attributes("aria-current")).toBe("true");
+    expect(wrapper.find("[data-test='open-tree']").text()).toContain("先看这个");
+  });
+
+  it("下线的板块不再出现；改版前的记录只读保留", async () => {
+    const data = board();
+    data.feynman_tracks = [
+      {
+        round_id: "old",
+        chapter: "旧章",
+        created_at: "2026-11-01T00:00:00Z",
+        has_trace: true,
+        tree: [
+          {
+            index: 1,
+            concept: "旧概念",
+            verdict: "wrong",
+            is_followup: false,
+            parent_index: null,
+            related: [],
+            drift: false,
+          },
+        ],
+      },
+    ];
+    mockedDashboard.mockResolvedValue(data);
+    const wrapper = mount(LearningView);
+    await flushPromises();
+    for (const gone of ["追问热点", "偏航统计", "概念网络", "探究轨迹"]) {
+      expect(wrapper.text()).not.toContain(gone);
+    }
+    const legacy = wrapper.find("[data-test='board-legacy']");
+    expect(legacy.text()).toContain("旧概念");
+    expect(legacy.findAll("button")).toHaveLength(0);
+  });
+
+  it("清空后手里的树一并丢掉", async () => {
+    mockedTrees.mockResolvedValueOnce([forked()]).mockResolvedValue([]);
+    mockedTree.mockResolvedValue(forked());
+    const wrapper = mount(LearningView);
+    await flushPromises();
+    await wrapper.find(".learning__purge").trigger("click");
+    await wrapper.find(".learning__confirm-actions").findAll(".stub-button")[1].trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test='open-tree']").exists()).toBe(false);
   });
 });

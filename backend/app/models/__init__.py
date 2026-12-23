@@ -18,6 +18,7 @@ from app.models.ai_channel import ChannelUsage, ModelChannel
 from app.models.ai_chart import AiChart
 from app.models.ai_message import AiUserMessage
 from app.models.credit import CreditAccount, CreditTransaction
+from app.models.feynman_tree import FeynmanNode, FeynmanSession
 from app.models.highlight import Highlight
 from app.models.learning import LearningEntry
 from app.models.link import Link
@@ -118,6 +119,9 @@ __all__ = [
     # 是为了让下次有人往这一组里加东西时，先看见这条纪律。
     "LearningEntry",
     "Highlight",
+    # 费曼对话树 (v3.3.0) -- 同属用户态，可更新、可续学
+    "FeynmanSession",
+    "FeynmanNode",
     # 试用与赞助发码 (v1.9) -- 每日 AI 计数台账与凭据对照表
     "AiDailyUsage",
     "SponsorLookup",
