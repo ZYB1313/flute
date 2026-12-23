@@ -68,8 +68,8 @@ MAX_SOLVE_TARGET_MARGIN: Final[float] = 0.70
 #: cheapest pack (29.90 CNY / 20000 Credits).
 _FALLBACK_YUAN_PER_CREDIT: Final[float] = 29.90 / 20000
 
-DEFAULT_SOLVE_PRACTICE_PRICE: Final[int] = 120
-DEFAULT_SOLVE_CORRECTION_PRICE: Final[int] = 100
+DEFAULT_SOLVE_PRACTICE_PRICE: Final[int] = 170
+DEFAULT_SOLVE_CORRECTION_PRICE: Final[int] = 130
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,10 +261,13 @@ async def generation_pricing(session: AsyncSession, mode: str) -> SolveGeneratio
 
 
 async def generation_prices(session: AsyncSession) -> dict[str, int]:
-    """Published prices for both solve modes, from the same config as billing."""
+    """Published prices: both solve modes plus one handwriting recognition."""
+    from app.services.solve.ink_billing import ink_price
+
     return {
         "practice": await configured_price(session, "practice"),
         "correction": await configured_price(session, "correction"),
+        "ink": await ink_price(session),
     }
 
 

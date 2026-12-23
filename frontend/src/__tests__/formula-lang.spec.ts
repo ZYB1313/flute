@@ -30,7 +30,7 @@ function renderable(tex: string): boolean {
 describe("微积分口述转写", () => {
   it("「sin(x)的不定积分」与「积分sin(x)」同候选", () => {
     const a = parseFormula("sin(x)的不定积分");
-    const b = parseFormula("积分sin(x)");
+    const b = parseFormula("积分sin(x)dx"); // V3.5.0 口述的积分一律补全 dx，否则无法判定
     expect(a.length).toBeGreaterThan(0);
     expect(a[0]).toBe(b[0]);
     expect(a[0]).toContain("\\int");
@@ -44,8 +44,8 @@ describe("微积分口述转写", () => {
   });
 
   it("「积分从0到π」与「上限π下限0的积分」同上下限", () => {
-    const a = parseFormula("积分从0到π sin(x)");
-    const b = parseFormula("上限π下限0的积分sin(x)");
+    const a = parseFormula("积分从0到π sin(x)dx");
+    const b = parseFormula("上限π下限0的积分sin(x)dx");
     expect(a.length).toBeGreaterThan(0);
     expect(a[0]).toBe(b[0]);
     expect(a[0]).toContain("\\int_{0}^{\\pi}");

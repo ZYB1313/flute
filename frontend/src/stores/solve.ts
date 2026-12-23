@@ -306,12 +306,20 @@ export const useSolveStore = defineStore("solve", () => {
     return entry;
   }
 
+  /** 找对错行后：记住是哪一行，并以错误原式为起点开始修改。 */
+  function openLine(item: SolveErrorItem, idx: number): void {
+    const entry = progressFor(item.id);
+    entry.guessIdx = idx;
+    if (!entry.correctedLatex) entry.correctedLatex = item.steps[idx]?.latex ?? "";
+  }
+
   /** 把后端 stage 同步进本地进度（located/explained/corrected 的既成事实）。 */
   function syncStage(item: SolveErrorItem): void {
     const entry = progressFor(item.id);
     const stage: SolveErrorStage = item.stage;
     if (stage === "located" || stage === "explained" || stage === "corrected") {
       entry.located = true;
+      if (item.located_idx !== undefined) openLine(item, item.located_idx);
     }
     if (stage === "corrected") {
       entry.correctedVerdict = "correct";
@@ -1005,8 +1013,12 @@ export const useSolveStore = defineStore("solve", () => {
       if (out.accepted) {
         entry.located = true;
         const item = errorItems.value.find((i) => i.id === itemId);
-        if (item && item.stage === "none") item.stage = "located";
-        step1Feedback.value = "定位正确，进入下一步。";
+        if (item) {
+          if (item.stage === "none") item.stage = "located";
+          item.located_idx = idx;
+          openLine(item, idx);
+        }
+        step1Feedback.value = "找对了！这一行已放大，点一下要改的地方直接改。";
       } else if (out.is_error) {
         // V2.2.0 多错步：猜中的确是错步，但不是第一个——诚实反馈，
         // 不泄露其余错步位置，仍从第一个错步开始订正。
@@ -1067,6 +1079,7 @@ export const useSolveStore = defineStore("solve", () => {
       if (out.verdict === "correct") {
         const item = errorItems.value.find((i) => i.id === itemId);
         if (item) item.stage = "corrected";
+        step1Feedback.value = null;
       }
     } catch (err) {
       entry.correctedVerdict = null;
@@ -1109,6 +1122,7 @@ export const useSolveStore = defineStore("solve", () => {
       if (item) {
         item.stage = out.stage ?? "none";
         item.explanation_level = out.explanation_level ?? 0;
+        delete item.located_idx;
       }
       progress.value[itemId] = emptyProgress();
       errorHints.value[itemId] = {

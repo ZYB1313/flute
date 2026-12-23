@@ -150,6 +150,7 @@ export const TX_LABELS: Record<string, string> = {
   ai_chart_spend: "AI 生图演示",
   solve_practice_spend: "大题陪写 · AI 出题",
   solve_correction_spend: "改错题 · AI 命制",
+  solve_ink_spend: "手写公式识别",
   welfare_grant: "站点福利领取",
 };
 

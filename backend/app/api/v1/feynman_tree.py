@@ -77,6 +77,11 @@ _LEVELS: Final[dict[str, str]] = {
     "intermediate": "进阶",
     "advanced": "精通",
 }
+#: 单次输出上限：都是短内容，封顶后跑偏的长输出不会拖住整轮。
+_ASK_TOKENS: Final[int] = 300
+_JUDGE_TOKENS: Final[int] = 900
+#: 出题总预算（秒）：超时就用保底问法，用户不为一道题干等。
+_ASK_BUDGET: Final[float] = 12.0
 _RETRY_TEXT: Final[str] = "回答中断，点击重试"
 _REFUSAL_REPLY: Final[str] = "没关系，先记在分叉里。你可以现在就去弄懂它，也可以走完主线再回来。"
 #: 点评照抄了用户原话、又没有写出差在哪时的保底说法。
@@ -569,7 +574,9 @@ class _Round:
         self.request_id = uuid.uuid4().hex
         self._calls = 0
 
-    async def _events(self, messages: list[dict[str, str]]) -> AsyncIterator[tuple[str, Any]]:
+    async def _events(
+        self, messages: list[dict[str, str]], max_tokens: int = _JUDGE_TOKENS
+    ) -> AsyncIterator[tuple[str, Any]]:
         """Model output as queued / text / judge events.
 
         思考模式关掉：短判定和一句话出题用不上，首字却要多等十几秒。
@@ -581,6 +588,7 @@ class _Round:
             messages=messages,
             request_id=f"{self.request_id}-{self._calls}",
             enable_thinking=False,
+            max_tokens=max_tokens,
         ):
             if event.kind is GatewayEventKind.QUEUED:
                 yield ("queued", event.position)
@@ -594,9 +602,10 @@ class _Round:
         for item in scanner.flush():
             yield item
 
-    async def _whole(self, messages: list[dict[str, str]]) -> str:
+    async def _whole(self, messages: list[dict[str, str]], max_tokens: int = _ASK_TOKENS) -> str:
         """Run one call to the end and return its text."""
-        return "".join([str(v) async for kind, v in self._events(messages) if kind == "text"])
+        events = self._events(messages, max_tokens)
+        return "".join([str(v) async for kind, v in events if kind == "text"])
 
     async def _load(
         self, db: AsyncSession, node_id: uuid.UUID
@@ -643,6 +652,15 @@ class _Round:
         return await self._store_question(ask, await self._draft_question(ask))
 
     async def _draft_question(self, ask: _Ask) -> str:
+        """Write one question within the time budget; "" means use the fallback."""
+        try:
+            async with asyncio.timeout(_ASK_BUDGET):
+                return await self._checked_question(ask)
+        except TimeoutError:
+            logger.warning("费曼出题超时，用保底问法 request=%s", self.request_id)
+            return ""
+
+    async def _checked_question(self, ask: _Ask) -> str:
         """Let the model write one question and check it; "" means use the fallback.
 
         出题不逐字下发：题目只有一两句，先检查再给用户看，比流式更重要。
@@ -700,9 +718,9 @@ class _Round:
         """Verdict first (committed at once), then the comment, then the next question."""
         feedback = ""
         judged = False
-        # 下一题只看自己的知识点，与点评互不依赖：判定一落库就开始出题，用户读点评的
-        # 时候题目已经在写了。没判定成功就不出，避免本题要重答时白花一次调用。
-        drafting: asyncio.Task[str] | None = None
+        # 下一题只看自己的知识点，与这次回答互不依赖：收到回答就同时开始出题，用户读完
+        # 点评时题目通常已经写好。判定失败要重答时会白花一次很短的调用，换来每轮都更快。
+        drafting = asyncio.create_task(self._draft_question(ask)) if ask is not None else None
         try:
             if tree.is_refusal(said):
                 # 「不会」不需要模型来判，用户也不必等。
@@ -723,8 +741,6 @@ class _Round:
                                 for frame in await self._apply_main(node_id, verdict):
                                     yield frame
                                 judged = True
-                                if ask is not None:
-                                    drafting = asyncio.create_task(self._draft_question(ask))
                         elif kind == "text" and (feedback or value.strip()):
                             piece = value if feedback else value.lstrip()
                             feedback += piece
@@ -741,8 +757,8 @@ class _Round:
             for frame in await self._finish_answer(node_id, said, feedback, last=ask is None):
                 yield frame
             await _save_reply(self.message_id, feedback.strip())
-            if ask is not None:
-                draft = await (drafting or self._draft_question(ask))
+            if ask is not None and drafting is not None:
+                draft = await drafting
                 for frame in await self._store_question(ask, draft):
                     yield frame
             yield _frame({"type": "done"})

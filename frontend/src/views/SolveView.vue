@@ -22,11 +22,16 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router";
 
 import { renderMarkdown } from "@/composables/useMarkdown";
+import { hasTouchInput } from "@/composables/useTouchDevice";
 import { useViewport } from "@/composables/useViewport";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
+import DrawnCheck from "@/components/solve/fx/DrawnCheck.vue";
+import PaperConfetti from "@/components/solve/fx/PaperConfetti.vue";
+import SealStamp from "@/components/solve/fx/SealStamp.vue";
 import AiContinuePanel from "@/components/solve/AiContinuePanel.vue";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
+import MoveBar from "@/components/solve/MoveBar.vue";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
 import SolveQuotaModal from "@/components/solve/SolveQuotaModal.vue";
 import { useReaderStore } from "@/stores/reader";
@@ -62,6 +67,14 @@ const solvePriceText = computed(() => {
   return store.quota?.trial
     ? `试用额度内免费 · 激活后 ${pricing.practice} Credits / 道`
     : `AI 命制 1 道：${pricing.practice} Credits · 生成失败不扣`;
+});
+
+/** 手写识别不含在题价里，进题前就说清楚；没有触屏的设备不会用到，不打扰。 */
+const inkNote = computed(() => {
+  const price = store.quota?.pricing?.ink;
+  if (!price || !hasTouchInput()) return "";
+  const trial = store.quota?.trial ? "试用期共 3 次，同样扣费。" : "";
+  return `每次成功识别 ${price} Credits，没认出来不扣；认出后点选修改不再收费。${trial}键盘、口述和「点哪改哪」都免费。`;
 });
 
 const spaceOptions = computed(() =>
@@ -256,6 +269,41 @@ function keyIndex(ordinal: number): number {
 
 function solvingStep(ordinal: number) {
   return store.solvingSteps.find((s) => s.ordinal === ordinal) ?? null;
+}
+
+/** 全部步骤都是自己写对的：印章盖「全对」，再撒一把彩纸。 */
+const flawless = computed(() => {
+  const s = store.summary;
+  return !!s && s.steps_total > 0 && s.incorrect === 0 && s.uncertain === 0 && !s.skipped;
+});
+
+/** 已写对、已跳过或整题收尾后不再改动。 */
+function stepLocked(ordinal: number): boolean {
+  const verdict = solvingStep(ordinal)?.verdict;
+  return verdict === "correct" || verdict === "skipped" || !!store.summary;
+}
+
+/** 「说动作」可以接着做的式子：题面里的、之前写对的、AI 补写的，由远到近取最后 4 条。 */
+function moveLines(ordinal: number): string[] {
+  const pick = (md: string): string[] =>
+    [...md.matchAll(/\$\$([\s\S]+?)\$\$|\$([^$\n]+)\$/g)].map((m) => (m[1] ?? m[2] ?? "").trim());
+  const statement = store.solvingProblem?.statement_md ?? store.currentProblem?.statement_md ?? "";
+  const own = (store.solvingProblem ? store.solvingSteps : store.steps)
+    .filter((s) => s.ordinal < ordinal && s.verdict === "correct")
+    .map((s) => ({ ordinal: s.ordinal, rows: s.latex.includes("$") ? pick(s.latex) : [s.latex] }));
+  const filled = store.revealedSteps
+    .filter((s) => s.ordinal < ordinal)
+    .map((s) => ({ ordinal: s.ordinal, rows: pick(s.step_md) }));
+  const panel = store.continuePanel;
+  if (panel && !panel.streaming && panel.fromOrdinal < ordinal) {
+    filled.push({ ordinal: panel.fromOrdinal, rows: pick(panel.text) });
+  }
+  const steps = [...own, ...filled].sort((a, b) => a.ordinal - b.ordinal).flatMap((s) => s.rows);
+  // 单个字母、数字或纯中文思路没有可操作的结构。
+  const usable = [...pick(statement), ...steps].filter(
+    (line) => line.length >= 4 && line.length <= 400 && !/[\u3400-\u9fff]/.test(line),
+  );
+  return [...new Set(usable.reverse())].slice(0, 4).reverse();
 }
 
 /** 提示按钮态：到 max_level 后禁用并改文案。 */
@@ -714,7 +762,9 @@ onMounted(async () => {
             <li><strong>每个关键步骤只写一个式子或一句话。</strong>较长的推导会拆成多个步骤，常规变形由 AI 补写。</li>
             <li>关键步写对后，AI 自动补写中间的常规计算与变形。</li>
             <li>写错会指出问题，改到写对或等价为止；卡住点「提示」，提示会越来越直白。</li>
-            <li>不会写公式？直接在输入框里用中文写下思路，提交本步时 AI 会理解并判定。</li>
+            <li><strong>说动作，不写式子：</strong>说出这一步做什么（如「两边对 x 求导」），式子由系统写出并核对。</li>
+            <li v-if="inkNote" data-test="ink-note"><strong>手写识别单独收费：</strong>{{ inkNote }}</li>
+            <li>也可以直接用中文写下思路，提交本步时 AI 会理解并判定。</li>
           </ul>
         </div>
 
@@ -771,7 +821,10 @@ onMounted(async () => {
             <li
               v-else-if="solvingStep(row.ordinal)"
               class="solve__step"
-              :class="{ 'solve__step--active': store.activeKeyStep?.ordinal === row.ordinal }"
+              :class="{
+                'solve__step--active': store.activeKeyStep?.ordinal === row.ordinal,
+                'solve__step--won': solvingStep(row.ordinal)?.verdict === 'correct',
+              }"
             >
               <div class="solve__step-head">
                 <span class="solve__step-ordinal">
@@ -785,6 +838,7 @@ onMounted(async () => {
                   :class="verdictClass(solvingStep(row.ordinal)?.verdict ?? null)"
                   :data-test="`solve-verdict-${row.ordinal}`"
                 >
+                  <DrawnCheck v-if="solvingStep(row.ordinal)?.verdict === 'correct'" :size="18" :rays="false" />
                   {{ VERDICT_LABEL[solvingStep(row.ordinal)!.verdict!] }}
                 </span>
               </div>
@@ -796,6 +850,14 @@ onMounted(async () => {
               <!-- 输入块 + 圆形 AI 提示小球（分层提示逻辑不变） -->
               <div class="solve__editor-row">
                 <div class="solve__editor-main">
+                <MoveBar
+                  v-if="store.attemptId && !stepLocked(row.ordinal)"
+                  :attempt-id="store.attemptId"
+                  :ordinal="row.ordinal"
+                  :lines="moveLines(row.ordinal)"
+                  :disabled="solvingStep(row.ordinal)?.busy"
+                  @use="(v: string) => store.setStepLatex(row.ordinal, v)"
+                />
               <LatexStepEditor
                 :model-value="solvingStep(row.ordinal)?.latex ?? ''"
                 :disabled="
@@ -969,6 +1031,8 @@ onMounted(async () => {
 
         <!-- 收尾汇总：uncertain/skipped 单列，绝不并入错误数 -->
         <div v-if="store.summary" class="solve__summary" data-test="solve-summary">
+          <SealStamp class="solve__seal" :text="flawless ? '全对' : '完成'" />
+          <PaperConfetti v-if="flawless" />
           <h3 class="solve__summary-title">本题完成</h3>
           <p class="solve__summary-line">
             共 {{ store.summary.steps_total }} 步：
@@ -1056,6 +1120,7 @@ onMounted(async () => {
                 :class="verdictClass(step.verdict)"
                 :data-test="`solve-verdict-${step.ordinal}`"
               >
+                <DrawnCheck v-if="step.verdict === 'correct'" :size="18" :rays="false" />
                 {{ VERDICT_LABEL[step.verdict] }}
               </span>
             </div>
@@ -1065,6 +1130,14 @@ onMounted(async () => {
             <!-- V2.1.1（契约2/3/4）：输入 + 提示球（每步都可点，最高级即代写）。 -->
             <div class="solve__editor-row">
               <div class="solve__editor-main">
+                <MoveBar
+                  v-if="store.attemptId && !(step.revealed || step.verdict === 'correct' || store.summary)"
+                  :attempt-id="store.attemptId"
+                  :ordinal="step.ordinal"
+                  :lines="moveLines(step.ordinal)"
+                  :disabled="step.busy"
+                  @use="(v: string) => store.setStepLatex(step.ordinal, v)"
+                />
                 <LatexStepEditor
                   :model-value="step.latex"
                   :disabled="step.busy || step.revealed || !!store.summary"
@@ -1228,6 +1301,8 @@ onMounted(async () => {
 
         <!-- 收尾汇总：uncertain/skipped 单列，绝不并入错误数 -->
         <div v-if="store.summary" class="solve__summary" data-test="solve-summary">
+          <SealStamp class="solve__seal" :text="flawless ? '全对' : '完成'" />
+          <PaperConfetti v-if="flawless" />
           <h3 class="solve__summary-title">本题完成</h3>
           <p class="solve__summary-line">
             共 {{ store.summary.steps_total }} 步：
@@ -1388,7 +1463,7 @@ onMounted(async () => {
         aria-live="polite"
         data-test="solve-cheer"
       >
-        <span class="solve__cheer-mark" aria-hidden="true">✓</span>
+        <DrawnCheck class="solve__cheer-mark" :size="26" :rays="false" aria-hidden="true" />
         {{ store.cheerText }}
       </div>
     </Transition>
@@ -2265,14 +2340,56 @@ onMounted(async () => {
 }
 
 .solve__cheer-mark {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--co-answer-bg);
-  color: var(--co-answer-title);
-  font-size: var(--fs-xs);
+  margin: -2px 0;
+}
+
+/* 写对的一步：一道光从左到右扫过，像荧光笔划过纸面。 */
+.solve__step--won {
+  position: relative;
+}
+
+.solve__step--won::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in srgb, var(--c-success) 20%, transparent) 50%,
+    transparent 70%
+  );
+  background-size: 300% 100%;
+  opacity: 0;
+  animation: solve-sweep 900ms ease-out;
+}
+
+@keyframes solve-sweep {
+  0% {
+    opacity: 1;
+    background-position: 120% 0;
+  }
+  100% {
+    opacity: 1;
+    background-position: -40% 0;
+  }
+}
+
+.solve__summary {
+  position: relative;
+}
+
+.solve__seal {
+  position: absolute;
+  top: calc(var(--sp-3) * -1);
+  right: var(--sp-4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .solve__step--won::after {
+    animation: none;
+  }
 }
 
 .solve-cheer-enter-active {

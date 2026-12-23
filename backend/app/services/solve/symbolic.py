@@ -16,9 +16,15 @@ import sys
 from pathlib import Path
 from typing import Any, Final
 
-from app.services.solve.latex_whitelist import MAX_LATEX_LEN, WhitelistError, latex_to_sympy
+from app.services.solve.latex_whitelist import (
+    MAX_LATEX_LEN,
+    WhitelistError,
+    function_names,
+    latex_to_sympy,
+    split_relation,
+)
 
-__all__ = ["CHECK_TIMEOUT_SECONDS", "check_expressions"]
+__all__ = ["CHECK_TIMEOUT_SECONDS", "check_derivative", "check_expressions"]
 
 logger = logging.getLogger("kbsite.solve.symbolic")
 
@@ -49,8 +55,9 @@ async def check_expressions(
     samples: int = 12,
     seed: int = 0,
     timeout: float = CHECK_TIMEOUT_SECONDS,
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Decide whether two step expressions are equivalent.
+    """Decide whether two steps (expressions, equations, inequalities) agree.
 
     Args:
         left_latex: the student's step (LaTeX subset).
@@ -58,6 +65,7 @@ async def check_expressions(
         samples: numeric cross-check sample count.
         seed: RNG seed for reproducible sampling.
         timeout: wall-clock ceiling in seconds.
+        extra: additional worker request fields (see :func:`check_derivative`).
 
     Returns:
         dict[str, Any]: ``{"verdict": "correct|incorrect|uncertain",
@@ -77,8 +85,10 @@ async def check_expressions(
     # here -- latex_to_sympy builds constructors only). Outside-grammar input
     # degrades without paying a subprocess spawn.
     try:
-        latex_to_sympy(left_latex)
-        latex_to_sympy(right_latex)
+        functions = function_names(left_latex, right_latex)
+        for latex in (left_latex, right_latex):
+            for side in split_relation(latex)[0]:
+                latex_to_sympy(side, functions)
     except WhitelistError:
         return {"verdict": "uncertain", "reason": "outside_whitelist"}
     except RecursionError:
@@ -97,6 +107,7 @@ async def check_expressions(
             "samples": samples,
             "seed": seed,
             "compute_budget": _COMPUTE_BUDGET_SECONDS,
+            **(extra or {}),
         }
     )
     try:
@@ -135,3 +146,22 @@ async def check_expressions(
         return {"verdict": verdict, "reason": str(payload.get("reason", ""))}
     except (ValueError, UnicodeDecodeError, AttributeError):
         return {"verdict": "uncertain", "reason": "bad_output"}
+
+
+async def check_derivative(base_latex: str, result_latex: str, *, var: str = "x") -> dict[str, Any]:
+    """Decide whether ``result`` is ``base`` differentiated with respect to ``var``.
+
+    Letters that carry a prime in the result (``y'``) are differentiated as
+    functions of ``var``, so implicit differentiation is checked exactly.
+
+    Args:
+        base_latex: the line the student started from.
+        result_latex: the line claimed to be its derivative.
+        var: the single-letter variable.
+
+    Returns:
+        dict[str, Any]: same shape as :func:`check_expressions`.
+    """
+    return await check_expressions(
+        base_latex, result_latex, extra={"mode": "derivative", "var": var}
+    )

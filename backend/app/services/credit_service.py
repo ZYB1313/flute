@@ -78,8 +78,9 @@ DEFAULT_AI_CHART_PRICE: Final[int] = 70
 #: failover); the conservative cost guardrail is in ``solve.billing``.
 FEATURE_SOLVE_PRACTICE: Final[str] = "solve_practice_generate"
 FEATURE_SOLVE_CORRECTION: Final[str] = "solve_correction_generate"
-DEFAULT_SOLVE_PRACTICE_PRICE: Final[int] = 120
-DEFAULT_SOLVE_CORRECTION_PRICE: Final[int] = 100
+FEATURE_SOLVE_INK: Final[str] = "solve_ink"
+DEFAULT_SOLVE_PRACTICE_PRICE: Final[int] = 170
+DEFAULT_SOLVE_CORRECTION_PRICE: Final[int] = 130
 
 #: Default monthly ceiling in Credits: 500 pages x 10 = the v1.3 monthly cap.
 DEFAULT_MONTHLY_CREDITS: Final[int] = 5000
@@ -599,6 +600,7 @@ async def rate_table(session: AsyncSession) -> list[dict[str, Any]]:
     """
     from app.services.pbl.billing import free_demo_quota
     from app.services.pbl.billing import prices as pbl_prices
+    from app.services.solve.ink_billing import ink_price
 
     rate = await credits_per_page(session)
     pbl = await pbl_prices(session)
@@ -672,6 +674,13 @@ async def rate_table(session: AsyncSession) -> list[dict[str, Any]]:
                 "含自动命制与 AI 兜底整题命制的完整流程；复用已有错题不重复扣，"
                 "生成失败不扣。试用额度内免费。"
             ),
+        },
+        {
+            "feature": FEATURE_SOLVE_INK,
+            "label": "手写公式识别",
+            "unit": "每次（成功识别）",
+            "credits": await ink_price(session),
+            "note": "没认出来或识别失败不扣；认出后点选修改不再收费。试用期共 3 次，同样计费。",
         },
     ]
 

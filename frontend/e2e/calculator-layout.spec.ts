@@ -59,14 +59,8 @@ async function readTriggerLayout(page: Page) {
       width: rect.width,
       height: rect.height,
     });
-    const range = document.createRange();
-    const text = label.firstChild!;
-    const glyphs: ReturnType<typeof box>[] = [];
-    for (let index = 0; index < (label.textContent ?? "").length; index += 1) {
-      range.setStart(text, index);
-      range.setEnd(text, index + 1);
-      glyphs.push(box(range.getBoundingClientRect()));
-    }
+    // v3.5.0：三个字各占一个块，不再依赖平板浏览器支持不一的竖排排版。
+    const glyphs = [...label.children].map((el) => box(el.getBoundingClientRect()));
     return {
       button: box(button.getBoundingClientRect()),
       label: box(label.getBoundingClientRect()),
@@ -92,8 +86,8 @@ for (const { name, viewport } of WIDE_VIEWPORTS) {
       const m = await readTriggerLayout(page);
       expect(m.labelText).toBe("计算器");
       expect(m.buttonWriting).toBe("horizontal-tb");
-      expect(m.labelWriting).toBe("vertical-rl");
-      expect(m.glyphs.length).toBeGreaterThanOrEqual(3);
+      expect(m.labelWriting).toBe("horizontal-tb");
+      expect(m.glyphs).toHaveLength(3);
       expect(m.icon.bottom).toBeLessThanOrEqual(m.label.top + 0.5);
       for (const g of m.glyphs) {
         expect(g.left).toBeGreaterThanOrEqual(m.button.left - 1);

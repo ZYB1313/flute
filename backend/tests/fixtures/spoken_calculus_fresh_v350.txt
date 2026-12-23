@@ -1,0 +1,51 @@
+# 第二批：在解析器写完之后才编写、刻意换说法的复测题，只用于复测。
+f(x)=x的平方乘以e的x次方 => f(x)=x^{2}e^{x}
+y等于ln(x+根号(x平方+1)) => y=\ln(x+\sqrt{x^{2}+1})
+x平方加2x加1的算术平方根 => \sqrt{x^{2}+2x+1}
+y是x的函数，y=3x+2 => y=3x+2
+当x趋近0的时候，tanx减sinx除以x的三次方的极限 => \lim_{x\to 0}\frac{\tan x-\sin x}{x^{3}}
+x无限接近于0时sinx比x的极限是1 => \lim_{x\to 0}\frac{\sin x}{x}=1
+lim x→0 sinx/x 等于1 => \lim_{x\to 0}\frac{\sin x}{x}=1
+求极限，x趋于无穷，x平方加1分之2x平方减3 => \lim_{x\to\infty}\frac{2x^{2}-3}{x^{2}+1}
+x趋于2时x平方减4除以x减2的极限等于4 => \lim_{x\to 2}\frac{x^{2}-4}{x-2}=4
+f(x)求导等于3x平方减2 => f'(x)=3x^{2}-2
+y的导数是e的x次方乘括号x加1括号 => \frac{dy}{dx}=e^{x}(x+1)
+f的导数在1处等于2 => f'(1)=2
+y'=2x+1 => y'=2x+1
+dy=括号2x加1括号dx => dy=(2x+1)dx
+f二撇(x)小于0 => f''(x)<0
+x的a次方求导是a倍的x的a减1次方 => (x^{a})'=ax^{a-1}
+对x平方加1从0积到2 => \int_{0}^{2}(x^{2}+1)dx
+0到1 e的x次方dx积分 => \int_{0}^{1}e^{x}dx
+在0到π上对sinx求积分等于2 => \int_{0}^{\pi}\sin xdx=2
+定积分从1到2，x分之1dx等于ln2 => \int_{1}^{2}\frac{1}{x}dx=\ln 2
+不定积分sinxdx等于负cosx加C => \int\sin xdx=-\cos x+C
+x乘sinx的不定积分等于负xcosx加sinx加C => \int x\sin xdx=-x\cos x+\sin x+C
+积分号下限0上限1根号xdx => \int_{0}^{1}\sqrt{x}dx
+二分之一x平方从0代到1 => \left.\frac{1}{2}x^{2}\right|_{0}^{1}
+x的平方加y的平方小于等于1 => x^{2}+y^{2}\leq 1
+根号三分之一 => \frac{1}{\sqrt{3}}
+二分之根号三 => \frac{\sqrt{3}}{2}
+根号下括号1加x平方括号的三次方 => \sqrt{(1+x^{2})^{3}}
+括号1加x括号的n次方 => (1+x)^{n}
+1比x平方 => \frac{1}{x^{2}}
+x加上x分之一大于等于2 => x+\frac{1}{x}\geq 2
+2x减3的绝对值大于1 => |2x-3|>1
+log以2为底x => \log_{2}x
+log2为底8等于3 => \log_{2}8=3
+sin方x等于二分之一减cos2x => \sin^{2}x=\frac{1-\cos 2x}{2}
+sin3x除以3x => \frac{\sin 3x}{3x}
+tan的平方x加1 => \tan^{2}x+1
+x等于2kπ加三分之π => x=2k\pi+\frac{\pi}{3}
+sin(x+y)等于sinxcosy加cosxsiny => \sin(x+y)=\sin x\cos y+\cos x\sin y
+从k等于0到n，x的k次方求和 => \sum_{k=0}^{n}x^{k}
+级数n从1到无穷，n的阶乘分之x的n次方 => \sum_{n=1}^{\infty}\frac{x^{n}}{n!}
+1加2加3一直加到n => 1+2+3+\cdots+n
+a n加1等于2倍的a n => a_{n+1}=2a_{n}
+z等于x平方y，z对y的偏导等于x平方 => \frac{\partial z}{\partial y}=x^{2}
+t等于根号下x减1，那么x等于t平方加1 => x=t^{2}+1
+令x等于tant，dx等于sec平方tdt => dx=\sec^{2}tdt
+2xy加x平方y撇等于0 => 2xy+x^{2}y'=0
+y撇等于负的2x加y分之2x加y => y'=-\frac{2x+y}{2x+y}
+x属于全体实数 => x\in\mathbb{R}
+极值点x等于1或者x等于负1 => x=1\text{或}x=-1

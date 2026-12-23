@@ -452,11 +452,18 @@ async function onApkCheck(): Promise<void> {
   apkCheckMsg.value = "";
   try {
     await save();
-    const out = await checkSolveApkUpdate();
+    let out = await checkSolveApkUpdate();
+    // 慢网下载在服务器后台继续：每 8 秒看一次，最多等约 5 分钟。
+    for (let i = 0; out.pending && i < 12; i += 1) {
+      apkCheckOk.value = true;
+      apkCheckMsg.value = out.message ?? "正在后台下载安装包…";
+      await new Promise((resolve) => setTimeout(resolve, 8000));
+      out = await checkSolveApkUpdate();
+    }
     if (typeof out.current_version === "string" && out.current_version) {
       apkCurrentVersion.value = out.current_version;
     }
-    apkCheckOk.value = true;
+    apkCheckOk.value = !out.message?.includes("失败");
     apkCheckMsg.value =
       out.message ??
       (out.update_available

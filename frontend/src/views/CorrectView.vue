@@ -12,16 +12,20 @@
  */
 import katex from "katex";
 import { NButton, NSelect, NSpin } from "naive-ui";
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 
-import type { SolveErrorItem, SolveVerdict } from "@/api/solve";
+import type { SolveErrorItem } from "@/api/solve";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
-import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
+import DrawnCheck from "@/components/solve/fx/DrawnCheck.vue";
+import ErrorSlip from "@/components/solve/fx/ErrorSlip.vue";
+import { canAnimate } from "@/components/solve/fx/paperPhysics";
+import ErrorLineFix from "@/components/solve/ErrorLineFix.vue";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
 import SolveQuotaModal from "@/components/solve/SolveQuotaModal.vue";
 import { renderMarkdown } from "@/composables/useMarkdown";
+import { hasTouchInput } from "@/composables/useTouchDevice";
 import { useReaderStore } from "@/stores/reader";
 import { useSolveStore } from "@/stores/solve";
 
@@ -40,6 +44,14 @@ const correctPriceText = computed(() => {
     : `AI 命制 1 道：${pricing.correction} Credits · 生成失败不扣`;
 });
 
+/** 手写识别不含在题价里，进题前就说清楚；没有触屏的设备不会用到，不打扰。 */
+const inkNote = computed(() => {
+  const price = store.quota?.pricing?.ink;
+  if (!price || !hasTouchInput()) return "";
+  const trial = store.quota?.trial ? "试用期共 3 次，同样扣费。" : "";
+  return `每次成功识别 ${price} Credits，没认出来不扣；认出后点选修改不再收费。${trial}键盘、口述和「点哪改哪」都免费。`;
+});
+
 const spaceOptions = computed(() =>
   reader.spaces.map((space) => ({ value: space.slug, label: space.name })),
 );
@@ -49,13 +61,6 @@ const STAGE_LABEL: Record<string, string> = {
   located: "已定位",
   explained: "已解释",
   corrected: "已订正",
-};
-
-const VERDICT_LABEL: Record<SolveVerdict, string> = {
-  correct: "正确",
-  incorrect: "错误",
-  uncertain: "待确认",
-  skipped: "已跳过",
 };
 
 function statementHtml(md: string): string {
@@ -92,9 +97,22 @@ function onClose(): void {
   store.closeErrorItem();
 }
 
-async function onGuess(idx: number): Promise<void> {
+/** 摇摇头：告诉学生「不是这个」，不用红色也不用警告音。 */
+function shakeHead(el: Element | null | undefined): void {
+  if (!el || !canAnimate()) return;
+  el.animate(
+    [0, -7, 6, -4, 3, 0].map((x) => ({ translate: `${x}px 0`, rotate: `${x * 0.12}deg` })),
+    { duration: 420, easing: "ease-out" },
+  );
+}
+
+async function onGuess(idx: number, event: MouseEvent): Promise<void> {
   if (!store.currentItemId) return;
+  const row = event.currentTarget as Element;
   await store.submitStep1(store.currentItemId, idx);
+  if (!entry.value?.located) shakeHead(row);
+  await nextTick();
+  zoomRef.value?.[0]?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
 }
 
 /**
@@ -124,10 +142,47 @@ async function onExplain(): Promise<void> {
   await store.runStep2(store.currentItemId, explainLevel.value);
 }
 
+/** 改对之后的话：说清楚做到了什么，不空喊「真棒」。 */
+const VICTORY_LINES = [
+  "改对了，错误已经撕掉！",
+  "找得准，改得也准。",
+  "就是这里，这一步通了。",
+  "漂亮，整道题重新成立了。",
+];
+/** 正在撕纸：勾等碎片散开再画。 */
+const tearing = ref(false);
+/** 本次刚改对时的祝贺语；重新打开旧题时为空，只显示静态小勾。 */
+const victory = ref<string | null>(null);
+/** 本次打开页面以来改对的题数。 */
+const streak = ref(0);
+
 async function onCorrect(): Promise<void> {
-  if (!store.currentItemId) return;
-  await store.submitStep3(store.currentItemId);
+  const id = store.currentItemId;
+  if (!id) return;
+  tearing.value = true;
+  await store.submitStep3(id);
+  if (store.currentItem?.stage === "corrected") {
+    streak.value += 1;
+    return;
+  }
+  tearing.value = false;
+  if (entry.value?.correctedVerdict === "incorrect") {
+    shakeHead(zoomRef.value?.[0]?.querySelector('[data-test="error-slip"]'));
+  }
 }
+
+function onTorn(): void {
+  if (!tearing.value) return;
+  tearing.value = false;
+  victory.value = VICTORY_LINES[(streak.value - 1) % VICTORY_LINES.length]!;
+}
+
+watch(
+  () => [store.currentItemId, store.currentItem?.stage] as const,
+  ([id, stage], [oldId]) => {
+    if (id !== oldId || stage !== "corrected") victory.value = null;
+  },
+);
 
 /** V2.2.1（需求③）：AI 填写参考式进订正框（只填写，提交仍由学生确认）。 */
 async function onAssist(): Promise<void> {
@@ -167,6 +222,12 @@ async function onPickGenerate(target: string): Promise<void> {
 const entry = computed(() =>
   store.currentItemId ? store.progressFor(store.currentItemId) : null,
 );
+
+/** 已找对的错行下标：该行原地放大修改；未找对或旧后端未下发时为 null。 */
+const lineIdx = computed(() =>
+  entry.value?.located && entry.value.guessIdx !== null ? entry.value.guessIdx : null,
+);
+const zoomRef = ref<HTMLElement[] | null>(null);
 
 // ---- V2.0.6 分级 AI 提示：不在步骤上直接标对错，点题旁小球逐级给提示 --------
 const hintState = computed(() =>
@@ -410,9 +471,11 @@ onMounted(async () => {
             <div class="correct__mode-card" data-test="correct-mode-card">
               <h3 class="correct__mode-card-title">改错题怎么玩</h3>
               <ul class="correct__mode-card-list">
-                <li><strong>三步订正</strong>：先自己找出第一个错步，再看错因解释，最后写出正确步骤。</li>
+                <li><strong>点哪改哪</strong>：点出第一个错步，选对后这一行会放大，点分子就改分子，点指数就改指数。</li>
+                <li><strong>错因解释</strong>：不确定为什么错，随时可以看下面的错因解释。</li>
                 <li><strong>不直接标对错</strong>：步骤上不会预先标注「正确 / 错误」，要你自己判断。</li>
                 <li><strong>分级 AI 提示</strong>：卡住时点题目旁的 AI 小球，提示一级比一级直白，最多三级。</li>
+                <li v-if="inkNote" data-test="ink-note"><strong>手写识别单独收费：</strong>{{ inkNote }}</li>
                 <li><strong>猜错不扣分</strong>：判不了的步骤也不扣分，放心大胆猜。</li>
               </ul>
             </div>
@@ -423,7 +486,7 @@ onMounted(async () => {
             <!-- 台阶一：定位错步。只展示学生自己的作答快照（V-F3）。 -->
             <section class="correct__stage-block" aria-label="第一步：定位错步">
           <h3 class="correct__stage-title">
-            第一步 · 找出第一个出错的步骤
+            第一步 · 点出第一个出错的步骤，当场改对
             <span v-if="entry?.located" class="correct__done">已完成</span>
           </h3>
           <div class="correct__stage-row">
@@ -441,16 +504,57 @@ onMounted(async () => {
                 data-test="correct-step-lead"
                 v-html="statementHtml(step.lead_md)"
               />
+              <!-- V3.5.0：选对出错的行 → 这一行原地放大，点哪改哪。 -->
+              <div
+                v-if="entry && lineIdx === idx"
+                ref="zoomRef"
+                class="correct__zoom"
+                :class="{ 'correct__zoom--done': store.currentItem.stage === 'corrected' }"
+                :data-test="`correct-zoom-${idx}`"
+              >
+                <!-- 错误步骤写在纸条上；改对后撕碎飘落，原处画上绿勾。 -->
+                <ErrorSlip
+                  :key="store.currentItem.id"
+                  :html="stepHtml(step.latex)"
+                  :ordinal="step.ordinal"
+                  :torn="store.currentItem.stage === 'corrected'"
+                  @torn="onTorn"
+                />
+                <div
+                  v-if="store.currentItem.stage === 'corrected'"
+                  class="correct__victory"
+                  :class="{ 'correct__victory--fresh': victory || tearing }"
+                  role="status"
+                  data-test="correct-victory"
+                >
+                  <!-- 撕纸期间先占住位置，下方的式子不会跳动。 -->
+                  <DrawnCheck v-if="!tearing" :size="victory ? 104 : 44" :still="!victory" />
+                  <div v-if="!tearing">
+                    <p class="correct__victory-title">{{ victory ?? "这一步已订正" }}</p>
+                    <p v-if="victory && streak > 1" class="correct__victory-streak">
+                      这次已经改对 {{ streak }} 道
+                    </p>
+                  </div>
+                </div>
+                <ErrorLineFix
+                  :entry="entry"
+                  :stage="store.currentItem.stage"
+                  :original="step.latex"
+                  @change="entry.correctedLatex = $event"
+                  @submit="onCorrect"
+                  @assist="onAssist"
+                />
+              </div>
               <button
+                v-else
                 type="button"
                 class="correct__step-btn"
                 :class="{
                   'correct__step-btn--picked': entry?.guessIdx === idx,
-                  'correct__step-btn--located': entry?.located && entry?.guessIdx === idx,
                 }"
                 :disabled="entry?.located"
                 :data-test="`correct-guess-${idx}`"
-                @click="onGuess(idx)"
+                @click="onGuess(idx, $event)"
               >
                 <span class="correct__step-ordinal">步骤 {{ step.ordinal }}</span>
                 <span class="correct__step-latex" v-html="stepHtml(step.latex)" />
@@ -510,7 +614,7 @@ onMounted(async () => {
           aria-label="第二步：错因解释"
         >
           <h3 class="correct__stage-title">
-            第二步 · 看看这一步为什么错
+            第二步 · 看看这一步为什么错（可选）
             <span
               v-if="store.currentItem.stage === 'explained' || store.currentItem.stage === 'corrected'"
               class="correct__done"
@@ -555,61 +659,25 @@ onMounted(async () => {
           </div>
         </section>
 
-        <!-- 台阶三：订正验证（符号检查，零模型） -->
+        <!-- 台阶三兜底：旧后端恢复的进度不知道是哪一行，面板放在这里。 -->
         <section
-          v-if="entry?.located && (store.currentItem.stage === 'explained' || store.currentItem.stage === 'corrected' || entry.explanation)"
+          v-if="entry?.located && lineIdx === null"
           class="correct__stage-block"
-          aria-label="第三步：订正验证"
+          aria-label="订正验证"
         >
           <h3 class="correct__stage-title">
-            第三步 · 写出正确的步骤
-            <span v-if="store.currentItem.stage === 'corrected'" class="correct__done">
-              已订正
-            </span>
+            写出正确的步骤
+            <span v-if="store.currentItem.stage === 'corrected'" class="correct__done">已订正</span>
           </h3>
-          <LatexStepEditor
-            :model-value="entry.correctedLatex"
-            :disabled="entry.correcting || store.currentItem.stage === 'corrected'"
-            placeholder="写出这一步正确的 LaTeX 表达式…"
-            compact
-            @update:model-value="(v: string) => { if (entry) entry.correctedLatex = v; }"
+          <ErrorLineFix
+            :entry="entry"
+            :stage="store.currentItem.stage"
+            original=""
+            @change="entry.correctedLatex = $event"
+            @submit="onCorrect"
+            @assist="onAssist"
           />
-          <div class="correct__stage-actions">
-            <!-- V2.2.1（需求③）：AI 填写——把参考式填进订正框，学生确认后提交。 -->
-            <NButton
-              size="small"
-              secondary
-              :disabled="entry.assisting || entry.correcting || store.currentItem.stage === 'corrected'"
-              data-test="correct-assist"
-              @click="onAssist"
-            >
-              {{ entry.assisting ? "填写中…" : "AI 填写" }}
-            </NButton>
-            <NButton
-              size="small"
-              type="primary"
-              :disabled="entry.correcting || !entry.correctedLatex.trim() || store.currentItem.stage === 'corrected'"
-              data-test="correct-submit"
-              @click="onCorrect"
-            >
-              {{ entry.correcting ? "验证中…" : "提交订正" }}
-            </NButton>
-            <span
-              v-if="entry.correctedVerdict"
-              class="correct__verdict"
-              :class="`correct__verdict--${entry.correctedVerdict}`"
-              data-test="correct-verdict"
-            >
-              {{ VERDICT_LABEL[entry.correctedVerdict] }}
-            </span>
-          </div>
-          <p v-if="entry.correctedVerdict === 'uncertain'" class="correct__note">
-            这一步暂时判不了，不扣分。可以换个等价写法再试。
-          </p>
-          <p v-if="entry.correctedVerdict === 'incorrect'" class="correct__note">
-            与参考思路不一致，再想想这一步的依据。
-          </p>
-            </section>
+        </section>
           </div>
         </div>
       </div>
@@ -876,9 +944,74 @@ onMounted(async () => {
   background: var(--c-accent-soft);
 }
 
-.correct__step-btn--located {
+.correct__zoom {
+  padding: var(--sp-4);
+  border: 2px solid var(--c-accent);
+  border-radius: var(--r-lg);
+  background: var(--c-bg-elev);
+  box-shadow: var(--shadow-2);
+  animation: correct-zoom-in 240ms ease-out;
+  transform-origin: top center;
+}
+
+.correct__zoom--done {
   border-color: var(--c-success);
-  background: var(--co-answer-bg);
+}
+
+.correct__victory {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-4);
+  padding: var(--sp-2) 0 var(--sp-4);
+}
+
+.correct__victory--fresh {
+  min-height: 164px;
+}
+
+.correct__victory p {
+  margin: 0;
+}
+
+.correct__victory-title {
+  font-size: var(--fs-lg);
+  font-weight: 650;
+  color: var(--co-answer-title);
+}
+
+.correct__victory--fresh .correct__victory-title {
+  font-size: var(--fs-xl);
+  animation: correct-say 420ms 620ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
+.correct__victory-streak {
+  margin-top: var(--sp-1);
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  animation: correct-say 420ms 820ms ease-out both;
+}
+
+@keyframes correct-say {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+}
+
+@keyframes correct-zoom-in {
+  from {
+    opacity: 0.4;
+    transform: scale(0.94);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .correct__zoom,
+  .correct__victory--fresh .correct__victory-title,
+  .correct__victory-streak {
+    animation: none;
+  }
 }
 
 .correct__step-btn:disabled {
@@ -998,43 +1131,6 @@ onMounted(async () => {
 
 .correct__recent-meta {
   flex: none;
-  font-size: var(--fs-xs);
-  color: var(--c-text-muted);
-}
-
-.correct__stage-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex-wrap: wrap;
-}
-
-.correct__verdict {
-  font-size: var(--fs-xs);
-  font-weight: 650;
-  padding: 2px 10px;
-  border-radius: 999px;
-}
-
-.correct__verdict--correct {
-  background: var(--co-answer-bg);
-  color: var(--co-answer-title);
-}
-
-/* V2.1.1（契约14）：指出错误是教学行为不是告警——incorrect 用琥珀注意档，
-   红色只留给系统级故障（与陪写气泡同口径）。 */
-.correct__verdict--incorrect {
-  background: var(--co-notice-bg);
-  color: var(--co-notice-title);
-}
-
-.correct__verdict--uncertain {
-  background: var(--co-neutral-bg);
-  color: var(--co-neutral-title);
-}
-
-.correct__note {
-  margin: 0;
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
 }
@@ -1456,7 +1552,7 @@ onMounted(async () => {
     align-items: stretch;
   }
 
-  .correct__stage-actions :deep(.n-button) {
+  .correct__zoom :deep(.n-button) {
     min-height: 44px;
     flex: 1;
   }

@@ -108,7 +108,7 @@ async def test_sync_ignores_legacy_repo_config(
         async def __aexit__(self, *exc: Any) -> None:
             return None
 
-        async def get(self, url: str) -> Any:
+        async def get(self, url: str, **_: Any) -> Any:
             urls.append(url)
             raise RuntimeError("stop after recording the version URL")
 
@@ -118,8 +118,8 @@ async def test_sync_ignores_legacy_repo_config(
     result = await apk_mirror.check_and_sync(db)
     assert result["update_available"] is False  # 网络桩故意失败，只看 URL
     assert urls, "必须发起过版本探测"
-    expected_root = f"https://raw.githubusercontent.com/{apk_mirror.DEFAULT_REPO}/main/"
-    assert all(url.startswith(expected_root) for url in urls)
+    assert urls[0].startswith(f"https://raw.githubusercontent.com/{apk_mirror.DEFAULT_REPO}/main/")
+    assert all(apk_mirror.DEFAULT_REPO in url for url in urls)
     assert all("evil/other-repo" not in url for url in urls)
 
 

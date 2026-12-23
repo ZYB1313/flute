@@ -48,10 +48,10 @@ __all__ = [
     "AccessInfo",
     "beijing_date",
     "check_access",
+    "check_ai_rate",
     "compute_trial_end",
     "get_access",
     "trial_config",
-    "check_ai_rate",
     "try_consume_web_search",
 ]
 
@@ -562,6 +562,29 @@ async def try_consume_web_search(
     if used < 0:
         return False
     return used <= limit
+
+
+async def bump_daily_count(user: User, bucket: str, limit: int) -> bool:
+    """Count one paid third-party call against a per-user daily cap.
+
+    与联网搜索次数同一口径（北京时间自然日、对所有用户计数）；Redis 故障时
+    返回 False——按次付费的外部服务宁可暂停，也不能失去上限。
+
+    Args:
+        user: the account.
+        bucket: counter name, e.g. ``"ink"``.
+        limit: calls allowed per day.
+
+    Returns:
+        bool: whether this call may proceed (already counted).
+    """
+    store = get_cache()
+    instant = datetime.now(UTC)
+    today = beijing_date(instant)
+    tomorrow = datetime.combine(today + timedelta(days=1), datetime.min.time(), tzinfo=_BEIJING)
+    ttl = max(60, int((tomorrow.astimezone(UTC) - instant).total_seconds()))
+    used = await store.incr(store.key(bucket, str(user.id), today.isoformat()), ttl=ttl)
+    return 0 <= used <= limit
 
 
 def trial_config_fallback_limit(cfg: Settings) -> int:

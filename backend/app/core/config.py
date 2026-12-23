@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     dev_mode: bool = True
     debug: bool = False
     app_name: str = "kb-site"
-    app_version: str = "3.4.0"
+    app_version: str = "3.5.0"
     api_prefix: str = "/api/v1"
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
@@ -542,6 +542,13 @@ class Settings(BaseSettings):
     solve_enabled: bool = True
     # 符号判定端点速率（每用户）：子进程判定是 CPU 密集操作，限速防滥用。
     rate_limit_solve_check: str = "30/minute"
+    # V3.5.0 平板手写识别（SimpleTex 轻量公式模型）；留空即不开通。
+    simpletex_app_id: str = ""
+    simpletex_app_secret: str = ""
+    rate_limit_solve_ink: str = "40/minute"
+    # 每人每天的识别次数上限。轻量模型 0.01–0.04 元/次，是大题里最贵的一项，
+    # 上限直接决定单人单日的最高支出（60 次 ≈ 0.6–2.4 元）。
+    solve_ink_daily_limit: int = 60
 
     # ---------- security headers ----------
     csp_report_only: bool = False

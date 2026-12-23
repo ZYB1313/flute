@@ -10,8 +10,12 @@
  * 与 useMarkdown 同口径；写错的公式就地显示红色源码，不抛异常不白屏。
  */
 import katex from "katex";
-import { computed, ref, toRef, watch } from "vue";
+import { computed, nextTick, ref, toRef, watch } from "vue";
 
+import InkPad from "@/components/solve/InkPad.vue";
+import TapFormulaEditor from "@/components/solve/TapFormulaEditor.vue";
+import { parseFormulaTree } from "@/composables/formulaTree";
+import { hasTouchInput } from "@/composables/useTouchDevice";
 import FormulaSuggest from "@/components/solve/FormulaSuggest.vue";
 import { extractFormulaSegments, useFormulaParse, type FormulaSegment } from "@/composables/useFormulaParse";
 import { wrapBareCjkForLatex } from "@/composables/formulaLang";
@@ -202,6 +206,35 @@ function redo(): void {
   emit("update:modelValue", next);
 }
 
+/** V3.5.0 平板手写板：触屏设备才给入口。 */
+const canInk = hasTouchInput();
+const inking = ref(false);
+
+/** 手写结果插到光标处（空框即整行）。 */
+function onInk(tex: string): void {
+  insertAtCursor(tex);
+  // 填进来的式子继续可以点哪改哪。
+  tapping.value = true;
+  // 等父组件写回新值后再收起口述候选。
+  void nextTick(() => {
+    dismissed.value = props.modelValue;
+  });
+}
+
+/** V3.5.0 预览区可切换成「点哪改哪」；紧凑模式由外层自己提供点选编辑。 */
+const tapping = ref(false);
+const tappable = computed(
+  () => !props.compact && !props.disabled && parseFormulaTree(props.modelValue) !== null,
+);
+
+/** 点选编辑的改动照常进撤销栈，并收起口述候选。 */
+function onTapEdit(next: string): void {
+  pushHistory(props.modelValue, next);
+  insertedModules.value = [];
+  dismissed.value = next;
+  emit("update:modelValue", next);
+}
+
 /** 实时预览 HTML（空输入给占位提示）。 */
 const previewHtml = computed(() => {
   const tex = props.modelValue.trim();
@@ -266,10 +299,11 @@ function insertAtCursor(text: string): void {
     ...insertedModules.value.slice(-15),
     { text, start, end: start + text.length, value: next },
   ];
-  // 光标落在插入文本之后（模板里的 {} 占位由学生自己填）。
+  // 模板有空位就把光标放进第一个空位，否则落在插入文本之后。
+  const blank = text.search(/\{\}/);
   requestAnimationFrame(() => {
     el.focus();
-    const pos = start + text.length;
+    const pos = start + (blank >= 0 ? blank + 1 : text.length);
     el.setSelectionRange(pos, pos);
   });
 }
@@ -403,6 +437,29 @@ interface InsertedModule {
 }
 const insertedModules = ref<InsertedModule[]>([]);
 
+/**
+ * 「/」前面的那一项：整组括号、带上下标的字母都算一项（(x+1)、x^2、f(x)）。
+ * 单独的一组括号做分子时去掉括号——分数线本身就起括号的作用。
+ */
+function trailingTerm(before: string): { raw: string; tex: string } {
+  if (before.endsWith(")")) {
+    let depth = 0;
+    for (let i = before.length - 1; i >= 0; i -= 1) {
+      if (before[i] === ")") depth += 1;
+      else if (before[i] === "(" && --depth === 0) {
+        const name = /\\?[A-Za-z0-9]+$/.exec(before.slice(0, i))?.[0] ?? "";
+        if (/\\left$/.test(name)) break;
+        const raw = name + before.slice(i);
+        return { raw, tex: name ? raw : raw.slice(1, -1) };
+      }
+    }
+    return { raw: "", tex: "" };
+  }
+  const raw =
+    /(?:\\?[A-Za-z0-9.](?:\{[^{}]*\})?(?:[\^_](?:\{[^{}]*\}|[A-Za-z0-9]))*)+$/.exec(before)?.[0] ?? "";
+  return { raw, tex: raw };
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (props.disabled) return;
   // V2.1.1 撤销/恢复：ctrl+z / ctrl+y（ctrl+shift+z 同恢复），与按钮同效。
@@ -486,19 +543,18 @@ function onKeydown(event: KeyboardEvent): void {
     // 普通退格会改动文本：所有已登记模块作废，避免误删学生编辑过的内容。
     insertedModules.value = [];
   }
-  if (event.key !== "/") return;
+  if (event.key !== "/" || event.isComposing) return;
   const el = textarea.value;
   if (!el) return;
   event.preventDefault();
   const value = props.modelValue;
   const pos = el.selectionStart ?? value.length;
   const before = value.slice(0, pos);
-  const match = /[A-Za-z0-9\\]+(?:\{[^{}]*\})?$/.exec(before);
-  const numerator = match ? match[0] : "";
-  const head = before.slice(0, before.length - numerator.length);
+  const { raw, tex: numerator } = trailingTerm(before);
+  const head = before.slice(0, before.length - raw.length);
   const tail = value.slice(el.selectionEnd ?? pos);
-  // 分母括号立即闭合：半成品也是合法 LaTeX，预览不报语法错误。
-  const next = `${head}\\frac{${numerator}}{${tail}}`;
+  // 分母括号立即闭合：半成品也是合法 LaTeX；光标后的内容留在分数外面。
+  const next = `${head}\\frac{${numerator}}{}${tail}`;
   const cursor = head.length + `\\frac{${numerator}}{`.length;
   fracSkeleton.value = { before: value, next, cursor, tailLen: tail.length };
   pushHistory(value, next);
@@ -506,7 +562,7 @@ function onKeydown(event: KeyboardEvent): void {
   requestAnimationFrame(() => {
     el.focus();
     // 光标落在分母位，学生接着写分母。
-    el.setSelectionRange(cursor, cursor + tail.length);
+    el.setSelectionRange(cursor, cursor);
   });
 }
 </script>
@@ -565,6 +621,17 @@ function onKeydown(event: KeyboardEvent): void {
         符号面板
       </button>
       <button
+        v-if="canInk"
+        type="button"
+        class="solve-editor__panel-toggle"
+        :disabled="disabled"
+        :aria-pressed="inking"
+        data-test="solve-ink-toggle"
+        @click="inking = !inking"
+      >
+        手写
+      </button>
+      <button
         type="button"
         class="solve-editor__panel-toggle"
         :disabled="disabled || !canUndo"
@@ -586,6 +653,7 @@ function onKeydown(event: KeyboardEvent): void {
       </button>
       <span class="solve-editor__hint">可直接口述中文公式 ·「/」快捷分数（空分母按回车撤销）</span>
     </div>
+    <InkPad v-if="inking && !disabled" @use="onInk" @close="inking = false" />
     <div v-if="panelOpen" class="solve-editor__panel" data-test="solve-symbol-panel">
       <button
         v-for="sym in SYMBOLS"
@@ -696,7 +764,23 @@ function onKeydown(event: KeyboardEvent): void {
         </button>
       </div>
     </div>
+    <TapFormulaEditor
+      v-if="tapping && tappable"
+      :model-value="modelValue"
+      @update:model-value="onTapEdit"
+    />
+    <button
+      v-if="tappable"
+      type="button"
+      class="solve-editor__panel-toggle solve-editor__tap-toggle"
+      :aria-pressed="tapping"
+      data-test="solve-tap-toggle"
+      @click="tapping = !tapping"
+    >
+      {{ tapping ? "收起点选修改" : "点选修改这个式子" }}
+    </button>
     <div
+      v-if="!(tapping && tappable)"
       class="solve-editor__preview"
       :class="{ 'solve-editor__preview--empty': !previewHtml }"
       data-test="solve-latex-preview"
@@ -719,6 +803,10 @@ function onKeydown(event: KeyboardEvent): void {
 
 /* V2.2.0 候选浮层槽：零高度锚点位于输入框正下方，候选框向下展开（top:100%），
    不占文档流 → 输入框不被往下顶、页面不上下乱动；首步贴面板顶也不被裁（需求⑪）。 */
+.solve-editor__tap-toggle {
+  align-self: flex-start;
+}
+
 .solve-editor__suggest-slot {
   position: relative;
   height: 0;

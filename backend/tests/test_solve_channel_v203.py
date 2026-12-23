@@ -27,8 +27,10 @@ Runs against a REAL migrated database (same paradigm as test_solve_ai_v201).
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import uuid
+import zipfile
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -612,7 +614,15 @@ async def test_submit_feedback_switch_off_returns_empty(
 # APK mirror: fake httpx + tmp storage root
 # ---------------------------------------------------------------------------
 
-_APK_BYTES = b"x" * (1024 * 1024 + 16)
+def _make_apk() -> bytes:
+    """A real (if boring) ZIP: the mirror refuses anything that is not a package."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("classes.dex", b"x" * (1024 * 1024 + 16))
+    return buffer.getvalue()
+
+
+_APK_BYTES = _make_apk()
 
 
 class _FakeResponse:
@@ -662,12 +672,12 @@ class _FakeClient:
     async def __aexit__(self, *exc: Any) -> None:
         return None
 
-    async def get(self, url: str) -> _FakeResponse:
+    async def get(self, url: str, **_: Any) -> _FakeResponse:
         if self.network_error:
             raise RuntimeError("github unreachable")
         return _FakeResponse(payload=self.version_payload)
 
-    def stream(self, method: str, url: str) -> _FakeStreamCtx:
+    def stream(self, method: str, url: str, **_: Any) -> _FakeStreamCtx:
         if self.network_error:
             raise RuntimeError("github unreachable")
         return _FakeStreamCtx(_FakeResponse(chunks=self.apk_bytes))
@@ -875,8 +885,13 @@ def _public_app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
 
 @pytest.mark.asyncio
 async def test_public_apk_download_404_until_mirrored(
-    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+    db: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    _stub_storage(monkeypatch, tmp_path)
+    _stub_httpx(monkeypatch, version_payload={}, network_error=True)  # 不许真的联网
     async with _client(_public_app(session_factory)) as client:
         resp = await client.get("/api/v1/site/apk-download")
     assert resp.status_code == 404
@@ -911,6 +926,7 @@ async def test_public_apk_download_rejects_path_traversal(
     tmp_path: Path,
 ) -> None:
     _stub_storage(monkeypatch, tmp_path)
+    _stub_httpx(monkeypatch, version_payload={}, network_error=True)  # 不许真的联网
     await config_service.set_many(db, {"apk_local_filename": "../../etc/passwd"})
     await db.commit()
     async with _client(_public_app(session_factory)) as client:

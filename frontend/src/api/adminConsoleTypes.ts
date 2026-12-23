@@ -351,6 +351,8 @@ export interface AdminUserPage {
  * 落地，形状未冻结前前端只取能用的字段展示，多余字段不渲染（白名单纪律）。
  */
 export interface ApkCheckOut {
+  /** 仍在后台下载（v3.5.0）：页面稍后再查一次。 */
+  pending?: boolean;
   /** GitHub 上游最新版本号；查不到为 null。 */
   latest_version?: string | null;
   /** 当前镜像已固定的版本。 */

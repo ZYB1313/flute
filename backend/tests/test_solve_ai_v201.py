@@ -875,7 +875,7 @@ async def test_corrections_generate_falls_back_to_ai(
 async def test_solve_generation_pricing_has_40_percent_margin_and_rate_rows(
     db: AsyncSession,
 ) -> None:
-    for mode, expected_price in (("practice", 120), ("correction", 100)):
+    for mode, expected_price in (("practice", 170), ("correction", 130)):
         pricing = await billing.generation_pricing(db, mode)
         assert pricing.price == expected_price
         assert pricing.below_cost is False
@@ -883,19 +883,19 @@ async def test_solve_generation_pricing_has_40_percent_margin_and_rate_rows(
         assert pricing.break_even_credits <= pricing.price
     table = await credit_service.rate_table(db)
     rows = {row["feature"]: row for row in table}
-    assert rows[credit_service.FEATURE_SOLVE_PRACTICE]["credits"] == 120
-    assert rows[credit_service.FEATURE_SOLVE_CORRECTION]["credits"] == 100
+    assert rows[credit_service.FEATURE_SOLVE_PRACTICE]["credits"] == 170
+    assert rows[credit_service.FEATURE_SOLVE_CORRECTION]["credits"] == 130
     assert (
         await credit_service.price_for(
             db, feature=credit_service.FEATURE_SOLVE_PRACTICE
         )
-        == 120
+        == 170
     )
     assert (
         await credit_service.price_for(
             db, feature=credit_service.FEATURE_SOLVE_CORRECTION
         )
-        == 100
+        == 130
     )
 
 
@@ -909,20 +909,20 @@ async def test_activated_generate_really_deducts_credits_for_both_modes(
     await db.commit()
     space = await _seed_book(db, slug="bill-both")
     before = await _credit_balance(session_factory, user.id)
-    assert before > 220
+    assert before > 300
     gateway = _FakeGateway()
     async with _client(_app(gateway, session_factory, _auth_context(user))) as client:
         practice = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "solve"}
         )
         assert practice.status_code == 200, practice.text
-        assert practice.json()["data"]["credits_charged"] == 120
+        assert practice.json()["data"]["credits_charged"] == 170
         correction = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/generate", json={"mode": "correct"}
         )
         assert correction.status_code == 200, correction.text
-        assert correction.json()["data"]["credits_charged"] == 100
-    assert await _credit_balance(session_factory, user.id) == before - 220
+        assert correction.json()["data"]["credits_charged"] == 130
+    assert await _credit_balance(session_factory, user.id) == before - 300
     async with session_factory() as check:
         txs = (
             await check.execute(
@@ -933,8 +933,8 @@ async def test_activated_generate_really_deducts_credits_for_both_modes(
         ).scalars().all()
     spends = [tx for tx in txs if tx.reason in {"solve_practice_spend", "solve_correction_spend"}]
     assert [(tx.reason, tx.delta) for tx in spends] == [
-        ("solve_practice_spend", -120),
-        ("solve_correction_spend", -100),
+        ("solve_practice_spend", -170),
+        ("solve_correction_spend", -130),
     ]
     assert all(tx.detail.get("credits") == -tx.delta for tx in spends)
 
@@ -991,9 +991,9 @@ async def test_auto_correction_charges_once_and_reuses_existing_for_free(
             f"/api/v1/solve/spaces/{space.slug}/corrections/generate"
         )
         assert first.status_code == 200, first.text
-        assert first.json()["data"]["credits_charged"] == 100
+        assert first.json()["data"]["credits_charged"] == 130
         mid = await _credit_balance(session_factory, user.id)
-        assert mid == before - 100
+        assert mid == before - 130
         second = await client.post(
             f"/api/v1/solve/spaces/{space.slug}/corrections/generate"
         )
@@ -1019,8 +1019,8 @@ async def test_activated_correction_ai_fallback_also_charges(
             f"/api/v1/solve/spaces/{space.slug}/corrections/generate"
         )
     assert resp.status_code == 200, resp.text
-    assert resp.json()["data"]["credits_charged"] == 100
-    assert await _credit_balance(session_factory, user.id) == before - 100
+    assert resp.json()["data"]["credits_charged"] == 130
+    assert await _credit_balance(session_factory, user.id) == before - 130
     assert any(mode == RoutingMode.SOLVE for mode, _ in gateway.calls)
 
 

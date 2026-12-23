@@ -263,6 +263,27 @@ def _tutor(text: str, **mark: Any) -> list[GatewayEvent]:
     return _say(f"@@JUDGE@@{head}\n{text}")
 
 
+def _asks(messages: Any) -> bool:
+    return any(m["content"].startswith("请就「") for m in messages)
+
+
+class _OrderedGateway(_ScriptedGateway):
+    """判定与出题现在同时发出；让出题等判定取完脚本，用例里的先后仍好读。"""
+
+    busy = 0
+
+    async def stream(self, *, messages: Any, max_tokens: int | None = None, **kw: Any) -> Any:
+        assert max_tokens, "费曼的每次调用都要有输出上限"
+        while _asks(messages) and self.busy:
+            await asyncio.sleep(0.005)
+        self.busy += 1
+        try:
+            async for event in super().stream(messages=messages, **kw):
+                yield event
+        finally:
+            self.busy -= 1
+
+
 async def _world(
     db: AsyncSession, factory: async_sessionmaker[AsyncSession], *scripts: list[GatewayEvent]
 ) -> tuple[AsyncClient, _ScriptedGateway, Any]:
@@ -279,7 +300,7 @@ async def _world(
     user = await _make_user(db, email="reader@example.com")
     await _grant_licence(db, user)
     await db.commit()
-    gateway = _ScriptedGateway(scripts=list(scripts))
+    gateway = _OrderedGateway(scripts=list(scripts))
     return _client(_app(gateway, factory, _auth_context(user))), gateway, (space, user)
 
 
@@ -697,3 +718,66 @@ async def test_exercise_and_unknown_notes_are_refused(
         assert (await client.get(f"{_BASE}/sessions")).json()["data"]["items"] == []
     assert gateway.calls == []
     assert EntryType.FEYNMAN.value == "feynman"
+
+
+class _TimedGateway:
+    """Fixed latencies, with a log of what started and finished when."""
+
+    def __init__(self, *, ask_seconds: float = 0.7) -> None:
+        self.ask_seconds = ask_seconds
+        self.log: list[str] = []
+
+    async def ensure_available(self, mode: Any) -> None:
+        return None
+
+    async def stream(self, *, messages: Any, **_: Any) -> AsyncIterator[GatewayEvent]:
+        if _asks(messages):
+            self.log.append("开始出题")
+            await asyncio.sleep(self.ask_seconds)
+            own = messages[1]["content"].split("「")[1].split("」")[0]
+            yield GatewayEvent(GatewayEventKind.DELTA, text=f"{own}说的是什么？")
+        else:
+            await asyncio.sleep(0.4)
+            self.log.append("判定出来")
+            yield GatewayEvent(GatewayEventKind.DELTA, text='@@JUDGE@@{"verdict":"correct"}\n对。')
+            await asyncio.sleep(0.2)
+            yield GatewayEvent(GatewayEventKind.DELTA, text="很清楚。")
+        yield GatewayEvent(GatewayEventKind.DONE)
+
+
+async def _answer_seconds(
+    db: AsyncSession, factory: async_sessionmaker[AsyncSession], gateway: _TimedGateway
+) -> tuple[float, str]:
+    import time
+
+    _, _, (_, user) = await _world(db, factory)
+    async with _client(_app(gateway, factory, _auth_context(user))) as client:
+        state = await _begin(client)
+        sid, first = state["id"], state["nodes"][0]["id"]
+        await _post(client, f"/sessions/{sid}/question")
+        began = time.perf_counter()
+        await _post(client, f"/sessions/{sid}/nodes/{first}/answer", {"text": "两边夹住"})
+        spent = time.perf_counter() - began
+        return spent, (await _state(client, sid))["nodes"][1]["question"]
+
+
+@pytest.mark.asyncio
+async def test_next_question_is_written_while_the_answer_is_judged(
+    db: AsyncSession, factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """收到回答就同时出题：省下的正好是「等判定出来」那一段。"""
+    gateway = _TimedGateway()
+    _, question = await _answer_seconds(db, factory, gateway)
+    assert "两个重要极限" in question
+    assert gateway.log == ["开始出题", "开始出题", "判定出来"]
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_question_falls_back_within_the_budget(
+    db: AsyncSession, factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """出题卡住：到预算就用保底问法，主线不停摆。"""
+    monkeypatch.setattr(tree_api, "_ASK_BUDGET", 0.8)
+    spent, question = await _answer_seconds(db, factory, _TimedGateway(ask_seconds=30))
+    assert spent < 3
+    assert "请用自己的话讲讲" in question

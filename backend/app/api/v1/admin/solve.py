@@ -265,7 +265,7 @@ async def apk_check(
 ) -> dict[str, Any]:
     """Force one GitHub scan + mirror sync (V2.0.3 后台「检查更新」按钮).
 
-    与定时巡检同一服务函数，force=True 忽略开关与同版跳过。任何网络失败
+    与定时巡检同一服务函数，忽略巡检开关；慢网下先返回 ``pending``，下载在后台继续。任何网络失败
     都渲染成带人话 message 的正常响应（不 5xx），已镜像旧版继续可用。
 
     Args:
@@ -277,9 +277,9 @@ async def apk_check(
         dict[str, Any]: ``{latest_version, current_version, update_available,
         message}``（前端 ApkCheckOut 契约），成功镜像时另带 filename。
     """
-    from app.services.apk_mirror import check_and_sync
+    from app.services.apk_mirror import sync_with_patience
 
-    result = await check_and_sync(session, force=True)
+    result = await sync_with_patience()
     await write_audit(
         session,
         action=AuditAction.CONFIG_UPDATE,

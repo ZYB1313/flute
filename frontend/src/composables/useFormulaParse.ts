@@ -27,6 +27,7 @@ import {
   wrapBareCjkForLatex,
 } from "./formulaLang";
 import { namedFormulaInText, namedFormulaTex } from "./namedFormulas";
+import { parseSpokenMath } from "./spokenMath";
 
 export { ELEMENTS };
 export { splitMathSegments, stripMathFillers } from "./formulaLang";
@@ -2160,6 +2161,25 @@ function functionCallVariants(root: Node): string[] {
  * 失败（认不出、空输入）返回 []，调用方展示「继续用符号面板」兜底。
  */
 export function parseFormula(raw: string): string[] {
+  // V3.5.0：高数口述先走语法解析器；整句读得懂时排在前面，旧候选补在后面。
+  // 不含汉字的输入仍走旧通路，只有「sin3x」除外——旧规则会读成 sin(3)·x。
+  const spoken = /[\u3400-\u9fff]|(?:sin|cos|tan|cot|sec|csc|ln)\s*\d+\s*[a-z]/.test(raw) && !namedFormulaTex(raw.trim()) ? parseSpokenMath(raw) : [];
+  const rules = parseFormulaRules(raw);
+  if (spoken.length === 0) return rules;
+  // 只差空格、点乘、括号写法的视为同一式子，沿用规则通路的排版，候选不重复。
+  const key = (tex: string): string =>
+    tex
+      .replace(/\\cdot(?![a-z])|\\,|\\left|\\right|\s/g, "")
+      .replace(/([_^])\{(\w)\}/g, "$1$2")
+      .replace(/(\\(?:sin|cos|tan|cot|sec|csc|ln|lg|log|exp|arc[a-z]+)(?:[\^_]\w)?)\((\w+)\)(?![\w\\^])/g, "$1$2");
+  const styled = new Map(rules.map((tex) => [key(tex), tex] as const));
+  if (rules[0] && key(rules[0]) === key(spoken[0]!)) return rules;
+  const merged = [...spoken.map((tex) => styled.get(key(tex)) ?? tex), ...rules];
+  return [...new Set(merged)].slice(0, FORMULA_MAX_CANDIDATES);
+}
+
+/** V2.0.1 起的规则通路：化学、命名公式、长句混写与各种短写法。 */
+function parseFormulaRules(raw: string): string[] {
   const input = raw.trim();
   if (!input) return [];
 

@@ -233,13 +233,12 @@ describe("CorrectView：台阶三「AI 填写」按钮", () => {
     expect(submit.attributes("disabled")).toBeUndefined();
   });
 
-  it("已订正态按钮禁用（不再重复填写）", async () => {
+  it("已订正态不再显示按钮（V3.5.0：让位给绿勾）", async () => {
     mockedErrorItems.mockImplementation(async () => ({
       items: [{ ...structuredClone(EXPLAINED_ITEM), stage: "corrected" }] as never,
     }));
     const wrapper = await mountCorrectOpened();
     const assist = wrapper.find('[data-test="correct-assist"]');
-    expect(assist.exists()).toBe(true);
-    expect(assist.attributes("disabled")).toBeDefined();
+    expect(assist.exists()).toBe(false);
   });
 });

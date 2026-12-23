@@ -1,0 +1,41 @@
+# 第三批：第二批规则定稿后才编写，跑一次作为最终成绩。
+y=x的平方sinx => y=x^{2}\sin x
+f(x)等于3x的四次方减2x加5 => f(x)=3x^{4}-2x+5
+y等于cos括号3x加2括号 => y=\cos(3x+2)
+ysin2x => y\sin 2x
+y=ln(sinx) => y=\ln(\sin x)
+e的sinx次方 => e^{\sin x}
+2的x次方乘ln2 => 2^{x}\ln 2
+根号x分之一 => \frac{1}{\sqrt{x}}
+2倍根号x分之一 => \frac{1}{2\sqrt{x}}
+x的平方分之负1 => -\frac{1}{x^{2}}
+负的x平方分之一 => -\frac{1}{x^{2}}
+1加e的x次方分之e的x次方 => \frac{e^{x}}{1+e^{x}}
+x趋于0时，sin3x除以tan5x的极限 => \lim_{x\to 0}\frac{\sin 3x}{\tan 5x}
+x趋于0时1减cosx除以x平方的极限等于二分之一 => \lim_{x\to 0}\frac{1-\cos x}{x^{2}}=\frac{1}{2}
+x趋于无穷大时，(1减x分之一)的x次方的极限 => \lim_{x\to\infty}(1-\frac{1}{x})^{x}
+n趋向于无穷时n次根号n的极限为1 => \lim_{n\to\infty}\sqrt[n]{n}=1
+x趋于0负时x分之一的极限等于负无穷 => \lim_{x\to 0^{-}}\frac{1}{x}=-\infty
+极限存在且等于2 => \text{极限存在且}=2
+f撇(x)等于括号x减1括号括号x减3括号 => f'(x)=(x-1)(x-3)
+f撇(0)等于1 => f'(0)=1
+两边同时对x求导 => 
+y等于x乘e的负x次方，y撇等于括号1减x括号e的负x次方 => y'=(1-x)e^{-x}
+dy除以dt等于ky => \frac{dy}{dt}=ky
+x分之y的导数 => (\frac{y}{x})'
+arctanx的导数等于1加x平方分之1 => (\arctan x)'=\frac{1}{1+x^{2}}
+从0到派对sin平方x积分等于二分之派 => \int_{0}^{\pi}\sin^{2}xdx=\frac{\pi}{2}
+从负1到1对x三次方积分等于0 => \int_{-1}^{1}x^{3}dx=0
+从0到正无穷e的负xdx的积分 => \int_{0}^{+\infty}e^{-x}dx
+积分cos2xdx等于二分之一sin2x加C => \int\cos 2xdx=\frac{1}{2}\sin 2x+C
+积分1加x平方分之1dx等于arctanx加C => \int\frac{1}{1+x^{2}}dx=\arctan x+C
+lnx的不定积分等于xlnx减x加C => \int\ln xdx=x\ln x-x+C
+派乘以从0到1对x的四次方的积分 => \pi\int_{0}^{1}x^{4}dx
+面积S等于从0到1对(x减x平方)积分 => S=\int_{0}^{1}(x-x^{2})dx
+n从0到无穷q的n次方的和等于1减q分之1 => \sum_{n=0}^{\infty}q^{n}=\frac{1}{1-q}
+k从1到n k平方求和 => \sum_{k=1}^{n}k^{2}
+x大于0且小于等于2 => 0<x\leq 2
+t平方等于x加1 => t^{2}=x+1
+x等于ln t => x=\ln t
+u撇等于2x，v等于e的x次方 => v=e^{x}
+lny等于xlnx => \ln y=x\ln x

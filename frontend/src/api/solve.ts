@@ -81,6 +81,8 @@ export interface SolveErrorItem {
   /** V2.2.0：投影不含 verdict（防泄露 V-F3）；lead_md 是步骤间只读推理文字。 */
   steps: { ordinal: number; latex: string; lead_md?: string }[];
   stage: SolveErrorStage;
+  /** V3.5.0：学生自己已经找对的错行（0-based）；没找对之前后端不下发（V-F3）。 */
+  located_idx?: number;
   created_at: string | null;
   /**
    * 来源（公开教学元数据，不是秘密）：`attempt`=学生自己答错入队，
@@ -108,7 +110,7 @@ export interface SolveTrialQuota {
   practice_used: number;
   correction_used: number;
   /** v3.2.0：两个模式每成功生成一道新题的 Credits 定价（与后端扣费同源）。 */
-  pricing?: { practice: number; correction: number };
+  pricing?: { practice: number; correction: number; /** 手写识别每次成功的价格。 */ ink?: number };
 }
 
 /** 一次作答的收尾汇总（后端只写一条 learning_entries，V-C2）。 */
@@ -281,6 +283,58 @@ export function submitSolveIdea(
   return apiPost<SolveIdeaResult>(
     `/solve/attempts/${encodeURIComponent(attemptId)}/idea`,
     { step_ordinal: stepOrdinal, idea_text: ideaText },
+    { timeout: 65_000 },
+  );
+}
+
+/** V3.5.0「说动作」的结果：formula/move 带式子，ask 带反问，unavailable=没写成。 */
+export interface SolveMoveResult {
+  kind: "formula" | "move" | "ask" | "unavailable";
+  latex: string;
+  /** 机器核对：verified 已核对 / unverified 核对不了 / mismatch 与上一行不相等。 */
+  check: "verified" | "unverified" | "mismatch" | "none";
+  question: string;
+  options: string[];
+}
+
+/** V3.5.0 手写识别的单价与余额；trial_left 仅试用账号有值（累计 3 次）。 */
+export interface SolveInkQuote {
+  enabled: boolean;
+  price: number;
+  balance: number;
+  trial_left: number | null;
+}
+
+export interface SolveInkResult {
+  /** 为空表示没认出来（不扣费）。 */
+  latex: string;
+  confidence: number;
+  doubtful: boolean;
+  charged: number;
+  quote: SolveInkQuote;
+}
+
+export function fetchSolveInkQuote(): Promise<SolveInkQuote> {
+  return apiGet<SolveInkQuote>("/solve/ink");
+}
+
+/** 平板手写识别：image 为 PNG data URL；成功识别才扣 Credits。 */
+export function recognizeSolveInk(image: string): Promise<SolveInkResult> {
+  // 服务端排队 ≤10s、限流重试 ≤2.2s、单次识别 ≤12s。
+  return apiPost<SolveInkResult>("/solve/ink", { image }, { timeout: 45_000 });
+}
+
+/** 说这一步做什么，系统写出式子；只代笔，不判分、不落步骤。 */
+export function writeSolveMove(
+  attemptId: string,
+  stepOrdinal: number,
+  text: string,
+  baseLatex: string,
+): Promise<SolveMoveResult> {
+  // 服务端最多两次 25s 书写加符号核对，65s 覆盖它且 < nginx 200s。
+  return apiPost<SolveMoveResult>(
+    `/solve/attempts/${encodeURIComponent(attemptId)}/move`,
+    { step_ordinal: stepOrdinal, text, base_latex: baseLatex },
     { timeout: 65_000 },
   );
 }

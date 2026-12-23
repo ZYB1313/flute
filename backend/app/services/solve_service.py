@@ -671,6 +671,12 @@ def error_item_student_projection(
         # V2.2.0 / V-F3：verdict 留在服务端判定，学生端只见序号/公式/推理文字。
         "steps": error_steps_student_view(item.wrong_steps),
         "stage": item.stage.value,
+        # V3.5.0：学生自己找对之后才回显错行，用于恢复「放大修改」；此前绝不下发。
+        **(
+            {"located_idx": item.first_error_idx}
+            if item.stage != SolveErrorStage.NONE and item.first_error_idx is not None
+            else {}
+        ),
         "source": item.source.value,
         "created_at": item.created_at.isoformat() if item.created_at else None,
         # V2.1.1（契约5）：已生成的解释层数（0=未解释，封顶 3 与前端

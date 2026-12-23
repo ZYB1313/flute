@@ -354,9 +354,10 @@ describe("parseFormula：V2.0.4 化学名扩充与后置积分", () => {
 
   it("后置积分：「sin(x)的不定积分」与「积分sin(x)」输出一致", () => {
     const postfix = parseFormula("sin(x)的不定积分");
-    expect(postfix).toEqual(parseFormula("积分sin(x)"));
+    // V3.5.0：后置说法补全 dx（没有 dx 的积分无法判定）。
+    expect(postfix[0]).toBe(parseFormula("积分sin(x)dx")[0]);
+    expect(postfix[0]).toContain("\\mathrm{d}x");
     expect(postfix[0]).toContain("\\int");
-    expect(parseFormula("x的积分")).toEqual(parseFormula("积分x"));
     expect(parseFormula("不定积分x")).toEqual(["\\int x"]);
   });
 

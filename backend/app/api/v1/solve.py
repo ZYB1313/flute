@@ -41,8 +41,16 @@ from sqlalchemy import delete, func, or_, select, text
 from app.api.deps import CurrentUser
 from app.api.isolation import RequestScope, ResolvedSpace, space_isolation
 from app.api.v1.ai import Gateway
+from app.core.config import get_settings
 from app.core.deps import DbSession, parse_uuid_param
-from app.core.errors import BadRequest, Conflict, ErrorCode, NotFound, ServiceUnavailable
+from app.core.errors import (
+    BadRequest,
+    Conflict,
+    ErrorCode,
+    NotFound,
+    ServiceUnavailable,
+    TooManyRequests,
+)
 from app.core.ratelimit import check_rate
 from app.models.enums import (
     EntryType,
@@ -69,6 +77,9 @@ from app.services.ai_gateway.routing import NoChannelAvailable, RoutingMode
 from app.services.config_service import get_config
 from app.services.isolation import UserScopedRepository
 from app.services.solve import ai_problem, billing
+from app.services.solve.ink import MAX_IMAGE_BYTES, decode_ink, recognize_ink
+from app.services.solve.ink_billing import charge_ink, ink_quote, reserve_ink
+from app.services.solve.moves import MAX_MOVE_TEXT, interpret_move
 from app.services.solve.symbolic import check_expressions
 from app.services.solve_service import (
     OPENING_FALLBACK,
@@ -290,6 +301,24 @@ class IdeaRequest(BaseModel):
 
     step_ordinal: int = Field(ge=1, le=_MAX_STEPS_PER_ATTEMPT)
     idea_text: str = Field(min_length=1, max_length=2000)
+
+
+class MoveRequest(BaseModel):
+    """V3.5.0「说动作」：对当前行做什么（或直接口述一个式子）."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step_ordinal: int = Field(ge=1, le=_MAX_STEPS_PER_ATTEMPT)
+    text: str = Field(min_length=1, max_length=MAX_MOVE_TEXT)
+    base_latex: str = Field(default="", max_length=_MAX_LATEX_LEN)
+
+
+class InkRequest(BaseModel):
+    """V3.5.0：一行手写的 PNG（base64）."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image: str = Field(min_length=16, max_length=MAX_IMAGE_BYTES * 4 // 3 + 64)
 
 
 class ExplainRequest(BaseModel):
@@ -995,6 +1024,128 @@ async def attempt_idea(
     )
     await session.commit()
     return ok({"step_ordinal": body.step_ordinal, "guidance_md": guidance_md})
+
+
+@router.get("/ink")
+async def ink_info(current: CurrentUser, session: DbSession) -> dict[str, Any]:
+    """V3.5.0：手写识别的单价、余额与试用剩余次数（识别前展示给学生）."""
+    quote = await ink_quote(session, current.user)
+    await session.commit()
+    return ok(quote.as_dict())
+
+
+@router.post("/ink")
+async def ink(
+    current: CurrentUser, body: InkRequest, request: Request, session: DbSession
+) -> dict[str, Any]:
+    """V3.5.0 平板手写板：识别一行手写公式，结果由学生确认后才使用.
+
+    不接收题目信息，也不保存图片。只有认出内容才扣 Credits；任何失败随事务回滚。
+    """
+    await check_rate("solve_ink", request, "rate_limit_solve_ink", identifier=str(current.user.id))
+    image = decode_ink(body.image)
+    price = await reserve_ink(session, current.user)
+    settings = get_settings()
+    from app.services.access_service import bump_daily_count
+
+    if not await bump_daily_count(current.user, "ink", settings.solve_ink_daily_limit):
+        raise TooManyRequests("今天的手写识别次数已用完，可以继续用键盘或口述输入")
+    result = await recognize_ink(image, settings)
+    if result.latex:
+        await charge_ink(session, current.user, price)
+    quote = await ink_quote(session, current.user)
+    await session.commit()
+    return ok(
+        {
+            "latex": result.latex,
+            "confidence": result.confidence,
+            "doubtful": result.doubtful,
+            "charged": price if result.latex else 0,
+            "quote": quote.as_dict(),
+        }
+    )
+
+
+@router.post("/attempts/{attempt_id}/move")
+async def attempt_move(
+    attempt_id: str,
+    current: CurrentUser,
+    body: MoveRequest,
+    request: Request,
+    gateway: Gateway,
+    session: DbSession,
+) -> dict[str, Any]:
+    """V3.5.0：学生说这一步做什么，系统写出式子并由机器核对.
+
+    只代笔，不判分、不落步骤：结果回到学生的输入框，由学生确认后照常提交。
+    参考步骤不参与本端点的任何环节（见 ``moves.interpret_move``）。
+    同一行、同一句话幂等：命中 move_written 事件直接回放，不重复付费。
+    """
+    await require_solve_enabled(session)
+    await check_rate(
+        "solve_move", request, "rate_limit_solve_check", identifier=str(current.user.id)
+    )
+    aid = parse_uuid_param(attempt_id, what="attempt_id")
+    attempt = await load_owned_attempt(session, user_id=current.user.id, attempt_id=aid)
+    if not attempt_is_active(attempt):
+        raise Conflict("该作答已结束")
+    key = {
+        "step_ordinal": body.step_ordinal,
+        "text": body.text.strip(),
+        "base_latex": body.base_latex.strip(),
+    }
+    if not key["text"]:
+        raise BadRequest("先说说这一步要做什么", code=ErrorCode.BAD_REQUEST)
+    prior = (
+        (
+            await session.execute(
+                select(SolveEvent).where(
+                    SolveEvent.attempt_id == attempt.id, SolveEvent.kind == "move_written"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for event in prior:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if payload.get("key") == key and isinstance(payload.get("result"), dict):
+            return ok(payload["result"])
+    rows = (
+        (
+            await session.execute(
+                select(SolveStep)
+                .where(SolveStep.attempt_id == attempt.id, SolveStep.ordinal < body.step_ordinal)
+                .order_by(SolveStep.ordinal)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    problem = await session.get(SolveProblem, attempt.problem_id)
+    _gen_timeout, hint_timeout = await _solve_timeouts(session)
+    channel_id, models = await ai_problem.solve_routing_prefs(session)
+    result = await interpret_move(
+        gateway,
+        session,
+        statement_md=problem.statement_md if problem is not None else "",
+        previous=[row.latex for row in rows if row.latex],
+        base_latex=str(key["base_latex"]),
+        text=str(key["text"]),
+        timeout=min(hint_timeout, 25.0),
+        preferred_channel_id=channel_id,
+        preferred_models=models,
+    )
+    data = result.as_dict()
+    if result.kind != "unavailable":
+        await _append_event(
+            session,
+            attempt_id=attempt.id,
+            kind="move_written",
+            payload={"key": key, "result": data},
+        )
+        await session.commit()
+    return ok(data)
 
 
 async def _reveal_window(
@@ -2126,8 +2277,9 @@ async def error_step3(
     )
     iid = parse_uuid_param(item_id, what="item_id")
     item = await load_owned_error_item(session, user_id=current.user.id, item_id=iid)
-    if item.stage not in (SolveErrorStage.EXPLAINED, SolveErrorStage.CORRECTED):
-        raise BadRequest("请先完成前两步", code=ErrorCode.BAD_REQUEST)
+    # V3.5.0：找对错行即可当场订正，错因解释改为可选。
+    if item.stage == SolveErrorStage.NONE:
+        raise BadRequest("请先找出出错的步骤", code=ErrorCode.BAD_REQUEST)
     expected = item.first_error_idx
     refs = await _ref_steps(session, item.problem_id)
     ref = next(

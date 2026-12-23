@@ -57,6 +57,8 @@ interface SolveConfig {
   solve_system_prompt: string;
   solve_practice_price_credits: number | null;
   solve_correction_price_credits: number | null;
+  solve_ink_enabled: boolean;
+  solve_ink_price_credits: number | null;
 }
 
 function emptyConfig(): SolveConfig {
@@ -67,8 +69,10 @@ function emptyConfig(): SolveConfig {
     solve_hint_timeout_seconds: 30,
     solve_feedback_enabled: true,
     solve_system_prompt: "",
-    solve_practice_price_credits: 120,
-    solve_correction_price_credits: 100,
+    solve_practice_price_credits: 170,
+    solve_correction_price_credits: 130,
+    solve_ink_enabled: true,
+    solve_ink_price_credits: 45,
   };
 }
 
@@ -141,6 +145,12 @@ function applyConfig(items: { key: string; value: unknown }[]): void {
         break;
       case "solve_correction_price_credits":
         if (typeof item.value === "number") next.solve_correction_price_credits = item.value;
+        break;
+      case "solve_ink_enabled":
+        next.solve_ink_enabled = Boolean(item.value);
+        break;
+      case "solve_ink_price_credits":
+        if (typeof item.value === "number") next.solve_ink_price_credits = item.value;
         break;
     }
   }
@@ -235,11 +245,16 @@ async function save(): Promise<void> {
       solve_system_prompt: c.solve_system_prompt,
       solve_practice_price_credits: Math.max(
         1,
-        Math.min(100000, Math.round(c.solve_practice_price_credits ?? 120)),
+        Math.min(100000, Math.round(c.solve_practice_price_credits ?? 170)),
       ),
       solve_correction_price_credits: Math.max(
         1,
-        Math.min(100000, Math.round(c.solve_correction_price_credits ?? 100)),
+        Math.min(100000, Math.round(c.solve_correction_price_credits ?? 130)),
+      ),
+      solve_ink_enabled: c.solve_ink_enabled,
+      solve_ink_price_credits: Math.max(
+        1,
+        Math.min(100000, Math.round(c.solve_ink_price_credits ?? 45)),
       ),
     });
     message.success("已保存大题陪写配置");
@@ -445,8 +460,11 @@ onMounted(() => {
       <section class="asv__block" data-test="solve-group-pricing">
         <h2 class="asv__block-title">Credits 定价</h2>
         <p class="asv__hint">
-          每次成功新建一道题扣一次；失败随事务回滚不扣。按专属 deepseek-flash
-          通道「首次生成 + 最多一次修正」估算成本，低于 40% 毛利保本线时后端会拒绝生成。
+          每次成功新建一道题扣一次，失败不扣；低于 40% 毛利保本线时后端会拒绝生成。
+          建议 170 / 130：已含判定、提示、补写和「说动作」的模型费用。
+          手写识别单独收费，不含在题价里：成功识别才扣，点选修改不扣；试用账号同价、
+          累计 3 次。轻量模型每次约 0.01–0.04 元，按 40% 毛利建议 45，月用量稳定超过
+          5000 次后可降到 12 左右。
         </p>
         <div class="asv__form">
           <label class="asv__field">
@@ -468,6 +486,20 @@ onMounted(() => {
               :step="10"
               data-test="solve-correction-price"
             />
+          </label>
+          <label class="asv__field">
+            <span>手写识别 · 每次成功（Credits）</span>
+            <NInputNumber
+              v-model:value="cfg.solve_ink_price_credits"
+              :min="1"
+              :max="100000"
+              :step="5"
+              data-test="solve-ink-price"
+            />
+          </label>
+          <label class="asv__field">
+            <span>开放手写识别（关闭后前台不再显示入口）</span>
+            <NSwitch v-model:value="cfg.solve_ink_enabled" data-test="solve-ink-enabled" />
           </label>
         </div>
       </section>

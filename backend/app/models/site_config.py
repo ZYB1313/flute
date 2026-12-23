@@ -285,6 +285,9 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # 每次成功新建一道 AI 题/错题计费；两个模式分别定价，失败随事务回滚不扣。
         "solve_practice_price_credits",
         "solve_correction_price_credits",
+        # V3.5.0 平板手写识别：开关与每次成功识别的价格（试用账号同价、累计 3 次）。
+        "solve_ink_enabled",
+        "solve_ink_price_credits",
         # 最坏成本护栏：输入/输出每百万 tokens 单价、目标毛利率（下限 40%）。
         # 调用次数与输入/输出上限是代码常量，和实际生成/计费路径共用。
         "solve_input_cost_per_m",

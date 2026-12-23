@@ -368,7 +368,7 @@ onBeforeUnmount(unbindKeyboard);
     @click="open = true"
   >
     <span class="calc-trigger__icon" aria-hidden="true">∑</span>
-    <span class="calc-trigger__label">计算器</span>
+    <span class="calc-trigger__label"><span v-for="ch in '计算器'" :key="ch">{{ ch }}</span></span>
   </button>
 
   <FloatingPanel
@@ -500,16 +500,20 @@ onBeforeUnmount(unbindKeyboard);
   font-size: 17px;
   line-height: 1;
 }
-/* 竖排只作用于文字本身。之前 writing-mode 写在按钮上，会和纵向 flex 的
-   主轴叠加，把图标与三个字压进同一条窄轨而重叠。 */
+/* 三个字各占一行，不用 writing-mode：平板 Safari / 部分安卓 WebView 会把
+   竖排文字的字距算成 0，三个字叠在一起。 */
 .calc-trigger__label {
-  display: block;
-  writing-mode: vertical-rl;
-  text-orientation: upright;
-  letter-spacing: 0.08em;
-  /* 行高要留足字面墨迹，1.0 时相邻竖排汉字的矩形会互相压住。 */
-  line-height: 1.2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
+
+.calc-trigger__label > span {
+  display: block;
+  height: 1.3em;
+  line-height: 1.3;
+}
+
 .calc {
   display: flex;
   flex-direction: column;

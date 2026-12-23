@@ -307,6 +307,8 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
         "solve_hint_timeout_seconds",
         "solve_model_pool",
         "solve_correction_price_credits",
+        "solve_ink_enabled",
+        "solve_ink_price_credits",
         "solve_practice_price_credits",
         "solve_system_prompt",
       ].sort(),
