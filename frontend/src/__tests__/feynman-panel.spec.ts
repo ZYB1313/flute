@@ -106,6 +106,20 @@ describe("设置页", () => {
     expect(wrapper.find("[data-test='feynman-skipped']").text()).toContain("归结原则");
   });
 
+  it("两种性格、两种模式都直接可选，选了就随开轮发出去", async () => {
+    const { store, wrapper } = await setup(plan);
+    expect(wrapper.find("[data-test='persona-student']").attributes("aria-checked")).toBe("true");
+    expect(wrapper.find("[data-test='guide-exam']").attributes("aria-checked")).toBe("true");
+    await wrapper.find("[data-test='persona-teacher']").trigger("click");
+    await wrapper.find("[data-test='guide-explore']").trigger("click");
+    api.startFeynmanSession.mockResolvedValue(round());
+    await store.start();
+    expect(api.startFeynmanSession.mock.calls[0]?.[1]).toMatchObject({
+      persona: "teacher",
+      guide: "explore",
+    });
+  });
+
   it("没有知识点清单时不能开始", async () => {
     const { wrapper } = await setup({ ...plan, question_count: 0, slots: [] });
     expect(wrapper.find(".feynman__start").attributes("disabled")).toBeDefined();

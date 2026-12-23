@@ -8,9 +8,10 @@ import { NButton, NPopconfirm, NSelect } from "naive-ui";
 import { computed } from "vue";
 
 import {
-  GUIDE_HINT,
+  GUIDE_HINTS,
   GUIDE_LABELS,
   LEVEL_LABELS,
+  PERSONA_HINTS,
   PERSONA_LABELS,
   type FeynmanGuide,
   type FeynmanLevel,
@@ -85,7 +86,7 @@ function resumeUnfinished(): void {
           :value="store.chapters"
           :options="chapterOptions"
           max-tag-count="responsive"
-          placeholder="选择一篇或几篇笔记"
+          placeholder="选一篇或多篇笔记，系统会找出其中的知识点"
           @update:value="(v: string[]) => store.setChapters(v)"
         >
           <template #empty>这本书还没有可以讲的正文笔记</template>
@@ -105,20 +106,45 @@ function resumeUnfinished(): void {
         </template>
       </div>
 
-      <div class="feynman__pair">
-        <label class="feynman__field">
-          <span class="feynman__label">熟练度</span>
-          <NSelect v-model:value="store.level" class="feynman__level" :options="levelOptions" />
-        </label>
-        <label class="feynman__field">
-          <span class="feynman__label">AI 性格</span>
-          <NSelect v-model:value="store.persona" class="feynman__persona" :options="personaOptions" />
-        </label>
+      <div class="feynman__field">
+        <span class="feynman__label">AI 性格</span>
+        <div class="feynman__choices" role="radiogroup" aria-label="AI 性格">
+          <button
+            v-for="option in personaOptions"
+            :key="option.value"
+            type="button"
+            role="radio"
+            class="feynman__choice"
+            :aria-checked="store.persona === option.value"
+            :data-test="`persona-${option.value}`"
+            @click="store.persona = option.value"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+        <span class="feynman__muted">{{ PERSONA_HINTS[store.persona] }}</span>
+      </div>
+      <div class="feynman__field">
+        <span class="feynman__label">学习模式</span>
+        <div class="feynman__choices" role="radiogroup" aria-label="学习模式">
+          <button
+            v-for="option in guideOptions"
+            :key="option.value"
+            type="button"
+            role="radio"
+            class="feynman__choice"
+            :aria-checked="store.guide === option.value"
+            :data-test="`guide-${option.value}`"
+            @click="store.guide = option.value"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+        <span class="feynman__muted">{{ GUIDE_HINTS[store.guide] }}</span>
       </div>
       <label class="feynman__field">
-        <span class="feynman__label">引导档位</span>
-        <NSelect v-model:value="store.guide" class="feynman__guide" :options="guideOptions" />
-        <span class="feynman__muted">{{ GUIDE_HINT }}</span>
+        <span class="feynman__label">熟练度</span>
+        <NSelect v-model:value="store.level" class="feynman__level" :options="levelOptions" />
       </label>
 
       <p v-if="store.error" class="feynman__error" role="alert" data-test="feynman-setup-error">
@@ -236,13 +262,27 @@ function resumeUnfinished(): void {
   flex-direction: column;
   gap: var(--sp-1);
 }
-.feynman__pair > .feynman__field {
-  flex: 1;
-  min-width: 0;
-}
-.feynman__pair {
+.feynman__choices {
   display: flex;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
+}
+.feynman__choice {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.feynman__choice[aria-checked="true"] {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font-weight: 600;
 }
 .feynman__label {
   color: var(--c-text-muted);

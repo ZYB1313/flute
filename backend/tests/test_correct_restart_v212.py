@@ -136,7 +136,8 @@ async def _seed_corrected_item(
     user = await _trial_user(db, email=email)
     await _grant_licence(db, user)
     space = await _make_space(db, slug=slug, name="书")
-    problem = await _seed_problem(db, space=space, title="再做一遍题")
+    # v3.1.3 起 AI 题严格按账号隔离，没有归属人的题对谁都不可见。
+    problem = await _seed_problem(db, space=space, title="再做一遍题", created_by=user.id)
     item = SolveErrorItem(
         user_id=user.id,
         space_id=space.id,

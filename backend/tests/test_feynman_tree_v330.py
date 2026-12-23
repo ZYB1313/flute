@@ -34,6 +34,9 @@ from app.services.feynman_tree_prompt import (
     BRANCH_PROMPT,
     JUDGE_FORMAT_GUARD,
     JUDGE_PROMPT,
+    OPENING_REQUESTS,
+    VOICE_PROMPTS,
+    stage_text,
 )
 from tests._migrated_db import build_migrated_url, create_database, drop_database, migrate_blocking
 from tests.test_stage_p1_4_rag import _make_node, _sse_events
@@ -180,10 +183,22 @@ def test_echo_and_fork_names() -> None:
 
 def test_prompts_fit_the_gate() -> None:
     """沿用 4000 字节门禁；格式守卫独立于后台可改的正文。"""
-    for prompt in (ASK_PROMPT, JUDGE_PROMPT, BRANCH_PROMPT):
+    for prompt in (ASK_PROMPT, JUDGE_PROMPT, BRANCH_PROMPT, *VOICE_PROMPTS.values()):
         assert len(prompt.encode("utf-8")) < 4000
         assert "@@" not in prompt
     assert "@@JUDGE@@" in JUDGE_FORMAT_GUARD and "resolved" in BRANCH_FORMAT_GUARD
+
+
+def test_voice_prompts_are_cut_to_the_stage() -> None:
+    """四份人格 / 模式提示词都有三个场景，每次只交出当前那段。"""
+    assert set(VOICE_PROMPTS) == {"student", "teacher", "exam", "explore"}
+    for prompt in VOICE_PROMPTS.values():
+        parts = {stage: stage_text(prompt, stage) for stage in ("ask", "judge", "branch")}
+        assert len(set(parts.values())) == 3
+        assert "【点评时】" not in parts["ask"] and "【出题时】" not in parts["branch"]
+    # 管理员删掉小标题也能用；分段内允许换行。
+    assert stage_text("只说一句话", "judge") == "只说一句话"
+    assert stage_text("总则\n【出题时】甲\n乙\n【分叉里】丙", "ask") == "总则\n【出题时】甲\n乙"
 
 
 # --------------------------------------------------------------------------- 端点夹具
@@ -290,8 +305,9 @@ def _app(gateway: object, factory: async_sessionmaker[AsyncSession], auth: objec
     return app
 
 
-async def _begin(client: AsyncClient) -> dict[str, Any]:
-    resp = await client.post(f"{_BASE}/sessions", json={"chapters": ["函数极限"]})
+async def _begin(client: AsyncClient, **setup: Any) -> dict[str, Any]:
+    body = {"chapters": ["函数极限"], **setup}
+    resp = await client.post(f"{_BASE}/sessions", json=body)
     assert resp.status_code == 200, resp.text
     data: dict[str, Any] = resp.json()["data"]
     return data
@@ -480,6 +496,67 @@ async def test_broken_stream_keeps_the_answer_and_can_be_retried(
         # 已判过的题不能再答。
         again = await client.post(f"{_BASE}{path}", json={"text": "再来"})
         assert again.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_persona_and_mode_reach_every_stage_and_are_editable(
+    db: AsyncSession, factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """选了教师 + 深度探索：三个场景都拿到对应那段；后台改过的以后台为准。"""
+    from app.services.config_service import set_config
+
+    client, gateway, _ = await _world(
+        db,
+        factory,
+        _say("夹逼准则？"),
+        _judged("wrong", gap="反了", fork="两边相等"),
+        _say("两个重要极限？"),
+        _tutor("先看两边。"),
+    )
+    original = VOICE_PROMPTS["explore"]
+    await set_config(db, "ai_feynman_explore_prompt", "站长自己写的探索要求")
+    await db.commit()
+    try:
+        async with client:
+            state = await _begin(client, persona="teacher", guide="explore")
+            sid, first = state["id"], state["nodes"][0]["id"]
+            await _post(client, f"/sessions/{sid}/question")
+            await _post(client, f"/sessions/{sid}/nodes/{first}/answer", {"text": "反着讲"})
+            fork = next(n for n in (await _state(client, sid))["nodes"] if n["parent_id"])
+            await _post(client, f"/sessions/{sid}/nodes/{fork['id']}/turn", {"text": ""})
+    finally:
+        await set_config(db, "ai_feynman_explore_prompt", original)
+        await db.commit()
+    systems = [call[1][0]["content"] for call in gateway.calls]
+    for system, stage in zip(systems, ("ask", "judge", "ask", "branch"), strict=True):
+        assert stage_text(VOICE_PROMPTS["teacher"], stage) in system
+        assert "站长自己写的探索要求" in system
+        assert "好奇的学生" not in system and "备考复习" not in system
+    assert gateway.calls[3][1][-1]["content"] == OPENING_REQUESTS["teacher"]
+
+
+@pytest.mark.asyncio
+async def test_several_notes_are_analysed_together(
+    db: AsyncSession, factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """直接多选笔记：每篇各自的知识点都考到，重名的只考一次。"""
+    client, _, (space, _) = await _world(db, factory)
+    await _make_node(
+        db,
+        space=space,
+        path="c/数列极限.md",
+        title="数列极限",
+        body="# 数列极限\n\n## 单调有界准则\n单调且有界必收敛。\n\n## 子列\n子列同极限。\n",
+    )
+    await db.commit()
+    async with client:
+        body = {"chapters": ["函数极限", "数列极限"]}
+        plan = (await client.post(f"{_BASE}/plan", json=body)).json()["data"]
+        state = await _begin(client, **body)
+    points = [p for s in plan["slots"] for p in s["points"]]
+    assert {"夹逼准则", "两个重要极限", "Heine定理", "单调有界准则"} <= set(points)
+    assert len(points) == len(set(points)) and plan["skipped"] == []
+    assert {n["chapter"] for n in state["nodes"]} == {"函数极限", "数列极限"}
 
 
 # --------------------------------------------------------------------------- 分叉

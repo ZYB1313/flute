@@ -8,7 +8,7 @@
  * 数据每次进入实时聚合，前端不缓存（C2 / C8）；一律按书查看，跨书混算没有意义。
  */
 import { NButton, NSelect, NSpin } from "naive-ui";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 
 import { toApiError } from "@/api/client";
 import {
@@ -28,6 +28,7 @@ import FeynmanTalk from "@/components/ai/FeynmanTalk.vue";
 import FeynmanTree from "@/components/ai/FeynmanTree.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import { useReaderStore } from "@/stores/reader";
+import { useViewport } from "@/composables/useViewport";
 import { useFeynmanStore } from "@/stores/feynman";
 import { legacyNodes } from "@/utils/feynmanTree";
 import { zhLevel, zhStatus } from "@/utils/zhLabels";
@@ -131,12 +132,24 @@ async function showTree(id: string, nodeId: string | null = null): Promise<void>
   await feynman.openSession(current, id, nodeId);
 }
 
+/** 小屏上对话在树的下面：点了节点就把对话带进视野，否则像没反应。 */
+const { isCompact } = useViewport();
+const talkBlock = ref<HTMLElement | null>(null);
+function onTreeSelect(id: string): void {
+  void feynman.focusOn(id);
+  if (isCompact.value) {
+    void nextTick(() =>
+      talkBlock.value?.scrollIntoView?.({ block: "start", behavior: "smooth" }),
+    );
+  }
+}
+
 /** 从待复习跳到对应分叉，并把树滚进视野。 */
 const treeBlock = ref<HTMLElement | null>(null);
 async function goToFork(item: DashboardWeakness): Promise<void> {
   if (!item.session_id) return;
   await showTree(item.session_id, item.node_id ?? null);
-  treeBlock.value?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+  (isCompact.value ? talkBlock : treeBlock).value?.scrollIntoView?.({ block: "start", behavior: "smooth" });
 }
 
 // 在本页学完一轮、弄懂一个分叉后，列表与统计跟着更新。
@@ -504,14 +517,16 @@ onMounted(async () => {
               <FeynmanTree
                 :nodes="feynman.nodes"
                 :active-id="feynman.focusId ?? feynman.currentMain?.id"
-                @select="(id) => feynman.focusOn(id)"
+                @select="onTreeSelect"
               />
             </div>
-            <FeynmanTalk class="learning__tree-talk">
+            <div ref="talkBlock" class="learning__tree-talk">
+            <FeynmanTalk>
               <p v-if="feynman.status === 'closed' && feynman.focusId === null" class="learning__hint">
                 这一轮已经结束。点左边任意节点看当时的问答，点分叉可以继续追问。
               </p>
             </FeynmanTalk>
+            </div>
           </div>
         </template>
       </section>
@@ -967,6 +982,10 @@ onMounted(async () => {
   min-width: 0;
   min-height: 0;
 }
+/* 对话滚到头后把滚动交还给页面，不把人困在这块区域里。 */
+.learning__tree-talk :deep(.talk__log) {
+  overscroll-behavior: auto;
+}
 .learning__hint {
   margin: 0;
   color: var(--c-text-muted);
@@ -975,9 +994,16 @@ onMounted(async () => {
 }
 @media (max-width: 900px) {
   .learning__tree {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
-    height: 86vh;
+    /* 小屏只留页面这一个滚动条：树和对话按内容铺开，手指落在哪都能滑。 */
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .learning__tree-map,
+  .learning__tree-talk :deep(.talk__log) {
+    overflow: visible;
+  }
+  .learning__tree-talk :deep(.talk) {
+    height: auto;
   }
   .learning__tree-map {
     border-right: 0;

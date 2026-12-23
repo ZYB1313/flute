@@ -122,9 +122,13 @@ def upgrade() -> None:
     op.create_index("ix_feynman_nodes_session", "feynman_nodes", ["session_id", "kind", "ordinal"])
 
     from app.models.prompt_template import prompt_fingerprint
-    from app.services.feynman_tree_prompt import ASK_PROMPT, BRANCH_PROMPT, JUDGE_PROMPT
+    from app.services.feynman_prompt_v2_0 import (
+        ASK_PROMPT_V2_0,
+        BRANCH_PROMPT_V2_0,
+        JUDGE_PROMPT_V2_0,
+    )
 
-    prompts = (ASK_PROMPT, JUDGE_PROMPT, BRANCH_PROMPT)
+    prompts = (ASK_PROMPT_V2_0, JUDGE_PROMPT_V2_0, BRANCH_PROMPT_V2_0)
 
     for name, content in zip(_NAMES, prompts, strict=True):
         op.execute(

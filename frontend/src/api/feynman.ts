@@ -50,9 +50,15 @@ export const GUIDE_LABELS: Record<FeynmanGuide, string> = {
 /** 默认档位：备考复习（需求明确的默认值）。 */
 export const DEFAULT_GUIDE: FeynmanGuide = "exam";
 
-/** 两档差异的小字说明（需求逐字文案）。 */
-export const GUIDE_HINT =
-  "深度探索模式下，AI 会更多地引导用户理解概念；备考复习模式下，AI 会更多地引导用户练习解题";
+/** 选中后显示的一句话说明。 */
+export const PERSONA_HINTS: Record<FeynmanPersona, string> = {
+  student: "向你请教，你来当老师；讲不清的地方再帮你补上",
+  teacher: "一步步给提示，引导你自己说出来",
+};
+export const GUIDE_HINTS: Record<FeynmanGuide, string> = {
+  exam: "多问怎么用、怎么解题、哪里容易丢分",
+  explore: "多问为什么、去掉条件会怎样、和相近概念的区别",
+};
 
 /** D7 的五档严重度，顺序即严重程度排序（1.2 技能：错误/未作答/讲后仍未通过 > 含糊 > 部分正确）。 */
 export const SEVERITY_VALUES = ["错误", "未作答", "讲后仍未通过", "含糊", "部分正确"] as const;

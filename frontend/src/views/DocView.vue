@@ -1282,8 +1282,9 @@ watch(
 /* K5：小屏正文独占全宽。原本左右两区（正文 + 目录）在这里只保留正文一区，
    目录改由抽屉承载，不再是「两区挤在一起」也不是「目录彻底消失」。 */
 @media (max-width: 900px) {
+  /* 不能改成 display:block：正文滚动区的高度靠外框的 flex 拉伸约束，一旦断掉就会被
+     撑到全文高度再被裁掉，手机上只剩第一屏、完全滑不动。 */
   .doc-view {
-    display: block;
     max-width: none;
     padding: var(--sp-4) var(--sp-4) calc(var(--sp-7) + env(safe-area-inset-bottom, 0px));
   }

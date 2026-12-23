@@ -112,6 +112,11 @@ _LONG_TEXT_KEYS: Final[frozenset[str]] = frozenset(
         "ai_feynman_ask_prompt",
         "ai_feynman_judge_prompt",
         "ai_feynman_branch_prompt",
+        # v3.3.1：两种性格、两种引导模式各一份。
+        "ai_feynman_student_prompt",
+        "ai_feynman_teacher_prompt",
+        "ai_feynman_exam_prompt",
+        "ai_feynman_explore_prompt",
         "ai_quiz_system_prompt",
         "ai_chat_system_prompt",
     }

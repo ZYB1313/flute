@@ -39,7 +39,6 @@ from app.services.ai_content_service import record_ai_reply, record_user_input
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
 from app.services.config_service import get_config
-from app.services.feynman_service import GUIDE_BLOCKS, PERSONA_LABELS
 from app.services.feynman_tree_prompt import (
     ASK_PROMPT,
     BRANCH_FORMAT_GUARD,
@@ -47,6 +46,9 @@ from app.services.feynman_tree_prompt import (
     JUDGE_FORMAT_GUARD,
     JUDGE_ONLY_PROMPT,
     JUDGE_PROMPT,
+    OPENING_REQUESTS,
+    VOICE_PROMPTS,
+    stage_text,
 )
 from app.services.quiz_service import is_exercise_page, is_meta_page
 from app.services.rag_context import truncate_to_tokens
@@ -65,6 +67,7 @@ _HEADERS: Final[dict[str, str]] = {"X-Accel-Buffering": "no", "Cache-Control": "
 _TEXT_MAX: Final[int] = 2000
 #: 后台可改提示词的 token 硬顶：粘贴超长文也不会把资料挤没（格式守卫不受影响）。
 _PROMPT_MAX_TOKENS: Final[int] = 1600
+_VOICE_MAX_TOKENS: Final[int] = 600
 #: 分叉里带给模型的最近消息数。
 _BRANCH_WINDOW: Final[int] = 12
 _LEVELS: Final[dict[str, str]] = {
@@ -143,6 +146,13 @@ _PROMPTS: Final[dict[str, tuple[str, str, str]]] = {
 }
 
 
+async def _voice(session: AsyncSession, name: str, kind: str) -> str:
+    """The persona or guide-mode prompt, cut down to the section this call needs."""
+    configured = await get_config(session, f"ai_feynman_{name}_prompt", default="")
+    text = configured.strip() if isinstance(configured, str) else ""
+    return truncate_to_tokens(stage_text(text or VOICE_PROMPTS[name], kind), _VOICE_MAX_TOKENS)
+
+
 async def _system(session: AsyncSession, row: FeynmanSession, nickname: str, kind: str) -> str:
     """Assemble the system prompt; the output-format guard always comes last."""
     key, default, guard = _PROMPTS[kind]
@@ -150,8 +160,9 @@ async def _system(session: AsyncSession, row: FeynmanSession, nickname: str, kin
     base = configured.strip() if isinstance(configured, str) else ""
     parts = [
         truncate_to_tokens(base or default, _PROMPT_MAX_TOKENS),
-        GUIDE_BLOCKS[row.guide] if kind != "judge" else "",
-        f"本轮设定：性格「{PERSONA_LABELS[row.persona]}」，用户熟练度「{_LEVELS[row.level]}」。",
+        await _voice(session, row.persona, kind),
+        await _voice(session, row.guide, kind),
+        f"用户熟练度：{_LEVELS[row.level]}。",
         _address_note(row.persona, nickname),
         guard,
     ]
@@ -501,10 +512,7 @@ async def branch_turn(
         messages.append(
             {
                 "role": "user",
-                "content": (
-                    "我想弄懂这个点。请先用几句话把我差的那一块讲清楚，"
-                    "最后一句请我用自己的话讲一遍。"
-                ),
+                "content": OPENING_REQUESTS[row.persona],
             }
         )
     message_id = await record_user_input(
