@@ -11,8 +11,13 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.v1 import highlights, learning, notes
+from app.models.highlight import Highlight
+from app.models.node import Node
 from app.models.self_build import ParseJob
 from app.models.solve import SolveStep
+from app.services.access_service import get_access
+from app.services.ai_gateway.gateway import GatewayEvent, GatewayEventKind
 from app.services.solve import ai_problem
 from tests.test_self_build_multi_v121 import _auth, client, storage_root  # noqa: F401
 from tests.test_solve_pool_v204 import (  # noqa: F401
@@ -86,3 +91,63 @@ async def test_each_formula_of_a_step_is_judged(
     assert too_many.status_code in (400, 422)
     step = await db.scalar(select(SolveStep).where(SolveStep.attempt_id == uuid.UUID(aid)))
     assert step is not None and step.latex == "\n".join(parts)
+
+
+class _NoteGateway:
+    async def ensure_available(self, mode: Any, **kwargs: Any) -> None:
+        return None
+
+    async def stream(self, **kwargs: Any) -> Any:
+        yield GatewayEvent(GatewayEventKind.DELTA, text="整理好的内容")
+
+
+async def test_trial_user_has_notes_ai_counts_and_nothing_exports(
+    db: AsyncSession,  # noqa: F811
+    session_factory: async_sessionmaker[AsyncSession],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """站长 2026-12-24 定：笔记对试用账号也开放，AI 计入试用次数，任何出口都不能导出。"""
+    user = await _trial_user(db, email=f"notes-{uuid.uuid4().hex[:8]}@example.com")
+    await db.commit()
+    app = _app(_NoteGateway(), session_factory, _auth_context(user))
+    for module in (notes, highlights, learning):
+        app.include_router(module.router, prefix="/api/v1")
+    monkeypatch.setattr("app.db.session.get_session_factory", lambda: session_factory)
+
+    async def used() -> int:
+        async with session_factory() as own:
+            return (await get_access(own, user)).ai_used_today
+
+    async with _client(app) as http:
+        made = await http.post("/api/v1/notes", json={"title": "极限", "body": "数列极限的定义"})
+        assert made.status_code == 200, made.text
+        note = made.json()["data"]
+        before = await used()
+        for action in ("organize", "detail", "explain"):
+            url = f"/api/v1/notes/{note['id']}/ai"
+            resp = await http.post(url, json={"action": action, "text": "数列极限的定义"})
+            assert '"saved"' in resp.text, resp.text
+        assert await used() == before + 3
+
+        book = await _seed_book(db, slug=f"plain-{uuid.uuid4().hex[:8]}")
+        plain = await db.scalar(select(Node).where(Node.space_id == book.id))
+        assert plain is not None
+        for node_id, text in ((uuid.UUID(note["id"]), "笔记原句"), (plain.id, "书里的句子")):
+            space_id = await db.scalar(select(Node.space_id).where(Node.id == node_id))
+            db.add(
+                Highlight(
+                    user_id=user.id, space_id=space_id, node_id=node_id,
+                    anchor_text=text, highlighted_text=text, chapter_path="章",
+                )
+            )
+        await db.commit()
+
+        slug = note["slug"]
+        for url, body in (
+            ("/api/v1/highlights/export/sign", {"book": slug}),
+            (f"/api/v1/learning/spaces/{slug}/export/sign", {}),
+        ):
+            assert (await http.post(url, json=body)).status_code == 403
+        signed = await http.post("/api/v1/highlights/export/sign", json={})
+        text = (await http.get(signed.json()["data"]["url"])).text
+    assert "书里的句子" in text and "笔记原句" not in text

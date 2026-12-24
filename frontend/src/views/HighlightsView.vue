@@ -24,6 +24,7 @@ import EmptyState from "@/components/common/EmptyState.vue";
 import { useVirtualWindow } from "@/composables/useVirtualWindow";
 import { useHighlightStore } from "@/stores/highlight";
 import { useReaderStore } from "@/stores/reader";
+import { isNotesSlug } from "@/utils/noteText";
 
 const store = useHighlightStore();
 const reader = useReaderStore();
@@ -137,6 +138,12 @@ function cancelEdit(): void {
  */
 async function onExport(): Promise<void> {
   const ids = [...store.selected];
+  // 笔记不允许导出，后端会略过笔记里的画线；整批都是笔记时直接说明，不给空文件。
+  const rows = ids.length > 0 ? store.items.filter((i) => store.selected.has(i.id)) : store.filtered;
+  if (rows.length > 0 && rows.every((i) => isNotesSlug(i.book_slug))) {
+    message.info("笔记里的画线不支持导出");
+    return;
+  }
   let url: string;
   try {
     // v1.8：浏览器直连带不了 Authorization 头，先签发短期签名 URL 再下载。
@@ -156,6 +163,7 @@ async function onExport(): Promise<void> {
   document.body.append(link);
   link.click();
   link.remove();
+  if (rows.some((i) => isNotesSlug(i.book_slug))) message.info("已导出；笔记里的画线不支持导出，没有包含在内");
 }
 
 /** 跳到原文（失配条目不跳：跳过去也找不到位置，不如留在列表里）。 */

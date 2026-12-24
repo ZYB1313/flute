@@ -48,6 +48,7 @@ from app.services.mastery_service import (
     purge_learning_data,
     record_quiz_submission,
 )
+from app.services.notes_service import forbid_notes_export
 from app.services.quiz_paper import MAX_PAPER
 from app.services.scope import scope_from_context
 
@@ -435,6 +436,7 @@ async def sign_export_data(
     Returns:
         dict[str, Any]: ``ok`` 封装的 ``{url, expires_at}``。
     """
+    forbid_notes_export(current.user_id, slug)
     route = f"/learning/spaces/{slug}/export"
     url = await signed_url_service.issue_export_url(route, "", user_id=str(current.user_id))
     return ok({"url": url, "expires_at": int(url.split("e=")[1].split("&")[0])})
@@ -493,6 +495,7 @@ async def export_data(
         n=n,
         s=s,
     )
+    forbid_notes_export(principal.user.id, slug)
     space = await _resolve_space_for_export(session, principal, slug)
     return StreamingResponse(
         export_learning_data(session, user_id=principal.user.id, space_id=space.id),

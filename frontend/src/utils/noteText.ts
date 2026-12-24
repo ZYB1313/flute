@@ -69,3 +69,6 @@ export function selectedText(root: HTMLElement): string {
   for (const el of holder.querySelectorAll("p, li, h1, h2, h3, h4, tr, blockquote")) el.append("\n");
   return (holder.textContent ?? "").replace(/\n{3,}/g, "\n\n").trim();
 }
+
+/** 是不是「我的笔记」这本书。笔记不允许导出，导出入口据此隐藏。 */
+export const isNotesSlug = (slug: string | null | undefined): boolean => /^notes-[0-9a-f]{32}$/.test(slug ?? "");

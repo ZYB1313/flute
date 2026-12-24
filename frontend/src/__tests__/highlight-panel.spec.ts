@@ -138,6 +138,15 @@ describe("HighlightsView", { timeout: 30_000 }, () => {
     contentApi.listSpaces.mockResolvedValue(SPACES);
   });
 
+  it("笔记里的画线不导出：全是笔记时说明原因，不发请求", async () => {
+    const slug = `notes-${"a".repeat(32)}`;
+    const wrapper = await mountPanel([item({ id: "n1", book_slug: slug, book_name: "我的笔记" })]);
+    await wrapper.find("[data-test='hl-export']").trigger("click");
+    expect(api.signedExportUrl).not.toHaveBeenCalled();
+    expect(message.info).toHaveBeenCalledWith("笔记里的画线不支持导出");
+    wrapper.unmount();
+  });
+
   it("按书 → 章节两级分组渲染", async () => {
     const wrapper = await mountPanel([
       item({ id: "a", chapter_path: "第一章/导数" }),

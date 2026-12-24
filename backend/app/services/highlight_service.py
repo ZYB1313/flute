@@ -38,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.enums import HighlightStatus
 from app.models.highlight import Highlight
 from app.models.node import Node, NodeContent
+from app.models.space import Space
 from app.services.anchor_service import (
     CONTEXT_CHARS,
     markdown_plain_text,
@@ -494,7 +495,11 @@ async def export_highlights_txt(
         str: 一段文本。第一条之前不产出空行，其余每条前缀一个空行。
     """
     repo = UserScopedRepository(session, Highlight, user_id=user_id)
-    stmt = repo.scope_select(select(Highlight))
+    # 笔记不允许导出：画线会带出笔记原句，所以「我的笔记」里的画线一律不进文件。
+    notes = select(Space.id).where(
+        Space.owner_id == user_id, Space.slug == f"notes-{user_id.hex}"
+    )
+    stmt = repo.scope_select(select(Highlight)).where(Highlight.space_id.not_in(notes))
     if space_id is not None:
         stmt = stmt.where(Highlight.space_id == space_id)
     if keyword:

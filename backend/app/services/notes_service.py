@@ -20,7 +20,7 @@ from sqlalchemy import func, literal, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import BadRequest, Conflict, NotFound
+from app.core.errors import BadRequest, Conflict, Forbidden, NotFound
 from app.models.enums import NodeKind, PublishStatus, SpaceVisibility, VisibleScope
 from app.models.link import Link
 from app.models.node import Node, NodeContent, NodeVersion
@@ -37,6 +37,7 @@ __all__ = [
     "create_note",
     "delete_note",
     "find_link_targets",
+    "forbid_notes_export",
     "is_notes_space",
     "link_clue",
     "list_notes",
@@ -65,6 +66,16 @@ _PUNCT: Final[re.Pattern[str]] = re.compile(r"[\s，。！？、；：,.!?;:「�
 
 def _slug(user_id: uuid.UUID) -> str:
     return f"notes-{user_id.hex}"
+
+
+def forbid_notes_export(user_id: uuid.UUID, slug: str | None) -> None:
+    """Reject any file export of the caller's notes library (站长 2026-12-24 定).
+
+    Raises:
+        Forbidden: ``slug`` is the caller's own notes library.
+    """
+    if slug == _slug(user_id):
+        raise Forbidden("笔记只能在 Flute 里使用，不支持导出")
 
 
 def is_notes_space(space: Space) -> bool:

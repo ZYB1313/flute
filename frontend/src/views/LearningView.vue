@@ -11,6 +11,7 @@ import { NButton, NSelect, NSpin } from "naive-ui";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 
 import { toApiError } from "@/api/client";
+import { isNotesSlug } from "@/utils/noteText";
 import {
   signedExportUrl,
   fetchAnswerHistory,
@@ -343,6 +344,7 @@ onMounted(async () => {
       />
       <div class="learning__head-actions">
         <NButton
+          v-if="!isNotesSlug(slug)"
           class="learning__export"
           size="small"
           secondary

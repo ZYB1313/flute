@@ -45,6 +45,7 @@ from app.services.highlight_service import (
     list_highlights,
     update_highlight,
 )
+from app.services.notes_service import forbid_notes_export
 
 __all__ = ["router"]
 
@@ -444,6 +445,7 @@ async def sign_export(
     """
     from urllib.parse import urlencode
 
+    forbid_notes_export(current.user_id, body.book)
     query_params: list[tuple[str, str]] = []
     if body.book:
         query_params.append(("book", body.book))
@@ -509,6 +511,7 @@ async def export(
         n=n,
         s=s,
     )
+    forbid_notes_export(principal.user.id, book)
     space_id = await _resolve_book_slug(session, principal, book)
     if book and space_id is None:
         raise NotFound("知识库不存在或无权访问", code=ErrorCode.SPACE_FORBIDDEN)

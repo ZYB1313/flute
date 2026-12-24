@@ -157,13 +157,6 @@ function onPreviewSelect(): void {
   if (root) selection.value = selectedText(root);
 }
 
-function download(): void {
-  const url = URL.createObjectURL(new Blob([body.value], { type: "text/markdown;charset=utf-8" }));
-  const a = Object.assign(document.createElement("a"), { href: url, download: `${title.value || "笔记"}.md` });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 async function resolveConflict(mine: boolean): Promise<void> {
   try {
     if (mine) await editor.keepMine();
@@ -248,7 +241,6 @@ onMounted(() => {
           <button type="button" class="notes__link" @click="router.push({ name: 'doc', params: { slug: note.slug, nodeId: note.id } })">
             提问 / 测验
           </button>
-          <button type="button" class="notes__link" @click="download">下载 .md</button>
           <button type="button" class="notes__link" data-test="note-delete" @click="remove">删除</button>
         </div>
       </header>
