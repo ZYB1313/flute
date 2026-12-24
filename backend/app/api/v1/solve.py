@@ -78,7 +78,7 @@ from app.services.config_service import get_config
 from app.services.isolation import UserScopedRepository
 from app.services.solve import ai_problem, billing
 from app.services.solve.ink import MAX_IMAGE_BYTES, decode_ink, recognize_ink
-from app.services.solve.ink_billing import charge_ink, ink_quote, reserve_ink
+from app.services.solve.ink_billing import charge_ink, ink_credentials, ink_quote, reserve_ink
 from app.services.solve.moves import MAX_MOVE_TEXT, interpret_move
 from app.services.solve.symbolic import check_expressions
 from app.services.solve_service import (
@@ -1050,7 +1050,7 @@ async def ink(
 
     if not await bump_daily_count(current.user, "ink", settings.solve_ink_daily_limit):
         raise TooManyRequests("今天的手写识别次数已用完，可以继续用键盘或口述输入")
-    result = await recognize_ink(image, settings)
+    result = await recognize_ink(image, *await ink_credentials(session))
     if result.latex:
         await charge_ink(session, current.user, price)
     quote = await ink_quote(session, current.user)

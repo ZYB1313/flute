@@ -25,9 +25,17 @@ import {
 import { hasTouchInput } from "@/composables/useTouchDevice";
 import { parseFormula } from "@/composables/useFormulaParse";
 
-const props = withDefaults(defineProps<{ modelValue: string; disabled?: boolean; /** 是否提供「手写替换」。 */ ink?: boolean }>(), {
+const props = withDefaults(defineProps<{
+  modelValue: string;
+  disabled?: boolean;
+  /** 是否提供「手写替换」。 */
+  ink?: boolean;
+  /** 没有触屏的电脑也提供。 */
+  desktopInk?: boolean;
+}>(), {
   disabled: false,
   ink: true,
+  desktopInk: false,
 });
 const emit = defineEmits<{ (e: "update:modelValue", value: string): void }>();
 
@@ -42,7 +50,7 @@ const picked = ref<Range | null>(null);
 /** 这一次修改开始前的公式与范围：每次按键都从它重新替换，不会越改越乱。 */
 const session = ref<{ source: string; range: Range } | null>(null);
 const draft = ref("");
-const canInk = hasTouchInput();
+const canInk = props.desktopInk || hasTouchInput();
 const inking = ref(false);
 
 function onInk(tex: string): void {

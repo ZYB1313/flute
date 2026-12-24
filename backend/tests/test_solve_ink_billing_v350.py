@@ -119,3 +119,47 @@ async def test_empty_wallet_never_reaches_the_provider(
         resp = await client.post("/api/v1/solve/ink", json=_BODY)
     assert resp.status_code == 400 and "Credits 不足" in resp.json()["msg"]
     assert service["calls"] == 0
+
+
+async def test_status_tells_missing_credentials_from_a_closed_switch(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    from types import SimpleNamespace
+
+    from app.services import config_service
+
+    def keys(app_id: str, secret: str) -> None:
+        fake = SimpleNamespace(simpletex_app_id=app_id, simpletex_app_secret=secret)
+        monkeypatch.setattr(ink_billing, "get_settings", lambda: fake)
+
+    keys("", "")
+    assert await ink_billing.ink_status(db) == {"switched_on": True, "has_credentials": False}
+    keys("id", "secret")
+    assert await ink_billing.ink_status(db) == {"switched_on": True, "has_credentials": True}
+    await config_service.set_many(db, {"solve_ink_enabled": False})
+    assert (await ink_billing.ink_status(db))["switched_on"] is False
+    await db.rollback()
+
+
+async def test_console_credentials_are_encrypted_masked_and_preferred(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    from types import SimpleNamespace
+
+    from app.services import config_service
+
+    env = SimpleNamespace(simpletex_app_id="env-id", simpletex_app_secret="env-secret")
+    monkeypatch.setattr(ink_billing, "get_settings", lambda: env)
+    assert await ink_billing.ink_credentials(db) == ("env-id", "env-secret")
+    # 只填一半不生效：绝不把后台的 ID 和 .env 的 Secret 混着用。
+    await config_service.set_many(db, {"simpletex_app_id": " web-id "})
+    assert await ink_billing.ink_credentials(db) == ("env-id", "env-secret")
+    await config_service.set_many(db, {"simpletex_app_secret": "web-secret"})
+    assert await ink_billing.ink_credentials(db) == ("web-id", "web-secret")
+    # 库里是密文；后台列表是掩码；原样提交掩码不覆盖。
+    assert "web-secret" not in str(await config_service.get_secret(db, "simpletex_app_secret"))
+    rows = {r["key"]: r for r in await config_service.list_admin(db)}
+    assert rows["simpletex_app_secret"]["value"] == config_service.MASK
+    await config_service.set_many(db, {"simpletex_app_secret": config_service.MASK})
+    assert await ink_billing.ink_credentials(db) == ("web-id", "web-secret")
+    await db.rollback()

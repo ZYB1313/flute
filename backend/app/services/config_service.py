@@ -29,17 +29,19 @@ projection logic stays the single source of truth.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Final
 
+from cryptography.fernet import InvalidToken
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.errors import BadRequest, ErrorCode, NotFound
-from app.core.security import derive_fernet_key, encrypt_secret
+from app.core.security import decrypt_secret, derive_fernet_key, encrypt_secret
 from app.models.enums import CodeKind
 from app.models.site_config import CONFIG_KEYS, SECRET_KEYS, SiteConfig
 
@@ -361,6 +363,35 @@ async def get_config(
     return row.value
 
 
+logger = logging.getLogger("kbsite.config")
+
+#: Secrets that are also encrypted at rest; read them with get_encrypted.
+_ENCRYPTED_KEYS: Final[frozenset[str]] = frozenset({"simpletex_app_id", "simpletex_app_secret"})
+
+
+async def get_encrypted(session: AsyncSession, key: str) -> str:
+    """Decrypt one credential stored by :func:`set_config`; "" when unusable.
+
+    A value that no longer decrypts (SECRET_KEY was rotated) counts as unset, so
+    the caller falls back to the environment instead of failing the request.
+
+    Args:
+        session: database session.
+        key: one of the encrypted config keys.
+
+    Returns:
+        str: the cleartext, for server-side use only.
+    """
+    raw = await get_secret(session, key)
+    if not isinstance(raw, str) or not raw:
+        return ""
+    try:
+        return decrypt_secret(raw, derive_fernet_key(get_settings().secret_key))
+    except InvalidToken:
+        logger.error("配置 %s 无法解密，请在后台重新填写", key)
+        return ""
+
+
 async def get_secret(session: AsyncSession, key: str) -> Any:
     """Read a secret value in cleartext, for server-side use only.
 
@@ -459,6 +490,11 @@ async def set_config(
     if key in ("selfbuild_model_pool", "solve_model_pool") and isinstance(value, list):
         value = _encrypt_pool_keys(value, row)
 
+    if key in _ENCRYPTED_KEYS and isinstance(value, str):
+        # 学校/站点共用的付费凭据：数据库备份外流时也不能直接可用。
+        value = value.strip()
+        if value:
+            value = encrypt_secret(value, derive_fernet_key(get_settings().secret_key))
     is_secret = key in SECRET_KEYS
     if row is None:
         row = SiteConfig(

@@ -800,7 +800,8 @@ describe("SolveView：V2.0.1 大题陪写流程", () => {
     expect(inputs[1]!.attributes("disabled")).toBeUndefined();
     expect(wrapper.find('[data-test="solve-skip-1"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="solve-hint-1"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="solve-submit-1"]').attributes("disabled")).toBeDefined();
+    // 有了结论就收起工具条，只展示结果。
+    expect(wrapper.find('[data-test="solve-submit-1"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

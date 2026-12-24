@@ -22,6 +22,7 @@ import { computed, onMounted, ref } from "vue";
 
 import { getAllConfig, putConfig } from "@/api/adminApi";
 import {
+  getSolveInkStatus,
   getSolvePoolStatus,
   listChannels,
   listSolvePoolProbes,
@@ -157,6 +158,13 @@ function applyConfig(items: { key: string; value: unknown }[]): void {
   cfg.value = next;
 }
 
+/** SimpleTex 凭据只入不出：留空表示保持不变，保存后立即清空输入框。 */
+const inkAppId = ref("");
+const inkAppSecret = ref("");
+
+/** 手写识别可用状态：只知道服务器读没读到密钥，不回显密钥。 */
+const inkStatus = ref<{ switched_on: boolean; has_credentials: boolean } | null>(null);
+
 async function refresh(): Promise<void> {
   loading.value = true;
   errorMsg.value = null;
@@ -168,6 +176,11 @@ async function refresh(): Promise<void> {
     errorMsg.value = toApiError(err).message;
   } finally {
     loading.value = false;
+  }
+  try {
+    inkStatus.value = await getSolveInkStatus();
+  } catch {
+    inkStatus.value = null;
   }
   // 繁忙度是顺带展示：失败只清空状态行，不让整页报错。
   try {
@@ -251,12 +264,16 @@ async function save(): Promise<void> {
         1,
         Math.min(100000, Math.round(c.solve_correction_price_credits ?? 130)),
       ),
+      ...(inkAppId.value.trim() ? { simpletex_app_id: inkAppId.value.trim() } : {}),
+      ...(inkAppSecret.value.trim() ? { simpletex_app_secret: inkAppSecret.value.trim() } : {}),
       solve_ink_enabled: c.solve_ink_enabled,
       solve_ink_price_credits: Math.max(
         1,
         Math.min(100000, Math.round(c.solve_ink_price_credits ?? 45)),
       ),
     });
+    inkAppId.value = "";
+    inkAppSecret.value = "";
     message.success("已保存大题陪写配置");
     await refresh();
   } catch (err) {
@@ -498,10 +515,43 @@ onMounted(() => {
             />
           </label>
           <label class="asv__field">
-            <span>开放手写识别（关闭后前台不再显示入口）</span>
+            <span>开放手写识别（关闭后前台提示尚未开通）</span>
             <NSwitch v-model:value="cfg.solve_ink_enabled" data-test="solve-ink-enabled" />
           </label>
         </div>
+        <p v-if="inkStatus" class="asv__hint" role="status" data-test="solve-ink-status">
+          <template v-if="!inkStatus.has_credentials">
+            手写识别当前不可用：还没有 SimpleTex 密钥。请在下面填写 APP ID 和 APP Secret 并保存。
+          </template>
+          <template v-else-if="!inkStatus.switched_on">手写识别当前已关闭，密钥正常。</template>
+          <template v-else>手写识别可用：密钥已读取，开关已打开。</template>
+        </p>
+        <div class="asv__form">
+          <label class="asv__field">
+            <span>SimpleTex APP ID</span>
+            <NInput
+              v-model:value="inkAppId"
+              type="password"
+              :input-props="{ autocomplete: 'off' }"
+              :placeholder="inkStatus?.has_credentials ? '已设置（留空保持不变）' : '粘贴 APP ID'"
+              data-test="solve-ink-app-id"
+            />
+          </label>
+          <label class="asv__field">
+            <span>SimpleTex APP Secret</span>
+            <NInput
+              v-model:value="inkAppSecret"
+              type="password"
+              :input-props="{ autocomplete: 'new-password' }"
+              :placeholder="inkStatus?.has_credentials ? '已设置（留空保持不变）' : '粘贴 APP Secret'"
+              data-test="solve-ink-app-secret"
+            />
+          </label>
+        </div>
+        <p class="asv__hint">
+          在 simpletex.cn 用户中心的「应用列表」创建应用后获得，两项要来自同一个应用。加密保存，
+          保存后不再显示，立即生效，无需重启；这里没填时才使用服务器 .env 里的值。
+        </p>
       </section>
 
       <div class="asv__save">

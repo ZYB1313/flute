@@ -27,8 +27,14 @@ const props = withDefaults(
     disabled?: boolean;
     /** 紧凑模式（改错台阶三的行内编辑）。 */
     compact?: boolean;
+    /** 没有触屏的电脑也给手写入口（鼠标或数位板书写）；默认只在触屏设备显示。 */
+    desktopInk?: boolean;
+    /** 合并模式：一个卡片，控件用得上才出现（见 StepComposer）。 */
+    tidy?: boolean;
+    /** 已有结论：合并模式下只展示式子。 */
+    settled?: boolean;
   }>(),
-  { placeholder: "输入这一步的 LaTeX 表达式…", disabled: false, compact: false },
+  { placeholder: "输入这一步的 LaTeX 表达式…", disabled: false, compact: false, desktopInk: false, tidy: false, settled: false },
 );
 
 const emit = defineEmits<{
@@ -206,8 +212,8 @@ function redo(): void {
   emit("update:modelValue", next);
 }
 
-/** V3.5.0 平板手写板：触屏设备才给入口。 */
-const canInk = hasTouchInput();
+/** 手写板入口：触屏设备始终有，电脑端由页面决定（大题陪写开启）。 */
+const canInk = props.desktopInk || hasTouchInput();
 const inking = ref(false);
 
 /** 手写结果插到光标处（空框即整行）。 */
@@ -224,8 +230,25 @@ function onInk(tex: string): void {
 /** V3.5.0 预览区可切换成「点哪改哪」；紧凑模式由外层自己提供点选编辑。 */
 const tapping = ref(false);
 const tappable = computed(
-  () => !props.compact && !props.disabled && parseFormulaTree(props.modelValue) !== null,
+  () =>
+    !props.compact &&
+    !props.disabled &&
+    // 合并模式下框里可能是中文动作，那不是一个可以点选的式子。
+    !(props.tidy && /[㐀-鿿]/.test(props.modelValue)) &&
+    parseFormulaTree(props.modelValue) !== null,
 );
+const showTap = computed(() => tappable.value && (props.tidy || tapping.value));
+const showPreview = computed(() =>
+  props.tidy
+    ? !showTap.value && props.modelValue.trim() !== "" && (props.settled || !/[㐀-鿿]/.test(props.modelValue))
+    : !showTap.value,
+);
+
+/** 供外层整体替换内容（代笔结果），照常可以撤销。 */
+function replaceAll(tex: string): void {
+  onTapEdit(tex);
+}
+defineExpose({ replaceAll });
 
 /** 点选编辑的改动照常进撤销栈，并收起口述候选。 */
 function onTapEdit(next: string): void {
@@ -568,9 +591,9 @@ function onKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <div class="solve-editor" :class="{ 'solve-editor--compact': compact }">
+  <div class="solve-editor" :class="{ 'solve-editor--compact': compact, 'solve-editor--tidy': tidy }">
     <!-- V2.0.5 可转写段高亮块：点击切换该段的公式候选，再点一次取消。 -->
-    <div v-if="showSegRow && !disabled" class="solve-editor__segs" data-test="solve-formula-segments">
+    <div v-if="showSegRow && !disabled && !tidy" class="solve-editor__segs" data-test="solve-formula-segments">
       <span class="solve-editor__segs-label">可转写段：</span>
       <button
         v-for="(seg, i) in segments"
@@ -589,6 +612,7 @@ function onKeydown(event: KeyboardEvent): void {
       </button>
     </div>
     <textarea
+      v-show="!settled"
       ref="textarea"
       class="solve-editor__input"
       :value="modelValue"
@@ -605,12 +629,23 @@ function onKeydown(event: KeyboardEvent): void {
          输入框与下方内容位置恒定，页面不上下跳动。 -->
     <div v-if="!disabled" class="solve-editor__suggest-slot">
       <FormulaSuggest
-        :candidates="visibleCandidates"
+        :candidates="tidy ? visibleCandidates.slice(0, 3) : visibleCandidates"
         :active-index="suggestIndex"
         @pick="pickCandidate"
       />
     </div>
-    <div class="solve-editor__toolbar">
+    <template v-if="tidy">
+      <TapFormulaEditor
+        v-if="showTap"
+        :model-value="modelValue"
+        :desktop-ink="desktopInk"
+        @update:model-value="onTapEdit"
+      />
+      <!-- KaTeX 产物（trust:false + throwOnError:false），与正文渲染同口径。 -->
+      <div v-else-if="showPreview && previewHtml" class="solve-editor__preview" data-test="solve-latex-preview" v-html="previewHtml" />
+      <slot name="notes" />
+    </template>
+    <div v-if="!settled" class="solve-editor__toolbar">
       <button
         type="button"
         class="solve-editor__panel-toggle"
@@ -618,7 +653,7 @@ function onKeydown(event: KeyboardEvent): void {
         data-test="solve-symbol-toggle"
         @click="panelOpen = !panelOpen"
       >
-        符号面板
+        {{ tidy ? "符号" : "符号面板" }}
       </button>
       <button
         v-if="canInk"
@@ -632,6 +667,7 @@ function onKeydown(event: KeyboardEvent): void {
         手写
       </button>
       <button
+        v-if="!tidy || canUndo"
         type="button"
         class="solve-editor__panel-toggle"
         :disabled="disabled || !canUndo"
@@ -642,6 +678,7 @@ function onKeydown(event: KeyboardEvent): void {
         撤销
       </button>
       <button
+        v-if="!tidy || canRedo"
         type="button"
         class="solve-editor__panel-toggle"
         :disabled="disabled || !canRedo"
@@ -651,7 +688,8 @@ function onKeydown(event: KeyboardEvent): void {
       >
         恢复
       </button>
-      <span class="solve-editor__hint">可直接口述中文公式 ·「/」快捷分数（空分母按回车撤销）</span>
+      <span v-if="!tidy" class="solve-editor__hint">可直接口述中文公式 ·「/」快捷分数（空分母按回车撤销）</span>
+      <div v-if="$slots.actions" class="solve-editor__actions"><slot name="actions" /></div>
     </div>
     <InkPad v-if="inking && !disabled" @use="onInk" @close="inking = false" />
     <div v-if="panelOpen" class="solve-editor__panel" data-test="solve-symbol-panel">
@@ -764,32 +802,35 @@ function onKeydown(event: KeyboardEvent): void {
         </button>
       </div>
     </div>
-    <TapFormulaEditor
-      v-if="tapping && tappable"
-      :model-value="modelValue"
-      @update:model-value="onTapEdit"
-    />
-    <button
-      v-if="tappable"
-      type="button"
-      class="solve-editor__panel-toggle solve-editor__tap-toggle"
-      :aria-pressed="tapping"
-      data-test="solve-tap-toggle"
-      @click="tapping = !tapping"
-    >
-      {{ tapping ? "收起点选修改" : "点选修改这个式子" }}
-    </button>
-    <div
-      v-if="!(tapping && tappable)"
-      class="solve-editor__preview"
-      :class="{ 'solve-editor__preview--empty': !previewHtml }"
-      data-test="solve-latex-preview"
-      aria-live="polite"
-    >
-      <!-- KaTeX 产物（trust:false + throwOnError:false），与正文渲染同口径。 -->
-      <span v-if="previewHtml" v-html="previewHtml" />
-      <span v-else class="solve-editor__preview-placeholder">预览区</span>
-    </div>
+    <template v-if="!tidy">
+      <TapFormulaEditor
+        v-if="showTap"
+        :model-value="modelValue"
+        :desktop-ink="desktopInk"
+        @update:model-value="onTapEdit"
+      />
+      <button
+        v-if="tappable && !tidy"
+        type="button"
+        class="solve-editor__panel-toggle solve-editor__tap-toggle"
+        :aria-pressed="tapping"
+        data-test="solve-tap-toggle"
+        @click="tapping = !tapping"
+      >
+        {{ tapping ? "收起点选修改" : "点选修改这个式子" }}
+      </button>
+      <div
+        v-if="showPreview"
+        class="solve-editor__preview"
+        :class="{ 'solve-editor__preview--empty': !previewHtml }"
+        data-test="solve-latex-preview"
+        aria-live="polite"
+      >
+        <!-- KaTeX 产物（trust:false + throwOnError:false），与正文渲染同口径。 -->
+        <span v-if="previewHtml" v-html="previewHtml" />
+        <span v-else class="solve-editor__preview-placeholder">预览区</span>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -803,6 +844,105 @@ function onKeydown(event: KeyboardEvent): void {
 
 /* V2.2.0 候选浮层槽：零高度锚点位于输入框正下方，候选框向下展开（top:100%），
    不占文档流 → 输入框不被往下顶、页面不上下乱动；首步贴面板顶也不被裁（需求⑪）。 */
+/* 合并模式：外框一层，里面不再套框；式子在上、输入在下、工具在底。 */
+.solve-editor--tidy {
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-2);
+  border: 1px solid transparent;
+  border-radius: var(--r-lg);
+  background: var(--c-bg-sunken);
+  transition: border-color 160ms ease;
+}
+
+.solve-editor--tidy:focus-within {
+  border-color: var(--c-accent);
+}
+
+.solve-editor--tidy .solve-editor__input {
+  min-height: 52px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  /* 小于 16px 时 iOS 聚焦会整页放大。 */
+  font-size: 1rem;
+  line-height: 1.6;
+  resize: none;
+}
+
+/* 候选在框内排开：浮层会盖住下面的「写成式子」和「提交」。 */
+.solve-editor--tidy .solve-editor__suggest-slot {
+  height: auto;
+}
+
+.solve-editor--tidy .solve-editor__suggest-slot > .formula-suggest {
+  position: static;
+  max-height: none;
+  flex-flow: row wrap;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.solve-editor--tidy :deep(.formula-suggest__title),
+.solve-editor--tidy :deep(.formula-suggest__tex) {
+  display: none;
+}
+
+.solve-editor--tidy :deep(.formula-suggest__item) {
+  min-height: 36px;
+  border-color: var(--c-border);
+}
+
+.solve-editor--tidy :deep(.formula-suggest__math) {
+  max-width: 100%;
+}
+
+.solve-editor--tidy .solve-editor__toolbar {
+  flex-wrap: wrap;
+  padding-top: var(--sp-1);
+}
+
+.solve-editor--tidy .solve-editor__panel-toggle {
+  border-color: transparent;
+  background: transparent;
+}
+
+.solve-editor--tidy .solve-editor__panel-toggle:hover:not(:disabled),
+.solve-editor--tidy .solve-editor__panel-toggle[aria-pressed="true"] {
+  background: var(--c-bg-hover);
+}
+
+.solve-editor--tidy .solve-editor__preview {
+  min-height: 0;
+  padding: var(--sp-1) 0;
+  border: 0;
+  background: transparent;
+}
+
+.solve-editor--tidy :deep(.tap__stage) {
+  padding: var(--sp-2);
+  background: transparent;
+  font-size: clamp(1.2rem, 3.4vw, 1.5rem);
+}
+
+.solve-editor__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin-left: auto;
+}
+
+@media (pointer: coarse) {
+  .solve-editor--tidy .solve-editor__panel-toggle {
+    min-height: 44px;
+  }
+}
+
 .solve-editor__tap-toggle {
   align-self: flex-start;
 }

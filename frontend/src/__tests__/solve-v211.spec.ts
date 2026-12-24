@@ -679,14 +679,13 @@ describe("SolveView：V2.1.1 深链恢复与 paper toast（契约14）", () => {
     await wrapper.find('[data-test="solve-start-p1"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="solve-hint-1"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="solve-reveal-1"]').exists()).toBe(true);
     // V2.1.2：专属思路入口删除，公式框兼收思路（placeholder 提示）。
     expect(wrapper.find('[data-test="solve-idea-1"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="solve-idea-box-1"]').exists()).toBe(false);
     const editor = wrapper.find('[data-test="solve-latex-input"]');
     expect(editor.attributes("placeholder")).toContain("思路");
-    // 未提交时补写禁用（「最起码不算错误」才解禁）。
-    expect(wrapper.find('[data-test="solve-reveal-1"]').attributes("disabled")).toBeDefined();
+    // 未提交时不给补写（「最起码不算错误」才出现，不再摆一个灰按钮）。
+    expect(wrapper.find('[data-test="solve-reveal-1"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

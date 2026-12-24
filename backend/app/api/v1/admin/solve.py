@@ -257,6 +257,22 @@ async def pool_probes(
     return ok({"items": await read_solve_pool_probes(session)})
 
 
+@router.get("/solve/ink-status", summary="手写识别是否可用及原因")
+async def solve_ink_status(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """Tell the operator whether the switch or the credentials are missing.
+
+    Args:
+        session: request-scoped session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``{switched_on, has_credentials}``; never the values.
+    """
+    from app.services.solve.ink_billing import ink_status
+
+    return ok(await ink_status(session))
+
+
 @router.post("/solve/apk-check", summary="手动检查并镜像最新 APK 安装包")
 async def apk_check(
     request: Request,

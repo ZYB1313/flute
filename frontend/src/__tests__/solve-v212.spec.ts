@@ -250,25 +250,22 @@ describe("SolveView：V2.1.2 输入整合（公式框兼收思路）", () => {
     wrapper.unmount();
   });
 
-  it("列表题删除专属思路箱/按钮；提示球与写到下一步保留", async () => {
+  it("列表题删除专属思路箱/按钮；提示保留、写到下一步判定后才出现", async () => {
     const wrapper = await mountListProblem();
     expect(wrapper.find('[data-test="solve-idea-1"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="solve-idea-box-1"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="solve-idea-input-1"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="solve-idea-send-1"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="solve-hint-1"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="solve-reveal-1"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="solve-reveal-1"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });
 
 describe("SolveView：V2.1.2 写到下一步（门控＋高亮＋锚解答）", () => {
-  it("未提交/判错时 reveal 禁用；判对后解禁并带动态高亮", async () => {
+  it("未提交/判错时不出现 reveal；判对后出现并带动态高亮", async () => {
     const wrapper = await mountAndGenerate();
-    const reveal = wrapper.find('[data-test="solve-reveal-1"]');
-    expect(reveal.exists()).toBe(true);
-    expect(reveal.attributes("disabled")).toBeDefined();
-    expect(reveal.classes()).not.toContain("solve__reveal-btn--glow");
+    expect(wrapper.find('[data-test="solve-reveal-1"]').exists()).toBe(false);
 
     await wrapper.findAll('[data-test="solve-latex-input"]')[0]!.setValue("f'(\\xi)=1");
     await wrapper.find('[data-test="solve-submit-1"]').trigger("click");

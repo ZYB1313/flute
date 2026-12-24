@@ -23,7 +23,6 @@ from typing import Any, Final
 
 import httpx
 
-from app.core.config import Settings
 from app.core.errors import BadRequest, ServiceUnavailable, TooManyRequests
 from app.services.solve.pool import acquire_slot, release_slot
 
@@ -162,12 +161,13 @@ def _clean(raw: Any) -> str:
     return re.sub(r"^(?:\$\$?|\\\[|\\\()|(?:\$\$?|\\\]|\\\))$", "", text).strip()
 
 
-async def recognize_ink(image: bytes, settings: Settings) -> InkResult:
+async def recognize_ink(image: bytes, app_id: str, app_secret: str) -> InkResult:
     """Recognise one handwritten line.
 
     Args:
         image: PNG bytes from :func:`decode_ink`.
-        settings: carries the SimpleTex credentials.
+        app_id: SimpleTex application id.
+        app_secret: SimpleTex application secret.
 
     Returns:
         InkResult: possibly empty when the service saw nothing readable.
@@ -176,8 +176,6 @@ async def recognize_ink(image: bytes, settings: Settings) -> InkResult:
         ServiceUnavailable: not configured, unreachable, or out of balance.
         TooManyRequests: still throttled after the retries.
     """
-    app_id = settings.simpletex_app_id.strip()
-    app_secret = settings.simpletex_app_secret.strip()
     if not app_id or not app_secret:
         raise ServiceUnavailable("手写识别尚未开通")
     held = await acquire_slot(_SLOT, _CONCURRENCY)

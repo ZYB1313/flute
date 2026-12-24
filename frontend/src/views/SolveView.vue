@@ -22,7 +22,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router";
 
 import { renderMarkdown } from "@/composables/useMarkdown";
-import { hasTouchInput } from "@/composables/useTouchDevice";
 import { useViewport } from "@/composables/useViewport";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
@@ -30,8 +29,7 @@ import DrawnCheck from "@/components/solve/fx/DrawnCheck.vue";
 import PaperConfetti from "@/components/solve/fx/PaperConfetti.vue";
 import SealStamp from "@/components/solve/fx/SealStamp.vue";
 import AiContinuePanel from "@/components/solve/AiContinuePanel.vue";
-import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
-import MoveBar from "@/components/solve/MoveBar.vue";
+import StepComposer from "@/components/solve/StepComposer.vue";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
 import SolveQuotaModal from "@/components/solve/SolveQuotaModal.vue";
 import { useReaderStore } from "@/stores/reader";
@@ -69,10 +67,10 @@ const solvePriceText = computed(() => {
     : `AI 命制 1 道：${pricing.practice} Credits · 生成失败不扣`;
 });
 
-/** 手写识别不含在题价里，进题前就说清楚；没有触屏的设备不会用到，不打扰。 */
+/** 手写识别不含在题价里，进题前就说清楚（电脑和平板都能手写）。 */
 const inkNote = computed(() => {
   const price = store.quota?.pricing?.ink;
-  if (!price || !hasTouchInput()) return "";
+  if (!price) return "";
   const trial = store.quota?.trial ? "试用期共 3 次，同样扣费。" : "";
   return `每次成功识别 ${price} Credits，没认出来不扣；认出后点选修改不再收费。${trial}键盘、口述和「点哪改哪」都免费。`;
 });
@@ -193,6 +191,11 @@ function revealEligible(ordinal: number): boolean {
     store.solvingSteps.find((s) => s.ordinal === ordinal) ??
     store.steps.find((s) => s.ordinal === ordinal);
   return step?.verdict === "correct" || step?.verdict === "uncertain";
+}
+
+/** 补写按钮用得上才出现：本步已判对/待确认，或已经补写过。 */
+function showReveal(ordinal: number): boolean {
+  return revealEligible(ordinal) || !!continueFor(ordinal);
 }
 
 /** 按钮禁用：未达门槛 / 本步判定中 / 全局补写中 / 已收尾。 */
@@ -758,13 +761,10 @@ onMounted(async () => {
         <div class="solve__mode-card" data-test="solve-mode-card">
           <h3 class="solve__mode-card-title">大题陪写怎么玩</h3>
           <ul class="solve__mode-card-list">
-            <li>你只写 <strong>{{ store.solvingSteps.length }} 个关键步骤</strong>（定理/方程的应用与重要变形）。</li>
-            <li><strong>每个关键步骤只写一个式子或一句话。</strong>较长的推导会拆成多个步骤，常规变形由 AI 补写。</li>
-            <li>关键步写对后，AI 自动补写中间的常规计算与变形。</li>
-            <li>写错会指出问题，改到写对或等价为止；卡住点「提示」，提示会越来越直白。</li>
-            <li><strong>说动作，不写式子：</strong>说出这一步做什么（如「两边对 x 求导」），式子由系统写出并核对。</li>
+            <li>你只写 <strong>{{ store.solvingSteps.length }} 个关键步骤</strong>，<strong>每个关键步骤只写一个式子或一句话</strong>；常规变形由 AI 补写。</li>
+            <li>一个框，三种写法：直接写式子；用中文说式子；<strong>说这一步做什么</strong>（如「两边对 x 求导」），再点「写成式子」。不会写也可以只写思路，提交本步时 AI 会理解并判定。</li>
+            <li>写错会指出问题，等价写法也算对；卡住就点「提示」，一次比一次直白。</li>
             <li v-if="inkNote" data-test="ink-note"><strong>手写识别单独收费：</strong>{{ inkNote }}</li>
-            <li>也可以直接用中文写下思路，提交本步时 AI 会理解并判定。</li>
           </ul>
         </div>
 
@@ -841,66 +841,37 @@ onMounted(async () => {
                   <DrawnCheck v-if="solvingStep(row.ordinal)?.verdict === 'correct'" :size="18" :rays="false" />
                   {{ VERDICT_LABEL[solvingStep(row.ordinal)!.verdict!] }}
                 </span>
+                <button
+                  v-if="!stepLocked(row.ordinal)"
+                  type="button"
+                  class="solve__skip-btn"
+                  :disabled="solvingStep(row.ordinal)?.busy"
+                  :data-test="`solve-skip-${row.ordinal}`"
+                  @click="onSkipAsk(row.ordinal)"
+                >
+                  跳过本步
+                </button>
               </div>
 
               <p v-if="store.hints[row.ordinal]?.error" class="solve__hint-error" role="alert">
                 {{ store.hints[row.ordinal]?.error }}
               </p>
 
-              <!-- 输入块 + 圆形 AI 提示小球（分层提示逻辑不变） -->
-              <div class="solve__editor-row">
-                <div class="solve__editor-main">
-                <MoveBar
-                  v-if="store.attemptId && !stepLocked(row.ordinal)"
-                  :attempt-id="store.attemptId"
-                  :ordinal="row.ordinal"
-                  :lines="moveLines(row.ordinal)"
-                  :disabled="solvingStep(row.ordinal)?.busy"
-                  @use="(v: string) => store.setStepLatex(row.ordinal, v)"
-                />
-              <LatexStepEditor
+              <StepComposer
                 :model-value="solvingStep(row.ordinal)?.latex ?? ''"
-                :disabled="
-                  solvingStep(row.ordinal)?.busy ||
-                  solvingStep(row.ordinal)?.verdict === 'correct' ||
-                  solvingStep(row.ordinal)?.verdict === 'skipped' ||
-                  !!store.summary
-                "
-                placeholder="写出这一步关键式（可口述中文公式，如：括号a方加5减b立方除以3）；不会写公式也可以直接用中文写下思路，提交本步时 AI 会理解并判定…"
-                @update:model-value="(v: string) => store.setStepLatex(row.ordinal, v)"
+                :attempt-id="store.attemptId"
+                :ordinal="row.ordinal"
+                :lines="moveLines(row.ordinal)"
+                :busy="solvingStep(row.ordinal)?.busy"
+                :settled="stepLocked(row.ordinal)"
+                submit-label="提交"
+                :hint-label="hintOrbLabel(row.ordinal)"
+                :hint-busy="store.hints[row.ordinal]?.busy"
+                :hint-maxed="hintMaxed(row.ordinal)"
+                @update:model-value="store.setStepLatex(row.ordinal, $event)"
+                @submit="onSubmitStep(row.ordinal)"
+                @hint="onHint(row.ordinal)"
               />
-                </div>
-                <div
-                  v-if="
-                    solvingStep(row.ordinal)?.verdict !== 'correct' &&
-                    solvingStep(row.ordinal)?.verdict !== 'skipped'
-                  "
-                  class="solve__orb-col"
-                >
-                  <button
-                    type="button"
-                    class="solve__hint-orb"
-                    :disabled="store.hints[row.ordinal]?.busy || hintMaxed(row.ordinal)"
-                    :aria-label="hintMaxed(row.ordinal) ? '提示已给完' : '获取提示'"
-                    :data-test="`solve-hint-${row.ordinal}`"
-                    @click="onHint(row.ordinal)"
-                  >
-                    <span class="solve__orb-core" aria-hidden="true">AI</span>
-                  </button>
-                  <span class="solve__orb-label" aria-hidden="true">
-                    {{ hintOrbLabel(row.ordinal) }}
-                  </span>
-                  <button
-                    type="button"
-                    class="solve__skip-btn"
-                    :disabled="solvingStep(row.ordinal)?.busy"
-                    :data-test="`solve-skip-${row.ordinal}`"
-                    @click="onSkipAsk(row.ordinal)"
-                  >
-                    跳过本步
-                  </button>
-                </div>
-              </div>
 
               <!-- V2.2.1（需求④）：复杂步输入提示气泡——只写公式名/思路，AI 代写。 -->
               <div
@@ -912,7 +883,6 @@ onMounted(async () => {
                 class="solve__bubble solve__bubble--complex"
                 :data-test="`solve-complex-${row.ordinal}`"
               >
-                <span class="solve__bubble-tag">输入提示</span>
                 <p class="solve__complex-text">
                   这一步输入有些复杂，你只需要写出所用的公式名称或思路方向，我可以帮你完成。
                 </p>
@@ -971,30 +941,7 @@ onMounted(async () => {
                 </NButton>
               </div>
 
-              <div class="solve__step-actions">
-                <NButton
-                  size="small"
-                  type="primary"
-                  :disabled="
-                    solvingStep(row.ordinal)?.busy ||
-                    !solvingStep(row.ordinal)?.latex.trim() ||
-                    solvingStep(row.ordinal)?.verdict === 'correct' ||
-                    solvingStep(row.ordinal)?.verdict === 'skipped' ||
-                    !!store.summary
-                  "
-                  :data-test="`solve-submit-${row.ordinal}`"
-                  @click="onSubmitStep(row.ordinal)"
-                >
-                  {{
-                    solvingStep(row.ordinal)?.verdict === "correct"
-                      ? "已写对"
-                      : solvingStep(row.ordinal)?.verdict === "skipped"
-                        ? "已跳过"
-                        : solvingStep(row.ordinal)?.busy
-                          ? "判定中…"
-                          : "提交关键步"
-                  }}
-                </NButton>
+              <div v-if="showReveal(row.ordinal)" class="solve__step-actions">
                 <NButton
                   size="small"
                   secondary
@@ -1127,40 +1074,21 @@ onMounted(async () => {
             <p v-if="store.hints[step.ordinal]?.error" class="solve__hint-error" role="alert">
               {{ store.hints[step.ordinal]?.error }}
             </p>
-            <!-- V2.1.1（契约2/3/4）：输入 + 提示球（每步都可点，最高级即代写）。 -->
-            <div class="solve__editor-row">
-              <div class="solve__editor-main">
-                <MoveBar
-                  v-if="store.attemptId && !(step.revealed || step.verdict === 'correct' || store.summary)"
-                  :attempt-id="store.attemptId"
-                  :ordinal="step.ordinal"
-                  :lines="moveLines(step.ordinal)"
-                  :disabled="step.busy"
-                  @use="(v: string) => store.setStepLatex(step.ordinal, v)"
-                />
-                <LatexStepEditor
-                  :model-value="step.latex"
-                  :disabled="step.busy || step.revealed || !!store.summary"
-                  placeholder="写出这一步的式子；不会写公式也可以直接用中文写下思路，提交本步时 AI 会理解并判定…"
-                  @update:model-value="(v: string) => store.setStepLatex(step.ordinal, v)"
-                />
-              </div>
-              <div v-if="!step.revealed" class="solve__orb-col">
-                <button
-                  type="button"
-                  class="solve__hint-orb"
-                  :disabled="store.hints[step.ordinal]?.busy || hintMaxed(step.ordinal)"
-                  :aria-label="hintMaxed(step.ordinal) ? '提示已给完' : '获取提示'"
-                  :data-test="`solve-hint-${step.ordinal}`"
-                  @click="onHint(step.ordinal)"
-                >
-                  <span class="solve__orb-core" aria-hidden="true">AI</span>
-                </button>
-                <span class="solve__orb-label" aria-hidden="true">
-                  {{ hintOrbLabel(step.ordinal) }}
-                </span>
-              </div>
-            </div>
+            <StepComposer
+              :model-value="step.latex"
+              :attempt-id="store.attemptId"
+              :ordinal="step.ordinal"
+              :lines="moveLines(step.ordinal)"
+              :busy="step.busy"
+              :settled="step.revealed || !!store.summary"
+              submit-label="提交"
+              :hint-label="hintOrbLabel(step.ordinal)"
+              :hint-busy="store.hints[step.ordinal]?.busy"
+              :hint-maxed="hintMaxed(step.ordinal)"
+              @update:model-value="store.setStepLatex(step.ordinal, $event)"
+              @submit="onSubmitStep(step.ordinal)"
+              @hint="onHint(step.ordinal)"
+            />
             <!-- V2.2.1（需求④）：复杂步输入提示气泡（列表题同款）。 -->
             <div
               v-if="
@@ -1172,7 +1100,6 @@ onMounted(async () => {
               class="solve__bubble solve__bubble--complex"
               :data-test="`solve-complex-${step.ordinal}`"
             >
-              <span class="solve__bubble-tag">输入提示</span>
               <p class="solve__complex-text">
                 这一步输入有些复杂，你只需要写出所用的公式名称或思路方向，我可以帮你完成。
               </p>
@@ -1229,9 +1156,8 @@ onMounted(async () => {
                 {{ appealing === step.ordinal ? "复核中…" : "申诉复核" }}
               </NButton>
             </div>
-            <div class="solve__step-actions">
+            <div v-if="!step.revealed && showReveal(step.ordinal)" class="solve__step-actions">
               <NButton
-                v-if="!step.revealed"
                 size="small"
                 secondary
                 class="solve__reveal-btn"
@@ -1247,15 +1173,6 @@ onMounted(async () => {
                       ? "重新补写"
                       : "AI 补写到下一步"
                 }}
-              </NButton>
-              <NButton
-                size="small"
-                type="primary"
-                :disabled="step.busy || step.revealed || !step.latex.trim() || !!store.summary"
-                :data-test="`solve-submit-${step.ordinal}`"
-                @click="onSubmitStep(step.ordinal)"
-              >
-                {{ step.revealed ? "AI 已代写" : step.busy ? "判定中…" : "提交本步" }}
               </NButton>
             </div>
             <!-- V2.1.2 锚步完整解答面板：只读，随 AI 内容长度向下延伸。 -->
@@ -2013,79 +1930,15 @@ onMounted(async () => {
   color: var(--co-danger-title);
 }
 
-/* ---- 输入行 + 圆形 AI 提示小球 ---- */
-.solve__editor-row {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--sp-3);
-}
-
-.solve__editor-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.solve__orb-col {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--sp-1);
-  width: 96px;
-  padding-top: var(--sp-1);
-}
-
-.solve__hint-orb {
-  width: 48px;
-  height: 48px;
-  min-width: 44px;
-  min-height: 44px;
-  border: 0;
-  border-radius: 50%;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  color: var(--c-text-inverse);
-  background: linear-gradient(
-    135deg,
-    var(--c-accent),
-    color-mix(in srgb, var(--c-accent) 55%, var(--co-summary-edge))
-  );
-  animation: solve-orb-glow 2.6s ease-in-out infinite;
-}
-
-.solve__hint-orb:hover:not(:disabled) {
-  filter: brightness(1.08);
-}
-
-.solve__hint-orb:disabled {
-  cursor: default;
-  animation: none;
-  filter: grayscale(0.55);
-  opacity: 0.6;
-}
-
-.solve__orb-core {
-  font-size: var(--fs-xs);
-  font-weight: 750;
-  letter-spacing: 0.04em;
-}
-
-.solve__orb-label {
-  font-size: var(--fs-xs);
-  line-height: var(--lh-tight);
-  color: var(--c-text-muted);
-  text-align: center;
-}
-
-/* V2.0.5 跳过本步：提示球下方的小胶囊按钮（触控 ≥44px）。 */
+/* 跳过本步：步骤标题右侧的弱化文字按钮（触控 ≥44px）。 */
 .solve__skip-btn {
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid var(--c-border);
-  border-radius: 999px;
+  min-height: 32px;
+  margin-left: auto;
+  padding: 0 var(--sp-2);
+  border: 0;
   background: transparent;
-  color: var(--c-text-muted);
+  color: var(--c-text-faint);
+  font: inherit;
   font-size: var(--fs-xs);
   cursor: pointer;
   transition:
@@ -2095,22 +1948,17 @@ onMounted(async () => {
 
 .solve__skip-btn:hover:not(:disabled) {
   color: var(--c-text);
-  border-color: var(--c-text-muted);
+}
+
+@media (pointer: coarse) {
+  .solve__skip-btn {
+    min-height: 44px;
+  }
 }
 
 .solve__skip-btn:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-@keyframes solve-orb-glow {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-accent) 35%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 18px 5px color-mix(in srgb, var(--c-accent) 38%, transparent);
-  }
 }
 
 /* ---- 反馈/提示气泡：布局内占位（非 overlay），带小尾巴，随主题纸感/玻璃感 ---- */
@@ -2898,10 +2746,6 @@ onMounted(async () => {
     transition: none;
   }
 
-  .solve__hint-orb {
-    animation: none;
-  }
-
   .solve__bubble,
   .solve__routine,
   .solve__verdict {
@@ -2934,20 +2778,6 @@ onMounted(async () => {
 @media (max-width: 640px) {
   .solve-panel__content {
     padding: var(--sp-3) var(--sp-2) calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
-  }
-
-  .solve__editor-row {
-    flex-direction: column;
-  }
-
-  .solve__orb-col {
-    flex-direction: row;
-    width: auto;
-    gap: var(--sp-2);
-  }
-
-  .solve__orb-label {
-    text-align: left;
   }
 
   .solve__bubble {

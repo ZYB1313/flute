@@ -10,7 +10,6 @@ import httpx
 import pytest
 from PIL import Image
 
-from app.core.config import Settings
 from app.core.errors import BadRequest, ServiceUnavailable, TooManyRequests
 from app.services.solve import ink
 
@@ -21,8 +20,7 @@ def _png(size: tuple[int, int] = (40, 20)) -> bytes:
     return buffer.getvalue()
 
 
-def _settings(**extra: Any) -> Settings:
-    return Settings(simpletex_app_id="id", simpletex_app_secret="top-secret", **extra)
+_KEYS = ("id", "top-secret")
 
 
 @pytest.fixture
@@ -57,7 +55,7 @@ def test_signature_matches_the_providers_algorithm() -> None:
 
 async def test_success_and_confidence(server: Any) -> None:
     server["replies"] = [(200, {"status": True, "res": {"latex": "$x^{2}$", "conf": 0.5}})]
-    out = await ink.recognize_ink(_png(), _settings())
+    out = await ink.recognize_ink(_png(), *_KEYS)
     assert (out.latex, out.doubtful) == ("x^{2}", True)
     assert b"top-secret" not in server["requests"][0].content
     assert "top-secret" not in str(server["requests"][0].headers)
@@ -66,16 +64,16 @@ async def test_success_and_confidence(server: Any) -> None:
 async def test_empty_and_unsafe_results_are_blank(server: Any) -> None:
     for latex in ("[EMPTY]", r"\href{javascript:1}{x}"):
         server["replies"] = [(200, {"status": True, "res": {"latex": latex, "conf": 0.9}})]
-        assert (await ink.recognize_ink(_png(), _settings())).latex == ""
+        assert (await ink.recognize_ink(_png(), *_KEYS)).latex == ""
 
 
 async def test_throttling_retries_then_gives_up(server: Any) -> None:
     fine = (200, {"status": True, "res": {"latex": "x", "conf": 1}})
     server["replies"] = [(429, {}), (429, {}), fine]
-    assert (await ink.recognize_ink(_png(), _settings())).latex == "x"
+    assert (await ink.recognize_ink(_png(), *_KEYS)).latex == "x"
     server["replies"] = [(429, {})] * 3
     with pytest.raises(TooManyRequests):
-        await ink.recognize_ink(_png(), _settings())
+        await ink.recognize_ink(_png(), *_KEYS)
 
 
 @pytest.mark.parametrize(
@@ -84,13 +82,13 @@ async def test_throttling_retries_then_gives_up(server: Any) -> None:
 async def test_provider_failures_never_leak_details(server: Any, reply: Any) -> None:
     server["replies"] = [reply]
     with pytest.raises(ServiceUnavailable) as err:
-        await ink.recognize_ink(_png(), _settings())
+        await ink.recognize_ink(_png(), *_KEYS)
     assert "SimpleTex" not in str(err.value) and "余额" not in str(err.value)
 
 
 async def test_unconfigured_is_reported() -> None:
     with pytest.raises(ServiceUnavailable):
-        await ink.recognize_ink(_png(), Settings(simpletex_app_id="", simpletex_app_secret=""))
+        await ink.recognize_ink(_png(), "", "")
 
 
 @pytest.mark.parametrize(

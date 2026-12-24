@@ -26,6 +26,7 @@ vi.mock("@/api/adminApi", () => ({
 
 vi.mock("@/api/adminConsole", () => ({
   listChannels: vi.fn(),
+  getSolveInkStatus: vi.fn().mockResolvedValue({ switched_on: true, has_credentials: false }),
   getSolvePoolStatus: vi.fn(),
   probeSolvePool: vi.fn(),
   listSolvePoolProbes: vi.fn(),
@@ -331,6 +332,25 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
     // 保存成功后回读，让表单与服务器生效值一致。
     expect(adminApi.getAllConfig).toHaveBeenCalledTimes(2);
     expect(msg.success).toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("没有 SimpleTex 密钥时后台直接提示；填写后随保存提交，留空不提交", async () => {
+    vi.mocked(consoleApi.getSolveInkStatus).mockResolvedValue({ switched_on: true, has_credentials: false });
+    const wrapper = mount(AdminSolveView);
+    await flushPromises();
+    const status = wrapper.find("[data-test='solve-ink-status']").text();
+    expect(status).toContain("还没有 SimpleTex 密钥");
+    await wrapper.find("[data-test='solve-ink-app-id']").setValue(" id-1 ");
+    await wrapper.find("[data-test='solve-ink-app-secret']").setValue("sec-1");
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    const payload = vi.mocked(adminApi.putConfig).mock.calls[0]![0];
+    expect(payload).toMatchObject({ simpletex_app_id: "id-1", simpletex_app_secret: "sec-1" });
+    // 保存后清空输入框：再保存一次不会重复提交。
+    await wrapper.find("[data-test='solve-save']").trigger("click");
+    await flushPromises();
+    expect(vi.mocked(adminApi.putConfig).mock.calls[1]![0]).not.toHaveProperty("simpletex_app_id");
     wrapper.unmount();
   });
 

@@ -17,15 +17,17 @@ from app.core.config import get_settings
 from app.core.errors import NotFound, SolveTrialLimit
 from app.models.credit import CreditAccount, CreditTransaction
 from app.services import credit_service
-from app.services.config_service import get_config
+from app.services.config_service import get_config, get_encrypted
 
 __all__ = [
     "DEFAULT_INK_PRICE",
     "INK_TRIAL_LIMIT",
     "InkQuote",
     "charge_ink",
+    "ink_credentials",
     "ink_price",
     "ink_quote",
+    "ink_status",
     "reserve_ink",
 ]
 
@@ -64,10 +66,36 @@ async def ink_price(session: AsyncSession) -> int:
         return DEFAULT_INK_PRICE
 
 
+async def ink_credentials(session: AsyncSession) -> tuple[str, str]:
+    """SimpleTex app id and secret: the console's pair first, then the environment.
+
+    Never mixes the two sources -- an id from one and a secret from the other
+    would fail the provider's signature check with no visible reason.
+    """
+    stored = (
+        await get_encrypted(session, "simpletex_app_id"),
+        await get_encrypted(session, "simpletex_app_secret"),
+    )
+    if all(stored):
+        return stored
+    env = get_settings()
+    return env.simpletex_app_id.strip(), env.simpletex_app_secret.strip()
+
+
+async def ink_status(session: AsyncSession) -> dict[str, bool]:
+    """Why handwriting is or is not available: operator switch and credentials.
+
+    Only says whether the running process HAS credentials, never what they are.
+    """
+    app_id, secret = await ink_credentials(session)
+    return {
+        "switched_on": bool(await get_config(session, "solve_ink_enabled", default=True)),
+        "has_credentials": bool(app_id and secret),
+    }
+
+
 async def _enabled(session: AsyncSession) -> bool:
-    settings = get_settings()
-    switched_on = await get_config(session, "solve_ink_enabled", default=True)
-    return bool(switched_on and settings.simpletex_app_id and settings.simpletex_app_secret)
+    return all((await ink_status(session)).values())
 
 
 async def _trial_left(session: AsyncSession, user: Any) -> int | None:

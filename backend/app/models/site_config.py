@@ -288,6 +288,9 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # V3.5.0 平板手写识别：开关与每次成功识别的价格（试用账号同价、累计 3 次）。
         "solve_ink_enabled",
         "solve_ink_price_credits",
+        # SimpleTex 应用凭据：后台填写优先于 .env；两项都掩码，落库前加密。
+        "simpletex_app_id",
+        "simpletex_app_secret",
         # 最坏成本护栏：输入/输出每百万 tokens 单价、目标毛利率（下限 40%）。
         # 调用次数与输入/输出上限是代码常量，和实际生成/计费路径共用。
         "solve_input_cost_per_m",
@@ -349,6 +352,8 @@ CONFIG_KEYS: frozenset[str] = frozenset(
 #: miss them.
 SECRET_KEYS: frozenset[str] = frozenset(
     {
+        "simpletex_app_id",
+        "simpletex_app_secret",
         "smtp_password",
         "afdian_token",
         "afdian_webhook_secret",

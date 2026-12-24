@@ -47,7 +47,7 @@ export async function installApiMocks(page: Page, wrong = WRONG): Promise<SentBo
         body: JSON.stringify({ code: 0, msg: "ok", data }),
       });
     if (path === "/trial-quota") {
-      return reply({ trial: false, limit: 5, practice_used: 0, correction_used: 0 });
+      return reply({ trial: false, limit: 5, practice_used: 0, correction_used: 0, pricing: { practice: 170, correction: 130, ink: 45 } });
     }
     if (path === "/recent") return reply({ problems: [], attempts: [], error_items: [] });
     if (path.endsWith("/error-items")) return reply({ items: [item] });

@@ -78,34 +78,39 @@ test("点指数、运算符与中文口述都只动那一处", async ({ page }) 
   await expect(source).toHaveValue(/x-\\sqrt\{x\+1\}$/);
 });
 
-test("说动作：连着说两步，再用这个式子", async ({ page }) => {
+test("说动作：同一个框里连着说两步，结果直接进框并注明核对", async ({ page }) => {
   const sent = await installApiMocks(page);
   await signInAsReader(page);
   await page.goto("/app/solve");
   await page.locator('[data-test="solve-generate"]').click();
   await page.locator('[data-test="solve-pick-demo"]').click();
-  const move = page.locator('[data-test="solve-move-1"]');
-  await expect(move).toBeVisible();
+  const box = page.locator('[data-test="solve-composer-1"]');
+  const input = box.locator('[data-test="solve-latex-input"]');
+  await expect(input).toBeVisible();
+  // 没动笔时只有一个框和必要的工具，「写成式子」等用得上才出现。
+  await expect(box.locator('[data-test="move-run"]')).toHaveCount(0);
+  await expect(box.locator('[data-test="solve-undo"]')).toHaveCount(0);
+  await box.screenshot({ path: "../screenshots/v351-composer-empty.png" });
 
-  await move.locator('[data-test="move-input"]').fill("求积分");
-  await move.locator('[data-test="move-run"]').tap();
-  await move.getByRole("button", { name: "令 u=1-x^2" }).tap();
-  await expect(move.locator('[data-test="move-check"]')).toHaveText("机器已核对");
-  await move.locator('[data-test="move-input"]').fill("交换上下限");
-  await move.locator('[data-test="move-run"]').tap();
-  await expect(move.locator('[data-test="move-check"]')).toHaveCount(2);
-  await move.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: "../screenshots/v350-solve-move.png" });
-  await move.locator('[data-test="move-use"]').tap();
-  await expect(page.locator('[data-test="solve-latex-input"]').first()).toHaveValue(
-    "\\frac{1}{2}\\int_{0}^{1}\\sqrt{u}\\,\\mathrm{d}u",
-  );
+  await input.fill("求积分");
+  await page.screenshot({ path: "../screenshots/v351-composer-words.png" });
+  await box.locator('[data-test="move-run"]').tap();
+  await box.getByRole("button", { name: "令 u=1-x^2" }).tap();
+  await expect(box.locator('[data-test="move-check"]')).toContainText("机器已核对");
+  await expect(box.locator('[data-test="tap-stage"]')).toBeVisible();
+  await box.screenshot({ path: "../screenshots/v351-composer-written.png" });
+  await input.fill("交换上下限");
+  await box.locator('[data-test="move-run"]').tap();
+  await expect(input).toHaveValue("\\frac{1}{2}\\int_{0}^{1}\\sqrt{u}\\,\\mathrm{d}u");
   // 第二个动作接着第一个动作的结果做。
   expect(sent.moves.map((m) => m.base_latex)).toEqual([
     "\\int_{0}^{1}x\\sqrt{1-x^{2}}\\,\\mathrm{d}x",
     "\\int_{0}^{1}x\\sqrt{1-x^{2}}\\,\\mathrm{d}x",
     "-\\frac{1}{2}\\int_{1}^{0}\\sqrt{u}\\,\\mathrm{d}u",
   ]);
+  // 代笔可以撤销。
+  await box.locator('[data-test="solve-undo"]').tap();
+  await expect(input).toHaveValue("交换上下限");
 });
 
 /** 用合成指针事件写字：Playwright 不能模拟手写笔，这里只验证笔/手掌的区分逻辑。 */
