@@ -28,6 +28,7 @@ from app.api.v1 import (
     invite,
     learning,
     me,
+    notes,
     payments,
     pbl,
     projects,
@@ -120,6 +121,9 @@ api_router.include_router(solve.router)
 # 教练是唯一的自由问答入口（SSE）；内容不归属任何一本书，故不走 H1 按书隔离。
 api_router.include_router(pbl.router)
 api_router.include_router(projects.router)
+
+# V3.6.0 我的笔记：每个账号一本可编辑的私有书，AI 结果另存、不覆盖原文。
+api_router.include_router(notes.router)
 
 # 学习数据面（E4/E5/C8）：作答落库、复习队列、掌握度看板。不是 AI 入口，
 # 不走 SSE；H1 依赖与 ai.py 共享同一对象。

@@ -85,6 +85,7 @@ from app.services.solve_service import (
     OPENING_FALLBACK,
     SOLVE_TRIAL_LIMIT,
     attempt_is_active,
+    combine_part_verdicts,
     create_auto_correction,
     create_error_items_for_attempt,
     enforce_solve_trial_quota,
@@ -115,6 +116,8 @@ ResolvedSpaceDep = Annotated[ResolvedSpace, Depends(resolve_space_from_slug)]
 #: Step submission ceiling per attempt (a worked problem is not 1000 steps).
 _MAX_STEPS_PER_ATTEMPT = 60
 _MAX_LATEX_LEN = 2000
+#: 一步里最多几个式子：符号核对逐个起子进程，太多会拖慢提交。
+_MAX_PARTS = 8
 
 #: step2 explanation prompt. Compressed (D1): role + discipline only.
 #: v2.1.1（需求13）：开头固定「这道题的错因是」（对题不对人），支持分级递进。
@@ -210,12 +213,18 @@ class AttemptCreateRequest(BaseModel):
 
 
 class StepSubmitRequest(BaseModel):
-    """One worked step of an attempt."""
+    """One worked step of an attempt.
+
+    ``parts``（V3.6.0）：这一步里写了多个式子时逐个给出，逐个判定；缺省按一个式子判。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     ordinal: int = Field(ge=1, le=_MAX_STEPS_PER_ATTEMPT)
     latex: str = Field(min_length=1, max_length=_MAX_LATEX_LEN)
+    parts: list[Annotated[str, Field(min_length=1, max_length=_MAX_LATEX_LEN)]] = Field(
+        default_factory=list, max_length=_MAX_PARTS
+    )
 
 
 class ErrorStep1Request(BaseModel):
@@ -1667,15 +1676,40 @@ async def submit_step(
         raise NotFound("题目不存在或未发布")
     refs = await _ref_steps(session, problem.id)
     ref = next((step for step in refs if step.ordinal == body.ordinal), None)
+    # V3.6.0：一步写了多个式子时逐个判定，在拿到模型池之后处理。
+    several = len(body.parts) > 1
+    part_verdicts: list[str] = []
     if ref is None:
         verdict, reason = "uncertain", "no_reference"
+        part_verdicts = ["uncertain"] * len(body.parts) if several else []
+    elif several:
+        verdict, reason = "uncertain", "parts"
     else:
         result = await check_expressions(body.latex, step_latex_from_md(ref.step_md))
         verdict, reason = result["verdict"], result.get("reason", "")
 
     _gen_timeout, hint_timeout = await _solve_timeouts(session)
     channel_id, models = await ai_problem.solve_routing_prefs(session)
-    if verdict == "uncertain" and ref is not None:
+    if several and ref is not None:
+        reference = step_latex_from_md(ref.step_md)
+        checks = [(await check_expressions(p, reference))["verdict"] for p in body.parts]
+        judged_lines = None
+        if any(v != "correct" for v in checks):
+            # 与参考不相等不代表写错：换元、中间结果本来就不等于这一步的结论，
+            # 所以符号核对只认「对」，其余逐个交给模型。
+            judged_lines = await ai_problem.judge_step_lines(
+                gateway,
+                session,
+                problem=problem,
+                ref_step_md=ref.step_md,
+                lines=body.parts,
+                request_id=uuid.uuid4().hex,
+                timeout=hint_timeout,
+                preferred_channel_id=channel_id,
+                preferred_models=models,
+            )
+        part_verdicts, verdict = combine_part_verdicts(checks, judged_lines)
+    elif verdict == "uncertain" and ref is not None:
         judged = await ai_problem.judge_step_verdict(
             gateway,
             session,
@@ -1745,6 +1779,7 @@ async def submit_step(
             "verdict": verdict,
             "reason": reason,
             "feedback_md": feedback_md,
+            **({"part_verdicts": part_verdicts} if part_verdicts else {}),
         },
     )
     await session.commit()
@@ -1754,6 +1789,7 @@ async def submit_step(
             "verdict": verdict,
             "reason": reason,
             "feedback_md": feedback_md,
+            "part_verdicts": part_verdicts,
         }
     )
 

@@ -52,6 +52,7 @@ from app.services.parse_quota_service import (
 )
 from app.services.setup_service import (
     BANK_PRACTICE_INSTRUCTION,
+    GRANULARITY,
     BuildFile,
     BuildPayload,
     ImageDecision,
@@ -60,6 +61,7 @@ from app.services.setup_service import (
     parse_build_payload,
     validate_build_payload,
 )
+from app.services.sheet_service import sheet_to_markdown
 
 # v1.2.5: the worker MUST use its own engine's factory. The web engine pools
 # connections bound to the loop that opened them; run_async closes that loop
@@ -1142,7 +1144,8 @@ async def _build_files(
         chunk's files; ``findings`` are the machine-check results that stay visible
         in the report even when the build succeeds.
     """
-    chunks = self_build_service.chunk_markdown(markdown)
+    chunk_chars, detail_instruction = GRANULARITY.get(job.granularity, GRANULARITY["standard"])
+    chunks = self_build_service.chunk_markdown(markdown, max_chars=chunk_chars)
     if not chunks:
         return None, [], 0, mineru_client.PARSE_ERRORS["bad_file"]
 
@@ -1152,7 +1155,10 @@ async def _build_files(
     has_bank = any(
         str(e.get("role") or "textbook") == "bank" for e in (job.files_json or [])
     )
-    bank_instruction = BANK_PRACTICE_INSTRUCTION if has_bank else ""
+    # v3.6.0：颗粒度指令与题库规则一样，随每一次组装（含修复重试）下发。
+    bank_instruction = "\n".join(
+        part for part in (BANK_PRACTICE_INSTRUCTION if has_bank else "", detail_instruction) if part
+    )
 
     important, decoration, review = coarse_image_filter(image_meta)
     # The visual pass looks only at what the rules could not settle, plus a
@@ -1511,6 +1517,8 @@ async def _create_private_space(session: AsyncSession, job: ParseJob) -> Space:
             source_label = "Word 文档（旧版）"
         elif lowered.endswith((".md", ".markdown")):
             source_label = "Markdown 文档"
+        elif lowered.endswith((".xlsx", ".xls", ".csv")):
+            source_label = "Excel 表格"
         else:
             source_label = "PDF"
     space = Space(
@@ -1635,6 +1643,7 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
             is_docx = key_lower.endswith(".docx")
             is_doc = key_lower.endswith(".doc")
             is_md = key_lower.endswith(".md") or key_lower.endswith(".markdown")
+            is_sheet = key_lower.endswith((".xlsx", ".xls", ".csv"))
             if is_pptx or is_ppt or is_docx:
                 try:
                     if is_pptx:
@@ -1660,10 +1669,13 @@ async def _run(job_id: uuid.UUID) -> dict[str, Any]:
                     }
                 )
                 total_parts += 1
-            elif is_doc or is_md:
+            elif is_doc or is_md or is_sheet:
                 try:
                     if is_doc:
                         md, imgs, mt = self_build_service.doc_to_markdown(raw)
+                    elif is_sheet:
+                        md = sheet_to_markdown(raw, key_lower.rsplit(".", 1)[-1])
+                        imgs, mt = {}, []
                     else:
                         md, imgs, mt = self_build_service.md_to_markdown(raw)
                 except ValueError:

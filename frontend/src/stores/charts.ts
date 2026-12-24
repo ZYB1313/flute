@@ -34,6 +34,8 @@ const KIND_LABELS: Record<ChartKind, string> = {
   flowchart: "分步流程图",
   function_plot: "参数 / 函数图像",
   geometry: "几何探索",
+  interactive_html: "可交互模块",
+  own_html: "自己写的模块",
 };
 
 /** Stable-enough identity for "this kind is already being made from this answer". */
@@ -109,11 +111,13 @@ export const useChartStore = defineStore("charts", () => {
     kind: ChartKind;
     question: string;
     answer: string;
-  }): Promise<void> {
+  }): Promise<ChartData | null> {
     await loadMeta();
-    if (!meta.value?.enabled) return;
+    const open = input.kind === "interactive_html" ? meta.value?.interactive?.enabled : meta.value?.enabled;
+    if (!open) return null;
+    let made: ChartData | null = null;
     const sourceKey = chartSourceKey(input.kind, input.question, input.answer);
-    if (isGenerating(sourceKey)) return;
+    if (isGenerating(sourceKey)) return null;
     sequence += 1;
     const key = `chart-${Date.now()}-${sequence}`;
     const notice: ChartNotice = {
@@ -150,6 +154,7 @@ export const useChartStore = defineStore("charts", () => {
               : `前面还有约 ${event.position} 个请求，请稍候…`;
         } else if (event.type === "done") {
           const chart: ChartData = event.chart;
+          made = chart;
           current.status = "success";
           current.chartId = chart.id;
           current.title = chart.title;
@@ -187,6 +192,7 @@ export const useChartStore = defineStore("charts", () => {
       // credits; always pull the server's latest view after it settles.
       await loadMeta(true);
     }
+    return made;
   }
 
   function reset(): void {

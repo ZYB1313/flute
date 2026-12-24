@@ -32,7 +32,7 @@ from sqlalchemy import select
 
 from app.api.deps import CurrentUser
 from app.core.deps import DbSession, parse_uuid_param, request_ip
-from app.core.errors import ErrorCode, NotFound, Unauthorized
+from app.core.errors import BadRequest, ErrorCode, NotFound, Unauthorized
 from app.core.ratelimit import check_rate
 from app.models.enums import NodeKind
 from app.models.node import Node
@@ -55,6 +55,7 @@ from app.services.content import (
 )
 from app.services.isolation import scoped_graph
 from app.services.scope import apply_node_scope, node_visible_to_user, scope_from_context
+from app.services.notes_service import is_notes_space
 from app.services.space_delete import purge_space
 
 __all__ = ["router"]
@@ -154,6 +155,9 @@ async def spaces_manage_delete(
         space = await session.get(Space, sid)
         if space is None or space.owner_id is None or space.owner_id != uid:
             raise NotFound("知识库不存在或已被删除", code=ErrorCode.NOT_FOUND)
+        if is_notes_space(space):
+            # 误删一次就是全部手写笔记，而整库删除没有恢复入口。
+            raise BadRequest("「我的笔记」不能整本删除，请在笔记里逐篇删除")
         spaces.append(space)
     deleted: list[dict[str, str]] = []
     for space in spaces:

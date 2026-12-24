@@ -373,21 +373,25 @@ export function submitSolveStep(
   attemptId: string,
   ordinal: number,
   latex: string,
+  /** 这一步写了多个式子时逐个传，逐个判定。 */
+  parts: string[] = [],
 ): Promise<{
   ordinal: number;
   verdict: SolveVerdict;
   reason?: string;
   feedback_md?: string;
+  part_verdicts?: SolveVerdict[];
 }> {
   // V2.0.3：判定后可能追加一次短反馈生成（服务端 ≤60s），70s 覆盖它。
   return apiPost<{
     ordinal: number;
     verdict: SolveVerdict;
+    part_verdicts?: SolveVerdict[];
     reason?: string;
     feedback_md?: string;
   }>(
     `/solve/attempts/${encodeURIComponent(attemptId)}/steps`,
-    { ordinal, latex },
+    parts.length > 1 ? { ordinal, latex, parts } : { ordinal, latex },
     { timeout: 70_000 },
   );
 }

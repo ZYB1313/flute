@@ -30,19 +30,25 @@ import re
 import uuid
 from collections.abc import Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.enums import EntryType
 from app.models.learning import LearningEntry
+from app.models.node import Node, NodeContent
 from app.schemas.content import SearchHit
-from app.services.isolation import UserScopedRepository, scoped_search
+from app.services.isolation import (
+    UserScopedRepository,
+    narrow_scope_to_space,
+    scoped_search,
+)
 from app.services.rag_context import Passage, strip_markup
-from app.services.scope import ContentScope
+from app.services.scope import ContentScope, apply_node_scope
 
 __all__ = [
     "MIN_PASSAGE_SCORE",
     "build_learning_profile",
+    "cite_sources",
     "normalize_question",
     "retrieve_passages",
 ]
@@ -54,6 +60,9 @@ __all__ = [
 #:   完全无关的问句头名仅 0.0154（「量子色动力学里的渐近自由是什么xyz」）
 #: 0.03 落在两个分布之间，既放行真命中，也挡住噪声。
 MIN_PASSAGE_SCORE: float = 0.03
+
+#: 回答与片段至少共用这么多个「提问里没有的」二字词，才算引用了这篇笔记。
+_CITE_MIN_SHARED: int = 5
 
 #: 全部命中都低于下限时的兜底门槛：头名达到它就单独放行一篇。
 #:
@@ -278,6 +287,7 @@ async def retrieve_passages(
     space_id: uuid.UUID,
     query: str,
     limit: int = 4,
+    match_titles: bool = False,
 ) -> Sequence[Passage]:
     """Retrieve in-book passages for one query, confined to ``space_id`` (C4).
 
@@ -287,6 +297,9 @@ async def retrieve_passages(
         space_id: the only book passages may come from (server-injected, H1).
         query: the user's question.
         limit: maximum passages to return.
+        match_titles: also return documents whose title the question names. For
+            the reader's own notes: people title a note 「极限」 and never repeat
+            the word in the body, which is all the full-text index covers.
 
     Returns:
         Sequence[Passage]: relevance-ordered passages, possibly empty. **Empty is
@@ -321,6 +334,40 @@ async def retrieve_passages(
         hits = _filter_hits(
             await _token_or_search(session, scope, cleaned, space_id=space_id, limit=limit)
         )
+    titled = (
+        await _titled_passages(session, scope, space_id=space_id, query=cleaned)
+        if match_titles
+        else []
+    )
+    named = {p.node_id for p in titled}
+    return [
+        *titled,
+        *_hit_passages([hit for hit in hits if hit.id not in named]),
+    ][:limit]
+
+
+async def _titled_passages(
+    session: AsyncSession, scope: ContentScope, *, space_id: uuid.UUID, query: str
+) -> list[Passage]:
+    """Documents of one space whose title appears in the question, longest title first."""
+    stmt = apply_node_scope(
+        select(Node.id, Node.title, func.left(NodeContent.body, 1200))
+        .join(NodeContent, NodeContent.node_id == Node.id)
+        .where(
+            func.length(Node.title) >= 2,
+            func.strpos(func.lower(literal(query)), func.lower(Node.title)) > 0,
+        ),
+        narrow_scope_to_space(scope, space_id),
+    )
+    rows = (await session.execute(stmt.order_by(func.length(Node.title).desc()).limit(2))).all()
+    return [
+        Passage(title=title, text=" ".join(body.split())[:240], score=1.0, node_id=str(node_id))
+        for node_id, title, body in rows
+        if body.strip()
+    ]
+
+
+def _hit_passages(hits: Sequence[SearchHit]) -> list[Passage]:
     return [
         Passage(
             title=hit.title,
@@ -328,9 +375,44 @@ async def retrieve_passages(
             # 纯文本，否则标签既占预算又干扰理解。
             text=strip_markup(hit.snippet),
             score=hit.score,
+            node_id=hit.id,
         )
         for hit in hits
     ]
+
+
+def _grams(text: str) -> set[str]:
+    clean = _PUNCT_RE.sub("", text)
+    return {clean[i : i + 2] for i in range(len(clean) - 1)}
+
+
+def cite_sources(
+    passages: Sequence[Passage], *, prompt: str, query: str, reply: str
+) -> list[dict[str, str]]:
+    """Pick the notes an answer actually drew on (V3.6.0).
+
+    检索到不等于用到：预算不够时低分片段会被裁掉，用到的片段才会在回答里留下
+    提问本身没有的词。两条都查，避免把无关笔记标成出处。
+
+    Args:
+        passages: what retrieval returned, relevance-ordered.
+        prompt: the assembled system message the model saw.
+        query: the learner's question.
+        reply: the finished answer.
+
+    Returns:
+        list[dict[str, str]]: ``node_id`` / ``title`` / ``quote`` per source;
+        empty when nothing in the answer can be traced to a passage.
+    """
+    answer = _grams(reply) - _grams(query)
+    out: list[dict[str, str]] = []
+    for item in passages:
+        if not item.node_id or f"《{item.title}》" not in prompt:
+            continue
+        if len(_grams(item.text) & answer) < _CITE_MIN_SHARED:
+            continue
+        out.append({"node_id": item.node_id, "title": item.title, "quote": item.text[:240]})
+    return out
 
 
 async def build_learning_profile(

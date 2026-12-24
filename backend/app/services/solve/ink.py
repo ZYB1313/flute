@@ -157,7 +157,9 @@ def _clean(raw: Any) -> str:
     text = str(raw or "").strip()
     if text == "[EMPTY]" or len(text) > 1500 or _UNSAFE.search(text):
         return ""
-    text = tidy_style(text)
+    # 化学式里大写 X 是元素或卤素通式，不能按「手写大小写同形」改成 x。
+    if not re.search(r"\\(?:ce|chemfig)\b", text):
+        text = tidy_style(text)
     return re.sub(r"^(?:\$\$?|\\\[|\\\()|(?:\$\$?|\\\]|\\\))$", "", text).strip()
 
 

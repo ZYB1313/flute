@@ -27,7 +27,9 @@
  */
 import { Transition, computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+import type { AiSource } from "@/utils/sources";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
+import AnswerSources from "@/components/ai/AnswerSources.vue";
 import { useViewport } from "@/composables/useViewport";
 import { useAiStore } from "@/stores/ai";
 import { useFeynmanStore } from "@/stores/feynman";
@@ -133,6 +135,7 @@ const bubblesVisible = computed(() => mode.value === "chat" && chatActive.value)
 interface Bubble {
   role: "user" | "assistant";
   content: string;
+  sources: AiSource[];
 }
 
 /** 当前模式最近 6 条气泡（旧消息渐隐，最新一条最清晰）。 */
@@ -140,7 +143,7 @@ const bubbles = computed<Bubble[]>(() => {
   return ai.messages
     .filter((m) => m.content.trim() !== "")
     .slice(-6)
-    .map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: m.content }));
+    .map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: m.content, sources: m.sources ?? [] }));
 });
 
 const canToggleBubbles = computed(
@@ -333,9 +336,8 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
         data-test="capsule-bubbles"
         aria-live="polite"
       >
+        <template v-for="(bubble, i) in bubbles" :key="`${i}-${bubble.role}`">
         <button
-          v-for="(bubble, i) in bubbles"
-          :key="`${i}-${bubble.role}`"
           type="button"
           class="ai-capsule__bubble"
           :class="`ai-capsule__bubble--${bubble.role}`"
@@ -357,6 +359,14 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
             bubble.content
           }}</span>
         </button>
+        <!-- 只给最新一条回答列出处，旧的在完整面板里看。 -->
+        <AnswerSources
+          v-if="i === bubbles.length - 1 && bubble.sources.length"
+          class="ai-capsule__sources"
+          :slug="slug"
+          :sources="bubble.sources"
+        />
+        </template>
       </div>
     </Transition>
 
@@ -528,6 +538,11 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
 </template>
 
 <style scoped>
+.ai-capsule__sources {
+  align-self: flex-start;
+  padding: 0 var(--sp-3);
+}
+
 /* 定位：底部居中常驻。层级高于内容、低于抽屉(40)与浮窗(60)——
    命题浮窗/侧栏抽屉打开时自然盖住胶囊，不抢交互。 */
 .ai-capsule {

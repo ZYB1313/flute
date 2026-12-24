@@ -9,7 +9,7 @@
  *
  * 零网络：候选来自 useFormulaParse 的纯本地解析，渲染用项目本地 KaTeX。
  */
-import katex from "katex";
+import { renderTex } from "@/composables/tex";
 import { computed } from "vue";
 
 const props = withDefaults(
@@ -29,7 +29,7 @@ const emit = defineEmits<{
 const rendered = computed(() =>
   props.candidates.map((tex) => {
     try {
-      return katex.renderToString(tex, {
+      return renderTex(tex, {
         displayMode: false,
         throwOnError: false,
         output: "html",

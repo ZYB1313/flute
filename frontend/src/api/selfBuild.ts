@@ -167,6 +167,9 @@ export async function uploadPdf(
 /** v2.1.1（契约7）：文件角色——教材/PPT 或 习题/题库。 */
 export type SelfBuildFileRole = "textbook" | "bank";
 
+/** 建库颗粒度：同一份资料拆成多少篇、每篇写多细。 */
+export type SelfBuildGranularity = "coarse" | "standard" | "fine";
+
 /**
  * 上传一个或多个文件并开始建库（1.2.1 任务五b：多选按序合并）。
  *
@@ -188,6 +191,7 @@ export async function uploadFiles(
   title = "",
   onProgress?: (percent: number) => void,
   fileRoles?: SelfBuildFileRole[],
+  granularity: SelfBuildGranularity = "standard",
 ): Promise<SelfBuildJob> {
   const form = new FormData();
   for (const file of files) {
@@ -201,7 +205,8 @@ export async function uploadFiles(
   form.append("file_roles", JSON.stringify(roles));
   try {
     const res = await http.post<OkEnvelope<SelfBuildJob>>("/self-build/jobs", form, {
-      params: title ? { title } : undefined,
+      // 后端把这几项当查询参数读；file_roles 只放在表单里会被忽略。
+      params: { ...(title ? { title } : {}), file_roles: JSON.stringify(roles), granularity },
       // 大文件上传要放宽超时；解析本身在后台，不占这个请求。
       timeout: 600000,
       onUploadProgress: (event) => {

@@ -1,12 +1,15 @@
 import type { ChartKind } from "@/api/charts";
 
+/** 能从一段回答自动建议的图解；互动模块由用户在笔记里主动发起。 */
+type DiagramKind = Exclude<ChartKind, "interactive_html" | "own_html">;
+
 export interface ChartProposal {
-  kind: ChartKind;
+  kind: DiagramKind;
   label: string;
   reason: string;
 }
 
-const RULES: { kind: ChartKind; pattern: RegExp }[] = [
+const RULES: { kind: DiagramKind; pattern: RegExp }[] = [
   {
     kind: "comparison_table",
     pattern: /区别|对比|比较|异同|相比|共同点?|不同点?|优缺点|VS|vs|联系与区别/,
@@ -29,7 +32,7 @@ const RULES: { kind: ChartKind; pattern: RegExp }[] = [
   },
 ];
 
-const KIND_LABELS: Record<ChartKind, string> = {
+const KIND_LABELS: Record<DiagramKind, string> = {
   concept_map: "概念关系图",
   comparison_table: "对比表",
   flowchart: "分步流程图",
@@ -37,7 +40,7 @@ const KIND_LABELS: Record<ChartKind, string> = {
   geometry: "几何探索",
 };
 
-const KIND_REASONS: Record<ChartKind, string> = {
+const KIND_REASONS: Record<DiagramKind, string> = {
   concept_map:
     "会生成概念关系图：把关键概念画成节点，用带标签的连线标出从属、因果或并列关系，先看整体结构，再顺着分支逐条理解。",
   comparison_table:
@@ -55,7 +58,7 @@ const KIND_REASONS: Record<ChartKind, string> = {
  * interrogatives such as 如何/怎么, which would otherwise drown out the topic;
  * the public `recommendChartKinds` list keeps its original broad rules.
  */
-const PROPOSAL_CUES: Record<ChartKind, RegExp> = {
+const PROPOSAL_CUES: Record<DiagramKind, RegExp> = {
   comparison_table: /区别|对比|比较|异同|相比|共同点?|不同点?|优缺点|差异|对照|VS|vs|联系与区别/g,
   flowchart:
     /步骤|流程|分步|过程|先后|顺序|阶段|首先|其次|然后|接着|最后|证明|推导|算法|操作|求解/g,
@@ -67,7 +70,7 @@ const PROPOSAL_CUES: Record<ChartKind, RegExp> = {
 };
 
 // Explicit compare/explain prompts matter more than an incidental topic hook.
-const QUESTION_WEIGHT: Record<ChartKind, number> = {
+const QUESTION_WEIGHT: Record<DiagramKind, number> = {
   comparison_table: 5,
   flowchart: 3,
   function_plot: 3,
@@ -89,7 +92,7 @@ function hasUsableAnswer(answer: string): boolean {
 }
 
 /** Suggest chart kinds; a substantive answer with no cue still gets a concept map. */
-export function recommendChartKinds(question: string, answer: string): ChartKind[] {
+export function recommendChartKinds(question: string, answer: string): DiagramKind[] {
   const text = `${question}\n${answer}`.slice(0, 12000);
   if (!hasUsableAnswer(answer)) return [];
   const selected = RULES.filter((item) => item.pattern.test(text)).map((item) => item.kind);
@@ -110,7 +113,7 @@ export function proposeChart(question: string, answer: string): ChartProposal | 
 
   const q = question.slice(0, 4000);
   const a = answer.slice(0, 12000);
-  const scores = new Map<ChartKind, number>();
+  const scores = new Map<DiagramKind, number>();
   for (const kind of kinds) {
     const cue = PROPOSAL_CUES[kind];
     const questionHits = hasCue(q, cue) ? QUESTION_WEIGHT[kind] : 0;

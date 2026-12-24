@@ -237,6 +237,11 @@ class ParseJob(UUIDPkMixin, TimestampMixin, Base):
     files_json: Mapped[list] = mapped_column(
         JsonDict, nullable=False, default=list, server_default=text("'[]'")
     )
+    #: v3.6.0：建库颗粒度 ``coarse`` / ``standard`` / ``fine``，由用户上传时选择；
+    #: 决定每批资料的长短与拆成多少篇笔记（见 setup_service.GRANULARITY）。
+    granularity: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="standard", server_default=text("'standard'")
+    )
     report_json: Mapped[dict] = mapped_column(
         JsonDict, nullable=False, default=dict, server_default=text("'{}'")
     )

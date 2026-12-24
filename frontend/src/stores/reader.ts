@@ -223,6 +223,18 @@ export const useReaderStore = defineStore("reader", () => {
   }
 
   /**
+   * 一本书在别处改过（我的笔记）：忘掉缓存，下次打开时重新取目录与正文。
+   *
+   * Args:
+   *   slug: 改过的那本书；不是当前这本就不用管。
+   */
+  function forgetSpace(slug: string | null): void {
+    if (!slug || slug !== currentSpaceSlug.value) return;
+    currentSpaceSlug.value = null;
+    activeNodeId.value = null;
+  }
+
+  /**
    * Open a document and load its body, backlinks and tags together (B2/B4/B5).
    *
    * The three reads fire in parallel: they are independent, and serialising
@@ -372,5 +384,6 @@ export const useReaderStore = defineStore("reader", () => {
     toggleStar,
     loadTags,
     clearDoc,
+    forgetSpace,
   };
 });

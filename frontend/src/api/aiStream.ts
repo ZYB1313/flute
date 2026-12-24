@@ -28,6 +28,7 @@
 
 import { ApiError, BASE_URL, friendlyHttpMessage, toApiError, tryRefresh } from "./client";
 import { getAccessToken } from "./token";
+import { readSources, type AiSource } from "@/utils/sources";
 
 /**
  * 带「401 静默刷新 + 重放一次」的 SSE fetch（三个 AI 通道共用）。
@@ -103,6 +104,7 @@ export type AiStreamEvent =
   | { type: "queued"; position: number | null }
   | { type: "error"; text: string }
   | { type: "usage"; tokens: number }
+  | { type: "sources"; items: AiSource[] }
   | { type: "done" };
 
 /** `streamChat` 的参数。 */
@@ -268,6 +270,8 @@ export function parseFrame(frame: string): AiStreamEvent | null {
       };
     case "usage":
       return { type: "usage", tokens: typeof obj.tokens === "number" ? obj.tokens : 0 };
+    case "sources":
+      return { type: "sources", items: readSources(obj.items) };
     case "done":
       return { type: "done" };
     default:

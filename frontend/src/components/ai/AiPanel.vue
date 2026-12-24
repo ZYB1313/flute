@@ -25,6 +25,8 @@
 import { computed } from "vue";
 import { NButton, NInput } from "naive-ui";
 
+import AnswerSources from "@/components/ai/AnswerSources.vue";
+import SaveToNote from "@/components/notes/SaveToNote.vue";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import AiChartLauncher from "@/components/ai/charts/AiChartLauncher.vue";
 import { AI_INPUT_MAX_CHARS, useAiStore } from "@/stores/ai";
@@ -96,6 +98,18 @@ function questionFor(index: number): string {
         <!-- v1.7 需求4：assistant 走 markdown/数学渲染；用户输入保持纯文本。 -->
         <template v-if="message.role === 'assistant'">
           <AiMarkdown class="ai-panel__text" :text="message.content" />
+          <AnswerSources
+            v-if="store.spaceSlug && message.sources?.length"
+            :slug="store.spaceSlug"
+            :sources="message.sources"
+          />
+          <SaveToNote
+            v-if="message.content.trim() && !(busy && index === store.messages.length - 1)"
+            :slug="store.spaceSlug ?? ''"
+            :question="questionFor(index)"
+            :answer="message.content"
+            :sources="message.sources ?? []"
+          />
           <AiChartLauncher
             v-if="message.content.trim()"
             :question="questionFor(index)"

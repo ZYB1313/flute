@@ -84,7 +84,7 @@ from app.services.rag_context import (
     assemble_messages,
     truncate_to_tokens,
 )
-from app.services.rag_retrieval import build_learning_profile, retrieve_passages
+from app.services.rag_retrieval import build_learning_profile, cite_sources, retrieve_passages
 
 __all__ = ["get_gateway", "reset_gateway", "router"]
 
@@ -290,6 +290,11 @@ def _serialize(event: GatewayEvent) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _sources_frame(sources: list[dict[str, str]]) -> str:
+    """Serialize the cited notes as one SSE frame."""
+    return f"data: {json.dumps({'type': 'sources', 'items': sources}, ensure_ascii=False)}\n\n"
+
+
 def _split_current_turn(
     messages: Sequence[dict[str, str]],
 ) -> tuple[str, list[dict[str, str]]]:
@@ -341,6 +346,7 @@ async def chat(
     session: DbSession,
     scope: RequestScope,
     space: ResolvedSpaceDep,
+    slug: str,
 ) -> StreamingResponse:
     """Return one RAG-grounded AI answer for a single book as an SSE stream (A1 / C4 / C5).
 
@@ -368,6 +374,7 @@ async def chat(
             运行时会话已关闭）。
         scope: 调用者的读作用域。
         space: 已通过 H1 校验的那本书。
+        slug: 路径里的书标识；只用来认出「我的笔记」，它还按标题检索。
 
     Returns:
         StreamingResponse: ``text/event-stream``。
@@ -430,6 +437,7 @@ async def chat(
         space_id=space.space_id,
         query=query,
         limit=_RETRIEVAL_LIMIT,
+        match_titles=slug.startswith("notes-"),
     )
 
     headers = {
@@ -535,6 +543,16 @@ async def chat(
             async for event in events:
                 if event.kind is GatewayEventKind.DELTA:
                     reply_parts.append(event.text)
+                if event.kind is GatewayEventKind.DONE and passages:
+                    # V3.6.0 出处：放在 done 之前，全文写完才知道用到了哪几篇。
+                    sources = cite_sources(
+                        passages,
+                        prompt=str(messages[0].get("content", "")),
+                        query=query,
+                        reply="".join(reply_parts),
+                    )
+                    if sources:
+                        yield _sources_frame(sources)
                 yield _serialize(event)
         except Exception:
             # 流已经开始，状态码改不了了，所以把失败翻译成一帧人话的 error 事件

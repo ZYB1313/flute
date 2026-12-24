@@ -25,6 +25,11 @@ const html = useAiMarkdown(toRef(props, "text"));
   word-break: break-word;
   line-height: 1.7;
 }
+/* 互动模块只在笔记正文里运行，这里显示名称。 */
+.ai-md [data-note-module]::before {
+  content: "互动模块：" attr(data-title);
+  color: var(--c-text-muted);
+}
 .ai-md > :first-child {
   margin-top: 0;
 }

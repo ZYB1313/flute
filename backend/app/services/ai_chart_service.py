@@ -34,6 +34,9 @@ __all__ = [
     "CHART_KINDS",
     "DEFAULT_CHART_PRICE",
     "DEFAULT_TRIAL_CHART_LIMIT",
+    "HTML_KINDS",
+    "INTERACTIVE_KIND",
+    "OWN_HTML_KIND",
     "ChartGenerationError",
     "ChartPricing",
     "ChartTrialQuota",
@@ -44,6 +47,7 @@ __all__ = [
     "chart_pricing",
     "chart_summary",
     "chart_trial_quota",
+    "clean_html",
     "create_chart",
     "expire_stale_charts",
     "fallback_chart_kind",
@@ -52,6 +56,7 @@ __all__ = [
     "mark_chart_failed",
     "mark_chart_ready",
     "parse_chart_response",
+    "save_own_html",
     "validate_chart_spec",
 ]
 
@@ -65,6 +70,19 @@ CHART_KINDS: Final[dict[str, str]] = {
     "function_plot": "参数 / 函数图像",
     "geometry": "几何探索",
 }
+
+#: V3.6.0：AI 写的整页 HTML，只在无同源权限、禁网络的沙箱里运行（见 api/v1/ai_charts 的
+#: 沙箱外壳）。不进 CHART_KINDS：那是「生图演示」的可选类型清单。
+INTERACTIVE_KIND: Final[str] = "interactive_html"
+#: 用户自己粘贴的 HTML：不收费，也不占试用次数。
+OWN_HTML_KIND: Final[str] = "own_html"
+HTML_KINDS: Final[dict[str, str]] = {
+    INTERACTIVE_KIND: "可交互模块",
+    OWN_HTML_KIND: "自己写的模块",
+}
+_ALL_KINDS: Final[dict[str, str]] = {**CHART_KINDS, **HTML_KINDS}
+MAX_HTML_BYTES: Final[int] = 80_000
+DEFAULT_INTERACTIVE_OUTPUT_TOKENS: Final[int] = 5000
 
 #: When the model declines the proposed kind (or cannot satisfy its stricter
 #: validator), the last attempt retries with a more general diagram instead
@@ -81,6 +99,8 @@ CHART_FALLBACK_KINDS: Final[dict[str, str]] = {
 
 def fallback_chart_kind(kind: str) -> str:
     """Return the most general fallback diagram kind for ``kind``."""
+    if kind == INTERACTIVE_KIND:
+        return kind
     return CHART_FALLBACK_KINDS.get(kind, "concept_map")
 
 DEFAULT_CHART_PRICE: Final[int] = 70
@@ -192,7 +212,7 @@ async def _yuan_per_credit(session: AsyncSession) -> float:
     return best if best and best > 0 else _FALLBACK_YUAN_PER_CREDIT
 
 
-async def chart_pricing(session: AsyncSession) -> ChartPricing:
+async def chart_pricing(session: AsyncSession, kind: str = "") -> ChartPricing:
     """Read the operator-tunable price and cost knobs.
 
     The guard deliberately assumes every input token costs the input price and
@@ -202,11 +222,18 @@ async def chart_pricing(session: AsyncSession) -> ChartPricing:
 
     Args:
         session: database session used for configuration.
+        kind: chart kind; interactive modules have their own price and output cap.
 
     Returns:
         ChartPricing: effective price and break-even calculation.
     """
-    price = await credit_service.price_for(session, feature=credit_service.FEATURE_AI_CHART)
+    interactive = kind == INTERACTIVE_KIND
+    price = await credit_service.price_for(
+        session,
+        feature=credit_service.FEATURE_INTERACTIVE
+        if interactive
+        else credit_service.FEATURE_AI_CHART,
+    )
     max_in = _cfg_int(
         await get_config(session, "ai_chart_max_input_tokens", default=DEFAULT_MAX_INPUT_TOKENS),
         DEFAULT_MAX_INPUT_TOKENS,
@@ -219,6 +246,17 @@ async def chart_pricing(session: AsyncSession) -> ChartPricing:
         300,
         4000,
     )
+    if interactive:
+        max_out = _cfg_int(
+            await get_config(
+                session,
+                "interactive_max_output_tokens",
+                default=DEFAULT_INTERACTIVE_OUTPUT_TOKENS,
+            ),
+            DEFAULT_INTERACTIVE_OUTPUT_TOKENS,
+            1500,
+            8000,
+        )
     attempts = _cfg_int(
         await get_config(session, "ai_chart_max_attempts", default=DEFAULT_MAX_ATTEMPTS),
         DEFAULT_MAX_ATTEMPTS,
@@ -300,6 +338,7 @@ async def chart_trial_quota(
         .where(
             AiChart.user_id == user.id,
             AiChart.status.in_(("generating", "ready")),
+            AiChart.kind != OWN_HTML_KIND,
         )
     )
     started = getattr(user, "trial_started_at", None)
@@ -919,6 +958,45 @@ def validate_chart_spec(kind: str, raw: Any) -> dict[str, Any]:
     return validator(_object(raw, "图解"))
 
 
+def clean_html(text: str, *, title: str = "") -> dict[str, Any]:
+    """Normalise one HTML module into ``{"title", "html"}``.
+
+    The markup is not sanitised: it is meant to run scripts. Safety comes from
+    where it runs -- an opaque-origin sandbox whose CSP forbids every network
+    request, so it can read neither the session nor the page around it.
+
+    Args:
+        text: raw model reply or pasted source, optionally fenced.
+        title: explicit title; falls back to ``<title>`` or the first heading.
+
+    Raises:
+        ChartValidationError: empty, not HTML, cut off, or too large.
+    """
+    fence = re.search(r"```(?:html)?\s*\n(.*?)(?:```|\Z)", text, re.DOTALL | re.IGNORECASE)
+    html = (fence.group(1) if fence else text).strip()
+    start = re.search(
+        r"<(?:!doctype|html|head|body|style|script|div|section|main|svg|canvas|h[1-6]|p|button|table)\b",
+        html,
+        re.IGNORECASE,
+    )
+    if start is None:
+        raise ChartValidationError("没有找到 HTML 内容")
+    html = html[start.start() :]
+    if len(html.encode("utf-8")) > MAX_HTML_BYTES:
+        raise ChartValidationError(f"HTML 超过 {MAX_HTML_BYTES // 1000}KB，请精简")
+    if len(re.findall(r"<script\b", html, re.IGNORECASE)) != len(
+        re.findall(r"</script\s*>", html, re.IGNORECASE)
+    ):
+        raise ChartValidationError("HTML 不完整，脚本没有写完，请精简后完整输出")
+    if re.search(r"<html\b", html, re.IGNORECASE) and not re.search(
+        r"</html\s*>", html, re.IGNORECASE
+    ):
+        raise ChartValidationError("HTML 不完整，缺少结尾，请精简后完整输出")
+    found = re.search(r"<(title|h[1-3])[^>]*>(.*?)</\1>", html, re.DOTALL | re.IGNORECASE)
+    name = title.strip() or (re.sub(r"<[^>]+>", "", found.group(2)).strip() if found else "")
+    return {"title": (" ".join(name.split()) or "可交互模块")[:80], "html": html}
+
+
 def parse_chart_response(kind: str, text: str) -> dict[str, Any]:
     """Parse a model reply (optionally fenced) and validate it.
 
@@ -933,6 +1011,8 @@ def parse_chart_response(kind: str, text: str) -> dict[str, Any]:
         ChartGenerationError: malformed output or an explicit unsupported reply.
         ChartValidationError: output is JSON but fails the schema.
     """
+    if kind == INTERACTIVE_KIND:
+        return clean_html(text)
     cleaned = text.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -1047,6 +1127,37 @@ _KIND_RULES: Final[dict[str, str]] = {
 }
 
 
+_INTERACTIVE_RULES: Final[str] = (
+    "你是 Flute 的交互课件设计师。把给定的抽象内容做成一个能动手操作的网页小模块，"
+    "让学生通过拖动、滑块、按钮或逐步动画看懂它。"
+    "只输出一个完整的 HTML 文档，不要解释文字。要求："
+    "1. 所有 CSS 与 JavaScript 都写在这一个文件里，用原生 JS、SVG 或 canvas；"
+    "不能引用任何外部脚本、样式、字体、图片或网络请求——运行环境没有网络，引用了就会空白。"
+    "2. 至少一个真正影响画面的交互；画面旁实时显示关键数值或当前步骤的说明。"
+    "3. 只用给定内容里的知识，计算必须正确，不编造数据。"
+    "4. 宽度自适应，手机上也能用；触摸与鼠标都能操作（用 pointer 事件）；文字用简体中文；"
+    "公式用普通文字或 <sup>/<sub> 写。"
+    "5. 不用 alert、prompt、localStorage、表单提交和页面跳转。动画提供暂停按钮。"
+    "6. 代码精简，总长不超过 350 行，务必写完整并正确闭合。<title> 写模块名称，不超过 20 字。"
+)
+
+
+def _interactive_messages(
+    question: str, answer: str, previous_output: str | None, validation_error: str | None
+) -> list[dict[str, str]]:
+    user = (
+        "【学生选中的内容】\n"
+        + truncate_to_tokens(question.strip(), 1200)
+        + "\n\n【文字解释】\n"
+        + truncate_to_tokens(answer.strip(), 3000)
+    )
+    if previous_output or validation_error:
+        # 上一版整页代码很长，不带回去：重写一份更短的比修补更可靠。
+        reason = (validation_error or "输出不完整")[:200]
+        user += f"\n\n【上一次的问题】{reason}。请重新输出一份更精简、完整的 HTML。"
+    return [{"role": "system", "content": _INTERACTIVE_RULES}, {"role": "user", "content": user}]
+
+
 def build_chart_messages(
     kind: str,
     *,
@@ -1069,6 +1180,8 @@ def build_chart_messages(
         A repair round reuses the same prompt plus the previous output and the
         concrete validation/transport complaint.
     """
+    if kind == INTERACTIVE_KIND:
+        return _interactive_messages(question, answer, previous_output, validation_error)
     if kind not in CHART_KINDS:
         raise BadRequest("不支持的图解类型")
     system = _GENERAL_RULES + "\n本次类型：" + CHART_KINDS[kind] + "。\n" + _KIND_RULES[kind]
@@ -1137,7 +1250,7 @@ async def create_chart(
     if target_user_id is None:
         raise BadRequest("缺少用户信息")
     uid = target_user_id
-    if kind not in CHART_KINDS:
+    if kind not in CHART_KINDS and kind != INTERACTIVE_KIND:
         raise BadRequest("不支持的图解类型")
     question_clean = question.strip()
     answer_clean = answer_markdown.strip()
@@ -1147,7 +1260,7 @@ async def create_chart(
         raise BadRequest("问题过长，无法生成图解")
     if len(answer_clean) < 12 or len(answer_clean) > 12000:
         raise BadRequest("这条回答内容太少，暂时无法生成图解")
-    pricing = await chart_pricing(session)
+    pricing = await chart_pricing(session, kind)
     if pricing.below_cost:
         raise ServiceUnavailable("AI 生图暂不可用：当前定价低于成本，请稍后再试")
     existing = int(
@@ -1157,6 +1270,7 @@ async def create_chart(
             .where(
                 AiChart.user_id == uid,
                 AiChart.status.in_(("generating", "ready")),
+                AiChart.kind != OWN_HTML_KIND,
             )
         )
         or 0
@@ -1189,7 +1303,7 @@ async def create_chart(
     chart = AiChart(
         user_id=uid,
         kind=kind,
-        title=CHART_KINDS[kind],
+        title=_ALL_KINDS[kind],
         question=question_clean,
         answer_markdown=answer_clean,
         spec={},
@@ -1209,6 +1323,42 @@ async def create_chart(
     if not moved:
         raise Conflict("刚才的请求还在处理，请再点一次")
     return chart, pricing
+
+
+async def save_own_html(
+    session: AsyncSession, *, user_id: uuid.UUID, title: str, html: str
+) -> AiChart:
+    """Store HTML the user wrote or pasted as a free module.
+
+    Raises:
+        BadRequest: not HTML, too large, or the account holds too many modules.
+    """
+    try:
+        spec = clean_html(html, title=title)
+    except ChartValidationError as exc:
+        raise BadRequest(str(exc)) from None
+    held = await session.scalar(
+        select(func.count())
+        .select_from(AiChart)
+        .where(AiChart.user_id == user_id, AiChart.kind == OWN_HTML_KIND)
+    )
+    if int(held or 0) >= _MAX_GENERATED_CHARTS_PER_USER:
+        raise BadRequest("自己写的模块数量已达上限")
+    chart = AiChart(
+        user_id=user_id,
+        kind=OWN_HTML_KIND,
+        title=spec["title"],
+        question="",
+        answer_markdown="",
+        spec=spec,
+        status="ready",
+        credits_cost=0,
+        completed_at=datetime.now(UTC),
+    )
+    session.add(chart)
+    await session.flush()
+    await session.refresh(chart)
+    return chart
 
 
 async def mark_chart_ready(
@@ -1322,7 +1472,7 @@ def chart_summary(chart: AiChart) -> dict[str, Any]:
     return {
         "id": str(chart.id),
         "kind": chart.kind,
-        "kind_label": CHART_KINDS.get(chart.kind, chart.kind),
+        "kind_label": _ALL_KINDS.get(chart.kind, chart.kind),
         "title": chart.title,
         "status": chart.status,
         "credits_cost": chart.credits_cost,

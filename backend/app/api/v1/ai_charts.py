@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import CurrentUser
@@ -32,6 +32,7 @@ from app.schemas.common import ok
 from app.services import access_service, ai_chart_service
 from app.services.ai_chart_service import (
     CHART_KINDS,
+    INTERACTIVE_KIND,
     ChartGenerationError,
     ChartPricing,
     ChartUnsupportedError,
@@ -71,6 +72,7 @@ class ChartCreateIn(BaseModel):
         "flowchart",
         "function_plot",
         "geometry",
+        "interactive_html",
     ]
     question: str = Field(min_length=1, max_length=2000)
     answer_markdown: str = Field(min_length=12, max_length=12000)
@@ -148,7 +150,10 @@ async def _chart_body(
             text_parts: list[str] = []
             transport_error = ""
             async for event in gateway.stream(
-                mode=RoutingMode.CHAT,
+                # 整页代码要写一分多钟，借用费曼的长超时；用哪个模型由 preferred_models 定。
+                mode=RoutingMode.FEYNMAN
+                if payload.kind == INTERACTIVE_KIND
+                else RoutingMode.CHAT,
                 messages=messages,
                 request_id=f"{chart_id.hex}-{attempt + 1}",
                 max_tokens=pricing.max_output_tokens,
@@ -234,6 +239,7 @@ async def _chart_body(
                     fallback_kind = ai_chart_service.fallback_chart_kind(active_kind)
                     if (
                         not used_fallback
+                        and active_kind != INTERACTIVE_KIND
                         and active_kind != "concept_map"
                         and fallback_kind != active_kind
                     ):
@@ -333,12 +339,17 @@ async def chart_meta(session: DbSession, current: CurrentUser) -> dict[str, Any]
     """Current account can see the same price, quota and kinds the charge path uses."""
     pricing = await ai_chart_service.chart_pricing(session)
     trial = await ai_chart_service.chart_trial_quota(session, current.user)
+    interactive = await ai_chart_service.chart_pricing(session, INTERACTIVE_KIND)
     return ok(
         {
             "enabled": not pricing.below_cost,
             "price": pricing.price,
             "kinds": [{"value": key, "label": label} for key, label in CHART_KINDS.items()],
             "trial": trial.as_dict() if trial is not None else None,
+            "interactive": {
+                "enabled": not interactive.below_cost,
+                "price": interactive.price,
+            },
         }
     )
 
@@ -349,6 +360,53 @@ async def my_charts(session: DbSession, current: CurrentUser, limit: int = 30) -
     rows = await ai_chart_service.list_charts(session, user_id=current.user_id, limit=limit)
     await session.commit()
     return ok([ai_chart_service.chart_detail(row) for row in rows])
+
+
+#: 互动模块的沙箱外壳。页面本身不含任何内容，由父页面用 postMessage 送入 HTML；
+#: 安全性来自响应头：sandbox 且不给 allow-same-origin，脚本读不到登录态与父页面；
+#: default-src 'none' 禁掉一切网络请求，页面里就算写了外链也发不出去。
+_FRAME_CSP = (
+    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; "
+    "form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+)
+_FRAME_HTML = """<!doctype html><meta charset="utf-8"><script>
+addEventListener("message", function (e) {
+  if (e.source !== parent || !e.data || typeof e.data.fluteHtml !== "string") return;
+  document.open(); document.write(e.data.fluteHtml); document.close();
+});
+parent.postMessage({ fluteModule: "ready" }, "*");
+</script>"""
+
+
+@router.get("/frame", summary="互动模块沙箱外壳")
+async def module_frame() -> HTMLResponse:
+    """Serve the empty sandbox shell. Public: it carries no user data."""
+    return HTMLResponse(
+        _FRAME_HTML,
+        headers={"Content-Security-Policy": _FRAME_CSP, "Cache-Control": "public, max-age=3600"},
+    )
+
+
+class OwnHtmlIn(BaseModel):
+    """A module the user wrote or pasted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(default="", max_length=80)
+    html: str = Field(min_length=1, max_length=ai_chart_service.MAX_HTML_BYTES)
+
+
+@router.post("/own-html", summary="保存自己写的 HTML 模块")
+async def create_own_html(
+    payload: OwnHtmlIn, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Store pasted HTML; free, and only ever shown to its owner inside the sandbox."""
+    row = await ai_chart_service.save_own_html(
+        session, user_id=current.user_id, title=payload.title, html=payload.html
+    )
+    await session.commit()
+    return ok(ai_chart_service.chart_detail(row))
 
 
 @router.get("/{chart_id}", summary="查看我的 AI 图表")
@@ -368,7 +426,7 @@ async def create_chart(
     gateway: Gateway,
 ) -> StreamingResponse:
     """Charge once in the request transaction, then stream a validated chart."""
-    pricing = await ai_chart_service.chart_pricing(session)
+    pricing = await ai_chart_service.chart_pricing(session, payload.kind)
     if pricing.below_cost:
         from app.core.errors import ServiceUnavailable
 

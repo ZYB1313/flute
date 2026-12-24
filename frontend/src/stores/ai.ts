@@ -37,6 +37,7 @@ import { ref } from "vue";
 import { ApiError } from "@/api/client";
 import { isWeakNetwork } from "@/composables/useNetworkQuality";
 import { streamChat, type AiMessage, type AiMode } from "@/api/aiStream";
+import { readSources, type AiSource } from "@/utils/sources";
 import { useFeynmanStore } from "@/stores/feynman";
 import { useQuizStore } from "@/stores/quiz";
 
@@ -44,6 +45,8 @@ import { useQuizStore } from "@/stores/quiz";
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** 这条回答用到的笔记（V3.6.0）；旧记录没有。 */
+  sources?: AiSource[];
 }
 
 /**
@@ -126,6 +129,10 @@ function readHistory(slug: string): ChatMessage[] {
           typeof (m as ChatMessage).content === "string" &&
           (m as ChatMessage).content.trim() !== "",
       )
+      .map((m) => {
+        const sources = readSources(m.sources);
+        return { role: m.role, content: m.content, ...(sources.length ? { sources } : {}) };
+      })
       .slice(-HISTORY_MAX);
   } catch {
     return [];
@@ -313,6 +320,7 @@ export const useAiStore = defineStore("ai", () => {
     while (attempt < 2) {
       // 每次尝试都把半截回答清空重来（A9 禁止续传 → 不能把上次的「前半」留着拼接）。
       messages.value[assistantIndex].content = "";
+      delete messages.value[assistantIndex].sources;
       let buffer = "";
       let sawErrorFrame = false;
       let streamError: unknown = null;
@@ -345,6 +353,9 @@ export const useAiStore = defineStore("ai", () => {
               // 后端在流里明确说「答不完」：记下人话消息，停止消费，不重试。
               sawErrorFrame = true;
               terminalError = event.text;
+              break;
+            case "sources":
+              messages.value[assistantIndex].sources = event.items;
               break;
             case "usage":
             case "done":

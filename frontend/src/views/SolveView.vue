@@ -29,6 +29,7 @@ import DrawnCheck from "@/components/solve/fx/DrawnCheck.vue";
 import PaperConfetti from "@/components/solve/fx/PaperConfetti.vue";
 import SealStamp from "@/components/solve/fx/SealStamp.vue";
 import AiContinuePanel from "@/components/solve/AiContinuePanel.vue";
+import { formulaLines } from "@/composables/formulaLines";
 import StepComposer from "@/components/solve/StepComposer.vue";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
 import SolveQuotaModal from "@/components/solve/SolveQuotaModal.vue";
@@ -293,7 +294,7 @@ function moveLines(ordinal: number): string[] {
   const statement = store.solvingProblem?.statement_md ?? store.currentProblem?.statement_md ?? "";
   const own = (store.solvingProblem ? store.solvingSteps : store.steps)
     .filter((s) => s.ordinal < ordinal && s.verdict === "correct")
-    .map((s) => ({ ordinal: s.ordinal, rows: s.latex.includes("$") ? pick(s.latex) : [s.latex] }));
+    .map((s) => ({ ordinal: s.ordinal, rows: s.latex.includes("$") ? pick(s.latex) : formulaLines(s.latex) }));
   const filled = store.revealedSteps
     .filter((s) => s.ordinal < ordinal)
     .map((s) => ({ ordinal: s.ordinal, rows: pick(s.step_md) }));
@@ -859,6 +860,7 @@ onMounted(async () => {
 
               <StepComposer
                 :model-value="solvingStep(row.ordinal)?.latex ?? ''"
+                :line-verdicts="solvingStep(row.ordinal)?.partVerdicts"
                 :attempt-id="store.attemptId"
                 :ordinal="row.ordinal"
                 :lines="moveLines(row.ordinal)"
@@ -1076,6 +1078,7 @@ onMounted(async () => {
             </p>
             <StepComposer
               :model-value="step.latex"
+              :line-verdicts="step.partVerdicts"
               :attempt-id="store.attemptId"
               :ordinal="step.ordinal"
               :lines="moveLines(step.ordinal)"

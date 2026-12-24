@@ -9,7 +9,10 @@ import type {
   FlowchartSpec,
   FunctionPlotSpec,
   GeometrySpec,
+  HtmlSpec,
 } from "@/api/charts";
+
+import HtmlModule from "@/components/notes/HtmlModule.vue";
 
 import ComparisonTableChart from "./ComparisonTableChart.vue";
 import ConceptMapChart from "./ConceptMapChart.vue";
@@ -30,6 +33,8 @@ const LABELS: Record<ChartKind, string> = {
   flowchart: "分步流程图",
   function_plot: "参数 / 函数图像",
   geometry: "几何探索",
+  interactive_html: "可交互模块",
+  own_html: "自己写的模块",
 };
 
 const title = computed(() => ("title" in props.spec ? props.spec.title : LABELS[props.kind]));
@@ -38,6 +43,7 @@ const conceptSpec = computed(() => props.spec as ConceptMapSpec);
 const comparisonSpec = computed(() => props.spec as ComparisonSpec);
 const flowchartSpec = computed(() => props.spec as FlowchartSpec);
 const functionSpec = computed(() => props.spec as FunctionPlotSpec);
+const htmlSpec = computed(() => props.spec as HtmlSpec);
 const geometrySpec = computed(() => props.spec as GeometrySpec);
 </script>
 
@@ -70,6 +76,10 @@ const geometrySpec = computed(() => props.spec as GeometrySpec);
         :spec="functionSpec"
         :mini="mini"
       />
+      <template v-else-if="kind === 'interactive_html' || kind === 'own_html'">
+        <p v-if="mini" class="aic__html-mini">互动模块，打开后运行</p>
+        <HtmlModule v-else :html="htmlSpec.html" :title="title" />
+      </template>
       <GeometryChart v-else :spec="geometrySpec" :mini="mini" />
     </div>
   </article>
@@ -126,6 +136,16 @@ const geometrySpec = computed(() => props.spec as GeometrySpec);
 
 .aic__body {
   min-width: 0;
+}
+
+.aic__html-mini {
+  display: grid;
+  height: 100%;
+  min-height: 90px;
+  margin: 0;
+  place-items: center;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
 }
 
 .aic__embedded-summary {

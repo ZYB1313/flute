@@ -6,7 +6,7 @@
  *
  * 渲染时给每个节点包一层 KaTeX 的 \htmlData{n=编号}，点到哪个元素就能反查节点。
  */
-import katex from "katex";
+import { katex } from "@/composables/tex";
 
 export type NodeKind =
   | "row"
@@ -289,10 +289,20 @@ export function parseFormulaTree(source: string): FormulaTree | null {
   }
 }
 
-/** 渲染成带节点编号的 KaTeX HTML；KaTeX 不认时返回 null。 */
-export function renderFormulaTree(tree: FormulaTree): string | null {
+/**
+ * 渲染成带节点编号的 KaTeX HTML；KaTeX 不认时返回 null。
+ *
+ * slots 为真时，在每两个相邻符号之间（以及每一行首尾）放一个可点的小空位，
+ * 带 data-g=源码位置——识别漏掉的内容从这里补进去。
+ */
+export function renderFormulaTree(tree: FormulaTree, slots = false): string | null {
+  const slot = (at: number): string => `\\htmlData{g=${at}}{\\scriptstyle\\square}`;
+  const inside = (node: FormulaNode): string =>
+    slots && node.kind === "row"
+      ? node.children.map((c) => `${slot(c.start)} ${wrap(c)}`).join(" ") + ` ${slot(node.end)}`
+      : node.render(wrap);
   const wrap = (node: FormulaNode): string => {
-    const body = node.render(wrap) || "\\square";
+    const body = inside(node) || "\\square";
     const tagged = `\\htmlData{n=${node.id}}{${body}}`;
     // 包了一层后 KaTeX 看不出这是运算符，间距要显式补回来。
     if (node.kind === "relation") return `\\mathrel{${tagged}}`;
@@ -302,7 +312,7 @@ export function renderFormulaTree(tree: FormulaTree): string | null {
     return tagged;
   };
   try {
-    return katex.renderToString(tree.root.render(wrap), {
+    return katex.renderToString(inside(tree.root), {
       displayMode: true,
       throwOnError: true,
       output: "html",
@@ -407,6 +417,25 @@ export function replaceNode(tree: FormulaTree, node: FormulaNode, text: string):
   if (/\\[a-zA-Z]+$/.test(tex) && /^[a-zA-Z]/.test(after)) after = ` ${after}`;
   const start = before.length + (lead === 6 ? 0 : lead);
   return { source: before + tex + after, start, end: before.length + tex.length - (lead === 1 ? 1 : 0) };
+}
+
+/** 在源码的某个空位插入内容；与两侧命令粘连时补空格。式子因此不成立则返回 null。 */
+export function insertAt(tree: FormulaTree, at: number, text: string): Replacement | null {
+  const tex = text.trim();
+  if (!tex) return null;
+  let before = tree.source.slice(0, at);
+  let after = tree.source.slice(at);
+  if (/\\[a-zA-Z]+$/.test(before) && /^[a-zA-Z]/.test(tex)) before += " ";
+  if (/\\[a-zA-Z]+$/.test(tex) && /^[a-zA-Z]/.test(after)) after = ` ${after}`;
+  const source = before + tex + after;
+  return parseFormulaTree(source) ? { source, start: before.length, end: before.length + tex.length } : null;
+}
+
+/** 从最外层的某个空位切成两个式子；切在结构里面或两端时返回 null。 */
+export function splitAt(tree: FormulaTree, at: number): [string, string] | null {
+  if (!tree.root.children.slice(1).some((c) => c.start === at)) return null;
+  const [left, right] = [tree.source.slice(0, at).trim(), tree.source.slice(at).trim()];
+  return parseFormulaTree(left) && parseFormulaTree(right) ? [left, right] : null;
 }
 
 /** 换进来的是和式，而旁边是乘法或减号：不加括号意思就变了。 */

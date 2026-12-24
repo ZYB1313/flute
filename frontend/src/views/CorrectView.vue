@@ -10,7 +10,7 @@
  * 台阶二是 solve 唯一的 AI 入口（SSE）；失败降级「已记录暂不判定」，
  * 学生仍可继续台阶三，不被一次网络抖动卡死。
  */
-import katex from "katex";
+import { renderTex } from "@/composables/tex";
 import { NButton, NSelect, NSpin } from "naive-ui";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
@@ -73,7 +73,7 @@ function statementHtml(md: string): string {
  */
 function stepHtml(latex: string): string {
   try {
-    return katex.renderToString(latex, { throwOnError: false, trust: false });
+    return renderTex(latex, { throwOnError: false, trust: false });
   } catch {
     const escaped = latex
       .replace(/&/g, "&amp;")

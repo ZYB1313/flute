@@ -4,7 +4,8 @@
  *
  * * 点一下选中整个位置（分子/指数/上限…），在选中范围里再点一次缩小到单个符号；
  * * 修改边打边生效，可以直接写式子，也可以用中文说（走既有口述解析）；
- * * 只替换选中的那段源码，其余一个字符都不动。
+ * * 只替换选中的那段源码，其余一个字符都不动；
+ * * 识别漏掉的内容用「补漏字」：每两个符号之间出现一个空位，点哪个就在哪儿补。
  *
  * 源码解析不了时组件不渲染（`editable` 为假），由外层的整行输入兜底。
  */
@@ -13,12 +14,14 @@ import { computed, nextTick, ref, watch } from "vue";
 import InkPad from "@/components/solve/InkPad.vue";
 import FormulaSuggest from "@/components/solve/FormulaSuggest.vue";
 import {
+  insertAt,
   nodeAt,
   nodeLabel,
   parseFormulaTree,
   pickNode,
   renderFormulaTree,
   replaceNode,
+  splitAt,
   widerNode,
   type FormulaNode,
 } from "@/composables/formulaTree";
@@ -32,12 +35,18 @@ const props = withDefaults(defineProps<{
   ink?: boolean;
   /** 没有触屏的电脑也提供。 */
   desktopInk?: boolean;
+  /** 允许「从这里分成两个式子」（手写板一次写了多个式子时）。 */
+  splittable?: boolean;
 }>(), {
   disabled: false,
   ink: true,
   desktopInk: false,
+  splittable: false,
 });
-const emit = defineEmits<{ (e: "update:modelValue", value: string): void }>();
+const emit = defineEmits<{
+  (e: "update:modelValue", value: string): void;
+  (e: "split", parts: [string, string]): void;
+}>();
 
 interface Range {
   start: number;
@@ -65,9 +74,33 @@ const tree = computed(() => parseFormulaTree(props.modelValue));
 const node = computed<FormulaNode | null>(() =>
   tree.value && picked.value ? nodeAt(tree.value, picked.value.start, picked.value.end) : null,
 );
+/** 正在显示空位，等学生点要补的地方。 */
+const gapping = ref(false);
+/** 选定的空位：source 是补之前的式子，at 是源码位置。 */
+const gap = ref<{ source: string; at: number } | null>(null);
+const gapParts = computed(() => {
+  const base = gap.value ? parseFormulaTree(gap.value.source) : null;
+  return props.splittable && base && gap.value ? splitAt(base, gap.value.at) : null;
+});
+
 const html = computed(() => {
   if (!tree.value) return null;
-  const out = renderFormulaTree(tree.value);
+  if (gap.value) {
+    // 还没补内容时留着空位并标出来；补上以后显示结果，标出补进去的那一段。
+    if (!picked.value) {
+      const out = renderFormulaTree(tree.value, true);
+      return out?.replace(`data-g="${gap.value.at}"`, `data-g="${gap.value.at}" data-picked="true"`) ?? null;
+    }
+    const { start, end } = picked.value;
+    let out = renderFormulaTree(tree.value);
+    for (const n of tree.value.nodes) {
+      const inside = n.start >= start && n.end <= end;
+      const outer = n.parent && n.parent.start >= start && n.parent.end <= end;
+      if (inside && !outer) out = out?.replace(`data-n="${n.id}"`, `data-n="${n.id}" data-picked="true"`) ?? null;
+    }
+    return out;
+  }
+  const out = renderFormulaTree(tree.value, gapping.value);
   if (!out || !node.value) return out;
   return out.replace(`data-n="${node.value.id}"`, `data-n="${node.value.id}" data-picked="true"`);
 });
@@ -88,10 +121,16 @@ const candidates = computed(() => {
 });
 const incomplete = computed(() => {
   const text = draft.value.trim();
+  if (gap.value && text && !spoken.value) {
+    // 补「^2」「+5」这类片段单独不成立，要放回原位看整个式子。
+    const base = parseFormulaTree(gap.value.source);
+    return !base || !insertAt(base, gap.value.at, text);
+  }
   return text !== "" && (spoken.value ? candidates.value.length === 0 : !parseFormulaTree(text));
 });
 
 const choices = computed<string[]>(() => {
+  if (gap.value) return [];
   if (node.value?.kind === "operator") return ["+", "-", "\\times ", "\\div ", "\\pm "];
   if (node.value?.kind === "relation") return ["=", "<", ">", "\\leq ", "\\geq ", "\\neq "];
   return [];
@@ -134,15 +173,50 @@ function select(target: FormulaNode | null): void {
     close();
     return;
   }
+  gapping.value = false;
+  gap.value = null;
   picked.value = { start: target.start, end: target.end };
   session.value = { source: props.modelValue, range: picked.value };
   draft.value = props.modelValue.slice(target.start, target.end).trim();
 }
 
 function close(): void {
+  gapping.value = false;
+  gap.value = null;
   picked.value = null;
   session.value = null;
   draft.value = "";
+}
+
+/** 选定一个空位开始补。 */
+function openGap(at: number): void {
+  const source = props.modelValue;
+  close();
+  gap.value = { source, at };
+  focusField();
+}
+
+function toggleGaps(): void {
+  const next = !gapping.value;
+  close();
+  gapping.value = next;
+}
+
+function focusField(): void {
+  void nextTick(() => {
+    // 运算符用按钮选，不弹键盘。
+    if (choices.value.length === 0 && !inking.value) {
+      field.value?.focus({ preventScroll: true });
+      field.value?.select();
+    }
+  });
+}
+
+function splitHere(): void {
+  const parts = gapParts.value;
+  if (!parts) return;
+  close();
+  emit("split", parts);
 }
 
 /** 手指点偏多少像素以内仍算点中。 */
@@ -152,11 +226,11 @@ const TAP_SLOP = 28;
  * 按坐标找最近的符号，而不是用 event.target：KaTeX 的分数、上下限由多层透明
  * 盒子叠成，点在分子上收到事件的常常是盖在上面的那一层（整个分数）。
  */
-function hitTest(stage: Element, x: number, y: number): HTMLElement | null {
+function hitTest(stage: Element, x: number, y: number, attr = "data-n"): HTMLElement | null {
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
-  for (const el of stage.querySelectorAll<HTMLElement>("[data-n]")) {
-    if (el.querySelector("[data-n]")) continue;
+  for (const el of stage.querySelectorAll<HTMLElement>(`[${attr}]`)) {
+    if (el.querySelector(`[${attr}]`)) continue;
     const r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) continue;
     const dx = Math.max(r.left - x, 0, x - r.right);
@@ -172,6 +246,14 @@ function hitTest(stage: Element, x: number, y: number): HTMLElement | null {
 
 function onTap(event: MouseEvent): void {
   if (props.disabled || !tree.value) return;
+  if (gapping.value || (gap.value && !picked.value)) {
+    const spot =
+      hitTest(event.currentTarget as Element, event.clientX, event.clientY, "data-g") ??
+      (event.target as Element).closest<HTMLElement>("[data-g]");
+    if (spot) openGap(Number(spot.dataset.g));
+    else close();
+    return;
+  }
   const hit =
     hitTest(event.currentTarget as Element, event.clientX, event.clientY) ??
     (event.detail === 0 ? (event.target as Element).closest<HTMLElement>("[data-n]") : null);
@@ -180,17 +262,20 @@ function onTap(event: MouseEvent): void {
     return;
   }
   select(pickNode(tree.value, Number(hit.dataset.n), node.value));
-  void nextTick(() => {
-    // 运算符用按钮选，不弹键盘。
-    if (choices.value.length === 0 && !inking.value) {
-      field.value?.focus({ preventScroll: true });
-      field.value?.select();
-    }
-  });
+  focusField();
 }
 
 /** 从本次修改的起点重新替换；写到一半时先保持原样。 */
 function apply(tex: string | null): void {
+  if (gap.value) {
+    const { source, at } = gap.value;
+    const base = parseFormulaTree(source);
+    const out = base && tex ? insertAt(base, at, tex) : null;
+    if (out) remember(source);
+    picked.value = out ? { start: out.start, end: out.end } : null;
+    push(out?.source ?? source);
+    return;
+  }
   const from = session.value;
   const base = from ? parseFormulaTree(from.source) : null;
   const target = base && from ? nodeAt(base, from.range.start, from.range.end) : null;
@@ -249,7 +334,7 @@ function swapFraction(): void {
 }
 
 const canRemove = computed(() => {
-  const n = node.value;
+  const n = gap.value ? null : node.value;
   return !!n && (!n.slot || n.slot === "指数" || n.slot === "下标");
 });
 
@@ -285,12 +370,31 @@ defineExpose({ editable: computed(() => html.value !== null) });
     <!-- KaTeX 产物；trust 只放行组件自己生成的节点编号（见 formulaTree）。 -->
     <div class="tap__stage" data-test="tap-stage" @click="onTap" v-html="html" />
 
-    <p v-if="!disabled && !node" class="tap__guide">点一下要改的地方，比如分子、指数或正负号。</p>
+    <div v-if="!disabled && !node && !gap" class="tap__idle">
+      <p class="tap__guide">
+        {{ gapping ? "点一个小方框，就在那里补上漏掉的内容。" : "点一下要改的地方，比如分子、指数或正负号。" }}
+      </p>
+      <button type="button" class="tap__btn" :aria-pressed="gapping" data-test="tap-gaps" @click="toggleGaps">
+        {{ gapping ? "不补了" : splittable ? "补漏字 / 分开式子" : "补漏字" }}
+      </button>
+    </div>
 
-    <div v-if="!disabled && node" class="tap__panel" data-test="tap-panel">
+    <div v-if="!disabled && (node || gap)" class="tap__panel" data-test="tap-panel">
       <div class="tap__head">
-        <span class="tap__label" data-test="tap-label">正在改：{{ nodeLabel(node) }}</span>
+        <span class="tap__label" data-test="tap-label">{{
+          gap ? "在这里补上" : `正在改：${node ? nodeLabel(node) : ""}`
+        }}</span>
         <button
+          v-if="gapParts && !draft"
+          type="button"
+          class="tap__btn"
+          data-test="tap-split"
+          @click="splitHere"
+        >
+          从这里分成两个式子
+        </button>
+        <button
+          v-if="node && !gap"
           type="button"
           class="tap__btn"
           :disabled="!widerNode(node)"
@@ -325,8 +429,8 @@ defineExpose({ editable: computed(() => html.value !== null) });
           autocomplete="off"
           autocapitalize="off"
           spellcheck="false"
-          :aria-label="`把${nodeLabel(node)}改成`"
-          placeholder="改成什么？可以写 x+1，也可以说「x平方加1」"
+          :aria-label="gap ? '在这里补上' : `把${node ? nodeLabel(node) : ''}改成`"
+          :placeholder="gap ? '漏了什么？比如 3、2x 或 +5' : '改成什么？可以写 x+1，也可以说「x平方加1」'"
           data-test="tap-input"
           @input="onDraft"
           @keydown.enter.prevent="close"
@@ -361,12 +465,20 @@ defineExpose({ editable: computed(() => html.value !== null) });
           data-test="tap-ink"
           @click="inking = true"
         >
-          手写替换
+          {{ gap ? "手写补上" : "手写替换" }}
         </button>
-        <button v-if="!choices.length" type="button" class="tap__btn" data-test="tap-sign" @click="flipSign">
+        <template v-if="node && !gap">
+          <button type="button" class="tap__btn" data-test="tap-before" @click="openGap(node.start)">
+            在前面补
+          </button>
+          <button type="button" class="tap__btn" data-test="tap-after" @click="openGap(node.end)">
+            在后面补
+          </button>
+        </template>
+        <button v-if="!choices.length && !gap" type="button" class="tap__btn" data-test="tap-sign" @click="flipSign">
           变号
         </button>
-        <button v-if="node.kind === 'frac'" type="button" class="tap__btn" data-test="tap-swap" @click="swapFraction">
+        <button v-if="!gap && node?.kind === 'frac'" type="button" class="tap__btn" data-test="tap-swap" @click="swapFraction">
           上下颠倒
         </button>
         <button v-if="canRemove" type="button" class="tap__btn" data-test="tap-remove" @click="remove">
@@ -419,6 +531,18 @@ defineExpose({ editable: computed(() => html.value !== null) });
   outline: 2px solid var(--c-accent);
   outline-offset: 2px;
   border-radius: 4px;
+}
+
+.tap__stage :deep([data-g]) {
+  color: var(--c-accent);
+}
+
+.tap__idle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
 }
 
 .tap__guide {

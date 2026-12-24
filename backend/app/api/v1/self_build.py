@@ -39,6 +39,8 @@ from app.schemas.common import ok
 from app.services import self_build_service
 from app.services.config_service import get_config
 from app.services.parse_quota_service import check_quota, quota_view
+from app.services.setup_service import GRANULARITY
+from app.services.sheet_service import count_sheet_pages
 
 logger = logging.getLogger("kbsite.api.selfbuild")
 
@@ -106,6 +108,7 @@ def _job_out(
         "space_id": str(job.space_id) if job.space_id else None,
         "space_slug": space_slug,
         "page_count": job.page_count,
+        "granularity": job.granularity or "standard",
         "part_count": job.part_count,
         "stage": job.stage,
         "progress": job.progress,
@@ -210,7 +213,14 @@ _CONTENT_TYPES = {
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "doc": "application/msword",
     "md": "text/markdown",
+    # v3.6.0：Excel 表格，本地读取，不经视觉模型。
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "xls": "application/vnd.ms-excel",
+    "csv": "text/csv",
 }
+
+
+_SHEET_EXTS = frozenset({"xlsx", "xls", "csv"})
 
 
 def _count_one(filename: str, data: bytes, max_mb: int) -> tuple[str, int]:
@@ -236,7 +246,7 @@ def _count_one(filename: str, data: bytes, max_mb: int) -> tuple[str, int]:
     if not ext:
         raise BadRequest(
             f"「{filename}」格式不支持：目前支持 PDF、Word（.docx/.doc）、"
-            "Markdown（.md）与 PPT（.pptx/.ppt）文件，可混合上传",
+            "Excel（.xlsx/.xls/.csv）、Markdown（.md）与 PPT（.pptx/.ppt）文件，可混合上传",
             code=ErrorCode.BAD_REQUEST,
         )
     if not data:
@@ -257,6 +267,8 @@ def _count_one(filename: str, data: bytes, max_mb: int) -> tuple[str, int]:
             pages = self_build_service.count_doc_pages(data)
         elif ext == "md":
             pages = self_build_service.count_md_pages(data)
+        elif ext in _SHEET_EXTS:
+            pages = count_sheet_pages(data, ext)
         else:
             pages = self_build_service.count_pages(data)
     except ValueError as exc:
@@ -266,12 +278,16 @@ def _count_one(filename: str, data: bytes, max_mb: int) -> tuple[str, int]:
                 f"「{filename}」是旧版 Word 复杂格式，无法直接解析。"
                 "请用 Word/WPS 另存为 .docx 后重新上传。"
             )
+        elif reason == "sheet_too_large":
+            detail = f"「{filename}」表格太大，请只保留需要的工作表，或拆成几个文件再上传。"
         elif reason == "encrypted":
             detail = f"「{filename}」已加密，无法解析。请提供未加密的文件。"
         elif ext in ("pptx", "ppt"):
             detail = f"「{filename}」无法读取，可能已损坏或不是有效的 PPT 文件。请换一份文件。"
         elif ext == "docx":
             detail = f"「{filename}」无法读取，可能已损坏或不是有效的 Word 文件。请换一份文件。"
+        elif ext in _SHEET_EXTS:
+            detail = f"「{filename}」无法读取，可能已损坏、加了密码或不是有效的表格文件。请换一份文件。"
         else:
             detail = f"「{filename}」无法读取，可能已损坏。请换一份文件。"
         raise BadRequest(detail, code=ErrorCode.BAD_REQUEST) from None
@@ -280,6 +296,8 @@ def _count_one(filename: str, data: bytes, max_mb: int) -> tuple[str, int]:
             kind = "幻灯片"
         elif ext in ("docx", "doc", "md"):
             kind = "正文内容"
+        elif ext in _SHEET_EXTS:
+            kind = "表格内容"
         else:
             kind = "页面"
         raise BadRequest(
@@ -334,6 +352,7 @@ async def create_job(
     files: list[UploadFile] | None = None,
     title: str = "",
     file_roles: str = "",
+    granularity: str = "standard",
 ) -> dict[str, Any]:
     """Accept one or more ordered files and start the pipeline.
 
@@ -352,6 +371,8 @@ async def create_job(
         files: ordered multi-file field (the frontend sends selection order).
         title: optional book name; defaults to the first file name.
         file_roles: JSON array of per-file roles, aligned with ``files``.
+        granularity: ``coarse`` / ``standard`` / ``fine`` — how finely the material
+            is split into notes (v3.6.0). Does not change the price per page.
 
     Returns:
         dict[str, Any]: ``ok`` envelope with the new job.
@@ -375,6 +396,8 @@ async def create_job(
             code=ErrorCode.BAD_REQUEST,
         )
     roles = _parse_file_roles(file_roles, len(uploads))
+    if granularity not in GRANULARITY:
+        raise BadRequest("建库颗粒度只能是概览、标准或精细", code=ErrorCode.BAD_REQUEST)
 
     max_mb = int(
         await get_config(session, "selfbuild_max_upload_mb", default=_DEFAULT_MAX_MB)
@@ -405,6 +428,7 @@ async def create_job(
         filename=display_name[:300],
         storage_key="",
         page_count=total_pages,
+        granularity=granularity,
         stage="uploaded",
         status="pending",
         error_code="",

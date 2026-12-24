@@ -9,11 +9,11 @@
  * 文字（可撤销），并注明机器核对结论；是否提交仍由学生决定。
  */
 import { NButton } from "naive-ui";
-import katex from "katex";
+import { renderTex } from "@/composables/tex";
 import { computed, ref, watch } from "vue";
 
 import { toApiError } from "@/api/client";
-import { writeSolveMove, type SolveMoveResult } from "@/api/solve";
+import { writeSolveMove, type SolveMoveResult, type SolveVerdict } from "@/api/solve";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
 
 const props = defineProps<{
@@ -30,6 +30,8 @@ const props = defineProps<{
   hintLabel: string;
   hintBusy?: boolean;
   hintMaxed?: boolean;
+  /** 一步写了多个式子时，每个式子的判定。 */
+  lineVerdicts?: SolveVerdict[];
 }>();
 const emit = defineEmits<{ "update:modelValue": [value: string]; submit: []; hint: [] }>();
 
@@ -67,7 +69,7 @@ watch(
 );
 
 function math(tex: string): string {
-  return katex.renderToString(tex, {
+  return renderTex(tex, {
     throwOnError: false,
     output: "html",
     strict: false,
@@ -109,6 +111,7 @@ async function write(words = props.modelValue): Promise<void> {
       tidy
       desktop-ink
       :settled="settled"
+      :line-verdicts="lineVerdicts"
       :model-value="modelValue"
       :disabled="busy || settled"
       placeholder="写式子，或用中文说（y等于x平方、两边对x求导）；不会写就写思路，直接提交"

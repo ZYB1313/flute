@@ -4,25 +4,53 @@
  *
  * * 按次收费，所以只在学生点按钮时识别；没认出来不扣费，修改不再收费；
  * * 见过手写笔之后忽略手指与手掌，避免误触；没有笔时手指也能写；
- * * 送出去的是裁好边的黑字白底小图，不含题目与个人信息。
+ * * 送出去的是裁好边的黑字白底小图，不含题目与个人信息；
+ * * 一次写了几行（multi）：按行自动分成几个式子并编号，分错了圈一下就改；每个式子单独识别、
+ *   单独计费，没动过的式子不会重复收费。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import { toApiError } from "@/api/client";
 import { fetchSolveInkQuote, recognizeSolveInk, type SolveInkQuote } from "@/api/solve";
 import TapFormulaEditor from "@/components/solve/TapFormulaEditor.vue";
+import { formulaRows } from "@/composables/formulaLines";
+import { parseFormulaTree, renderFormulaTree } from "@/composables/formulaTree";
+import {
+  boxOf,
+  groupStrokes,
+  joinNearest,
+  regroup,
+  renumber,
+  strokesUnder,
+  type InkPoint as Point,
+} from "@/composables/inkGroups";
+import { renderTex } from "@/composables/tex";
 
+const props = withDefaults(defineProps<{
+  /** 允许一次写多个式子；关闭时整块板当一个式子。 */
+  multi?: boolean;
+}>(), { multi: false });
 const emit = defineEmits<{ use: [latex: string]; close: [] }>();
 
-interface Point {
-  x: number;
-  y: number;
+interface Read {
+  id: number;
+  /** 来自哪几笔；切开后的结果共用同一个值。 */
+  from: string;
+  latex: string;
+  doubtful: boolean;
 }
 
 const canvas = ref<HTMLCanvasElement | null>(null);
 const strokes = ref<Point[][]>([]);
-const latex = ref("");
-const doubtful = ref(false);
+const reads = ref<Read[]>([]);
+/** 每一笔的编号与所属式子，和 strokes 逐位对应。 */
+const ids = ref<number[]>([]);
+const groups = ref<number[]>([]);
+const grouping = ref(false);
+/** 学生自己分过组：之后不再自动重分。 */
+let manual = false;
+let lasso: Point[] | null = null;
+let serial = 0;
 const busy = ref(false);
 const message = ref<string | null>(null);
 
@@ -35,11 +63,24 @@ let resize: ResizeObserver | null = null;
 const stale = ref(false);
 const quote = ref<SolveInkQuote | null>(null);
 
+const latex = computed(() => reads.value.length > 0);
+/** 每个式子包含的笔画下标。 */
+const formulas = computed<number[][]>(() => {
+  const out: number[][] = [];
+  groups.value.forEach((g, i) => (out[g] ??= []).push(i));
+  return out.filter(Boolean);
+});
+const keyOf = (items: number[]): string => items.map((i) => ids.value[i]).join(",");
+/** 还没识别过的式子：只有这些要花钱。 */
+const pending = computed(() =>
+  formulas.value.filter((items) => !reads.value.some((r) => r.from === keyOf(items))),
+);
+
 const canRecognize = computed(
   () =>
-    strokes.value.length > 0 &&
+    pending.value.length > 0 &&
     !busy.value &&
-    (!latex.value || stale.value) &&
+    !grouping.value &&
     quote.value?.trial_left !== 0 &&
     quote.value?.enabled !== false,
 );
@@ -50,7 +91,10 @@ const priceText = computed(() => {
   if (!q.enabled) return "手写识别尚未开通，可以先用键盘或口述输入。";
   if (q.trial_left === 0) return "试用期的 3 次手写识别已用完，激活后可继续使用。";
   const trial = q.trial_left === null ? "" : `，试用还可用 ${q.trial_left} 次`;
-  return `手写识别单独收费，不含在题价里：成功一次 ${q.price} Credits，没认出来不扣${trial}。余额 ${q.balance}。`;
+  if (q.trial_left !== null && pending.value.length > q.trial_left) {
+    return `一个式子算一次。试用还可用 ${q.trial_left} 次，这里有 ${pending.value.length} 个式子，只会识别前 ${q.trial_left} 个。`;
+  }
+  return `手写识别单独收费，不含在题价里：${props.multi ? "每个式子成功" : "成功"}一次 ${q.price} Credits，没认出来不扣${trial}。余额 ${q.balance}。`;
 });
 
 function trace(ctx: CanvasRenderingContext2D, points: Point[], width: number): void {
@@ -78,11 +122,29 @@ function redraw(): void {
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.strokeStyle = getComputedStyle(el).color;
   for (const points of strokes.value) trace(ctx, points, 3);
+  if (formulas.value.length > 1 || grouping.value) outline(ctx, getComputedStyle(el).getPropertyValue("--c-accent"));
+}
+
+/** 给每个式子画上虚线框和编号，识别前就看得到会分成几个。 */
+function outline(ctx: CanvasRenderingContext2D, accent: string): void {
+  ctx.save();
+  ctx.strokeStyle = accent || "#3b6ef5";
+  ctx.fillStyle = ctx.strokeStyle;
+  ctx.lineWidth = 1.5;
+  ctx.font = "600 13px sans-serif";
+  formulas.value.forEach((items, g) => {
+    const box = boxOf(items.flatMap((i) => strokes.value[i]!));
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(box.left - 8, box.top - 8, box.right - box.left + 16, box.bottom - box.top + 16);
+    ctx.fillText(String(g + 1), Math.max(2, box.left - 22), box.top + 4);
+  });
+  ctx.restore();
 }
 
 /** 裁掉空白、统一成黑字白底，返回 PNG 的 data URL。 */
-function snapshot(): string | null {
-  const all = strokes.value.flat();
+function snapshot(items: number[]): string | null {
+  const own = items.map((i) => strokes.value[i]!);
+  const all = own.flat();
   if (all.length === 0) return null;
   const xs = all.map((p) => p.x);
   const ys = all.map((p) => p.y);
@@ -100,7 +162,7 @@ function snapshot(): string | null {
   ctx.fillRect(0, 0, out.width, out.height);
   ctx.strokeStyle = "#000";
   ctx.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
-  for (const points of strokes.value) trace(ctx, points, 3);
+  for (const points of own) trace(ctx, points, 3);
   return out.toDataURL("image/png");
 }
 
@@ -109,24 +171,68 @@ function touched(): void {
   round += 1;
   busy.value = false;
   message.value = null;
-  stale.value = latex.value !== "";
+  stale.value = latex.value;
+}
+
+/** 笔画增减后重新归组。 */
+function setStrokes(next: Point[][], nextIds: number[], added?: Point[]): void {
+  if (!props.multi) groups.value = next.map(() => 0);
+  else if (!manual) groups.value = groupStrokes(next);
+  else if (added) groups.value = joinNearest(groups.value, strokes.value, added);
+  else groups.value = renumber(groups.value.slice(0, next.length), next);
+  strokes.value = next;
+  ids.value = nextIds;
+}
+
+function autoGroup(): void {
+  touched();
+  manual = false;
+  groups.value = groupStrokes(strokes.value);
+  redraw();
+}
+
+function mergeAll(): void {
+  touched();
+  manual = true;
+  groups.value = strokes.value.map(() => 0);
+  redraw();
+}
+
+function toggleGrouping(): void {
+  grouping.value = !grouping.value;
+  redraw();
 }
 
 async function recognize(): Promise<void> {
-  const image = canRecognize.value ? snapshot() : null;
-  if (!image) return;
+  if (!canRecognize.value) return;
   const mine = (round += 1);
+  const todo = pending.value.map((items) => ({ items, from: keyOf(items) }));
+  const order = formulas.value.map(keyOf);
+  // 笔迹改过的式子，旧结果作废；没动过的保留（包括学生改过的地方）。
+  let kept = reads.value.filter((r) => order.includes(r.from));
+  let missed = 0;
   busy.value = true;
   message.value = null;
   try {
-    const out = await recognizeSolveInk(image);
-    quote.value = out.quote;
-    if (mine !== round) return;
-    if (out.latex) {
-      latex.value = out.latex;
-      doubtful.value = out.doubtful;
-      stale.value = false;
-    } else message.value = "没认出来，这次不扣费。写大一点、清楚一点再试。";
+    for (const { items, from } of todo) {
+      if (quote.value?.trial_left === 0) break;
+      const image = snapshot(items);
+      if (!image) continue;
+      const out = await recognizeSolveInk(image);
+      quote.value = out.quote;
+      // 期间又动了笔：已经付费的结果仍然留下，剩下的不再识别。
+      if (out.latex) {
+        kept = [...kept, { id: (serial += 1), from, latex: out.latex, doubtful: out.doubtful }];
+        reads.value = [...kept].sort((a, b) => order.indexOf(a.from) - order.indexOf(b.from));
+      } else missed += 1;
+      if (mine !== round) {
+        stale.value = latex.value;
+        return;
+      }
+    }
+    stale.value = false;
+    if (missed && todo.length === 1) message.value = "没认出来，这次不扣费。写大一点、清楚一点再试。";
+    else if (missed) message.value = `有 ${missed} 个式子没认出来，不扣费。写清楚一点可以再识别。`;
   } catch (err) {
     if (mine === round) message.value = toApiError(err).message;
   } finally {
@@ -143,6 +249,12 @@ function onDown(event: PointerEvent): void {
   if (event.pointerType === "pen") penSeen = true;
   if (drawing || (penSeen && event.pointerType === "touch") || event.button > 0) return;
   event.preventDefault();
+  if (grouping.value) {
+    canvas.value?.setPointerCapture?.(event.pointerId);
+    lasso = [at(event)];
+    drawing = { id: event.pointerId, points: lasso };
+    return;
+  }
   touched();
   canvas.value?.setPointerCapture?.(event.pointerId);
   drawing = { id: event.pointerId, points: [at(event)] };
@@ -156,36 +268,73 @@ function onMove(event: PointerEvent): void {
   const added = (samples.length ? samples : [event]).map(at);
   drawing.points.push(...added);
   const ctx = canvas.value?.getContext("2d");
-  if (ctx) trace(ctx, [from, ...added], 3);
+  if (ctx) {
+    ctx.save();
+    if (lasso) ctx.globalAlpha = 0.35;
+    trace(ctx, [from, ...added], lasso ? 8 : 3);
+    ctx.restore();
+  }
 }
 
 function onUp(event: PointerEvent): void {
   if (drawing?.id !== event.pointerId) return;
   const { points } = drawing;
   drawing = null;
-  // 系统手势抢走触点时，这一笔不算数。
-  if (event.type !== "pointercancel") strokes.value = [...strokes.value, points];
+  if (lasso) {
+    lasso = null;
+    const picked = event.type === "pointercancel" ? [] : strokesUnder(points, strokes.value);
+    if (picked.length) {
+      touched();
+      manual = true;
+      groups.value = regroup(groups.value, picked, strokes.value);
+    }
+  } else if (event.type !== "pointercancel") {
+    // 系统手势抢走触点时，这一笔不算数。
+    setStrokes([...strokes.value, points], [...ids.value, (serial += 1)], points);
+  }
   redraw();
 }
 
 function undo(): void {
   touched();
-  strokes.value = strokes.value.slice(0, -1);
+  setStrokes(strokes.value.slice(0, -1), ids.value.slice(0, -1));
   redraw();
 }
 
 function clear(): void {
   touched();
-  strokes.value = [];
-  latex.value = "";
+  manual = false;
+  grouping.value = false;
+  setStrokes([], []);
+  reads.value = [];
   stale.value = false;
   redraw();
 }
 
 function use(): void {
-  if (!latex.value) return;
-  emit("use", latex.value);
+  const lines = reads.value.map((r) => r.latex.trim()).filter(Boolean);
+  if (!lines.length) return;
+  // 一行一个式子，判分时逐个判定（见 formulaLines）。
+  emit("use", lines.join("\n"));
   clear();
+}
+
+/** 把一个结果换成几个（切开、按行拆），或删掉。 */
+function replaceRead(read: Read, parts: string[]): void {
+  const at = reads.value.indexOf(read);
+  if (at < 0) return;
+  const next = parts.map((tex) => ({ ...read, id: (serial += 1), latex: tex }));
+  reads.value = [...reads.value.slice(0, at), ...next, ...reads.value.slice(at + 1)];
+}
+
+/** 点选编辑器画得出来就用它；结构式或残缺的结果改用源码框加预览。 */
+function tappable(tex: string): boolean {
+  const tree = parseFormulaTree(tex);
+  return tree !== null && renderFormulaTree(tree) !== null;
+}
+
+function preview(tex: string): string {
+  return renderTex(tex, { displayMode: true, throwOnError: false, output: "html", strict: false, trust: false });
 }
 
 onMounted(() => {
@@ -211,7 +360,7 @@ onBeforeUnmount(() => {
     <canvas
       ref="canvas"
       class="ink__canvas"
-      :class="{ 'ink__canvas--read': latex && !stale }"
+      :class="{ 'ink__canvas--read': latex && !stale, 'ink__canvas--grouping': grouping }"
       data-test="ink-canvas"
       @pointerdown="onDown"
       @pointermove="onMove"
@@ -219,12 +368,82 @@ onBeforeUnmount(() => {
       @pointercancel="onUp"
       @touchstart.prevent
     />
+    <div v-if="multi && strokes.length > 1" class="ink__groups" data-test="ink-groups">
+      <p>
+        {{
+          grouping
+            ? "把属于同一个式子的笔迹圈起来，或者从上面划过去，它们就归成一个式子。"
+            : formulas.length > 1
+              ? `看起来有 ${formulas.length} 个式子，会分开识别、分开判定。分得不对可以改。`
+              : "写了不止一个式子？可以分开识别、分开判定。"
+        }}
+      </p>
+      <div class="ink__actions">
+        <button
+          type="button"
+          class="ink__btn"
+          :class="{ 'ink__btn--main': grouping }"
+          :aria-pressed="grouping"
+          :disabled="busy"
+          data-test="ink-group"
+          @click="toggleGrouping"
+        >
+          {{ grouping ? "分好了" : "圈出式子" }}
+        </button>
+        <button type="button" class="ink__btn" :disabled="busy" data-test="ink-group-auto" @click="autoGroup">
+          按行自动分
+        </button>
+        <button
+          v-if="formulas.length > 1"
+          type="button"
+          class="ink__btn"
+          :disabled="busy"
+          data-test="ink-group-one"
+          @click="mergeAll"
+        >
+          合成一个
+        </button>
+      </div>
+    </div>
     <div class="ink__result" aria-live="polite" data-test="ink-result">
       <div v-if="latex" class="ink__print">
-        <p class="ink__tip" :class="{ 'ink__doubt': doubtful }">
-          {{ doubtful ? "这次把握不大，请逐个核对；" : "" }}认错的地方点一下就能改，不再收费。
+        <p class="ink__tip" :class="{ 'ink__doubt': reads.some((r) => r.doubtful) }">
+          {{ reads.some((r) => r.doubtful) ? "这次把握不大，请逐个核对；" : "" }}认错的地方点一下就能改，漏掉的用「补漏字」，都不再收费。
         </p>
-        <TapFormulaEditor v-model="latex" :ink="false" />
+        <div v-for="(read, i) in reads" :key="read.id" class="ink__read" data-test="ink-read">
+          <div v-if="reads.length > 1" class="ink__read-head">
+            <span>式子 {{ i + 1 }}</span>
+            <button type="button" class="ink__btn ink__btn--small" @click="replaceRead(read, [])">不要这个</button>
+          </div>
+          <TapFormulaEditor
+            v-if="tappable(read.latex)"
+            v-model="read.latex"
+            :ink="false"
+            :splittable="multi"
+            @split="replaceRead(read, $event)"
+          />
+          <template v-else>
+            <!-- renderTex 产物：KaTeX 或自绘 SVG，源码片段都已转义。 -->
+            <div class="ink__preview" data-test="ink-preview" v-html="preview(read.latex)" />
+            <textarea
+              v-model="read.latex"
+              class="ink__source"
+              rows="2"
+              spellcheck="false"
+              aria-label="识别出的源码，可以直接修改"
+              data-test="ink-source"
+            />
+          </template>
+          <button
+            v-if="multi && formulaRows(read.latex).length"
+            type="button"
+            class="ink__btn"
+            data-test="ink-rows"
+            @click="replaceRead(read, formulaRows(read.latex))"
+          >
+            按行分成 {{ formulaRows(read.latex).length }} 个式子
+          </button>
+        </div>
       </div>
       <p v-if="busy" class="ink__busy">识别中<i /><i /><i /></p>
       <p v-else-if="message" role="alert">{{ message }}</p>
@@ -239,7 +458,8 @@ onBeforeUnmount(() => {
         data-test="ink-run"
         @click="recognize"
       >
-        {{ latex && stale ? "重新识别" : "识别" }}{{ quote ? ` · ${quote.price} Credits` : "" }}
+        {{ latex && stale ? "重新识别" : "识别" }}{{ pending.length > 1 ? ` ${pending.length} 个式子` : ""
+        }}{{ quote ? ` · ${quote.price * Math.max(1, pending.length)} Credits` : "" }}
       </button>
       <button
         v-if="latex"
@@ -249,7 +469,7 @@ onBeforeUnmount(() => {
         data-test="ink-use"
         @click="use"
       >
-        用这个式子
+        {{ reads.length > 1 ? `用这 ${reads.length} 个式子` : "用这个式子" }}
       </button>
       <button type="button" class="ink__btn" :disabled="!strokes.length" data-test="ink-undo" @click="undo">
         撤销一笔
@@ -283,6 +503,64 @@ onBeforeUnmount(() => {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+
+.ink__canvas--grouping {
+  border-style: dashed;
+  border-color: var(--c-accent);
+}
+
+.ink__groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.ink__groups p {
+  margin: 0;
+}
+
+.ink__read {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-2);
+}
+
+.ink__read + .ink__read {
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--c-border);
+}
+
+.ink__read-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 650;
+  color: var(--c-text);
+}
+
+.ink__preview {
+  overflow-x: auto;
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  text-align: center;
+}
+
+.ink__source {
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font-family: var(--font-mono, monospace);
+  font-size: 1rem;
 }
 
 .ink__result {
@@ -374,6 +652,10 @@ onBeforeUnmount(() => {
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
+}
+
+.ink__btn--small {
+  min-height: 32px;
 }
 
 .ink__btn--main {

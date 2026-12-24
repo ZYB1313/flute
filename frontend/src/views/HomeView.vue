@@ -745,7 +745,7 @@ function openSelfBuild(): void {
         v-if="!store.spacesLoading && !store.spaces?.length"
         variant="no-access"
         title="暂无站长提供的知识库"
-        description="你的激活码还没有关联任何知识库。你可以用上面的「自建库」上传自己的 PDF、Word、Markdown 或 PPT，或联系站长确认授权范围。"
+        description="你的激活码还没有关联任何知识库。你可以用上面的「自建库」上传自己的 PDF、Word、Excel、Markdown 或 PPT，或联系站长确认授权范围。"
       />
     </div>
 

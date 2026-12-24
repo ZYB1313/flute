@@ -5,7 +5,7 @@
  * `wrong` 是服务端标出来的位置（选项 / 空 / 格 / 点的 id），只说「这里再看看」，
  * 不说该填什么。公式题复用大题陪写的编辑器：中文口述、符号面板、实时预览都在。
  */
-import katex from "katex";
+import { renderTex } from "@/composables/tex";
 import { computed } from "vue";
 
 import type { StepAnswer, StepFace } from "@/api/pbl";
@@ -50,7 +50,7 @@ function fill(key: string, event: Event): void {
 }
 
 function tex(latex: string): string {
-  return katex.renderToString(latex, {
+  return renderTex(latex, {
     throwOnError: false,
     output: "html",
     strict: false,

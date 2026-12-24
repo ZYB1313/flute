@@ -94,7 +94,7 @@ async function toggleFullscreen(): Promise<void> {
  */
 type LearnMode = "learn" | "graph" | null;
 
-const LEARN_ROUTES = new Set(["learning", "starred", "highlights", "charts", "chart-detail"]);
+const LEARN_ROUTES = new Set(["learning", "notes", "starred", "highlights", "charts", "chart-detail"]);
 const GRAPH_ROUTES = new Set(["graph", "tags", "tag-detail"]);
 
 /** 「学」组依据当前路由在折叠态和两个展开态之间切换。 */
@@ -111,6 +111,7 @@ const foldedLearnItems = [
 ] as const;
 const expandedLearnItems = [
   { route: "learning", label: "我的学习" },
+  { route: "notes", label: "笔记" },
   { route: "starred", label: "收藏" },
   { route: "highlights", label: "划线" },
   { route: "charts", label: "我的图表" },
@@ -315,6 +316,7 @@ const userMenuOptions = computed<DropdownOption[]>(() => [
     disabled: true,
   },
   { type: "divider", key: "d1" },
+  { key: "notes", label: "我的笔记" },
   { key: "tags", label: "标签总览" },
   { key: "starred", label: "收藏夹" },
   { key: "graph", label: "知识图谱" },
@@ -400,6 +402,10 @@ function onUserMenu(key: string): void {
   }
   if (key === "invite") {
     inviteOpen.value = true;
+    return;
+  }
+  if (key === "notes") {
+    void router.push({ name: "notes" });
     return;
   }
   if (key === "tags") {

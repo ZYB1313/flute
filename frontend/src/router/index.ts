@@ -104,6 +104,14 @@ const routes = [
         meta: { title: "我的学习" },
       },
       {
+        // V3.6.0 我的笔记：编辑器。阅读、问答、命题仍走 /s/notes-…/n/…。
+        path: "/app/notes/:noteId?",
+        name: "notes",
+        component: () => import("@/views/NotesView.vue"),
+        meta: { title: "我的笔记" },
+        props: true,
+      },
+      {
         // v2.4.0：账号内的 AI 交互图解。列表与详情都在服务端按 user_id 收窄。
         path: "/app/charts",
         name: "charts",

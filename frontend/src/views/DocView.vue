@@ -26,6 +26,7 @@ import EmptyState from "@/components/common/EmptyState.vue";
 import HighlightToolbar from "@/components/doc/HighlightToolbar.vue";
 import MarkdownRenderer from "@/components/doc/MarkdownRenderer.vue";
 import { applyHighlights, flashHighlight } from "@/composables/useHighlightLayer";
+import { flashQuote, pendingQuote } from "@/composables/useSourceJump";
 import { useViewport } from "@/composables/useViewport";
 import { useHighlightStore } from "@/stores/highlight";
 import { useReaderStore } from "@/stores/reader";
@@ -78,10 +79,22 @@ function paintHighlights(): void {
   if (report.length > 0) void highlights.reportResolution(report);
 }
 
+/** 从 AI 回答的「出处笔记」进来时，定位到被引用的那一段；每次跳转只做一次。 */
+let quoted = "";
+function jumpToQuote(root: HTMLElement): void {
+  const quote = pendingQuote();
+  const key = `${props.nodeId}:${quote}`;
+  if (!quote || key === quoted || doc.value?.id !== props.nodeId) return;
+  quoted = key;
+  // 等换篇时的「滚回顶部」先执行完。
+  requestAnimationFrame(() => requestAnimationFrame(() => flashQuote(root, quote)));
+}
+
 /** MarkdownRenderer 报告 DOM 就绪：记住容器并注入高亮。 */
 function onRendered(root: HTMLElement): void {
   proseRoot.value = root;
   paintHighlights();
+  jumpToQuote(root);
 }
 
 /**
@@ -548,6 +561,15 @@ watch(
                   @click="store.toggleStar(doc.id, !doc.is_starred)"
                 >
                   {{ doc.is_starred ? "★ 已收藏" : "☆ 收藏" }}
+                </button>
+                <button
+                  v-if="slug.startsWith('notes-')"
+                  class="doc-view__star"
+                  type="button"
+                  data-test="doc-edit-note"
+                  @click="router.push({ name: 'notes', params: { noteId: doc.id } })"
+                >
+                  编辑
                 </button>
                 <button
                   v-for="tag in docTags"

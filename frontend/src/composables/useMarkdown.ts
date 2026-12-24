@@ -17,7 +17,7 @@
  */
 
 import DOMPurify from "dompurify";
-import katex from "katex";
+import { renderTex } from "@/composables/tex";
 import MarkdownIt, { type MarkdownIt as MarkdownItInstance, type RendererRule } from "markdown-it";
 import taskLists from "markdown-it-task-lists";
 
@@ -263,6 +263,12 @@ function extractMath(body: string): { text: string; blocks: string[] } {
   // \(…\) 行内。
   text = text.replace(/\\\(([\s\S]+?)\\\)/g, (_m, tex: string) => stash(tex, false));
 
+  // 模型常忘了给化学式加 $：裸写的 \ce{…}、\chemfig{…} 也按行内公式渲染。
+  text = text.replace(
+    /\\(?:ce|pu|chemfig)\s*\{(?:[^{}\n]|\{(?:[^{}\n]|\{[^{}\n]*\})*\})*\}/g,
+    (tex) => stash(tex, false),
+  );
+
   // 放回代码原文（此时公式已离开，代码里的 $ 不会再被误认）。
   text = text.replace(/\ue001(\d+)\ue001/g, (_m, index: string) => codeGuard[Number(index)]);
   return { text, blocks };
@@ -321,7 +327,7 @@ function restoreMath(html: string, blocks: string[], lazy: boolean): string {
       //
       // 可访问性不因此丢失：下面把 LaTeX 源码挂成 aria-label，屏幕阅读器读到的
       // 是公式原文而不是 KaTeX 拆出来的一串单字符，实际比 MathML 更可用。
-      const rendered = katex.renderToString(tex, {
+      const rendered = renderTex(tex, {
         displayMode: display,
         throwOnError: false,
         output: "html",
@@ -502,6 +508,20 @@ function embedPlugin(md: MarkdownItInstance): void {
   md.renderer.rules.embed = renderEmbed;
 }
 
+/** 互动模块：```flute-module 围栏里写「编号 标题」，渲染成占位，由 useNoteModules 换成组件。 */
+export const MODULE_FENCE = "flute-module";
+
+function modulePlugin(md: MarkdownItInstance): void {
+  const fence = md.renderer.rules.fence;
+  const rule: RendererRule = (tokens, idx, options, env, self) => {
+    const token = tokens[idx]!;
+    const m = token.info.trim() === MODULE_FENCE ? /^([0-9a-f-]{36})\s*(.*)/i.exec(token.content.trim()) : null;
+    if (!m) return fence ? fence(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options);
+    return `<div class="note-module" data-note-module="${m[1]}" data-title="${escapeAttr(m[2] ?? "")}"></div>`;
+  };
+  md.renderer.rules.fence = rule;
+}
+
 const md: MarkdownItInstance = new MarkdownIt({
   // F7：语料里混有原始 HTML 表格（探测报告 §9 实测 7 个 `<table>` / 22 `<tr>` /
   // 131 `<td>`，全在 OCR 教材原文里）。`html: false` 会把它们当源码显示在页面上。
@@ -520,6 +540,7 @@ const md: MarkdownItInstance = new MarkdownIt({
 // must already exist when the embed plugin registers.
 md.use(wikilinkPlugin);
 md.use(embedPlugin);
+md.use(modulePlugin);
 // F7 任务列表：语料有 15 处 `- [ ]`（报告 §2.9）。enabled 让复选框可点 ——
 // 它是阅读清单而非判分题（F5 不触发），勾选状态不入库、刷新即复位。
 md.use(taskLists, { enabled: true, label: true });

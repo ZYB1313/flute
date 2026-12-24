@@ -63,6 +63,10 @@ olefile>=0.47,<0.48
 # v2.0.2: local .docx extraction (paragraphs/tables/images → markdown), same
 # shape as python-pptx output. Pure Python + lxml wheel; fits the 2GB box.
 python-docx>=1.1.0,<1.2.0
+# v3.6.0: Excel for self-built libraries (.xlsx via openpyxl, legacy .xls via xlrd).
+# Both pure Python; .csv uses the standard library.
+openpyxl>=3.1.5,<3.2.0
+xlrd>=2.0.1,<2.1.0
 
 # ---------- V2.0.0 symbolic step checking ----------
 # sympy (BSD-3) runs ONLY inside a disposable subprocess (symbolic_worker.py),

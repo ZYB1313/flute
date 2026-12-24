@@ -50,6 +50,7 @@ __all__ = [
     "DEFAULT_SOLVE_CORRECTION_PRICE",
     "DEFAULT_SOLVE_PRACTICE_PRICE",
     "FEATURE_AI_CHART",
+    "FEATURE_INTERACTIVE",
     "FEATURE_PARSE_PAGE",
     "FEATURE_SOLVE_CORRECTION",
     "FEATURE_SOLVE_PRACTICE",
@@ -72,6 +73,10 @@ FEATURE_PARSE_PAGE: Final[str] = "parse_page"
 #: One generated interactive learning diagram (v2.4.0). Priced high enough for
 #: two capped structured-output attempts; failures are refunded in full.
 FEATURE_AI_CHART: Final[str] = "ai_chart"
+
+#: V3.6.0 笔记里的可交互 HTML 模块；默认价按最坏成本与目标毛利算出（见 ai_chart_service）。
+FEATURE_INTERACTIVE: Final[str] = "interactive_html"
+DEFAULT_INTERACTIVE_PRICE: Final[int] = 140
 DEFAULT_AI_CHART_PRICE: Final[int] = 70
 #: One newly generated solve problem (v3.2.0). Prices cover the complete
 #: generation pipeline (sampling, composition, validation, repair and pool
@@ -576,6 +581,14 @@ async def price_for(session: AsyncSession, *, feature: str, units: int = 1) -> i
             return max(1, min(10_000, int(raw))) * units
         except (TypeError, ValueError):
             return DEFAULT_AI_CHART_PRICE * units
+    if feature == FEATURE_INTERACTIVE:
+        raw = await get_config(
+            session, "interactive_price_credits", default=DEFAULT_INTERACTIVE_PRICE
+        )
+        try:
+            return max(1, min(10_000, int(raw))) * units
+        except (TypeError, ValueError):
+            return DEFAULT_INTERACTIVE_PRICE * units
     if feature in (FEATURE_SOLVE_PRACTICE, FEATURE_SOLVE_CORRECTION):
         from app.services.solve import billing
 
@@ -654,6 +667,13 @@ async def rate_table(session: AsyncSession) -> list[dict[str, Any]]:
             "unit": "每张图",
             "credits": await price_for(session, feature=FEATURE_AI_CHART),
             "note": "生成后可反复交互查看；生成失败自动退回，再次查看不重复收费。",
+        },
+        {
+            "feature": FEATURE_INTERACTIVE,
+            "label": "笔记 · AI 生成可交互模块",
+            "unit": "每个模块",
+            "credits": await price_for(session, feature=FEATURE_INTERACTIVE),
+            "note": "把抽象内容做成能动手操作的小页面；生成失败自动退回，自己写的 HTML 不收费。",
         },
         {
             "feature": FEATURE_SOLVE_PRACTICE,

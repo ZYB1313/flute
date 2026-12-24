@@ -109,6 +109,8 @@ class Passage:
     title: str
     text: str
     score: float = 0.0
+    #: 出处笔记的 id（V3.6.0），只给前端做跳转，不进提示词。
+    node_id: str = ""
 
 
 def estimate_tokens(text: str) -> int:

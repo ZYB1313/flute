@@ -1,6 +1,6 @@
 /** Account-owned interactive learning charts (backend: /api/v1/ai/charts). */
 
-import { BASE_URL, apiGet } from "./client";
+import { BASE_URL, apiGet, apiPost } from "./client";
 import { errorFromResponse, fetchSseWithRefresh } from "./aiStream";
 
 export type ChartKind =
@@ -8,7 +8,10 @@ export type ChartKind =
   | "comparison_table"
   | "flowchart"
   | "function_plot"
-  | "geometry";
+  | "geometry"
+  /** AI 写的 / 自己写的 HTML 模块，只在沙箱里运行。 */
+  | "interactive_html"
+  | "own_html";
 
 export interface ChartKindOption {
   value: ChartKind;
@@ -27,6 +30,8 @@ export interface ChartMeta {
   kinds: ChartKindOption[];
   /** Lifetime AI-chart allowance for trial accounts; null for activated accounts. */
   trial: ChartTrial | null;
+  /** 可交互模块单独定价；旧后端没有。 */
+  interactive?: { enabled: boolean; price: number };
 }
 
 export interface ChartSummary {
@@ -106,7 +111,13 @@ export interface GeometrySpec {
   steps: { title: string; text: string; element_ids: string[] }[];
 }
 
+export interface HtmlSpec {
+  title: string;
+  html: string;
+}
+
 export type ChartSpec =
+  | HtmlSpec
   | ConceptMapSpec
   | ComparisonSpec
   | FlowchartSpec
@@ -145,6 +156,10 @@ export function fetchChartMeta(): Promise<ChartMeta> {
 
 export function fetchMyCharts(limit = 30): Promise<ChartData[]> {
   return apiGet<ChartData[]>(`/ai/charts?limit=${limit}`);
+}
+
+export function saveOwnHtml(title: string, html: string): Promise<ChartData> {
+  return apiPost<ChartData>("/ai/charts/own-html", { title, html });
 }
 
 export function fetchChart(chartId: string): Promise<ChartData> {

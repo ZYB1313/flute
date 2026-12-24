@@ -629,7 +629,7 @@ def test_short_but_substantive_answer_is_accepted_by_chart_input() -> None:
 def test_chart_create_preflight_prefers_deepseek(monkeypatch: pytest.MonkeyPatch) -> None:
     pricing = _chart_pricing()
 
-    async def fake_pricing(session: Any) -> ai_chart_service.ChartPricing:
+    async def fake_pricing(session: Any, _kind: str = "") -> ai_chart_service.ChartPricing:
         return pricing
 
     monkeypatch.setattr(ai_chart_service, "chart_pricing", fake_pricing)

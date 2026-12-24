@@ -16,6 +16,7 @@
  * first_error_idx / 标准错因 / 标准答案在类型层就不存在，DOM 自然写不进去。
  */
 
+import { formulaLines } from "@/composables/formulaLines";
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
@@ -86,6 +87,8 @@ export interface SolveStepState {
   busy: boolean;
   /** 后端随判定下发的指出/提示文案（可选；缺省时用 hint 通路兜底）。 */
   feedbackMd: string | null;
+  /** 一步写了多个式子时，每个式子自己的结论；内容一改就清掉。 */
+  partVerdicts?: SolveVerdict[];
   /** V2.1.1（契约4）：本步文本由最高级提示代写填入（只读展示，不算写对）。 */
   revealed?: boolean;
   /** V2.2.1（需求④）：参考步含难手输内容（极限式/半角倍角变形/嵌套分式），
@@ -541,7 +544,9 @@ export const useSolveStore = defineStore("solve", () => {
     const step =
       solvingSteps.value.find((s) => s.ordinal === ordinal) ??
       steps.value.find((s) => s.ordinal === ordinal);
-    if (step) step.latex = latex;
+    if (!step) return;
+    step.latex = latex;
+    step.partVerdicts = [];
   }
 
   /** 追加一行（学生想多写几步时；仅列表题模式）。 */
@@ -572,8 +577,13 @@ export const useSolveStore = defineStore("solve", () => {
     step.busy = true;
     attemptError.value = null;
     try {
-      const raw = await submitSolveStep(attemptId.value, ordinal, step.latex.trim());
+      const lines = formulaLines(step.latex);
+      const latex = step.latex.trim();
+      const raw = await (lines.length > 1
+        ? submitSolveStep(attemptId.value, ordinal, latex, lines)
+        : submitSolveStep(attemptId.value, ordinal, latex));
       step.verdict = raw.verdict;
+      step.partVerdicts = raw.part_verdicts ?? [];
       // 契约主体只有 verdict/reason；后端增强后可能带指出文案，防御性读取。
       const feedback = (raw as { feedback_md?: unknown }).feedback_md;
       step.feedbackMd = typeof feedback === "string" && feedback.trim() ? feedback : null;

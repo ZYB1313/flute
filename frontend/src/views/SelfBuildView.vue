@@ -35,6 +35,7 @@ import {
   uploadFiles,
   type CancelInfo,
   type SelfBuildFileRole,
+  type SelfBuildGranularity,
   type SelfBuildJob,
   type SelfBuildQuota,
 } from "@/api/selfBuild";
@@ -61,6 +62,13 @@ const pickedFiles = ref<File[]>([]);
 /** v2.1.1（契约7）：与 pickedFiles 逐位对齐的角色；默认教材/PPT。 */
 const pickedRoles = ref<SelfBuildFileRole[]>([]);
 const bookTitle = ref("");
+/** V3.6.0：建库颗粒度，三档说明写清楚差别与代价。 */
+const granularity = ref<SelfBuildGranularity>("standard");
+const GRANULARITIES: { value: SelfBuildGranularity; label: string; hint: string }[] = [
+  { value: "coarse", label: "概览", hint: "按大主题成篇，只留主线和关键结论，适合快速了解" },
+  { value: "standard", label: "标准", hint: "按小节成篇，详略适中" },
+  { value: "fine", label: "精细", hint: "每个概念、公式、题型单独成篇，写得更全，用时更长" },
+];
 const MAX_FILES = 20;
 
 /** 轮询间隔：与后台导入进度一致，2 秒足够顺滑又不压服务端。 */
@@ -161,9 +169,9 @@ function validateFile(file: File): string | null {
   const lowered = file.name.toLowerCase();
   // v2.0.2：PDF / Word（.docx/.doc）/ Markdown（.md）/ PPT（.pptx/.ppt）
   // 全部支持本地解析，可混合上传。
-  const supported = [".pdf", ".pptx", ".ppt", ".docx", ".doc", ".md", ".markdown"];
+  const supported = [".pdf", ".pptx", ".ppt", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".md", ".markdown"];
   if (!supported.some((ext) => lowered.endsWith(ext))) {
-    return `「${file.name}」格式不支持：目前支持 PDF、Word（.docx/.doc）、Markdown（.md）与 PPT（.pptx/.ppt），可混合上传。`;
+    return `「${file.name}」格式不支持：目前支持 PDF、Word（.docx/.doc）、Excel（.xlsx/.xls/.csv）、Markdown（.md）与 PPT（.pptx/.ppt），可混合上传。`;
   }
   const maxMb = quota.value?.max_upload_mb ?? 60;
   if (file.size > maxMb * 1024 * 1024) {
@@ -195,7 +203,7 @@ function onFileChange(event: Event): void {
   // v2.1.1（契约7）：新选文件默认「教材/PPT」，用户可逐个改成「习题/题库」。
   pickedRoles.value = [...pickedRoles.value, ...chosen.map(() => "textbook" as SelfBuildFileRole)];
   if (!bookTitle.value && pickedFiles.value.length) {
-    bookTitle.value = pickedFiles.value[0].name.replace(/\.(pdf|pptx|ppt|docx|doc|md|markdown)$/i, "");
+    bookTitle.value = pickedFiles.value[0].name.replace(/\.(pdf|pptx|ppt|docx|doc|xlsx|xls|csv|md|markdown)$/i, "");
   }
 }
 
@@ -258,6 +266,7 @@ async function startUpload(): Promise<void> {
         uploadPercent.value = p;
       },
       pickedRoles.value,
+      granularity.value,
     );
     jobs.value = [job, ...jobs.value];
     pickedFiles.value = [];
@@ -394,7 +403,7 @@ onBeforeUnmount(stopPolling);
       <header class="sb__head">
         <div>
           <h1 class="sb__title">自建库</h1>
-          <p class="sb__subtitle">上传 PDF、Word（.docx / .doc）、Markdown（.md）或 PPT（.pptx / .ppt），可混合多选按序合并，平台自动解析成你的专属知识库（仅自己可见）</p>
+          <p class="sb__subtitle">上传 PDF、Word（.docx / .doc）、Excel（.xlsx / .xls / .csv）、Markdown（.md）或 PPT（.pptx / .ppt），可混合多选按序合并，平台自动解析成你的专属知识库（仅自己可见）</p>
         </div>
         <div class="sb__head-actions">
           <!-- 醒目积分余额：点击进余额/订阅页（明细/订阅/须知）。 -->
@@ -480,13 +489,13 @@ onBeforeUnmount(stopPolling);
             class="sb__file"
             type="file"
             multiple
-            accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx,application/vnd.ms-powerpoint,.ppt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,application/msword,.doc,text/markdown,.md,.markdown"
+            accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx,application/vnd.ms-powerpoint,.ppt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,application/msword,.doc,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx,application/vnd.ms-excel,.xls,text/csv,.csv,text/markdown,.md,.markdown"
             @change="onFileChange"
           />
           <div class="sb__pick">
-            <NButton secondary data-test="sb-pick" @click="pickFile">选择文件（PDF / Word / MD / PPT，可多选）</NButton>
+            <NButton secondary data-test="sb-pick" @click="pickFile">选择文件（PDF / Word / Excel / MD / PPT，可多选）</NButton>
             <span class="sb__picked sb__picked--empty">
-              支持 PDF、Word（.docx/.doc）、Markdown（.md）与 PPT（.pptx/.ppt），可混合上传，单个最大 {{ quota?.max_upload_mb ?? 60 }}MB
+              支持 PDF、Word（.docx/.doc）、Excel（.xlsx/.xls/.csv）、Markdown（.md）与 PPT（.pptx/.ppt），可混合上传，单个最大 {{ quota?.max_upload_mb ?? 60 }}MB
             </span>
           </div>
           <p class="sb__order-hint" data-test="sb-order-hint">
@@ -559,6 +568,13 @@ onBeforeUnmount(stopPolling);
             <span class="sb__field-label">书名</span>
             <input v-model="bookTitle" class="sb__input" type="text" maxlength="200" />
           </label>
+          <fieldset v-if="pickedFiles.length" class="sb__grain" data-test="sb-granularity">
+            <legend class="sb__field-label">建库颗粒度（三档同价，都按页计费）</legend>
+            <label v-for="item in GRANULARITIES" :key="item.value" class="sb__grain-item">
+              <input v-model="granularity" type="radio" name="sb-granularity" :value="item.value" />
+              <span><strong>{{ item.label }}</strong>{{ item.hint }}</span>
+            </label>
+          </fieldset>
           <NProgress
             v-if="uploading"
             type="line"
@@ -716,7 +732,7 @@ onBeforeUnmount(stopPolling);
       <div class="sb__guide">
         <h3>三步就能用</h3>
         <ol>
-          <li><strong>选文件</strong>：点「选择文件」，支持 PDF、Word（.docx/.doc）、Markdown（.md）与 PPT（.pptx/.ppt），可混合多选。多个文件<strong>按列表顺序</strong>整理成同一个知识库，请用「上移 / 下移」把学习顺序排好。</li>
+          <li><strong>选文件</strong>：点「选择文件」，支持 PDF、Word（.docx/.doc）、Excel（.xlsx/.xls/.csv）、Markdown（.md）与 PPT（.pptx/.ppt），可混合多选。多个文件<strong>按列表顺序</strong>整理成同一个知识库，请用「上移 / 下移」把学习顺序排好。</li>
           <li><strong>起个名</strong>：书名默认用首个文件名，可以改成你喜欢的名字。</li>
           <li><strong>点开始</strong>：剩下全自动 —— 平台会解析文字与图片，再整理成带练习题的学习笔记。</li>
         </ol>
@@ -809,6 +825,29 @@ onBeforeUnmount(stopPolling);
 </template>
 
 <style scoped>
+.sb__grain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sb__grain-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  cursor: pointer;
+}
+
+.sb__grain-item strong {
+  margin-right: var(--sp-2);
+  color: var(--c-text);
+}
+
 /* 与「我的学习」同款双层结构：外层全高内滚，内层居中排版。 */
 .sb {
   height: 100%;

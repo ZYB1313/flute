@@ -17,6 +17,7 @@ from app.models.afdian import AfdianOrder
 from app.models.ai_channel import ChannelUsage, ModelChannel
 from app.models.ai_chart import AiChart
 from app.models.ai_message import AiUserMessage
+from app.models.note_ai import NoteAiResult
 from app.models.credit import CreditAccount, CreditTransaction
 from app.models.feynman_tree import FeynmanNode, FeynmanSession
 from app.models.highlight import Highlight
@@ -127,6 +128,8 @@ __all__ = [
     "SponsorLookup",
     # 用户→AI 输入台账 (1.2.1 任务B) -- 站主改约 I20，管理端可见可导出
     "AiUserMessage",
+    # V3.6.0 笔记的 AI 结果 -- 另存，不写回笔记正文
+    "NoteAiResult",
     # V2.0.0 大题刷题与改错题 -- 内容态两表 + 用户态四表（V-C1/V-C2 纪律见模块）
     "SolveProblem",
     "SolveRefStep",

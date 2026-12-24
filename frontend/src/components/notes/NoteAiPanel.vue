@@ -1,0 +1,421 @@
+<script setup lang="ts">
+/**
+ * 笔记旁的 AI：整理、改详略、解释，再把解释做成可交互模块。
+ *
+ * 结果只显示在这里，不碰原文；要用的话由用户点「插入」。选中的内容可以来自正文，
+ * 也可以来自这里的任意一条结果。
+ */
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+
+import type { ChartData, HtmlSpec } from "@/api/charts";
+import { toApiError } from "@/api/client";
+import { deleteNoteResult, streamNoteAi, type NoteAction, type NoteAiResult } from "@/api/notes";
+import AiMarkdown from "@/components/ai/AiMarkdown.vue";
+import AnswerSources from "@/components/ai/AnswerSources.vue";
+import HtmlModule from "@/components/notes/HtmlModule.vue";
+import { useChartStore } from "@/stores/charts";
+import { moduleBlock, selectedText } from "@/utils/noteText";
+
+const props = defineProps<{
+  noteId: string;
+  slug: string;
+  body: string;
+  /** 正文里选中的内容。 */
+  selection: string;
+  initial: NoteAiResult[];
+}>();
+const emit = defineEmits<{
+  insert: [text: string, after: string];
+  saveAs: [title: string, text: string];
+}>();
+
+const MAX = 6000;
+const LEVELS = ["一句话", "精简", "适中", "详细", "非常详细"];
+const charts = useChartStore();
+
+const results = ref<NoteAiResult[]>([...props.initial]);
+const level = ref(3);
+const question = ref("");
+const running = ref<{ label: string; text: string; wait: string } | null>(null);
+const error = ref<string | null>(null);
+/** 在结果里选中的内容，优先于正文选区（它是最近一次选择）。 */
+const picked = ref("");
+const list = ref<HTMLElement | null>(null);
+let controller: AbortController | null = null;
+
+const making = ref<string | null>(null);
+const asking = ref<string | null>(null);
+const made = ref<Record<string, ChartData>>({});
+const copied = ref<string | null>(null);
+
+const target = computed(() => picked.value || props.selection);
+const source = computed(() => target.value || props.body);
+const tooLong = computed(() => source.value.trim().length > MAX);
+const ready = computed(() => source.value.trim() !== "" && !tooLong.value && !running.value);
+const modulePrice = computed(() => charts.meta?.interactive?.price ?? null);
+const moduleOpen = computed(
+  () => charts.meta?.interactive?.enabled === true && (charts.meta.trial === null || charts.meta.trial.remaining > 0),
+);
+
+watch(() => props.noteId, () => {
+  controller?.abort();
+  results.value = [...props.initial];
+  picked.value = "";
+  question.value = "";
+  error.value = null;
+});
+watch(() => props.selection, (text) => {
+  if (text) picked.value = "";
+});
+
+function onSelect(): void {
+  if (!list.value) return;
+  const selection = window.getSelection();
+  if (!selection?.anchorNode || !list.value.contains(selection.anchorNode)) return;
+  picked.value = selectedText(list.value);
+}
+
+async function run(action: NoteAction): Promise<void> {
+  if (!ready.value) return;
+  const text = source.value.trim();
+  const id = props.noteId;
+  const label = { organize: "整理", detail: "改详略", explain: "解释" }[action];
+  const mine = (controller = new AbortController());
+  running.value = { label, text: "", wait: "" };
+  error.value = null;
+  const at = props.body.indexOf(text);
+  const context = action === "explain" && at >= 0 ? props.body.slice(Math.max(0, at - 700), at + text.length + 700) : "";
+  try {
+    for await (const event of streamNoteAi(
+      id,
+      { action, text, level: level.value, context, question: action === "explain" ? question.value.trim() : "" },
+      mine.signal,
+    )) {
+      if (mine.signal.aborted) return;
+      if (event.type === "delta") running.value = { label, wait: "", text: (running.value?.text ?? "") + event.text };
+      else if (event.type === "queued") {
+        running.value = { label, text: "", wait: event.position === null ? "正在排队…" : `前面约 ${event.position} 个请求…` };
+      } else if (event.type === "saved") {
+        results.value = [event.result, ...results.value];
+        question.value = "";
+      } else error.value = event.text;
+    }
+  } catch (err) {
+    if (!mine.signal.aborted) error.value = toApiError(err).message;
+  } finally {
+    if (controller === mine) {
+      controller = null;
+      running.value = null;
+    }
+  }
+}
+
+function stop(): void {
+  controller?.abort();
+  controller = null;
+  running.value = null;
+}
+
+async function remove(row: NoteAiResult): Promise<void> {
+  try {
+    await deleteNoteResult(row.id);
+    results.value = results.value.filter((r) => r.id !== row.id);
+  } catch (err) {
+    error.value = toApiError(err).message;
+  }
+}
+
+async function copy(row: NoteAiResult): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(row.content);
+    copied.value = row.id;
+  } catch {
+    error.value = "浏览器不允许复制，请手动选中后复制";
+  }
+}
+
+/** 解释 → 可交互模块：先看清价格再点确认。 */
+async function makeModule(row: NoteAiResult): Promise<void> {
+  asking.value = null;
+  making.value = row.id;
+  error.value = null;
+  const chart = await charts.generate({
+    kind: "interactive_html",
+    question: row.source_text.slice(0, 2000),
+    answer: row.content.slice(0, 12000),
+  });
+  making.value = null;
+  if (chart) made.value = { ...made.value, [row.id]: chart };
+  else {
+    const notice = charts.notices.filter((n) => n.kind === "interactive_html").at(-1);
+    error.value = notice?.message ?? "暂时不能生成互动模块，请稍后再试";
+  }
+}
+
+onMounted(() => {
+  document.addEventListener("selectionchange", onSelect);
+  void charts.loadMeta(true);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("selectionchange", onSelect);
+  controller?.abort();
+});
+</script>
+
+<template>
+  <section class="nai" aria-label="AI 辅助">
+    <div class="nai__target" data-test="note-ai-target">
+      <template v-if="target">
+        <b>已选中 {{ target.length }} 字</b>
+        <span class="nai__quote">{{ target.slice(0, 60) }}{{ target.length > 60 ? "…" : "" }}</span>
+        <button v-if="picked" type="button" class="nai__link" @click="picked = ''">取消选中</button>
+      </template>
+      <span v-else>没有选中内容，将处理整篇笔记。选中正文或下面结果里的任意一段，可以只处理那一段。</span>
+    </div>
+    <p v-if="tooLong" class="nai__error" role="alert">一次最多处理 {{ MAX }} 字，请选中其中一段。</p>
+
+    <label class="nai__level">
+      <span>详略程度：<b>{{ LEVELS[level - 1] }}</b></span>
+      <input
+        v-model.number="level"
+        type="range"
+        min="1"
+        max="5"
+        step="1"
+        :aria-valuetext="LEVELS[level - 1]"
+        data-test="note-ai-level"
+      />
+    </label>
+    <div class="nai__row">
+      <button type="button" class="nai__btn" :disabled="!ready" data-test="note-ai-organize" @click="run('organize')">
+        整理
+      </button>
+      <button type="button" class="nai__btn" :disabled="!ready" data-test="note-ai-detail" @click="run('detail')">
+        按这个详略重写
+      </button>
+      <button type="button" class="nai__btn" :disabled="!ready || !target" data-test="note-ai-explain" @click="run('explain')">
+        解释选中的
+      </button>
+    </div>
+    <input
+      v-if="target"
+      v-model="question"
+      class="nai__ask"
+      type="text"
+      maxlength="300"
+      placeholder="想问得更具体？比如：为什么要去心邻域（可不填）"
+      aria-label="对选中内容的具体问题"
+      @keydown.enter.prevent="run('explain')"
+    />
+    <p v-if="error" class="nai__error" role="alert">{{ error }}</p>
+
+    <div ref="list" class="nai__list">
+      <article v-if="running" class="nai__card" aria-live="polite">
+        <header class="nai__head">
+          <b>正在{{ running.label }}…</b>
+          <button type="button" class="nai__link" @click="stop">停止</button>
+        </header>
+        <p v-if="running.wait">{{ running.wait }}</p>
+        <AiMarkdown v-if="running.text" :text="running.text" />
+      </article>
+
+      <article v-for="row in results" :key="row.id" class="nai__card" data-test="note-ai-result">
+        <header class="nai__head">
+          <b>{{ row.action_label }}</b><span>{{ row.level_label }}</span>
+        </header>
+        <details v-if="row.source_text" class="nai__source">
+          <summary>原文：{{ row.source_text.slice(0, 40) }}{{ row.source_text.length > 40 ? "…" : "" }}</summary>
+          <p>{{ row.source_text }}</p>
+        </details>
+        <AiMarkdown :text="row.content" />
+        <AnswerSources :slug="slug" :sources="row.sources" />
+
+        <div v-if="made[row.id]" class="nai__made">
+          <HtmlModule :html="(made[row.id]!.spec as HtmlSpec).html" :title="made[row.id]!.title" />
+          <button
+            type="button"
+            class="nai__btn"
+            data-test="note-module-insert"
+            @click="emit('insert', moduleBlock(made[row.id]!.id, made[row.id]!.title), row.source_text)"
+          >
+            把模块插入笔记
+          </button>
+        </div>
+
+        <div class="nai__row">
+          <button type="button" class="nai__btn" data-test="note-ai-insert" @click="emit('insert', row.content, row.source_text)">
+            插入笔记
+          </button>
+          <button type="button" class="nai__btn" @click="emit('saveAs', row.source_text.slice(0, 20), row.content)">
+            另存为新笔记
+          </button>
+          <button
+            v-if="row.action === 'explain' && !made[row.id]"
+            type="button"
+            class="nai__btn"
+            :disabled="making !== null || !moduleOpen"
+            data-test="note-ai-interactive"
+            @click="asking = asking === row.id ? null : row.id"
+          >
+            {{ making === row.id ? "正在制作，约一分钟…" : "做成互动模块" }}
+          </button>
+          <button type="button" class="nai__link" @click="copy(row)">{{ copied === row.id ? "已复制" : "复制" }}</button>
+          <button type="button" class="nai__link" @click="remove(row)">删除</button>
+        </div>
+        <div v-if="asking === row.id" class="nai__confirm">
+          <span>AI 会写一个能动手操作的小页面，{{ modulePrice }} Credits。没做成自动退回。</span>
+          <button type="button" class="nai__btn nai__btn--main" data-test="note-ai-interactive-ok" @click="makeModule(row)">
+            确认制作
+          </button>
+        </div>
+      </article>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.nai,
+.nai__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.nai {
+  font-size: var(--fs-sm);
+  color: var(--c-text);
+}
+
+.nai p {
+  margin: 0;
+}
+
+.nai__target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+  color: var(--c-text-muted);
+}
+
+.nai__target b {
+  color: var(--c-accent);
+}
+
+.nai__quote {
+  flex: 1 1 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nai__level {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.nai__level input {
+  width: 100%;
+  min-height: 28px;
+  accent-color: var(--c-accent);
+}
+
+.nai__row,
+.nai__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.nai__confirm {
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--c-accent-soft);
+}
+
+.nai__btn {
+  min-height: 38px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.nai__btn:hover:not(:disabled),
+.nai__btn--main {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+}
+
+.nai__btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.nai__link {
+  min-height: 32px;
+  padding: 0 var(--sp-1);
+  border: 0;
+  background: none;
+  color: var(--c-text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.nai__link:hover {
+  color: var(--c-accent);
+}
+
+.nai__ask {
+  min-height: 40px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font: inherit;
+}
+
+.nai__error {
+  color: var(--c-danger);
+}
+
+.nai__card,
+.nai__made {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.nai__card {
+  padding: var(--sp-4);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  background: var(--c-bg-elev);
+}
+
+.nai__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+}
+
+.nai__head span,
+.nai__source {
+  color: var(--c-text-muted);
+}
+
+.nai__source summary {
+  cursor: pointer;
+}
+
+.nai__source p {
+  margin-top: var(--sp-2);
+  white-space: pre-wrap;
+}
+</style>

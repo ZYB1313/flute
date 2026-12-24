@@ -195,6 +195,9 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # 试用账号在试用期内累计可生成的 AI 图解次数（成功/进行中计入，
         # 失败退款不计；激活账号不限）。默认 3。
         "ai_chart_trial_limit",
+        # V3.6.0 可交互 HTML 模块：一次生成要写一整页代码，比图解长得多，单独定价。
+        "interactive_price_credits",
+        "interactive_max_output_tokens",
         # Cost guardrail. MinerU is free today but may charge later; the operator
         # sets the real per-page cost then, and the console shows live margin.
         # ``pause_on_negative_margin`` stops NEW purchases (never existing usage)

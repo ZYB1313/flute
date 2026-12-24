@@ -46,6 +46,7 @@ from app.services.scope import ContentScope, apply_node_scope, node_visible_to_u
 __all__ = [
     "SOLVE_TRIAL_LIMIT",
     "attempt_is_active",
+    "combine_part_verdicts",
     "create_auto_correction",
     "create_error_items_for_attempt",
     "enforce_solve_trial_quota",
@@ -108,6 +109,30 @@ async def require_solve_enabled(session: AsyncSession) -> None:
         enabled = get_settings().solve_enabled
     if not enabled:
         raise NotFound("功能未开放")
+
+
+def combine_part_verdicts(
+    checks: list[str], judged: tuple[list[str], bool] | None
+) -> tuple[list[str], str]:
+    """Merge the symbolic and model verdicts of several formulas in one step.
+
+    Args:
+        checks: symbolic verdict of each formula against the reference.
+        judged: the model's per-formula verdicts and whether the step's result
+            was reached; None when no model answered (or none was needed).
+
+    Returns:
+        tuple[list[str], str]: verdict per formula, and the verdict of the step.
+        One wrong formula makes the step wrong; the step is only correct once its
+        result was reached. Without a model, anything unproven stays uncertain.
+    """
+    model, reached = judged if judged is not None else (["uncertain"] * len(checks), False)
+    parts = ["correct" if c == "correct" else m for c, m in zip(checks, model, strict=True)]
+    if "incorrect" in parts:
+        return parts, "incorrect"
+    if judged is None:
+        return parts, "correct" if all(p == "correct" for p in parts) else "uncertain"
+    return parts, "correct" if reached or "correct" in checks else "uncertain"
 
 
 def step_latex_from_md(step_md: str) -> str:

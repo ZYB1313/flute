@@ -830,3 +830,32 @@ body.sheet-open {
     padding-block: 6px;
   }
 }
+
+/* 化学结构式（composables/tex.ts）：SVG 与公式同行，太宽时横向滚动。 */
+.chem-line {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.chem-line--display {
+  display: block;
+  padding: 0.4em 0;
+  text-align: center;
+}
+
+.note-module {
+  margin: 1em 0;
+}
+
+/* 从「出处笔记」跳进来时，被引用的那一段闪一下。 */
+.source-flash {
+  animation: source-flash 2.6s ease-out;
+}
+
+@keyframes source-flash {
+  from,
+  60% {
+    background: var(--c-mark);
+  }
+}

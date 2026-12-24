@@ -9,11 +9,13 @@
  * 渲染安全：预览用 katex.renderToString（throwOnError:false, trust:false），
  * 与 useMarkdown 同口径；写错的公式就地显示红色源码，不抛异常不白屏。
  */
-import katex from "katex";
+import { renderTex } from "@/composables/tex";
 import { computed, nextTick, ref, toRef, watch } from "vue";
 
 import InkPad from "@/components/solve/InkPad.vue";
 import TapFormulaEditor from "@/components/solve/TapFormulaEditor.vue";
+import type { SolveVerdict } from "@/api/solve";
+import { formulaLines } from "@/composables/formulaLines";
 import { parseFormulaTree } from "@/composables/formulaTree";
 import { hasTouchInput } from "@/composables/useTouchDevice";
 import FormulaSuggest from "@/components/solve/FormulaSuggest.vue";
@@ -33,8 +35,10 @@ const props = withDefaults(
     tidy?: boolean;
     /** 已有结论：合并模式下只展示式子。 */
     settled?: boolean;
+    /** 合并模式下写了多个式子时，每一行的判定。 */
+    lineVerdicts?: SolveVerdict[];
   }>(),
-  { placeholder: "输入这一步的 LaTeX 表达式…", disabled: false, compact: false, desktopInk: false, tidy: false, settled: false },
+  { placeholder: "输入这一步的 LaTeX 表达式…", disabled: false, compact: false, desktopInk: false, tidy: false, settled: false, lineVerdicts: () => [] },
 );
 
 const emit = defineEmits<{
@@ -218,7 +222,9 @@ const inking = ref(false);
 
 /** 手写结果插到光标处（空框即整行）。 */
 function onInk(tex: string): void {
-  insertAtCursor(tex);
+  // 一次手写了几个式子：一行一个，另起一行接在已有内容后面。
+  if (tex.includes("\n")) replaceAll([props.modelValue.trim(), tex].filter(Boolean).join("\n"));
+  else insertAtCursor(tex);
   // 填进来的式子继续可以点哪改哪。
   tapping.value = true;
   // 等父组件写回新值后再收起口述候选。
@@ -237,6 +243,16 @@ const tappable = computed(
     !(props.tidy && /[㐀-鿿]/.test(props.modelValue)) &&
     parseFormulaTree(props.modelValue) !== null,
 );
+/** 合并模式下一行一个式子，逐个显示、逐个判定。 */
+const lines = computed(() => (props.tidy ? formulaLines(props.modelValue) : [props.modelValue]));
+const LINE_MARK: Record<SolveVerdict, string> = {
+  correct: "✓ 正确", incorrect: "✗ 有错", uncertain: "待确认", skipped: "",
+};
+
+function editLine(i: number, parts: string[]): void {
+  onTapEdit(lines.value.flatMap((line, k) => (k === i ? parts : [line])).join("\n"));
+}
+
 const showTap = computed(() => tappable.value && (props.tidy || tapping.value));
 const showPreview = computed(() =>
   props.tidy
@@ -263,7 +279,7 @@ const previewHtml = computed(() => {
   const tex = props.modelValue.trim();
   if (!tex) return "";
   const render = (src: string): string =>
-    katex.renderToString(src, {
+    renderTex(src, {
       displayMode: true,
       throwOnError: false,
       output: "html",
@@ -635,8 +651,25 @@ function onKeydown(event: KeyboardEvent): void {
       />
     </div>
     <template v-if="tidy">
+      <ol v-if="lines.length > 1" class="solve-editor__lines" data-test="solve-lines">
+        <li v-for="(line, i) in lines" :key="i" :data-verdict="lineVerdicts[i]">
+          <span class="solve-editor__line-no">
+            式子 {{ i + 1 }}<b v-if="lineVerdicts[i]">{{ LINE_MARK[lineVerdicts[i]!] }}</b>
+          </span>
+          <TapFormulaEditor
+            :model-value="line"
+            :disabled="disabled"
+            :desktop-ink="desktopInk"
+            splittable
+            @update:model-value="editLine(i, [$event])"
+            @split="editLine(i, $event)"
+          />
+        </li>
+      </ol>
       <TapFormulaEditor
-        v-if="showTap"
+        v-else-if="showTap"
+        splittable
+        @split="onTapEdit($event.join('\n'))"
         :model-value="modelValue"
         :desktop-ink="desktopInk"
         @update:model-value="onTapEdit"
@@ -691,7 +724,7 @@ function onKeydown(event: KeyboardEvent): void {
       <span v-if="!tidy" class="solve-editor__hint">可直接口述中文公式 ·「/」快捷分数（空分母按回车撤销）</span>
       <div v-if="$slots.actions" class="solve-editor__actions"><slot name="actions" /></div>
     </div>
-    <InkPad v-if="inking && !disabled" @use="onInk" @close="inking = false" />
+    <InkPad v-if="inking && !disabled" :multi="tidy" @use="onInk" @close="inking = false" />
     <div v-if="panelOpen" class="solve-editor__panel" data-test="solve-symbol-panel">
       <button
         v-for="sym in SYMBOLS"
@@ -835,6 +868,31 @@ function onKeydown(event: KeyboardEvent): void {
 </template>
 
 <style scoped>
+.solve-editor__lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.solve-editor__line-no {
+  display: flex;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.solve-editor__lines [data-verdict="correct"] b {
+  color: var(--co-answer-title);
+}
+
+.solve-editor__lines [data-verdict="incorrect"] b {
+  color: var(--co-danger-title);
+}
+
 .solve-editor {
   position: relative;
   display: flex;

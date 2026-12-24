@@ -17,6 +17,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import { hydrateMath, renderMarkdown } from "@/composables/useMarkdown";
+import { useNoteModules } from "@/composables/useNoteModules";
 import { useReaderStore } from "@/stores/reader";
 
 const props = defineProps<{
@@ -352,6 +353,13 @@ function annotateImages(): void {
 }
 
 function onClick(event: MouseEvent): void {
+  // 笔记里指向其他书的站内链接：走路由，不整页刷新。
+  const inner = (event.target as HTMLElement | null)?.closest?.("a[href^='/s/']");
+  if (inner && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    event.preventDefault();
+    void router.push(inner.getAttribute("href")!);
+    return;
+  }
   const anchor = (event.target as HTMLElement | null)?.closest?.(
     "a[data-wikilink]",
   ) as HTMLAnchorElement | null;
@@ -384,8 +392,11 @@ function onToggle(event: Event): void {
   if (pending.length > 0 && hydrateMath(root, pending) > 0) emit("math-hydrated", root);
 }
 
+const modules = useNoteModules();
+
 /** 把当前正文容器交给外部（高亮层用它注入 mark 与红点）。 */
 function announceRendered(): void {
+  modules.mount(container.value);
   if (container.value) emit("rendered", container.value);
 }
 
