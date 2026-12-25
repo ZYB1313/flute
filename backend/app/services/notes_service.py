@@ -34,6 +34,7 @@ from app.services.version_service import save_version
 __all__ = [
     "MAX_BODY_CHARS",
     "NOTES_SPACE_NAME",
+    "TRASH_PREFIX",
     "create_note",
     "delete_note",
     "find_link_targets",
@@ -46,6 +47,7 @@ __all__ = [
     "note_detail",
     "note_path",
     "notes_space",
+    "replace_body",
     "restore_note",
     "update_note",
 ]
@@ -54,9 +56,11 @@ NOTES_SPACE_NAME: Final[str] = "我的笔记"
 MAX_BODY_CHARS: Final[int] = 200_000
 _MAX_NOTES: Final[int] = 3000
 _MAX_TITLE: Final[int] = 120
-#: 自动保存很频繁，历史版本只留 10 份：间隔够久才归档一次，否则十次击键就冲光了。
+#: 自动保存很频繁，历史版本份数有限：间隔够久才归档一次，否则几次击键就冲光了。
 _VERSION_EVERY: Final[timedelta] = timedelta(minutes=10)
-_TRASH: Final[str] = ".trash/"
+TRASH_PREFIX: Final[str] = ".trash/"
+#: 一篇笔记留几个历史版本；书里的文档仍按 ``version_service.MAX_VERSIONS``。
+_KEEP_VERSIONS: Final[int] = 10
 
 #: 「我想关联讲极限的那篇笔记」里的口头语，留下真正的线索「极限」。
 _LINK_WORDS: Final[re.Pattern[str]] = re.compile(
@@ -263,10 +267,12 @@ async def create_note(
     assert space is not None
     folder = await load_folder(session, user_id=user_id, folder_id=folder_id)
     held = await session.scalar(
-        select(func.count()).select_from(Node).where(Node.space_id == space.id)
+        select(func.count())
+        .select_from(Node)
+        .where(Node.space_id == space.id, Node.kind == NodeKind.MD)
     )
     if int(held or 0) >= _MAX_NOTES:
-        raise BadRequest("笔记数量已达上限")
+        raise BadRequest("笔记数量已达上限，可以先清空回收站")
     name = await _unique_title(session, space_id=space.id, title=clean_title(title))
     note = Node(
         id=uuid.uuid4(),
@@ -290,6 +296,44 @@ async def create_note(
     await _store(session, note, content, text)
     await _relink(session, space_id=space.id, title=name)
     return note
+
+
+async def replace_body(
+    session: AsyncSession,
+    note: Node,
+    content: NodeContent,
+    text: str,
+    *,
+    user_id: uuid.UUID,
+    keep_current: bool = False,
+) -> None:
+    """Write a new body, archiving the current one when it is due.
+
+    Args:
+        session: database session; the caller commits.
+        note: the note.
+        content: its content row, already locked by the caller.
+        text: the new body.
+        user_id: the owner.
+        keep_current: archive the current body even if one was archived recently.
+    """
+    last = await session.scalar(
+        select(func.max(NodeVersion.created_at)).where(NodeVersion.node_id == note.id)
+    )
+    due = keep_current or last is None or datetime.now(UTC) - last > _VERSION_EVERY
+    if content.body and due:
+        await save_version(
+            session,
+            node_id=note.id,
+            body=content.body,
+            sha256=content.body_sha256,
+            created_by=user_id,
+            keep=_KEEP_VERSIONS,
+        )
+    await _store(session, note, content, text)
+    from app.services.highlight_service import relocate_node_highlights
+
+    await relocate_node_highlights(session, node_id=note.id)
 
 
 async def update_note(
@@ -319,21 +363,7 @@ async def update_note(
     if content.body_sha256 != base_sha256:
         raise Conflict("这篇笔记在别处改过了，请先处理两边的差异")
     if text != content.body:
-        last = await session.scalar(
-            select(func.max(NodeVersion.created_at)).where(NodeVersion.node_id == note.id)
-        )
-        if content.body and (last is None or datetime.now(UTC) - last > _VERSION_EVERY):
-            await save_version(
-                session,
-                node_id=note.id,
-                body=content.body,
-                sha256=content.body_sha256,
-                created_by=user_id,
-            )
-        await _store(session, note, content, text)
-        from app.services.highlight_service import relocate_node_highlights
-
-        await relocate_node_highlights(session, node_id=note.id)
+        await replace_body(session, note, content, text, user_id=user_id)
     wanted = clean_title(title)
     if wanted != note.title:
         await _rename(session, note, wanted)
@@ -377,7 +407,7 @@ async def delete_note(session: AsyncSession, *, user_id: uuid.UUID, note_id: uui
     note = await load_note(session, user_id=user_id, note_id=note_id)
     title = note.title
     note.deleted_at = datetime.now(UTC)
-    note.path = f"{_TRASH}{note.id.hex}/{note.path}"
+    note.path = f"{TRASH_PREFIX}{note.id.hex}/{note.path}"
     note.title = f"{title}（已删除 {note.id.hex[:6]}）"
     await session.flush()
     await _relink(session, space_id=note.space_id, title=title)
@@ -391,7 +421,7 @@ async def restore_note(session: AsyncSession, *, user_id: uuid.UUID, note_id: uu
         .where(
             Node.id == note_id,
             Node.deleted_at.is_not(None),
-            Node.path.startswith(_TRASH),
+            Node.path.startswith(TRASH_PREFIX),
             Space.slug == _slug(user_id),
             Space.owner_id == user_id,
         )

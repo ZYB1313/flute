@@ -4,7 +4,8 @@ import type { AiSource } from "@/utils/sources";
 import type { NoteFolder } from "@/utils/noteFolders";
 
 import { errorFromResponse, fetchSseWithRefresh } from "./aiStream";
-import { apiDelete, apiGet, apiPost, apiPut, BASE_URL } from "./client";
+import { apiDelete, apiGet, apiPost, apiPut, BASE_URL, http, toApiError } from "./client";
+import type { OkEnvelope } from "./types";
 
 export type NoteAction = "organize" | "detail" | "explain";
 
@@ -44,6 +45,33 @@ export interface NoteDetail {
   backlinks: { node_id: string; title: string }[];
   /** 只有打开笔记时才带。 */
   ai_results?: NoteAiResult[];
+  /** 正文里图片的可显示地址（路径 → 签名链接），打开笔记时带。 */
+  images?: Record<string, string>;
+}
+
+export interface NoteVersion {
+  id: string;
+  created_at: string;
+}
+
+export interface NoteVersionBody extends NoteVersion {
+  body: string;
+  images: Record<string, string>;
+}
+
+export interface TrashedNote {
+  id: string;
+  title: string;
+  excerpt: string;
+  word_count: number;
+  deleted_at: string | null;
+}
+
+export interface NoteHit {
+  id: string;
+  title: string;
+  /** 命中处前后的一小段原文。 */
+  snippet: string;
 }
 
 export interface LinkTarget {
@@ -79,6 +107,27 @@ export const saveNote = (id: string, title: string, body: string, base: string):
   apiPut(at(id), { title, body, base_sha256: base });
 export const deleteNote = (id: string): Promise<unknown> => apiDelete(at(id));
 export const restoreNote = (id: string): Promise<NoteDetail> => apiPost(`${at(id)}/restore`);
+export const searchNotes = (q: string): Promise<NoteHit[]> => apiGet("/notes/search", { q });
+export const listTrash = (): Promise<TrashedNote[]> => apiGet("/notes/trash");
+export const purgeNote = (id: string): Promise<unknown> => apiDelete(`/notes/trash/${encodeURIComponent(id)}`);
+export const emptyTrash = (): Promise<unknown> => apiDelete("/notes/trash");
+export const listNoteVersions = (id: string): Promise<NoteVersion[]> => apiGet(`${at(id)}/versions`);
+export const getNoteVersion = (id: string, version: string): Promise<NoteVersionBody> =>
+  apiGet(`${at(id)}/versions/${encodeURIComponent(version)}`);
+export const restoreNoteVersion = (id: string, version: string, base: string): Promise<NoteDetail> =>
+  apiPost(`${at(id)}/versions/${encodeURIComponent(version)}/restore`, { base_sha256: base });
+
+/** 上传一张图片；不手动设 Content-Type，boundary 由浏览器带上。 */
+export async function uploadNoteImage(image: Blob): Promise<{ path: string; url: string }> {
+  const form = new FormData();
+  form.append("file", image, "image");
+  try {
+    const res = await http.post<OkEnvelope<{ path: string; url: string }>>("/notes/images", form, { timeout: 120000 });
+    return res.data.data!;
+  } catch (err) {
+    throw toApiError(err);
+  }
+}
 export const findLinkTargets = (id: string, said = ""): Promise<LinkTarget[]> =>
   apiPost(`${at(id)}/link-targets`, { said });
 export const deleteNoteResult = (id: string): Promise<unknown> => apiDelete(`/notes/ai/${encodeURIComponent(id)}`);

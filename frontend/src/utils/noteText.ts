@@ -72,3 +72,13 @@ export function selectedText(root: HTMLElement): string {
 
 /** 是不是「我的笔记」这本书。笔记不允许导出，导出入口据此隐藏。 */
 export const isNotesSlug = (slug: string | null | undefined): boolean => /^notes-[0-9a-f]{32}$/.test(slug ?? "");
+
+/** 「今天 14:05」「3月2日 09:10」；隔年的带上年份。 */
+export function whenText(iso: string | null, now = new Date()): string {
+  if (!iso) return "";
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (at.toDateString() === now.toDateString()) return `今天 ${time}`;
+  const year = at.getFullYear() === now.getFullYear() ? "" : `${at.getFullYear()}年`;
+  return `${year}${at.getMonth() + 1}月${at.getDate()}日 ${time}`;
+}

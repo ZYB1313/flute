@@ -139,6 +139,8 @@ export const useReaderStore = defineStore("reader", () => {
     }
     const roots: TreeNode[] = [];
     for (const n of flatNodes.value) {
+      // 笔记里上传的图片以内容摘要命名，列进目录只是一串乱码。
+      if (n.kind === "asset" && /^assets\/[0-9a-f]{32}\./.test(n.path)) continue;
       const node = byId.get(n.id) as TreeNode;
       const parent = n.parent_id ? byId.get(n.parent_id) : undefined;
       if (parent) {

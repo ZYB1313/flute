@@ -655,8 +655,12 @@ async def test_hint_three_levels_idempotent(
 
 @pytest.mark.asyncio
 async def test_reveal_returns_routine_window_only(
-    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+    db: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # 本用例只验窗口范围；v3.8.0「会了才省」会让第 2 步先由学生写，另见 test_earned_v380。
+    monkeypatch.setattr("app.services.solve.earned.EarnState.gated", lambda _self, _refs: {})
     user = await _trial_user(db, email="reveal@example.com")
     space = await _seed_book(db, slug="reveal")
     gateway = _FakeGateway()

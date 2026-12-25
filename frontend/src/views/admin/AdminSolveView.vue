@@ -60,6 +60,8 @@ interface SolveConfig {
   solve_correction_price_credits: number | null;
   solve_ink_enabled: boolean;
   solve_ink_price_credits: number | null;
+  solve_earn_enabled: boolean;
+  solve_earn_times: number | null;
 }
 
 function emptyConfig(): SolveConfig {
@@ -74,6 +76,8 @@ function emptyConfig(): SolveConfig {
     solve_correction_price_credits: 130,
     solve_ink_enabled: true,
     solve_ink_price_credits: 45,
+    solve_earn_enabled: true,
+    solve_earn_times: 2,
   };
 }
 
@@ -146,6 +150,12 @@ function applyConfig(items: { key: string; value: unknown }[]): void {
         break;
       case "solve_correction_price_credits":
         if (typeof item.value === "number") next.solve_correction_price_credits = item.value;
+        break;
+      case "solve_earn_enabled":
+        next.solve_earn_enabled = Boolean(item.value);
+        break;
+      case "solve_earn_times":
+        if (typeof item.value === "number") next.solve_earn_times = item.value;
         break;
       case "solve_ink_enabled":
         next.solve_ink_enabled = Boolean(item.value);
@@ -266,6 +276,8 @@ async function save(): Promise<void> {
       ),
       ...(inkAppId.value.trim() ? { simpletex_app_id: inkAppId.value.trim() } : {}),
       ...(inkAppSecret.value.trim() ? { simpletex_app_secret: inkAppSecret.value.trim() } : {}),
+      solve_earn_enabled: c.solve_earn_enabled,
+      solve_earn_times: Math.max(1, Math.min(5, Math.round(c.solve_earn_times ?? 2))),
       solve_ink_enabled: c.solve_ink_enabled,
       solve_ink_price_credits: Math.max(
         1,
@@ -472,6 +484,24 @@ onMounted(() => {
         <p v-if="!cfg.solve_model_pool.length" class="asv__hint" data-test="solve-pool-empty">
           未配置模型池：出题、判分与填充全部走上方通道（单通道）。
         </p>
+      </section>
+
+      <section class="asv__block" data-test="solve-group-earn">
+        <h2 class="asv__block-title">会了才省</h2>
+        <p class="asv__hint">
+          同一类常规步骤（代入、化简、求导等），学生独立做对几次之后，AI 才替他补写。看过提示或跳过的不计数；
+          极限、多层分式这类难输入的步骤不受限制，仍由 AI 补写。
+        </p>
+        <div class="asv__form">
+          <label class="asv__field">
+            <span>启用（关闭后 AI 照旧补写全部常规步）</span>
+            <NSwitch v-model:value="cfg.solve_earn_enabled" data-test="solve-earn-enabled" />
+          </label>
+          <label class="asv__field">
+            <span>同类要独立做对几次（1–5）</span>
+            <NInputNumber v-model:value="cfg.solve_earn_times" :min="1" :max="5" data-test="solve-earn-times" />
+          </label>
+        </div>
       </section>
 
       <section class="asv__block" data-test="solve-group-pricing">

@@ -4,10 +4,10 @@
  *
  * 没打开笔记时铺满页面，打开后缩成左侧一栏，是同一个组件。
  */
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import { toApiError } from "@/api/client";
-import { createFolder, deleteFolder, moveNote, updateFolder, type NoteListItem } from "@/api/notes";
+import { createFolder, deleteFolder, moveNote, searchNotes, updateFolder, type NoteHit, type NoteListItem } from "@/api/notes";
 import FolderPicker from "@/components/notes/FolderPicker.vue";
 import { countIn, pathOf, trail, type NoteFolder } from "@/utils/noteFolders";
 
@@ -39,13 +39,47 @@ const subfolders = computed(() =>
     .filter((f) => (query.value ? f.name.toLowerCase().includes(query.value) : f.parent_id === props.folderId))
     .sort((a, b) => a.name.localeCompare(b.name, "zh-CN", { numeric: true })),
 );
-const shown = computed(() =>
-  props.notes.filter((n) =>
-    query.value
-      ? `${n.title} ${n.excerpt}`.toLowerCase().includes(query.value)
-      : (n.folder_id ?? null) === props.folderId,
-  ),
-);
+/** 全文查找的结果；null 表示还没回来，先用标题和开头几行顶上。 */
+const hits = ref<NoteHit[] | null>(null);
+let round = 0;
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+const shown = computed(() => {
+  if (!query.value) return props.notes.filter((n) => (n.folder_id ?? null) === props.folderId);
+  if (hits.value) {
+    const byId = new Map(props.notes.map((n) => [n.id, n]));
+    return hits.value.flatMap((h) => byId.get(h.id) ?? []);
+  }
+  return props.notes.filter((n) => `${n.title} ${n.excerpt}`.toLowerCase().includes(query.value));
+});
+const snippets = computed(() => new Map(hits.value?.map((h) => [h.id, h.snippet])));
+
+/** 卡片第二行：查找时给命中的那段原文，再给所在文件夹。 */
+function caption(n: NoteListItem): string {
+  if (!query.value) return plain(n.excerpt);
+  const where = pathOf(props.folders, n.folder_id ?? null);
+  const text = snippets.value.get(n.id);
+  return text ? `${text}（${where}）` : where;
+}
+
+watch(query, (q) => {
+  const mine = (round += 1);
+  hits.value = null;
+  if (timer) clearTimeout(timer);
+  if (!q) return;
+  timer = setTimeout(async () => {
+    try {
+      const found = await searchNotes(q);
+      if (mine === round) hits.value = found;
+    } catch {
+      // 查找失败时保留按标题和开头的结果，不打断。
+    }
+  }, 250);
+});
+onBeforeUnmount(() => {
+  round += 1;
+  if (timer) clearTimeout(timer);
+});
 
 const plain = (text: string): string => text.replace(/[#>*`$\[\]]/g, "").trim() || "空白笔记";
 
@@ -180,7 +214,7 @@ watch(() => props.folderId, () => {
         <button type="button" class="shelf__card" :aria-current="n.id === activeId ? 'page' : undefined" data-test="note-item" @click="emit('open', n.id)">
           <span class="shelf__text">
             <b>{{ n.title }}</b>
-            <small>{{ query ? pathOf(folders, n.folder_id ?? null) : plain(n.excerpt) }}</small>
+            <small>{{ caption(n) }}</small>
           </span>
         </button>
         <button v-if="!activeId" type="button" class="note-btn note-btn--small" :aria-label="`移动「${n.title}」`" data-test="note-item-move" @click="ask({ kind: 'move', note: n })">移动</button>

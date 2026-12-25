@@ -6,7 +6,7 @@ import { useRouter } from "vue-router";
 import { renderMarkdown } from "@/composables/useMarkdown";
 import { useNoteModules } from "@/composables/useNoteModules";
 
-const props = defineProps<{ body: string; titles: Map<string, string> }>();
+const props = defineProps<{ body: string; titles: Map<string, string>; images?: Record<string, string> }>();
 const emit = defineEmits<{ open: [id: string]; create: [title: string] }>();
 const router = useRouter();
 const root = ref<HTMLElement | null>(null);
@@ -24,6 +24,17 @@ function annotate(): void {
     a.classList.toggle("wikilink--new", !known);
     a.title = known ? `打开「${title}」` : `还没有「${title}」，点一下新建`;
     a.textContent = label.includes("|") ? label.slice(label.indexOf("|") + 1).trim() : label;
+  }
+  for (const img of root.value?.querySelectorAll<HTMLImageElement>("img") ?? []) {
+    const path = img.dataset.path ?? img.getAttribute("src") ?? "";
+    if (!path.startsWith("assets/")) continue;
+    img.dataset.path = path;
+    const url = props.images?.[path];
+    if (url) img.src = url;
+    else {
+      img.removeAttribute("src");
+      img.alt = "图片不存在";
+    }
   }
   modules.mount(root.value);
 }
@@ -45,7 +56,7 @@ function onClick(event: MouseEvent): void {
   }
 }
 
-watch([html, () => props.titles], () => void nextTick(annotate));
+watch([html, () => props.titles, () => props.images], () => void nextTick(annotate));
 onMounted(annotate);
 defineExpose({ root });
 </script>

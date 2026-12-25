@@ -57,10 +57,11 @@ async def save_version(
     sha256: str,
     created_by: uuid.UUID | None = None,
     change_note: str | None = None,
+    keep: int = MAX_VERSIONS,
 ) -> NodeVersion:
     """Save the current body as a new version before overwriting.
 
-    Also prunes versions beyond :data:`MAX_VERSIONS`.
+    Also prunes versions beyond ``keep``.
 
     Args:
         session: database session.
@@ -69,6 +70,7 @@ async def save_version(
         sha256: digest of *body*.
         created_by: admin who triggered the save.
         change_note: optional reason.
+        keep: how many versions this node retains.
 
     Returns:
         NodeVersion: the newly created version row.
@@ -100,7 +102,7 @@ async def save_version(
             select(NodeVersion.id)
             .where(NodeVersion.node_id == node_id)
             .order_by(NodeVersion.version_no.desc())
-            .limit(MAX_VERSIONS)
+            .limit(keep)
         )
     ).scalars().all()
 

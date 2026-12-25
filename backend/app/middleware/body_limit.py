@@ -30,6 +30,7 @@ logger = logging.getLogger("kbsite.body_limit")
 # small default cap, so a bug or an attack cannot smuggle a 200 MB body
 # through an ordinary JSON endpoint.
 _UPLOAD_PREFIXES: tuple[str, ...] = (
+    "/api/v1/notes/images",  # 端点自己限 5 MB
     "/api/v1/admin/imports",
     "/api/v1/admin/assets",
     # v1.6 需求7：自建库 PDF 上传原来吃 1MB 默认帽 → 413。端点自身仍按

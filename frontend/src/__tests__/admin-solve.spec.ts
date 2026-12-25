@@ -303,6 +303,8 @@ describe("保存：PUT /admin/config 批量、键正确", () => {
     expect(Object.keys(payload).sort()).toEqual(
       [
         "solve_ai_channel_id",
+        "solve_earn_enabled",
+        "solve_earn_times",
         "solve_feedback_enabled",
         "solve_gen_timeout_seconds",
         "solve_hint_timeout_seconds",

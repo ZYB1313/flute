@@ -48,6 +48,7 @@ import {
   type SolveErrorItem,
   type SolveErrorStage,
   type SolveGenerateResult,
+  type SolvePractice,
   type SolveProblem,
   type SolveRecentAttempt,
   type SolveRevealedStep,
@@ -96,6 +97,10 @@ export interface SolveStepState {
   complex?: boolean;
   /** V2.2.1（需求④）：AI 代写本步进行中（防连点）。 */
   assisting?: boolean;
+  /** V3.8.0：还要自己写的常规步，带这一类的进度；学会后清掉。 */
+  practice?: SolvePractice;
+  /** 判对时说的那句话，一步一份，不随后面的步骤变。 */
+  cheer?: string;
 }
 
 /** 某个关键步的多层次提示状态（level 递增到 max_level）。 */
@@ -140,7 +145,7 @@ const CHEER_PHRASES = [
   "这一步抓得很准，继续！",
   "对啦！思路完全正确。",
   "很好，关键变形一次到位！",
-  "正确！剩下的常规计算交给 AI。",
+  "正确！继续往下写。",
   "稳！这一步等价形式也认。",
   "写对了，离结论又近一步！",
   "漂亮的关键步，保持这个节奏！",
@@ -436,6 +441,7 @@ export const useSolveStore = defineStore("solve", () => {
         busy: false,
         feedbackMd: null,
         complex: isComplexStepMd(problem.ref_steps[i]?.step_md ?? ""),
+        practice: problem.ref_steps[i]?.practice,
       }));
     } catch (err) {
       const api = toApiError(err);
@@ -495,8 +501,9 @@ export const useSolveStore = defineStore("solve", () => {
       openingMd.value = out.opening_md ?? null;
       revealedSteps.value = [];
       hints.value = {};
+      // V3.8.0：除了关键步，还没学会的常规步也由学生写。
       const keySteps = (Array.isArray(out.steps) ? out.steps : [])
-        .filter((s) => s.kind === "key")
+        .filter((s) => s.kind === "key" || s.practice)
         .sort((a, b) => a.ordinal - b.ordinal);
       solvingSteps.value = keySteps.map((s) => ({
         ordinal: s.ordinal,
@@ -505,6 +512,7 @@ export const useSolveStore = defineStore("solve", () => {
         busy: false,
         feedbackMd: null,
         complex: isComplexStepMd(s.step_md),
+        practice: s.practice,
       }));
       // generate 直接带回最新额度；失败静默兜底。
       if (out.quota) quota.value = out.quota;
@@ -591,7 +599,10 @@ export const useSolveStore = defineStore("solve", () => {
         // V2.1.3（需求一）：写对后开独立只读面板——先填锚步参考正确内容，
         // 再流式补写到下一关键步前；绝不改动学生已输入的步骤。
         // 陪写与列表题两种模式都走独立面板（列表题不再覆盖式填框）。
-        if (solving) cheer();
+        if (raw.step_md) showReference(ordinal, raw.step_md);
+        if (raw.practice) settlePractice(ordinal, raw.practice);
+        else if (solving) cheer();
+        step.cheer = raw.practice || solving ? cheerText.value : "写对了，漂亮！继续保持这个节奏。";
         void startContinue(ordinal);
       } else if (solving && raw.verdict === "incorrect" && !step.feedbackMd) {
         // 后端没给指出文案时，取第一层提示兜底（不阻塞提交流程；仅陪写）。
@@ -602,6 +613,48 @@ export const useSolveStore = defineStore("solve", () => {
     } finally {
       step.busy = false;
     }
+  }
+
+  /** 练习步写完或跳过：参考栏补上它的写法，不再标「自己写」。 */
+  function showReference(ordinal: number, stepMd: string): void {
+    for (const ref of [...(solvingProblem.value?.steps ?? []), ...(currentProblem.value?.ref_steps ?? [])]) {
+      if (ref.ordinal === ordinal) Object.assign(ref, { step_md: stepMd, practice: undefined });
+    }
+    for (const row of [...solvingSteps.value, ...steps.value]) {
+      if (row.ordinal === ordinal) row.practice = undefined;
+    }
+  }
+
+  /**
+   * V3.8.0 会了才省：一个练习步写对之后，更新同类步骤的进度。
+   * 学会了就把后面同类、还没动笔的槽位撤掉，改由 AI 补写。
+   */
+  function settlePractice(
+    ordinal: number,
+    result: SolvePractice & { counted: boolean },
+  ): void {
+    const { counted, ...now } = result;
+    const learned = now.done >= now.need;
+    for (const ref of [...(solvingProblem.value?.steps ?? []), ...(currentProblem.value?.ref_steps ?? [])]) {
+      if (ref.practice?.skill === now.skill) ref.practice = learned ? undefined : now;
+    }
+    for (const row of [...solvingSteps.value, ...steps.value]) {
+      if (row.practice?.skill === now.skill && !learned) row.practice = now;
+    }
+    if (learned) {
+      const waiting = (s: SolveStepState): boolean =>
+        s.practice?.skill === now.skill && s.verdict === null && !s.latex.trim();
+      solvingSteps.value = solvingSteps.value.filter((s) => s.ordinal === ordinal || !waiting(s));
+      for (const row of [...solvingSteps.value, ...steps.value]) {
+        if (row.practice?.skill === now.skill) row.practice = undefined;
+      }
+    }
+    cheerText.value = learned && counted
+      ? `「${now.label}」学会了，以后 AI 替你写`
+      : counted
+        ? `独立做对 ${now.done}/${now.need}，再对 ${now.need - now.done} 次，「${now.label}」就交给 AI`
+        : `写对了。看过提示，这次不计入「${now.label}」`;
+    cheerSeq.value += 1;
   }
 
   /**
@@ -727,7 +780,8 @@ export const useSolveStore = defineStore("solve", () => {
     step.busy = true;
     attemptError.value = null;
     try {
-      await skipSolveStep(attemptId.value, ordinal);
+      const out = await skipSolveStep(attemptId.value, ordinal);
+      if (out?.step_md) showReference(ordinal, out.step_md);
       step.verdict = "skipped";
       step.feedbackMd = null;
       // V2.1.3（需求一）：跳过后的中间演算同样进独立只读面板。
@@ -789,7 +843,13 @@ export const useSolveStore = defineStore("solve", () => {
       entry.hint_md = out.hint_md;
       if (out.revealed === true) {
         entry.revealed = true;
-        applyRevealedSteps(Array.isArray(out.steps) ? out.steps : []);
+        const drill = [...solvingSteps.value, ...steps.value].some((s) => s.ordinal === ordinal && s.practice);
+        // V3.8.0：练习步的示范放进只读面板，不填学生的框——看懂后还要自己写。
+        applyRevealedSteps(
+          (Array.isArray(out.steps) ? out.steps : []).map((s) =>
+            drill && s.ordinal === ordinal ? { ...s, kind: "key" } : s,
+          ),
+        );
       }
     } catch (err) {
       entry.error = toApiError(err).message;

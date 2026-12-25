@@ -76,7 +76,7 @@ from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import NoChannelAvailable, RoutingMode
 from app.services.config_service import get_config
 from app.services.isolation import UserScopedRepository
-from app.services.solve import ai_problem, billing
+from app.services.solve import ai_problem, billing, earned
 from app.services.solve.ink import MAX_IMAGE_BYTES, decode_ink, recognize_ink
 from app.services.solve.ink_billing import charge_ink, ink_credentials, ink_quote, reserve_ink
 from app.services.solve.moves import MAX_MOVE_TEXT, interpret_move
@@ -468,7 +468,10 @@ async def list_problems(
     """
     await require_solve_enabled(session)
     pairs = await visible_published_problems(session, scope=scope, space_id=space.space_id)
-    extracted = [await problem_student_projection(session, problem) for problem, _node in pairs]
+    state = await earned.load_state(session, current.user.id)
+    extracted = [
+        await problem_student_projection(session, problem, state) for problem, _node in pairs
+    ]
     ai_rows = (
         (
             await session.execute(
@@ -486,7 +489,7 @@ async def list_problems(
         .scalars()
         .all()
     )
-    ai_items = [await problem_student_projection(session, problem) for problem in ai_rows]
+    ai_items = [await problem_student_projection(session, problem, state) for problem in ai_rows]
     return ok({"problems": ai_items + extracted})
 
 
@@ -565,8 +568,9 @@ async def recent_activity(
         .all()
     )
     problems: list[dict[str, Any]] = []
+    state = await earned.load_state(session, current.user.id)
     for problem in problem_rows:
-        projection = await problem_student_projection(session, problem)
+        projection = await problem_student_projection(session, problem, state)
         problems.append({**projection, **_stamp(problem.space_id, problem.created_at)})
 
     # 最近做过的题：本人未删 attempt，附 steps_done 与书目归属。
@@ -813,7 +817,7 @@ async def generate_problem(
             "problem_id": str(problem.id),
             "title": problem.title,
             "statement_md": problem.statement_md,
-            "steps": steps,
+            "steps": (await earned.load_state(session, current.user.id)).project(refs),
             "opening_md": opening or OPENING_FALLBACK,
         }
     else:
@@ -911,10 +915,22 @@ async def attempt_hint(
         return ok(payload)
     if level >= ai_problem.HINT_MAX_LEVEL:
         # 最高一级提示＝一键代写：与 reveal 同窗口（写到下一个关键步前）。
+        # V3.8.0：还在练的常规步，示范的是这一步本身，学生看完再自己写一遍。
+        state = await earned.load_state(session, current.user.id)
+        practising = body.step_ordinal in state.gated(refs)
         steps, _generated = await _reveal_window(
-            session, attempt=attempt, refs=refs, upto_ordinal=body.step_ordinal, gateway=gateway
+            session,
+            attempt=attempt,
+            refs=refs,
+            upto_ordinal=body.step_ordinal,
+            gateway=gateway,
+            include_anchor=practising,
         )
-        hint_md = "已为你写到下一个关键步骤前，请接着写。"
+        hint_md = (
+            "这一步的写法已经示范给你，看懂后自己写一遍再提交。这次不计入独立做对的次数。"
+            if practising
+            else "已为你写到下一个关键步骤前，请接着写。"
+        )
         await _append_event(
             session,
             attempt_id=attempt.id,
@@ -1157,6 +1173,33 @@ async def attempt_move(
     return ok(data)
 
 
+async def _require_tried(
+    session: DbSession,
+    state: earned.EarnState,
+    *,
+    attempt: SolveAttempt,
+    refs: list[SolveRefStep],
+    ordinal: int,
+) -> None:
+    """V3.8.0：还在练的常规步，学生没动手之前 AI 不替他写."""
+    skill = state.gated(refs).get(ordinal)
+    if skill and not await earned.was_tried(session, attempt.id, ordinal):
+        raise Conflict(
+            f"「{earned.SKILLS[skill]}」再独立做对 {state.left(skill)} 次，AI 就会替你写。"
+            "先自己试一试，卡住了可以点「提示」"
+        )
+
+
+def _next_stop(
+    state: earned.EarnState, refs: list[SolveRefStep], after: int
+) -> SolveRefStep | None:
+    """The next step the student writes: a key step or one still being practised."""
+    gated = state.gated(refs)
+    return next(
+        (r for r in refs if r.ordinal > after and (r.kind == "key" or r.ordinal in gated)), None
+    )
+
+
 async def _reveal_window(
     session: DbSession,
     *,
@@ -1172,7 +1215,10 @@ async def _reveal_window(
     「最高一级提示」与「一键写到下一个关键步骤前」共用本逻辑。
     幂等回放、一次生成整窗、段数不符回退参考回放、落 SolveStep
     （verdict=correct）与 steps_revealed 事件的纪律不变。调用方负责 commit。
+    v3.8.0：遇到学生还在练的常规步就停下（``solve.earned``）。
     """
+    state = await earned.load_state(session, attempt.user_id)
+    await _require_tried(session, state, attempt=attempt, refs=refs, ordinal=upto_ordinal)
     # 幂等回放：同窗口已填充过 → 直接回放事件缓存（旧事件无 steps 视为未命中）。
     prior_events = (
         (
@@ -1199,10 +1245,15 @@ async def _reveal_window(
             return cached_steps, bool(payload.get("ai_generated", False))
         break
     anchor = next((step for step in refs if step.ordinal == upto_ordinal), None)
-    window = ai_problem.routine_window(refs, upto_ordinal=upto_ordinal)
+    window = state.cut(refs, ai_problem.routine_window(refs, upto_ordinal=upto_ordinal))
+    next_key = _next_stop(state, refs, upto_ordinal)
+    demo_only = include_anchor and upto_ordinal in state.gated(refs)
     if include_anchor and anchor is not None:
         # v2.1.2（任务7）：先给该关键步的完整正确解答，再补写到下一关键步前。
         window = [anchor, *window]
+        await earned.note_shown(
+            session, state, attempt=attempt, refs=refs, ordinal=upto_ordinal
+        )
     if not window:
         await _append_event(
             session,
@@ -1220,10 +1271,6 @@ async def _reveal_window(
     _gen_timeout, hint_timeout = await _solve_timeouts(session)
     channel_id, models = await ai_problem.solve_routing_prefs(session)
     problem = await session.get(SolveProblem, attempt.problem_id)
-    next_key = next(
-        (step for step in refs if step.ordinal > upto_ordinal and step.kind == "key"),
-        None,
-    )
     routine_refs_md = "\n".join(f"第{ref.ordinal}步：{ref.step_md}" for ref in window)
     fill_text = await ai_problem.request_fill_text(
         gateway,
@@ -1244,6 +1291,10 @@ async def _reveal_window(
     out: list[dict[str, Any]] = []
     for index, ref in enumerate(window):
         step_md = segments[index] if segments is not None else ref.step_md
+        if demo_only and ref.ordinal == upto_ordinal:
+            # 示范不等于学生写对了：这一步仍由他自己提交。
+            out.append({"ordinal": ref.ordinal, "kind": ref.kind, "step_md": step_md})
+            continue
         existing = (
             await session.execute(
                 select(SolveStep).where(
@@ -1339,7 +1390,11 @@ async def attempt_continue(
     anchor = next((step for step in refs if step.ordinal == body.from_ordinal), None)
     if anchor is None:
         raise BadRequest("该步骤不存在", code=ErrorCode.BAD_REQUEST)
-    window = ai_problem.routine_window(refs, upto_ordinal=body.from_ordinal)
+    state = await earned.load_state(session, current.user.id)
+    await _require_tried(session, state, attempt=attempt, refs=refs, ordinal=body.from_ordinal)
+    whole = ai_problem.routine_window(refs, upto_ordinal=body.from_ordinal)
+    window = state.cut(refs, whole)
+    next_key = _next_stop(state, refs, body.from_ordinal)
 
     # 幂等回放：同窗口（含锚）已补写过 → 直接回放事件缓存，零模型零写。
     prior_events = (
@@ -1386,11 +1441,22 @@ async def attempt_continue(
             _replay_body(), media_type="text/event-stream; charset=utf-8", headers=headers
         )
 
+    # 首帧会给出锚步的参考写法；没写对就来看的，这一步不再算独立做对。
+    await earned.note_shown(session, state, attempt=attempt, refs=refs, ordinal=body.from_ordinal)
+    if whole and not window:
+        # V3.8.0：下一步就是学生要自己写的，没有可补的内容，不调模型。
+        await session.commit()
+        anchor_only = anchor.step_md
+
+        async def _anchor_body() -> AsyncIterator[str]:
+            yield _sse({"type": "delta", "text": anchor_only + "\n\n"})
+            yield _sse({"type": "done"})
+
+        return StreamingResponse(
+            _anchor_body(), media_type="text/event-stream; charset=utf-8", headers=headers
+        )
+
     problem = await session.get(SolveProblem, attempt.problem_id)
-    next_key = next(
-        (step for step in refs if step.ordinal > body.from_ordinal and step.kind == "key"),
-        None,
-    )
     routine_refs_md = "\n".join(f"第{ref.ordinal}步：{ref.step_md}" for ref in window)
     statement_md = (problem.statement_md if problem is not None else "")[:1200]
     next_key_md = (next_key.step_md if next_key is not None else "")[:600]
@@ -1602,12 +1668,11 @@ async def attempt_skip(
     if not attempt_is_active(attempt):
         raise Conflict("该作答已结束")
     refs = await _ref_steps(session, attempt.problem_id)
-    ref = next(
-        (step for step in refs if step.ordinal == body.step_ordinal and step.kind == "key"),
-        None,
-    )
-    if ref is None:
-        raise NotFound("该步骤不存在或不是关键步")
+    state = await earned.load_state(session, current.user.id)
+    # V3.8.0：还在练的常规步也由学生写，所以同样允许跳过，否则会卡死在这里。
+    writable = {step.ordinal for step in refs if step.kind == "key"} | set(state.gated(refs))
+    if body.step_ordinal not in writable:
+        raise NotFound("该步骤不存在或不需要你来写")
     existing = (
         await session.execute(
             select(SolveStep).where(
@@ -1640,8 +1705,17 @@ async def attempt_skip(
         kind="step_skipped",
         payload={"step_ordinal": body.step_ordinal, "previous_verdict": previous},
     )
+    await earned.note_shown(session, state, attempt=attempt, refs=refs, ordinal=body.step_ordinal)
     await session.commit()
-    return ok({"step_ordinal": body.step_ordinal, "verdict": "skipped", "already_skipped": False})
+    skipped = next(step for step in refs if step.ordinal == body.step_ordinal)
+    return ok(
+        {
+            "step_ordinal": body.step_ordinal,
+            "verdict": "skipped",
+            "already_skipped": False,
+            **({"step_md": skipped.step_md} if skipped.kind == "routine" else {}),
+        }
+    )
 
 
 @router.post("/attempts/{attempt_id}/steps")
@@ -1676,6 +1750,17 @@ async def submit_step(
         raise NotFound("题目不存在或未发布")
     refs = await _ref_steps(session, problem.id)
     ref = next((step for step in refs if step.ordinal == body.ordinal), None)
+    state = await earned.load_state(session, current.user.id)
+    reference = ""
+    drill = False
+    if ref is not None:
+        # 看过示范、已经学会的同类步骤也按结果式核对，口径前后一致。
+        drill = bool(
+            state.times and ref.kind == "routine" and earned.step_skill(ref.step_md)
+        )
+        reference = (
+            earned.result_latex(ref.step_md) if drill else step_latex_from_md(ref.step_md)
+        )
     # V3.6.0：一步写了多个式子时逐个判定，在拿到模型池之后处理。
     several = len(body.parts) > 1
     part_verdicts: list[str] = []
@@ -1685,13 +1770,12 @@ async def submit_step(
     elif several:
         verdict, reason = "uncertain", "parts"
     else:
-        result = await check_expressions(body.latex, step_latex_from_md(ref.step_md))
+        result = await check_expressions(body.latex, reference)
         verdict, reason = result["verdict"], result.get("reason", "")
 
     _gen_timeout, hint_timeout = await _solve_timeouts(session)
     channel_id, models = await ai_problem.solve_routing_prefs(session)
     if several and ref is not None:
-        reference = step_latex_from_md(ref.step_md)
         checks = [(await check_expressions(p, reference))["verdict"] for p in body.parts]
         judged_lines = None
         if any(v != "correct" for v in checks):
@@ -1716,7 +1800,7 @@ async def submit_step(
             problem=problem,
             ref_step_md=ref.step_md,
             student_latex=body.latex,
-            reference_latex=step_latex_from_md(ref.step_md),
+            reference_latex=reference,
             request_id=uuid.uuid4().hex,
             timeout=hint_timeout,
             preferred_channel_id=channel_id,
@@ -1782,6 +1866,11 @@ async def submit_step(
             **({"part_verdicts": part_verdicts} if part_verdicts else {}),
         },
     )
+    practice: dict[str, Any] | None = None
+    if verdict == "correct" and ref is not None:
+        practice = await earned.record_correct(
+            session, state, attempt=attempt, refs=refs, ref=ref
+        )
     await session.commit()
     return ok(
         {
@@ -1790,6 +1879,9 @@ async def submit_step(
             "reason": reason,
             "feedback_md": feedback_md,
             "part_verdicts": part_verdicts,
+            # V3.8.0：练习步带回进度；写对了就补上之前没下发的参考写法。
+            **({"practice": practice} if practice is not None else {}),
+            **({"step_md": ref.step_md} if drill and ref and verdict == "correct" else {}),
         }
     )
 

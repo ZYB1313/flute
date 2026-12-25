@@ -12,7 +12,7 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,6 +23,7 @@ from app.schemas.common import ok
 from app.services import (
     access_service,
     note_ai_service,
+    note_extra_service,
     note_folder_service,
     notes_service,
 )
@@ -80,6 +81,14 @@ class NoteMoveIn(BaseModel):
 
 class NoteUpdateIn(NoteCreateIn):
     """An edit plus the digest of the version it was made on."""
+
+    base_sha256: str = Field(max_length=64)
+
+
+class VersionRestoreIn(BaseModel):
+    """The digest of the note the caller is looking at."""
+
+    model_config = ConfigDict(extra="forbid")
 
     base_sha256: str = Field(max_length=64)
 
@@ -181,6 +190,99 @@ async def delete_ai_result(
     return ok({"deleted": str(result_id)})
 
 
+@router.get("/search", summary="在全部笔记里找")
+async def search_notes(
+    session: DbSession,
+    current: CurrentUser,
+    q: Annotated[str, Query(max_length=100)] = "",
+) -> dict[str, Any]:
+    """Titles and full bodies, not just the opening lines."""
+    return ok(await note_extra_service.find_notes(session, user_id=current.user_id, query=q))
+
+
+@router.get("/trash", summary="回收站")
+async def list_trash(session: DbSession, current: CurrentUser) -> dict[str, Any]:
+    """Deleted notes that can still be restored."""
+    return ok(await note_extra_service.list_trash(session, user_id=current.user_id))
+
+
+@router.delete("/trash", summary="清空回收站")
+async def empty_trash(session: DbSession, current: CurrentUser) -> dict[str, Any]:
+    """Permanently delete every trashed note."""
+    removed, files = await note_extra_service.empty_trash(session, user_id=current.user_id)
+    await session.commit()
+    await note_extra_service.drop_files(files)
+    return ok({"removed": removed})
+
+
+@router.delete("/trash/{note_id}", summary="彻底删除一篇")
+async def purge_note(
+    note_id: uuid.UUID, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Permanently delete one trashed note."""
+    files = await note_extra_service.purge_note(
+        session, user_id=current.user_id, note_id=note_id
+    )
+    await session.commit()
+    await note_extra_service.drop_files(files)
+    return ok({"removed": 1})
+
+
+@router.post("/images", summary="上传笔记图片")
+async def upload_image(
+    file: UploadFile, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Store one picture; the note refers to it by the returned path."""
+    data = await file.read(note_extra_service.MAX_IMAGE_BYTES + 1)
+    saved = await note_extra_service.add_image(session, user_id=current.user_id, data=data)
+    await session.commit()
+    return ok(saved)
+
+
+@router.get("/{note_id}/versions", summary="历史版本")
+async def list_versions(
+    note_id: uuid.UUID, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """When each kept version was archived."""
+    return ok(
+        await note_extra_service.note_versions(session, user_id=current.user_id, note_id=note_id)
+    )
+
+
+@router.get("/{note_id}/versions/{version_id}", summary="看一个历史版本")
+async def get_version(
+    note_id: uuid.UUID, version_id: uuid.UUID, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """One earlier version with its body."""
+    found = await note_extra_service.version_body(
+        session, user_id=current.user_id, note_id=note_id, version_id=version_id
+    )
+    found["images"] = await note_extra_service.image_urls(
+        session, user_id=current.user_id, body=found["body"]
+    )
+    return ok(found)
+
+
+@router.post("/{note_id}/versions/{version_id}/restore", summary="恢复到这个版本")
+async def restore_version(
+    note_id: uuid.UUID,
+    version_id: uuid.UUID,
+    body: VersionRestoreIn,
+    session: DbSession,
+    current: CurrentUser,
+) -> dict[str, Any]:
+    """Bring an earlier body back; the current one is archived first."""
+    note = await note_extra_service.restore_version(
+        session,
+        user_id=current.user_id,
+        note_id=note_id,
+        version_id=version_id,
+        base_sha256=body.base_sha256,
+    )
+    await session.commit()
+    return ok(await notes_service.note_detail(session, note))
+
+
 @router.get("/{note_id}", summary="打开笔记")
 async def get_note(note_id: uuid.UUID, session: DbSession, current: CurrentUser) -> dict[str, Any]:
     """Source, digest, links and saved AI results of one note."""
@@ -188,6 +290,9 @@ async def get_note(note_id: uuid.UUID, session: DbSession, current: CurrentUser)
     detail = await notes_service.note_detail(session, note)
     detail["ai_results"] = await note_ai_service.list_results(
         session, user_id=current.user_id, note_id=note_id
+    )
+    detail["images"] = await note_extra_service.image_urls(
+        session, user_id=current.user_id, body=detail["body"]
     )
     return ok(detail)
 

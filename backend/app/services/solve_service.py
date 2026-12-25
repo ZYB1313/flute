@@ -42,6 +42,7 @@ from app.models.solve import (
 from app.services.config_service import get_config
 from app.services.isolation import UserScopedRepository
 from app.services.scope import ContentScope, apply_node_scope, node_visible_to_user
+from app.services.solve.earned import EarnState
 
 __all__ = [
     "SOLVE_TRIAL_LIMIT",
@@ -339,17 +340,19 @@ async def visible_published_problems(
 
 
 async def problem_student_projection(
-    session: AsyncSession, problem: SolveProblem
+    session: AsyncSession, problem: SolveProblem, earned: EarnState
 ) -> dict[str, Any]:
     """Student-facing problem payload (V-F3: no answer / no error index).
 
     What must never leak is ``answer_md``, ``first_error_idx`` and
     ``standard_reason``. The published reference steps are study material the
     student is allowed to see; ``kind`` is pedagogical metadata, not a secret.
+    Steps the student still has to write alone come without their text (v3.8.0).
 
     Args:
         session: database session.
         problem: a published problem row.
+        earned: what this student has earned (see ``solve.earned``).
 
     Returns:
         dict[str, Any]: ``{id, ordinal, title, statement_md, ref_steps}``.
@@ -373,7 +376,7 @@ async def problem_student_projection(
         "ordinal": problem.ordinal,
         "title": problem.title,
         "statement_md": problem.statement_md,
-        "ref_steps": step_rows,
+        "ref_steps": earned.project(steps),
         # 只取解答开头到第一个关键步之前；完整 answer_md 绝不外泄（V-F3）。
         "opening_md": (
             opening_lead_for_steps(problem.answer_md or "", step_rows) or OPENING_FALLBACK

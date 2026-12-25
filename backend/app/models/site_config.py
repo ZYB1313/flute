@@ -281,6 +281,9 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "solve_hint_timeout_seconds",
         # 判定后 AI 反馈气泡开关；false 时前端走静态兜底文案。
         "solve_feedback_enabled",
+        # V3.8.0 会了才省：同类常规步独立做对几次后 AI 才补写；开关与次数（1–5）。
+        "solve_earn_enabled",
+        "solve_earn_times",
         # 自定义出题系统提示词（空=内置默认）；JSON 输出契约由代码强制拼接，
         # 运营无法通过该键破坏解析。
         "solve_system_prompt",

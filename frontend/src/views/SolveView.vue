@@ -36,7 +36,7 @@ import SolveQuotaModal from "@/components/solve/SolveQuotaModal.vue";
 import { useReaderStore } from "@/stores/reader";
 import { useSolveStore } from "@/stores/solve";
 import { useUiStore } from "@/stores/ui";
-import type { SolveVerdict } from "@/api/solve";
+import type { SolvePractice, SolveVerdict } from "@/api/solve";
 
 const store = useSolveStore();
 const reader = useReaderStore();
@@ -226,6 +226,10 @@ function anchorFor(ordinal: number): { ordinal: number; step_md: string } | null
 function hintOrbLabel(ordinal: number): string {
   const h = store.hints[ordinal];
   if (!h) return "提示";
+  if (practiceFor(ordinal)) {
+    if (h.revealed) return "已示范";
+    if (!h.busy && h.max_level === 3 && h.level === 2) return "看示范（不计次数）";
+  }
   if (h.revealed) return "已代写到下一关键步前";
   if (h.max_level > 0 && h.level >= h.max_level) return "已是最直白提示";
   if (h.busy) return "提示生成中…";
@@ -265,6 +269,15 @@ const timeline = computed<TimelineRow[]>(() => {
     return ROW_RANK[a.type] - ROW_RANK[b.type];
   });
 });
+
+/** V3.8.0：这一步是不是还要自己写的常规步，是的话返回这一类的进度。 */
+function practiceFor(ordinal: number): SolvePractice | undefined {
+  return (store.solvingProblem ? store.solvingSteps : store.steps).find((s) => s.ordinal === ordinal)?.practice;
+}
+
+const hasPractice = computed(() =>
+  (store.solvingProblem ? store.solvingSteps : store.steps).some((s) => s.practice),
+);
 
 /** key 槽在关键步序列里的展示序（第几个关键步，从 1 起）。 */
 function keyIndex(ordinal: number): number {
@@ -325,9 +338,10 @@ watch(
     if (seq === 0) return;
     cheerVisible.value = true;
     if (cheerTimer !== null) clearTimeout(cheerTimer);
+    // 练习进度的一句话比较长，多留一会儿。
     cheerTimer = setTimeout(() => {
       cheerVisible.value = false;
-    }, 2400);
+    }, store.cheerText.length > 14 ? 4200 : 2400);
   },
 );
 onBeforeUnmount(() => {
@@ -442,7 +456,7 @@ watch(
 function bubbleBody(ordinal: number): string {
   const step = solvingStep(ordinal) ?? store.steps.find((s) => s.ordinal === ordinal) ?? null;
   if (!step?.verdict) return "";
-  if (step.verdict === "correct") return store.cheerText || "写对了，漂亮！继续保持这个节奏。";
+  if (step.verdict === "correct") return step.cheer || store.cheerText || "写对了，漂亮！继续保持这个节奏。";
   if (step.verdict === "uncertain") {
     return "这一步暂时判不了，记为「待确认」，不扣分。觉得写法等价可以点「申诉复核」。";
   }
@@ -473,6 +487,11 @@ async function onAppeal(ordinal: number): Promise<void> {
     store.solvingProblem?.steps.find((r) => r.ordinal === ordinal) ??
     store.currentProblem?.ref_steps.find((r) => r.ordinal === ordinal);
   if (!refStep) return;
+  // V3.8.0：练习步的参考写法不下发，复核就是请服务端再判一次。
+  if (!refStep.step_md) {
+    await store.submitStep(ordinal);
+    return;
+  }
   appealing.value = ordinal;
   try {
     // 参考步骤 md 里的公式段交给后端同一套白名单解析；这里直接传 md，
@@ -762,7 +781,8 @@ onMounted(async () => {
         <div class="solve__mode-card" data-test="solve-mode-card">
           <h3 class="solve__mode-card-title">大题陪写怎么玩</h3>
           <ul class="solve__mode-card-list">
-            <li>你只写 <strong>{{ store.solvingSteps.length }} 个关键步骤</strong>，<strong>每个关键步骤只写一个式子或一句话</strong>；常规变形由 AI 补写。</li>
+            <li>你只写 <strong>{{ store.keyOrdinals.length }} 个关键步骤</strong>，<strong>每个关键步骤只写一个式子或一句话</strong>；其余常规变形由 AI 补写。</li>
+            <li v-if="hasPractice" data-test="earn-note"><strong>会了才省：</strong>标着「自己写」的常规步，同一类独立做对几次之后，AI 才替你写。卡住可以看提示，但看过提示的那次不计数。</li>
             <li>一个框，三种写法：直接写式子；用中文说式子；<strong>说这一步做什么</strong>（如「两边对 x 求导」），再点「写成式子」。不会写也可以只写思路，提交本步时 AI 会理解并判定。</li>
             <li>写错会指出问题，等价写法也算对；卡住就点「提示」，一次比一次直白。</li>
             <li v-if="inkNote" data-test="ink-note"><strong>手写识别单独收费：</strong>{{ inkNote }}</li>
@@ -814,7 +834,7 @@ onMounted(async () => {
                 class="solve__routine-badge solve__routine-badge--anchor"
                 :data-test="`solve-anchor-${row.ordinal}`"
               >
-                AI 完整解答 · 关键步 {{ keyIndex(row.ordinal) }}
+                {{ keyIndex(row.ordinal) ? `AI 完整解答 · 关键步 ${keyIndex(row.ordinal)}` : `示范 · 步骤 ${row.ordinal}` }}
               </span>
               <span v-else class="solve__routine-badge">AI 补写 · 步骤 {{ row.ordinal }}</span>
               <div class="solve__routine-body" v-html="routineHtml(row.step_md)" />
@@ -830,8 +850,14 @@ onMounted(async () => {
               <div class="solve__step-head">
                 <span class="solve__step-ordinal">
                   <span class="solve__rail-dot" aria-hidden="true" />
-                  关键步 {{ keyIndex(row.ordinal) }}/{{ store.solvingSteps.length }}
-                  <span class="solve__step-sub">（步骤 {{ row.ordinal }}）</span>
+                  <template v-if="keyIndex(row.ordinal)">
+                    关键步 {{ keyIndex(row.ordinal) }}/{{ store.keyOrdinals.length }}
+                    <span class="solve__step-sub">（步骤 {{ row.ordinal }}）</span>
+                  </template>
+                  <template v-else>步骤 {{ row.ordinal }}</template>
+                  <span v-if="practiceFor(row.ordinal)" class="solve__practice" :data-test="`solve-practice-${row.ordinal}`">
+                    自己写 · {{ practiceFor(row.ordinal)!.label }} {{ practiceFor(row.ordinal)!.done }}/{{ practiceFor(row.ordinal)!.need }}
+                  </span>
                 </span>
                 <span
                   v-if="solvingStep(row.ordinal)?.verdict"
@@ -974,7 +1000,7 @@ onMounted(async () => {
             data-test="solve-complete"
             @click="onComplete"
           >
-            {{ store.completing ? "收尾中…" : store.activeKeyStep ? "先完成全部关键步" : "完成本题" }}
+            {{ store.completing ? "收尾中…" : store.activeKeyStep ? (store.activeKeyStep.practice ? "先写完标着「自己写」的步骤" : "先完成全部关键步") : "完成本题" }}
           </NButton>
         </div>
 
@@ -1018,7 +1044,8 @@ onMounted(async () => {
               class="solve__ref-step"
             >
               <span class="solve__step-ordinal">步骤 {{ refStep.ordinal }}</span>
-              <div v-html="refStepHtml(refStep.step_md)" />
+              <p v-if="refStep.practice" class="solve__ref-hidden">这一步先自己写，写对后这里会显示参考写法。</p>
+              <div v-else v-html="refStepHtml(refStep.step_md)" />
             </li>
           </ol>
         </details>
@@ -1055,6 +1082,9 @@ onMounted(async () => {
               <span class="solve__step-ordinal">
                 <span class="solve__rail-dot" aria-hidden="true" />
                 步骤 {{ step.ordinal }}
+                <span v-if="step.practice" class="solve__practice" :data-test="`solve-practice-${step.ordinal}`">
+                  自己写 · {{ step.practice.label }} {{ step.practice.done }}/{{ step.practice.need }}
+                </span>
               </span>
               <span
                 v-if="step.revealed"
@@ -1265,7 +1295,8 @@ onMounted(async () => {
               class="solve__ref-step"
             >
               <span class="solve__step-ordinal">步骤 {{ refStep.ordinal }}</span>
-              <div v-html="refStepHtml(refStep.step_md)" />
+              <p v-if="refStep.practice" class="solve__ref-hidden">这一步先自己写，写对后这里会显示参考写法。</p>
+              <div v-else v-html="refStepHtml(refStep.step_md)" />
             </li>
           </ol>
         </details>
@@ -1434,6 +1465,23 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/* V3.8.0 会了才省：要自己写的常规步。 */
+.solve__practice {
+  margin-left: 8px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--co-notice-bg);
+  color: var(--co-notice-title);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.solve__ref-hidden {
+  margin: 0;
+  opacity: 0.72;
+}
+
 /* 外壳主区 overflow:hidden + body 锁滚：页面自己必须是全高滚动容器
    （与 HomeView 同惯例），否则整页滚不动。 */
 .solve {

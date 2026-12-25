@@ -25,10 +25,21 @@ export type SolveVerdict = "correct" | "incorrect" | "uncertain" | "skipped";
 export type SolveErrorStage = "none" | "located" | "explained" | "corrected";
 
 /** 公开参考步骤：学习材料，学生可见（kind 是教学元数据，不是秘密）。 */
+/** V3.8.0 会了才省：某一类常规步独立做对的进度。 */
+export interface SolvePractice {
+  skill: string;
+  /** 「代入求值」「求导计算」等。 */
+  label: string;
+  done: number;
+  need: number;
+}
+
 export interface SolveRefStep {
   ordinal: number;
+  /** 还要学生自己写的常规步为空串，写对后随判定下发。 */
   step_md: string;
   kind: string;
+  practice?: SolvePractice;
 }
 
 /**
@@ -144,6 +155,7 @@ export interface SolveGenStep {
   ordinal: number;
   kind: SolveGenStepKind;
   step_md: string;
+  practice?: SolvePractice;
 }
 
 /** POST /solve/spaces/{slug}/generate 的响应（跨组契约，V2.0.1）。 */
@@ -224,8 +236,8 @@ export function fetchSolveHint(
 export function skipSolveStep(
   attemptId: string,
   stepOrdinal: number,
-): Promise<{ step_ordinal: number; verdict: "skipped"; already_skipped: boolean }> {
-  return apiPost<{ step_ordinal: number; verdict: "skipped"; already_skipped: boolean }>(
+): Promise<{ step_ordinal: number; verdict: "skipped"; already_skipped: boolean; step_md?: string }> {
+  return apiPost<{ step_ordinal: number; verdict: "skipped"; already_skipped: boolean; step_md?: string }>(
     `/solve/attempts/${encodeURIComponent(attemptId)}/skip`,
     { step_ordinal: stepOrdinal },
   );
@@ -381,12 +393,16 @@ export function submitSolveStep(
   reason?: string;
   feedback_md?: string;
   part_verdicts?: SolveVerdict[];
+  practice?: SolvePractice & { counted: boolean };
+  step_md?: string;
 }> {
   // V2.0.3：判定后可能追加一次短反馈生成（服务端 ≤60s），70s 覆盖它。
   return apiPost<{
     ordinal: number;
     verdict: SolveVerdict;
     part_verdicts?: SolveVerdict[];
+    practice?: SolvePractice & { counted: boolean };
+    step_md?: string;
     reason?: string;
     feedback_md?: string;
   }>(

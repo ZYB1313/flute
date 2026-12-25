@@ -12,24 +12,30 @@ import { toApiError } from "@/api/client";
 import {
   createNote,
   deleteNote,
+  getNote,
   listNotes,
   moveNote,
   restoreNote,
+  restoreNoteVersion,
+  uploadNoteImage,
   type LinkTarget,
   type NoteListItem,
 } from "@/api/notes";
 import FolderPicker from "@/components/notes/FolderPicker.vue";
 import NoteAiPanel from "@/components/notes/NoteAiPanel.vue";
 import NoteFormula from "@/components/notes/NoteFormula.vue";
+import NoteHistory from "@/components/notes/NoteHistory.vue";
 import NoteLinkPanel from "@/components/notes/NoteLinkPanel.vue";
 import NoteModulePanel from "@/components/notes/NoteModulePanel.vue";
 import NotePreview from "@/components/notes/NotePreview.vue";
 import NoteShelf from "@/components/notes/NoteShelf.vue";
+import NoteTrash from "@/components/notes/NoteTrash.vue";
 import { useNoteEditor } from "@/composables/useNoteEditor";
 import { useViewport } from "@/composables/useViewport";
 import { useReaderStore } from "@/stores/reader";
 import type { NoteFolder } from "@/utils/noteFolders";
 import { formulaAt, formulaMarkdown } from "@/utils/noteFormula";
+import { imageMarkdown, imagesIn, shrinkImage } from "@/utils/noteImage";
 import { addLink, insertAfter, selectedText } from "@/utils/noteText";
 
 const props = defineProps<{ noteId?: string }>();
@@ -44,11 +50,18 @@ const error = ref<string | null>(null);
 const folders = ref<NoteFolder[]>([]);
 const moving = ref(false);
 const mode = ref<"write" | "both" | "read">(isCompact.value ? "write" : "both");
-const tab = ref<"ai" | "links" | "modules">("ai");
+const tab = ref<"ai" | "links" | "modules" | "history">("ai");
 /** 与下方样式的断点一致：这个宽度以内，右侧面板是盖在正文上的。 */
 const panelCovers = (): boolean => window.matchMedia?.("(max-width: 1180px)").matches ?? false;
 const panelOpen = ref(!panelCovers());
 const selection = ref("");
+/** 正在看回收站（只在没打开笔记时）。 */
+const trash = ref(false);
+/** 正文里图片的显示地址：打开时由后端给，新传的随传随加。 */
+const images = ref<Record<string, string>>({});
+const uploading = ref(0);
+const picker = ref<HTMLInputElement | null>(null);
+const restoring = ref(false);
 const removed = ref<{ id: string; title: string } | null>(null);
 const area = ref<HTMLTextAreaElement | null>(null);
 const preview = ref<InstanceType<typeof NotePreview> | null>(null);
@@ -73,7 +86,7 @@ const folderId = computed(() => {
 });
 const homeFolder = computed(() => notes.value.find((n) => n.id === note.value?.id)?.folder_id ?? null);
 const STATUS = { saved: "已保存", dirty: "未保存", saving: "保存中…", failed: "保存失败", conflict: "别处改过了" };
-const count = computed(() => body.value.replace(/\s/g, "").length);
+const count = computed(() => body.value.replace(/!\[[^\]]*\]\([^)]*\)|\s/g, "").length);
 
 async function refresh(): Promise<void> {
   try {
@@ -101,7 +114,9 @@ async function load(id: string | undefined): Promise<void> {
     return;
   }
   try {
-    await editor.open(id);
+    const opened = await editor.open(id);
+    images.value = opened.images ?? {};
+    trash.value = false;
   } catch (err) {
     editor.close();
     error.value = toApiError(err).message;
@@ -222,6 +237,71 @@ function mark(prefix: string): void {
   else body.value = el.value.slice(0, from) + el.value.slice(to);
 }
 
+/** 上传图片并插到光标处。传的时候可以继续写，插在传完那一刻的光标位置。 */
+async function addImages(files: File[]): Promise<void> {
+  const current = note.value?.id;
+  if (!files.length || !current) return;
+  error.value = null;
+  uploading.value += files.length;
+  const paths: string[] = [];
+  for (const file of files) {
+    try {
+      const saved = await uploadNoteImage(await shrinkImage(file));
+      images.value = { ...images.value, [saved.path]: saved.url };
+      paths.push(saved.path);
+    } catch (err) {
+      error.value = toApiError(err).message;
+    } finally {
+      uploading.value -= 1;
+    }
+  }
+  const el = area.value;
+  // 传的过程中换了一篇：不能插进别的笔记里。
+  if (!paths.length || note.value?.id !== current || !el) return;
+  const { selectionStart: from, selectionEnd: to, value } = el;
+  type(from, to, imageMarkdown(paths, value.slice(0, from), value.slice(to)));
+}
+
+function onPick(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  void addImages([...(input.files ?? [])]);
+  input.value = "";
+}
+
+function onPaste(event: ClipboardEvent): void {
+  const files = imagesIn(event.clipboardData);
+  // 从网页或文档里复制文字时常附带一张截图，有文字就按文字粘贴。
+  if (!files.length || event.clipboardData?.getData("text/plain")) return;
+  event.preventDefault();
+  void addImages(files);
+}
+
+function onDrop(event: DragEvent): void {
+  const files = imagesIn(event.dataTransfer);
+  if (!files.length) return;
+  event.preventDefault();
+  void addImages(files);
+}
+
+async function restoreTo(version: string): Promise<void> {
+  if (!note.value || restoring.value) return;
+  restoring.value = true;
+  error.value = null;
+  try {
+    // 正在写的先存好，它会成为恢复之前的那一版。
+    if (!(await editor.flush())) return;
+    const current = note.value;
+    const next = await restoreNoteVersion(current.id, version, current.body_sha256);
+    editor.show({ ...next, ai_results: current.ai_results });
+    images.value = { ...images.value, ...((await getNote(next.id)).images ?? {}) };
+    await refresh();
+  } catch (err) {
+    error.value = toApiError(err).message;
+  } finally {
+    restoring.value = false;
+  }
+}
+
 /** 公式输入：光标在公式里就改那一个，选中了文字就把它写成公式，否则插到光标处。 */
 const formula = ref<{ tex: string; block: boolean; ink: boolean; old: string; from: number } | null>(null);
 const formulaBox = ref<InstanceType<typeof NoteFormula> | null>(null);
@@ -292,7 +372,9 @@ onMounted(() => {
 <template>
   <div class="notes" :class="{ 'notes--open': note || (noteId && !error), 'notes--panel': note && panelOpen }">
     <aside class="notes__list">
+      <NoteTrash v-if="trash && !noteId" @back="trash = false" @changed="refresh" />
       <NoteShelf
+        v-else
         :folders="folders"
         :notes="notes"
         :folder-id="folderId"
@@ -308,8 +390,9 @@ onMounted(() => {
           <button type="button" class="note-btn note-btn--small" data-test="note-undo" @click="undoRemove">撤销</button>
         </p>
         <p v-if="error && !note" class="notes__error" role="alert">{{ error }}</p>
-        <template v-if="slug && notes.length && !noteId" #actions>
-          <button type="button" class="note-btn" @click="router.push({ name: 'space', params: { slug } })">当成一本书来读</button>
+        <template v-if="slug && !noteId" #actions>
+          <button v-if="notes.length" type="button" class="note-btn" @click="router.push({ name: 'space', params: { slug } })">当成一本书来读</button>
+          <button type="button" class="note-btn" data-test="note-trash" @click="trash = true">回收站</button>
         </template>
       </NoteShelf>
     </aside>
@@ -337,7 +420,7 @@ onMounted(() => {
             <button type="button" class="note-btn" :aria-pressed="mode === 'read'" data-test="note-read" @click="mode = 'read'">看</button>
           </div>
           <button type="button" class="note-btn" :aria-pressed="panelOpen" data-test="note-panel" @click="panelOpen = !panelOpen">
-            AI 与关联
+            AI、关联与历史
           </button>
           <button type="button" class="note-btn" @click="router.push({ name: 'doc', params: { slug: note.slug, nodeId: note.id } })">
             提问 / 测验
@@ -361,6 +444,10 @@ onMounted(() => {
           <button type="button" class="note-btn" data-test="note-heading" @click="mark('## ')">标题</button>
           <button type="button" class="note-btn" data-test="note-bold" @click="bold">加粗</button>
           <button type="button" class="note-btn" data-test="note-list" @click="mark('- ')">列表</button>
+          <button type="button" class="note-btn" :disabled="uploading > 0" data-test="note-image" @click="picker?.click()">
+            {{ uploading ? `上传中（${uploading}）` : "图片" }}
+          </button>
+          <input ref="picker" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden data-test="note-image-file" @change="onPick" />
         </div>
       </header>
       <NoteFormula
@@ -384,15 +471,18 @@ onMounted(() => {
           ref="area"
           v-model="body"
           class="notes__area"
-          placeholder="用 Markdown 写。[[笔记标题]] 关联另一篇，公式点上面的「公式」或「手写公式」。"
+          placeholder="用 Markdown 写。[[笔记标题]] 关联另一篇，公式点上面的「公式」或「手写公式」，图片可以直接粘贴。"
           aria-label="笔记正文"
           data-test="note-body"
           @select="onAreaSelect"
+          @paste="onPaste"
+          @dragover.prevent
+          @drop="onDrop"
           @keyup="onAreaSelect"
           @mouseup="onAreaSelect"
         />
         <div v-if="mode !== 'write'" class="notes__preview" @mouseup="onPreviewSelect" @touchend="onPreviewSelect" @keyup="onPreviewSelect">
-          <NotePreview ref="preview" :body="body" :titles="titles" @open="go" @create="add($event)" />
+          <NotePreview ref="preview" :body="body" :titles="titles" :images="images" @open="go" @create="add($event)" />
         </div>
       </div>
     </section>
@@ -403,6 +493,7 @@ onMounted(() => {
         <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'ai'" @click="tab = 'ai'">AI</button>
         <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'links'" data-test="note-tab-links" @click="tab = 'links'">关联</button>
         <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'modules'" data-test="note-tab-modules" @click="tab = 'modules'">互动模块</button>
+        <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'history'" data-test="note-tab-history" @click="tab = 'history'">历史</button>
         <button type="button" class="note-btn notes__tabs-close" @click="panelOpen = false">收起</button>
       </div>
       <!-- v-show：切到别的页签时，正在生成的结果不能中断。 -->
@@ -419,6 +510,15 @@ onMounted(() => {
       />
       <NoteLinkPanel v-if="tab === 'links'" :note="note" @link="link" @open="go" @create="add($event)" />
       <NoteModulePanel v-if="tab === 'modules'" @insert="insert($event)" />
+      <NoteHistory
+        v-if="tab === 'history'"
+        :key="note.id"
+        :note-id="note.id"
+        :sha="note.body_sha256"
+        :titles="titles"
+        :busy="restoring"
+        @restore="restoreTo"
+      />
     </aside>
   </div>
 </template>
