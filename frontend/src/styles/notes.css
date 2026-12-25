@@ -1,0 +1,84 @@
+/* 笔记里所有能点的东西共用这一套按钮：有底色、有边框，一眼看得出能点。 */
+.note-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: 10px;
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  box-shadow: var(--shadow-1);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 560;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.note-btn:hover:not(:disabled),
+.note-btn[aria-pressed="true"],
+.note-btn[aria-selected="true"] {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+}
+
+.note-btn:active:not(:disabled) {
+  box-shadow: none;
+}
+
+.note-btn:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
+.note-btn--main,
+.note-btn--main:hover:not(:disabled) {
+  border-color: var(--c-accent);
+  background: var(--c-accent);
+  color: var(--c-text-inverse);
+}
+
+.note-btn--main:hover:not(:disabled) {
+  background: var(--c-accent-hover);
+}
+
+.note-btn--danger {
+  color: var(--c-danger);
+}
+
+.note-btn--danger:hover:not(:disabled) {
+  border-color: var(--c-danger);
+  background: var(--c-bg-hover);
+  color: var(--c-danger);
+}
+
+.note-btn--small {
+  min-height: 32px;
+  padding: 0 10px;
+}
+
+/* 整行宽的按钮（列表里的笔记标题）。 */
+.note-btn--row {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.note-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (pointer: coarse) {
+  .note-btn {
+    min-height: 44px;
+  }
+}

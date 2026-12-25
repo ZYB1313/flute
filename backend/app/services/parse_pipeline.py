@@ -296,6 +296,7 @@ async def _resolve_link_target(
         await session.execute(
             select(Node.id, Node.path).where(
                 Node.space_id == space_id,
+                Node.kind != NodeKind.FOLDER,
                 Node.title == target,
             )
         )
@@ -314,6 +315,7 @@ async def _resolve_link_target(
         await session.execute(
             select(Node.id, Node.path).where(
                 Node.space_id == space_id,
+                Node.kind != NodeKind.FOLDER,
                 or_(
                     Node.path.endswith(target),
                     Node.path.endswith(f"{target}.md"),
@@ -333,6 +335,7 @@ async def _resolve_link_target(
         await session.execute(
             select(Node.id, Node.path).where(
                 Node.space_id == space_id,
+                Node.kind != NodeKind.FOLDER,
                 Node.title == leaf,
             )
         )
@@ -457,7 +460,11 @@ async def _title_exists_in_other_space(
         bool: True when the title resolves somewhere else.
     """
     found = await session.scalar(
-        select(Node.id).where(Node.title == title, Node.space_id != space_id).limit(1)
+        select(Node.id)
+        .where(
+            Node.title == title, Node.space_id != space_id, Node.kind != NodeKind.FOLDER
+        )
+        .limit(1)
     )
     return found is not None
 

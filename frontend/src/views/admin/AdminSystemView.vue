@@ -17,6 +17,7 @@ import { NButton, NSpin, NTag, useMessage } from "naive-ui";
 import { getSystemStatus } from "@/api/adminConsole";
 import type { SystemStatus } from "@/api/adminConsoleTypes";
 import { toApiError } from "@/api/client";
+import DiskCleanup from "@/components/admin/DiskCleanup.vue";
 
 const message = useMessage();
 const status = ref<SystemStatus | null>(null);
@@ -79,6 +80,7 @@ function num(value: number | null | undefined, suffix = ""): string {
               <span class="sys-line__action">{{ line.action }}</span>
             </li>
           </ul>
+          <DiskCleanup @cleaned="refresh" />
         </section>
 
         <section class="sys-card">

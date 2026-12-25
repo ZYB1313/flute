@@ -168,7 +168,7 @@ onBeforeUnmount(() => {
       <template v-if="target">
         <b>已选中 {{ target.length }} 字</b>
         <span class="nai__quote">{{ target.slice(0, 60) }}{{ target.length > 60 ? "…" : "" }}</span>
-        <button v-if="picked" type="button" class="nai__link" @click="picked = ''">取消选中</button>
+        <button v-if="picked" type="button" class="note-btn note-btn--small" @click="picked = ''">取消选中</button>
       </template>
       <span v-else>没有选中内容，将处理整篇笔记。选中正文或下面结果里的任意一段，可以只处理那一段。</span>
     </div>
@@ -187,13 +187,13 @@ onBeforeUnmount(() => {
       />
     </label>
     <div class="nai__row">
-      <button type="button" class="nai__btn" :disabled="!ready" data-test="note-ai-organize" @click="run('organize')">
+      <button type="button" class="note-btn" :disabled="!ready" data-test="note-ai-organize" @click="run('organize')">
         整理
       </button>
-      <button type="button" class="nai__btn" :disabled="!ready" data-test="note-ai-detail" @click="run('detail')">
+      <button type="button" class="note-btn" :disabled="!ready" data-test="note-ai-detail" @click="run('detail')">
         按这个详略重写
       </button>
-      <button type="button" class="nai__btn" :disabled="!ready || !target" data-test="note-ai-explain" @click="run('explain')">
+      <button type="button" class="note-btn" :disabled="!ready || !target" data-test="note-ai-explain" @click="run('explain')">
         解释选中的
       </button>
     </div>
@@ -213,7 +213,7 @@ onBeforeUnmount(() => {
       <article v-if="running" class="nai__card" aria-live="polite">
         <header class="nai__head">
           <b>正在{{ running.label }}…</b>
-          <button type="button" class="nai__link" @click="stop">停止</button>
+          <button type="button" class="note-btn note-btn--small" @click="stop">停止</button>
         </header>
         <p v-if="running.wait">{{ running.wait }}</p>
         <AiMarkdown v-if="running.text" :text="running.text" />
@@ -234,7 +234,7 @@ onBeforeUnmount(() => {
           <HtmlModule :html="(made[row.id]!.spec as HtmlSpec).html" :title="made[row.id]!.title" />
           <button
             type="button"
-            class="nai__btn"
+            class="note-btn"
             data-test="note-module-insert"
             @click="emit('insert', moduleBlock(made[row.id]!.id, made[row.id]!.title), row.source_text)"
           >
@@ -243,28 +243,28 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="nai__row">
-          <button type="button" class="nai__btn" data-test="note-ai-insert" @click="emit('insert', row.content, row.source_text)">
+          <button type="button" class="note-btn" data-test="note-ai-insert" @click="emit('insert', row.content, row.source_text)">
             插入笔记
           </button>
-          <button type="button" class="nai__btn" @click="emit('saveAs', row.source_text.slice(0, 20), row.content)">
+          <button type="button" class="note-btn" @click="emit('saveAs', row.source_text.slice(0, 20), row.content)">
             另存为新笔记
           </button>
           <button
             v-if="row.action === 'explain' && !made[row.id]"
             type="button"
-            class="nai__btn"
+            class="note-btn"
             :disabled="making !== null || !moduleOpen"
             data-test="note-ai-interactive"
             @click="asking = asking === row.id ? null : row.id"
           >
             {{ making === row.id ? "正在制作，约一分钟…" : "做成互动模块" }}
           </button>
-          <button type="button" class="nai__link" @click="copy(row)">{{ copied === row.id ? "已复制" : "复制" }}</button>
-          <button type="button" class="nai__link" @click="remove(row)">删除</button>
+          <button type="button" class="note-btn note-btn--small" @click="copy(row)">{{ copied === row.id ? "已复制" : "复制" }}</button>
+          <button type="button" class="note-btn note-btn--small" @click="remove(row)">删除</button>
         </div>
         <div v-if="asking === row.id" class="nai__confirm">
           <span>AI 会写一个能动手操作的小页面，{{ modulePrice }} Credits。没做成自动退回。</span>
-          <button type="button" class="nai__btn nai__btn--main" data-test="note-ai-interactive-ok" @click="makeModule(row)">
+          <button type="button" class="note-btn note-btn--main" data-test="note-ai-interactive-ok" @click="makeModule(row)">
             确认制作
           </button>
         </div>
@@ -335,41 +335,10 @@ onBeforeUnmount(() => {
   background: var(--c-accent-soft);
 }
 
-.nai__btn {
-  min-height: 38px;
-  padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-  background: var(--c-bg-elev);
-  color: var(--c-text);
-  font: inherit;
-  cursor: pointer;
-}
 
-.nai__btn:hover:not(:disabled),
-.nai__btn--main {
-  border-color: var(--c-accent);
-  color: var(--c-accent);
-}
 
-.nai__btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
 
-.nai__link {
-  min-height: 32px;
-  padding: 0 var(--sp-1);
-  border: 0;
-  background: none;
-  color: var(--c-text-muted);
-  font: inherit;
-  cursor: pointer;
-}
 
-.nai__link:hover {
-  color: var(--c-accent);
-}
 
 .nai__ask {
   min-height: 40px;
@@ -401,7 +370,7 @@ onBeforeUnmount(() => {
 
 .nai__head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--sp-2);
 }
 

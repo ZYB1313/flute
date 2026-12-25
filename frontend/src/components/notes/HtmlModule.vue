@@ -61,8 +61,8 @@ onBeforeUnmount(() => {
       :style="wide ? undefined : { height: `${height}px` }"
     />
     <div class="module__bar">
-      <button type="button" @click="generation += 1">重新开始</button>
-      <button type="button" @click="wide = !wide">{{ wide ? "还原" : "放大" }}</button>
+      <button type="button" class="note-btn note-btn--small" @click="generation += 1">重新开始</button>
+      <button type="button" class="note-btn note-btn--small" @click="wide = !wide">{{ wide ? "还原" : "放大" }}</button>
     </div>
   </div>
 </template>
@@ -105,19 +105,5 @@ onBeforeUnmount(() => {
   background: var(--c-bg-sunken);
 }
 
-.module__bar button {
-  min-height: 32px;
-  padding: 0 var(--sp-3);
-  border: 0;
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--c-text-muted);
-  font: inherit;
-  font-size: var(--fs-sm);
-  cursor: pointer;
-}
 
-.module__bar button:hover {
-  color: var(--c-accent);
-}
 </style>

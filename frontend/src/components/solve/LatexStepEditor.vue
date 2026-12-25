@@ -264,7 +264,7 @@ const showPreview = computed(() =>
 function replaceAll(tex: string): void {
   onTapEdit(tex);
 }
-defineExpose({ replaceAll });
+defineExpose({ replaceAll, openInk: () => (inking.value = true) });
 
 /** 点选编辑的改动照常进撤销栈，并收起口述候选。 */
 function onTapEdit(next: string): void {

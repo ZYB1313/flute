@@ -41,8 +41,10 @@ __all__ = [
     "is_notes_space",
     "link_clue",
     "list_notes",
+    "load_folder",
     "load_note",
     "note_detail",
+    "note_path",
     "notes_space",
     "restore_note",
     "update_note",
@@ -134,6 +136,38 @@ async def load_note(session: AsyncSession, *, user_id: uuid.UUID, note_id: uuid.
     return note
 
 
+async def load_folder(
+    session: AsyncSession, *, user_id: uuid.UUID, folder_id: uuid.UUID | None
+) -> Node | None:
+    """One of the caller's folders; None stands for the top level."""
+    if folder_id is None:
+        return None
+    folder: Node | None = await session.scalar(
+        select(Node)
+        .join(Space, Space.id == Node.space_id)
+        .where(
+            Node.id == folder_id,
+            Node.kind == NodeKind.FOLDER,
+            Space.slug == _slug(user_id),
+            Space.owner_id == user_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    if folder is None:
+        raise NotFound("文件夹不存在或已删除")
+    return folder
+
+
+def note_path(folder: Node | None, title: str) -> str:
+    """Where a note lives: ``文件夹/子文件夹/标题.md``."""
+    return f"{folder.path}/{title}.md" if folder else f"{title}.md"
+
+
+async def _path_beside(session: AsyncSession, note: Node, title: str) -> str:
+    folder = await session.get(Node, note.parent_id) if note.parent_id else None
+    return note_path(folder, title)
+
+
 async def _body(session: AsyncSession, note_id: uuid.UUID) -> NodeContent:
     content = await session.get(NodeContent, note_id)
     if content is None:
@@ -151,7 +185,7 @@ async def _unique_title(
     session: AsyncSession, *, space_id: uuid.UUID, title: str, exclude: uuid.UUID | None = None
 ) -> str:
     stmt = select(func.lower(Node.title)).where(
-        Node.space_id == space_id, Node.deleted_at.is_(None)
+        Node.space_id == space_id, Node.deleted_at.is_(None), Node.kind == NodeKind.MD
     )
     if exclude is not None:
         stmt = stmt.where(Node.id != exclude)
@@ -205,7 +239,12 @@ async def _relink(session: AsyncSession, *, space_id: uuid.UUID, title: str) -> 
 
 
 async def create_note(
-    session: AsyncSession, *, user_id: uuid.UUID, title: str, body: str
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    title: str,
+    body: str,
+    folder_id: uuid.UUID | None = None,
 ) -> Node:
     """Create one note; a taken title gets a number appended.
 
@@ -214,6 +253,7 @@ async def create_note(
         user_id: the owner.
         title: requested title.
         body: markdown source.
+        folder_id: the folder to put it in; None for the top level.
 
     Returns:
         Node: the new note.
@@ -221,6 +261,7 @@ async def create_note(
     text = _check_body(body)
     space = await notes_space(session, user_id=user_id, create=True)
     assert space is not None
+    folder = await load_folder(session, user_id=user_id, folder_id=folder_id)
     held = await session.scalar(
         select(func.count()).select_from(Node).where(Node.space_id == space.id)
     )
@@ -230,7 +271,8 @@ async def create_note(
     note = Node(
         id=uuid.uuid4(),
         space_id=space.id,
-        path=f"{name}.md",
+        parent_id=folder_id,
+        path=note_path(folder, name),
         title=name,
         kind=NodeKind.MD,
         published_status=PublishStatus.PUBLISHED,
@@ -307,7 +349,7 @@ async def _rename(session: AsyncSession, note: Node, wanted: str) -> None:
     note.title = await _unique_title(
         session, space_id=note.space_id, title=wanted, exclude=note.id
     )
-    note.path = f"{note.title}.md"
+    note.path = await _path_beside(session, note, note.title)
     await session.flush()
     sources = (
         await session.execute(
@@ -359,7 +401,7 @@ async def restore_note(session: AsyncSession, *, user_id: uuid.UUID, note_id: uu
     old = note.path.rsplit("/", 1)[-1].removesuffix(".md")
     note.deleted_at = None
     note.title = await _unique_title(session, space_id=note.space_id, title=old, exclude=note.id)
-    note.path = f"{note.title}.md"
+    note.path = await _path_beside(session, note, note.title)
     await session.flush()
     await _relink(session, space_id=note.space_id, title=note.title)
     return note
@@ -374,8 +416,13 @@ async def list_notes(session: AsyncSession, *, user_id: uuid.UUID) -> dict[str, 
         await session.execute(
             select(Node, NodeContent.word_count, func.left(NodeContent.body, 160))
             .join(NodeContent, NodeContent.node_id == Node.id)
-            .where(Node.space_id == space.id, Node.deleted_at.is_(None))
+            .where(
+                Node.space_id == space.id,
+                Node.kind == NodeKind.MD,
+                Node.deleted_at.is_(None),
+            )
             .order_by(Node.updated_at.desc(), Node.title)
+            .execution_options(populate_existing=True)
         )
     ).all()
     return {
@@ -384,6 +431,7 @@ async def list_notes(session: AsyncSession, *, user_id: uuid.UUID) -> dict[str, 
             {
                 "id": str(note.id),
                 "title": note.title,
+                "folder_id": str(note.parent_id) if note.parent_id else None,
                 "excerpt": excerpt,
                 "word_count": words,
                 "backlink_count": note.backlink_count,
@@ -421,6 +469,7 @@ async def note_detail(session: AsyncSession, note: Node) -> dict[str, Any]:
         "id": str(note.id),
         "slug": slug,
         "title": note.title,
+        "folder_id": str(note.parent_id) if note.parent_id else None,
         "body": content.body,
         "body_sha256": content.body_sha256,
         "updated_at": note.updated_at.isoformat() if note.updated_at else None,

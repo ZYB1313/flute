@@ -64,13 +64,13 @@ onBeforeUnmount(() => {
             <b>{{ item.title }}</b>
             <small>{{ item.reason }}{{ item.own ? "" : ` · 来自《${item.space_name}》` }}</small>
           </span>
-          <button type="button" class="nlp__btn" @click="emit('link', item)">关联</button>
+          <button type="button" class="note-btn" @click="emit('link', item)">关联</button>
         </li>
       </ul>
       <p v-else class="nlp__none">
         {{ busy ? "正在找…" : said.trim() ? "没有找到。可以换个说法，或者先新建这篇笔记。" : "暂时没有。多写一点，或者在上面直接说。" }}
       </p>
-      <button v-if="said.trim() && !busy && !items.length" type="button" class="nlp__btn" @click="emit('create', said.trim())">
+      <button v-if="said.trim() && !busy && !items.length" type="button" class="note-btn" @click="emit('create', said.trim())">
         新建「{{ said.trim().slice(0, 20) }}」
       </button>
     </div>
@@ -78,10 +78,10 @@ onBeforeUnmount(() => {
       <h3>这篇连到</h3>
       <ul>
         <li v-for="link in note.links" :key="link.title">
-          <button v-if="link.node_id" type="button" class="nlp__open" @click="emit('open', link.node_id)">{{ link.title }}</button>
+          <button v-if="link.node_id" type="button" class="note-btn note-btn--row" @click="emit('open', link.node_id)">{{ link.title }}</button>
           <template v-else>
             <span class="nlp__name">{{ link.title }}<small>还没有这篇</small></span>
-            <button type="button" class="nlp__btn" @click="emit('create', link.title)">新建</button>
+            <button type="button" class="note-btn" @click="emit('create', link.title)">新建</button>
           </template>
         </li>
       </ul>
@@ -90,7 +90,7 @@ onBeforeUnmount(() => {
       <h3>连到这篇的</h3>
       <ul>
         <li v-for="link in note.backlinks" :key="link.node_id">
-          <button type="button" class="nlp__open" @click="emit('open', link.node_id)">{{ link.title }}</button>
+          <button type="button" class="note-btn note-btn--row" @click="emit('open', link.node_id)">{{ link.title }}</button>
         </li>
       </ul>
     </div>
@@ -122,7 +122,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  min-height: 48px;
+  min-height: 54px;
   border-bottom: 1px solid var(--c-border);
 }
 
@@ -162,28 +162,7 @@ onBeforeUnmount(() => {
   margin: 0;
 }
 
-.nlp__btn {
-  min-height: 36px;
-  padding: 0 var(--sp-3);
-  border: 1px solid var(--c-accent);
-  border-radius: var(--r-md);
-  background: var(--c-bg-elev);
-  color: var(--c-accent);
-  font: inherit;
-  cursor: pointer;
-}
 
-.nlp__open {
-  flex: 1;
-  min-height: 44px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--c-accent);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
 
 .nlp__error {
   margin: 0;

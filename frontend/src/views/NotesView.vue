@@ -1,43 +1,53 @@
 <script setup lang="ts">
 /**
- * 我的笔记：左边列表，中间写，右边 AI / 关联 / 模块。
+ * 我的笔记：先进笔记夹；打开一篇后左边是笔记夹，中间写，右边 AI / 关联 / 模块。
  *
  * 笔记在后端是读者自己的一本私有书，所以写好的内容自动出现在图谱、搜索、问答和命题里；
  * 这里只负责写。窄屏一次只显示一栏。
  */
 import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from "vue-router";
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 
 import { toApiError } from "@/api/client";
 import {
   createNote,
   deleteNote,
   listNotes,
+  moveNote,
   restoreNote,
   type LinkTarget,
   type NoteListItem,
 } from "@/api/notes";
+import FolderPicker from "@/components/notes/FolderPicker.vue";
 import NoteAiPanel from "@/components/notes/NoteAiPanel.vue";
+import NoteFormula from "@/components/notes/NoteFormula.vue";
 import NoteLinkPanel from "@/components/notes/NoteLinkPanel.vue";
 import NoteModulePanel from "@/components/notes/NoteModulePanel.vue";
 import NotePreview from "@/components/notes/NotePreview.vue";
+import NoteShelf from "@/components/notes/NoteShelf.vue";
 import { useNoteEditor } from "@/composables/useNoteEditor";
 import { useViewport } from "@/composables/useViewport";
 import { useReaderStore } from "@/stores/reader";
+import type { NoteFolder } from "@/utils/noteFolders";
+import { formulaAt, formulaMarkdown } from "@/utils/noteFormula";
 import { addLink, insertAfter, selectedText } from "@/utils/noteText";
 
 const props = defineProps<{ noteId?: string }>();
 const router = useRouter();
+const route = useRoute();
 const { isCompact } = useViewport();
 
 const slug = ref<string | null>(null);
 const notes = ref<NoteListItem[]>([]);
 const loading = ref(true);
 const error = ref<string | null>(null);
-const filter = ref("");
+const folders = ref<NoteFolder[]>([]);
+const moving = ref(false);
 const mode = ref<"write" | "both" | "read">(isCompact.value ? "write" : "both");
 const tab = ref<"ai" | "links" | "modules">("ai");
-const panelOpen = ref(!isCompact.value);
+/** 与下方样式的断点一致：这个宽度以内，右侧面板是盖在正文上的。 */
+const panelCovers = (): boolean => window.matchMedia?.("(max-width: 1180px)").matches ?? false;
+const panelOpen = ref(!panelCovers());
 const selection = ref("");
 const removed = ref<{ id: string; title: string } | null>(null);
 const area = ref<HTMLTextAreaElement | null>(null);
@@ -55,10 +65,13 @@ const editor = useNoteEditor((saved) => {
 const { note, title, body, status } = editor;
 
 const titles = computed(() => new Map(notes.value.map((n) => [n.title.toLowerCase(), n.id])));
-const shown = computed(() => {
-  const q = filter.value.trim().toLowerCase();
-  return q ? notes.value.filter((n) => `${n.title} ${n.excerpt}`.toLowerCase().includes(q)) : notes.value;
+/** 正在看的文件夹：地址里指定的优先，否则跟着打开的这篇走。 */
+const folderId = computed(() => {
+  const asked = route.query.folder;
+  const id = typeof asked === "string" ? asked : notes.value.find((n) => n.id === props.noteId)?.folder_id;
+  return folders.value.some((f) => f.id === id) ? id! : null;
 });
+const homeFolder = computed(() => notes.value.find((n) => n.id === note.value?.id)?.folder_id ?? null);
 const STATUS = { saved: "已保存", dirty: "未保存", saving: "保存中…", failed: "保存失败", conflict: "别处改过了" };
 const count = computed(() => body.value.replace(/\s/g, "").length);
 
@@ -70,6 +83,7 @@ async function refresh(): Promise<void> {
     reader.forgetSpace(data.slug);
     slug.value = data.slug;
     notes.value = data.notes;
+    folders.value = data.folders ?? [];
   } catch (err) {
     error.value = toApiError(err).message;
   } finally {
@@ -80,6 +94,8 @@ async function refresh(): Promise<void> {
 async function load(id: string | undefined): Promise<void> {
   selection.value = "";
   error.value = null;
+  formula.value = null;
+  moving.value = false;
   if (!id) {
     editor.close();
     return;
@@ -96,12 +112,37 @@ function go(id: string | null): void {
   void router.push({ name: "notes", params: id ? { noteId: id } : {} });
 }
 
+/** 看另一个文件夹；正在写的那篇不关。 */
+function enter(folder: string | null): void {
+  void router.push({
+    name: "notes",
+    params: props.noteId ? { noteId: props.noteId } : {},
+    query: folder || props.noteId ? { folder: folder ?? "root" } : {},
+  });
+}
+
+/** 收起这篇，回到它所在的文件夹。 */
+function back(): void {
+  void router.push({ name: "notes", params: {}, query: homeFolder.value ? { folder: homeFolder.value } : {} });
+}
+
+async function moveOpen(folder: string | null): Promise<void> {
+  if (!note.value) return;
+  try {
+    await moveNote(note.value.id, folder);
+    moving.value = false;
+    await refresh();
+  } catch (err) {
+    error.value = toApiError(err).message;
+  }
+}
+
 async function add(name = "", text = ""): Promise<void> {
   error.value = null;
   try {
     // 先存好正在写的：新建后其他笔记里的链接会在服务端重新接上。
     await editor.flush();
-    const made = await createNote(name, text);
+    const made = await createNote(name, text, folderId.value);
     await refresh();
     await router.push({ name: "notes", params: { noteId: made.id } });
     if (!name) void nextTick(() => titleBox.value?.select());
@@ -117,9 +158,9 @@ async function remove(): Promise<void> {
     await editor.flush();
     await deleteNote(current.id);
     removed.value = { id: current.id, title: current.title };
+    back();
     editor.close();
     await refresh();
-    go(null);
   } catch (err) {
     error.value = toApiError(err).message;
   }
@@ -145,6 +186,73 @@ async function link(target: LinkTarget): Promise<void> {
   body.value = addLink(body.value, target);
   // 立刻保存：图谱和反链马上生效，建议列表随之刷新。
   await editor.flush();
+}
+
+/** 替换正文里的一段，光标放到后面；走浏览器自己的输入，Ctrl+Z 能撤销。 */
+function type(from: number, to: number, text: string, select?: [number, number]): void {
+  const el = area.value;
+  if (!el) return;
+  el.focus();
+  el.setSelectionRange(from, to);
+  if (!document.execCommand?.("insertText", false, text)) {
+    el.setRangeText(text, from, to, "end");
+    el.dispatchEvent(new Event("input"));
+  }
+  if (select) el.setSelectionRange(from + select[0], from + select[1]);
+}
+
+function bold(): void {
+  const el = area.value;
+  if (!el) return;
+  const text = el.value.slice(el.selectionStart, el.selectionEnd) || "文字";
+  type(el.selectionStart, el.selectionEnd, `**${text}**`, [2, 2 + text.length]);
+}
+
+/** 给选中的每一行加上（或去掉）行首标记。 */
+function mark(prefix: string): void {
+  const el = area.value;
+  if (!el) return;
+  const from = el.value.lastIndexOf("\n", el.selectionStart - 1) + 1;
+  const stop = el.value.indexOf("\n", el.selectionEnd);
+  const to = stop < 0 ? el.value.length : stop;
+  const lines = el.value.slice(from, to).split("\n");
+  const on = lines.every((l) => l.startsWith(prefix));
+  const next = lines.map((l) => (on ? l.slice(prefix.length) : prefix + l)).join("\n");
+  if (next) type(from, to, next);
+  else body.value = el.value.slice(0, from) + el.value.slice(to);
+}
+
+/** 公式输入：光标在公式里就改那一个，选中了文字就把它写成公式，否则插到光标处。 */
+const formula = ref<{ tex: string; block: boolean; ink: boolean; old: string; from: number } | null>(null);
+const formulaBox = ref<InstanceType<typeof NoteFormula> | null>(null);
+
+function openFormula(ink: boolean): void {
+  if (panelCovers()) panelOpen.value = false;
+  if (formula.value) {
+    if (ink) formulaBox.value?.openInk();
+    return;
+  }
+  const el = area.value;
+  if (!el) return;
+  const { selectionStart: from, selectionEnd: to, value } = el;
+  const spot = formulaAt(value, from);
+  const picked = value.slice(from, to);
+  if (spot) formula.value = { ...spot, ink, old: value.slice(spot.from, spot.to) };
+  else if (picked.trim() && picked.length <= 300 && !/[\n$]/.test(picked)) {
+    formula.value = { tex: picked.trim(), block: false, ink, old: picked, from };
+  } else formula.value = { tex: "", block: false, ink, old: "", from };
+}
+
+function putFormula(tex: string, block: boolean): void {
+  const el = area.value;
+  const { old, from } = formula.value!;
+  if (!el) return;
+  // 输入公式期间又改过正文：原来那处对不上，就放到现在的光标处，不误删。
+  const same = old !== "" && el.value.slice(from, from + old.length) === old;
+  const start = same ? from : el.selectionStart;
+  const end = same ? from + old.length : el.selectionEnd;
+  formula.value = null;
+  type(start, end, formulaMarkdown(tex, block, el.value.slice(0, start), el.value.slice(end)));
 }
 
 function onAreaSelect(): void {
@@ -182,72 +290,93 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="notes" :class="{ 'notes--open': note, 'notes--panel': note && panelOpen }">
+  <div class="notes" :class="{ 'notes--open': note || (noteId && !error), 'notes--panel': note && panelOpen }">
     <aside class="notes__list">
-      <div class="notes__list-head">
-        <h1>我的笔记</h1>
-        <button type="button" class="notes__btn notes__btn--main" data-test="note-new" @click="add()">新建</button>
-      </div>
-      <input v-if="notes.length > 5" v-model="filter" class="notes__filter" type="search" placeholder="找笔记" aria-label="找笔记" />
-      <p v-if="removed" class="notes__undo" role="status">
-        已删除「{{ removed.title }}」
-        <button type="button" class="notes__link" data-test="note-undo" @click="undoRemove">撤销</button>
-      </p>
-      <p v-if="error" class="notes__error" role="alert">{{ error }}</p>
-      <ul>
-        <li v-for="item in shown" :key="item.id">
-          <button
-            type="button"
-            class="notes__item"
-            :aria-current="item.id === noteId ? 'page' : undefined"
-            @click="go(item.id)"
-          >
-            <b>{{ item.title }}</b>
-            <span>{{ item.excerpt.replace(/[#>*`$\[\]]/g, "").trim() || "空白笔记" }}</span>
-          </button>
-        </li>
-      </ul>
-      <p v-if="!loading && !notes.length" class="notes__empty">
-        还没有笔记。写下第一篇后，它会自动进入知识图谱，也能拿来问 AI、出测验题。
-      </p>
-      <button v-if="slug && notes.length" type="button" class="notes__link" @click="router.push({ name: 'space', params: { slug } })">
-        当成一本书来读
-      </button>
+      <NoteShelf
+        :folders="folders"
+        :notes="notes"
+        :folder-id="folderId"
+        :active-id="noteId"
+        :loading="loading"
+        @open="go"
+        @enter="enter"
+        @create="add()"
+        @changed="refresh"
+      >
+        <p v-if="removed" class="notes__undo" role="status">
+          已删除「{{ removed.title }}」
+          <button type="button" class="note-btn note-btn--small" data-test="note-undo" @click="undoRemove">撤销</button>
+        </p>
+        <p v-if="error && !note" class="notes__error" role="alert">{{ error }}</p>
+        <template v-if="slug && notes.length && !noteId" #actions>
+          <button type="button" class="note-btn" @click="router.push({ name: 'space', params: { slug } })">当成一本书来读</button>
+        </template>
+      </NoteShelf>
     </aside>
 
     <section v-if="note" class="notes__main">
       <header class="notes__head">
-        <button type="button" class="notes__link notes__back" @click="go(null)">← 全部笔记</button>
-        <input
-          ref="titleBox"
-          v-model="title"
-          class="notes__title"
-          type="text"
-          maxlength="120"
-          aria-label="笔记标题"
-          data-test="note-title"
-        />
+        <div class="notes__name">
+          <button type="button" class="note-btn notes__back" data-test="note-back" @click="back">← 笔记夹</button>
+          <input
+            ref="titleBox"
+            v-model="title"
+            class="notes__title"
+            type="text"
+            maxlength="120"
+            aria-label="笔记标题"
+            data-test="note-title"
+          />
+        </div>
         <div class="notes__tools">
           <span class="notes__status" :data-status="status" role="status" data-test="note-status">{{ STATUS[status] }} · {{ count }} 字</span>
-          <button v-if="status === 'failed'" type="button" class="notes__link" @click="editor.flush()">重试</button>
+          <button v-if="status === 'failed'" type="button" class="note-btn" @click="editor.flush()">重试</button>
           <div class="notes__modes" role="group" aria-label="显示方式">
-            <button type="button" :aria-pressed="mode === 'write'" @click="mode = 'write'">写</button>
-            <button v-if="!isCompact" type="button" :aria-pressed="mode === 'both'" @click="mode = 'both'">对照</button>
-            <button type="button" :aria-pressed="mode === 'read'" data-test="note-read" @click="mode = 'read'">看</button>
+            <button type="button" class="note-btn" :aria-pressed="mode === 'write'" @click="mode = 'write'">写</button>
+            <button v-if="!isCompact" type="button" class="note-btn" :aria-pressed="mode === 'both'" @click="mode = 'both'">对照</button>
+            <button type="button" class="note-btn" :aria-pressed="mode === 'read'" data-test="note-read" @click="mode = 'read'">看</button>
           </div>
-          <button type="button" class="notes__btn" :aria-pressed="panelOpen" data-test="note-panel" @click="panelOpen = !panelOpen">
+          <button type="button" class="note-btn" :aria-pressed="panelOpen" data-test="note-panel" @click="panelOpen = !panelOpen">
             AI 与关联
           </button>
-          <button type="button" class="notes__link" @click="router.push({ name: 'doc', params: { slug: note.slug, nodeId: note.id } })">
+          <button type="button" class="note-btn" @click="router.push({ name: 'doc', params: { slug: note.slug, nodeId: note.id } })">
             提问 / 测验
           </button>
-          <button type="button" class="notes__link" data-test="note-delete" @click="remove">删除</button>
+          <button type="button" class="note-btn" :aria-pressed="moving" data-test="note-move" @click="moving = !moving">移动</button>
+          <button type="button" class="note-btn note-btn--danger" data-test="note-delete" @click="remove">删除</button>
+        </div>
+        <p v-if="error" class="notes__error" role="alert">{{ error }}</p>
+        <FolderPicker
+          v-if="moving"
+          :folders="folders"
+          :name="note.title"
+          :current="homeFolder"
+          @pick="moveOpen"
+          @close="moving = false"
+        />
+        <!-- 按下时不抢走正文的焦点，选区才留得住。 -->
+        <div v-if="mode !== 'read'" class="notes__write" role="toolbar" aria-label="输入工具" @mousedown.prevent>
+          <button type="button" class="note-btn note-btn--main" data-test="note-formula-open" @click="openFormula(false)">公式</button>
+          <button type="button" class="note-btn note-btn--main" data-test="note-ink-open" @click="openFormula(true)">手写公式</button>
+          <button type="button" class="note-btn" data-test="note-heading" @click="mark('## ')">标题</button>
+          <button type="button" class="note-btn" data-test="note-bold" @click="bold">加粗</button>
+          <button type="button" class="note-btn" data-test="note-list" @click="mark('- ')">列表</button>
         </div>
       </header>
+      <NoteFormula
+        v-if="formula && mode !== 'read'"
+        ref="formulaBox"
+        :tex="formula.tex"
+        :block="formula.block"
+        :ink="formula.ink"
+        :replacing="formula.old !== ''"
+        @insert="putFormula"
+        @close="formula = null"
+      />
       <div v-if="status === 'conflict'" class="notes__conflict" role="alert">
         <span>这篇笔记在别的页面或设备上改过。</span>
-        <button type="button" class="notes__btn" @click="resolveConflict(true)">用我现在写的</button>
-        <button type="button" class="notes__btn" @click="resolveConflict(false)">用那边的，我的另存一篇</button>
+        <button type="button" class="note-btn" @click="resolveConflict(true)">用我现在写的</button>
+        <button type="button" class="note-btn" @click="resolveConflict(false)">用那边的，我的另存一篇</button>
       </div>
       <div class="notes__panes" :data-mode="mode">
         <textarea
@@ -255,7 +384,7 @@ onMounted(() => {
           ref="area"
           v-model="body"
           class="notes__area"
-          placeholder="用 Markdown 写。[[笔记标题]] 关联另一篇，$x^2$ 写公式。"
+          placeholder="用 Markdown 写。[[笔记标题]] 关联另一篇，公式点上面的「公式」或「手写公式」。"
           aria-label="笔记正文"
           data-test="note-body"
           @select="onAreaSelect"
@@ -267,16 +396,14 @@ onMounted(() => {
         </div>
       </div>
     </section>
-    <section v-else class="notes__blank">
-      <p>选一篇笔记，或者新建一篇。</p>
-    </section>
+    <p v-else-if="noteId && !error" class="notes__blank">正在打开…</p>
 
     <aside v-if="note && panelOpen" class="notes__panel">
       <div class="notes__tabs" role="tablist">
-        <button type="button" role="tab" :aria-selected="tab === 'ai'" @click="tab = 'ai'">AI</button>
-        <button type="button" role="tab" :aria-selected="tab === 'links'" data-test="note-tab-links" @click="tab = 'links'">关联</button>
-        <button type="button" role="tab" :aria-selected="tab === 'modules'" data-test="note-tab-modules" @click="tab = 'modules'">互动模块</button>
-        <button v-if="isCompact" type="button" class="notes__tabs-close" @click="panelOpen = false">收起</button>
+        <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'ai'" @click="tab = 'ai'">AI</button>
+        <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'links'" data-test="note-tab-links" @click="tab = 'links'">关联</button>
+        <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'modules'" data-test="note-tab-modules" @click="tab = 'modules'">互动模块</button>
+        <button type="button" class="note-btn notes__tabs-close" @click="panelOpen = false">收起</button>
       </div>
       <!-- v-show：切到别的页签时，正在生成的结果不能中断。 -->
       <NoteAiPanel
@@ -299,14 +426,18 @@ onMounted(() => {
 <style scoped>
 .notes {
   display: grid;
-  grid-template-columns: 250px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   height: 100%;
   min-height: 0;
   color: var(--c-text);
 }
 
-.notes--panel {
-  grid-template-columns: 220px minmax(0, 1fr) minmax(320px, 26vw);
+.notes--open {
+  grid-template-columns: 270px minmax(0, 1fr);
+}
+
+.notes--open.notes--panel {
+  grid-template-columns: 250px minmax(0, 1fr) minmax(310px, 25vw);
 }
 
 .notes__list,
@@ -316,10 +447,12 @@ onMounted(() => {
   overflow-y: auto;
 }
 
-.notes__list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
+/* 没打开笔记：笔记夹铺满，内容居中。 */
+.notes:not(.notes--open) .notes__list {
+  padding: var(--sp-6) max(var(--sp-4), calc((100% - 1080px) / 2));
+}
+
+.notes--open .notes__list {
   border-right: 1px solid var(--c-border);
 }
 
@@ -327,59 +460,10 @@ onMounted(() => {
   border-left: 1px solid var(--c-border);
 }
 
-.notes__list-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.notes h1 {
-  margin: 0;
-  font-size: var(--fs-lg);
-}
-
-.notes ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
 .notes p {
   margin: 0;
 }
 
-.notes__item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  padding: var(--sp-3) var(--sp-2);
-  border: 0;
-  border-radius: var(--r-md);
-  background: none;
-  color: var(--c-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.notes__item:hover {
-  background: var(--c-bg-hover);
-}
-
-.notes__item[aria-current] {
-  background: var(--c-accent-soft);
-}
-
-.notes__item b,
-.notes__item span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.notes__item span,
-.notes__empty,
 .notes__blank,
 .notes__status {
   color: var(--c-text-muted);
@@ -406,13 +490,21 @@ onMounted(() => {
   border-bottom: 1px solid var(--c-border);
 }
 
-.notes__back {
-  display: none;
-  align-self: flex-start;
+.notes__name {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.notes__write {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
 }
 
 .notes__title {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 0;
   border: 0;
   background: none;
@@ -431,7 +523,7 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-2) var(--sp-3);
+  gap: var(--sp-2);
 }
 
 .notes__status {
@@ -451,86 +543,35 @@ onMounted(() => {
 
 .notes__modes {
   display: flex;
-  overflow: hidden;
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
 }
 
-.notes__modes button,
-.notes__tabs button {
-  min-height: 34px;
-  padding: 0 var(--sp-3);
-  border: 0;
-  background: none;
-  color: var(--c-text-muted);
-  font: inherit;
-  font-size: var(--fs-sm);
-  cursor: pointer;
+/* 三个连成一组，表示只能选一个。 */
+.notes__modes .note-btn {
+  margin-left: -1px;
+  border-radius: 0;
 }
 
-.notes__modes button[aria-pressed="true"] {
-  background: var(--c-accent-soft);
-  color: var(--c-accent);
+.notes__modes .note-btn:first-child {
+  border-radius: 10px 0 0 10px;
+}
+
+.notes__modes .note-btn:last-child {
+  border-radius: 0 10px 10px 0;
+}
+
+.notes__modes .note-btn[aria-pressed="true"] {
+  z-index: 1;
 }
 
 .notes__tabs {
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
   margin-bottom: var(--sp-4);
-  border-bottom: 1px solid var(--c-border);
-}
-
-.notes__tabs button[aria-selected="true"] {
-  box-shadow: inset 0 -2px 0 var(--c-accent);
-  color: var(--c-text);
-  font-weight: 650;
 }
 
 .notes__tabs-close {
   margin-left: auto;
-}
-
-.notes__btn {
-  min-height: 34px;
-  padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-  background: var(--c-bg-elev);
-  color: var(--c-text);
-  font: inherit;
-  font-size: var(--fs-sm);
-  cursor: pointer;
-}
-
-.notes__btn--main,
-.notes__btn[aria-pressed="true"] {
-  border-color: var(--c-accent);
-  color: var(--c-accent);
-}
-
-.notes__link {
-  min-height: 34px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--c-text-muted);
-  font: inherit;
-  font-size: var(--fs-sm);
-  text-align: left;
-  cursor: pointer;
-}
-
-.notes__link:hover {
-  color: var(--c-accent);
-}
-
-.notes__filter {
-  min-height: 38px;
-  padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-  background: var(--c-bg-elev);
-  color: var(--c-text);
-  font: inherit;
 }
 
 .notes__conflict {
@@ -588,22 +629,26 @@ onMounted(() => {
 
 /* 平板与手机：一次一栏。面板从下方盖上来，正文仍露出一截。 */
 @media (max-width: 1180px) {
-  .notes,
-  .notes--panel {
+  .notes--open,
+  .notes--open.notes--panel {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .notes__list {
-    border-right: 0;
-  }
-
-  .notes--open .notes__list,
-  .notes:not(.notes--open) .notes__blank {
+  .notes--open .notes__list {
     display: none;
   }
 
-  .notes__back {
-    display: block;
+  /* 一行放不下就横着滑，不挤掉写字的地方。 */
+  .notes__tools,
+  .notes__write {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 2px 0;
+    scrollbar-width: none;
+  }
+
+  .notes__status {
+    flex: none;
   }
 
   .notes__head {

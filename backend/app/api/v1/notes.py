@@ -20,7 +20,12 @@ from app.api.deps import CurrentUser
 from app.api.v1.ai import get_gateway
 from app.core.deps import DbSession
 from app.schemas.common import ok
-from app.services import access_service, note_ai_service, notes_service
+from app.services import (
+    access_service,
+    note_ai_service,
+    note_folder_service,
+    notes_service,
+)
 from app.services.ai_content_service import record_ai_reply, record_user_input
 from app.services.ai_gateway.gateway import AIGateway, GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
@@ -48,6 +53,29 @@ class NoteCreateIn(BaseModel):
 
     title: str = Field(default="", max_length=400)
     body: str = Field(default="", max_length=notes_service.MAX_BODY_CHARS)
+
+
+class NoteNewIn(NoteCreateIn):
+    """A new note and the folder it goes into; None is the top level."""
+
+    folder_id: uuid.UUID | None = None
+
+
+class FolderIn(BaseModel):
+    """A folder's name and where it sits; ``parent_id`` None is the top level."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=200)
+    parent_id: uuid.UUID | None = None
+
+
+class NoteMoveIn(BaseModel):
+    """Where to put a note."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    folder_id: uuid.UUID | None
 
 
 class NoteUpdateIn(NoteCreateIn):
@@ -82,21 +110,65 @@ def _frame(payload: dict[str, Any]) -> str:
 
 @router.get("", summary="我的笔记列表")
 async def list_notes(session: DbSession, current: CurrentUser) -> dict[str, Any]:
-    """The caller's notes, most recently edited first."""
-    return ok(await notes_service.list_notes(session, user_id=current.user_id))
+    """The caller's folders, and notes most recently edited first."""
+    data = await notes_service.list_notes(session, user_id=current.user_id)
+    data["folders"] = await note_folder_service.list_folders(session, user_id=current.user_id)
+    return ok(data)
 
 
 @router.post("", summary="新建笔记")
 async def create_note(
-    payload: NoteCreateIn, session: DbSession, current: CurrentUser
+    payload: NoteNewIn, session: DbSession, current: CurrentUser
 ) -> dict[str, Any]:
     """Create a note; the library itself appears with the first one."""
     note = await notes_service.create_note(
-        session, user_id=current.user_id, title=payload.title, body=payload.body
+        session,
+        user_id=current.user_id,
+        title=payload.title,
+        body=payload.body,
+        folder_id=payload.folder_id,
     )
     await session.commit()
     await session.refresh(note)
     return ok(await notes_service.note_detail(session, note))
+
+
+@router.post("/folders", summary="新建文件夹")
+async def create_folder(
+    payload: FolderIn, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Create a folder in the caller's notes."""
+    folder_id = await note_folder_service.create_folder(
+        session, user_id=current.user_id, name=payload.name, parent_id=payload.parent_id
+    )
+    await session.commit()
+    return ok({"id": str(folder_id)})
+
+
+@router.put("/folders/{folder_id}", summary="改名或移动文件夹")
+async def update_folder(
+    folder_id: uuid.UUID, payload: FolderIn, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Rename and/or move a folder with everything inside."""
+    await note_folder_service.update_folder(
+        session,
+        user_id=current.user_id,
+        folder_id=folder_id,
+        name=payload.name,
+        parent_id=payload.parent_id,
+    )
+    await session.commit()
+    return ok({"id": str(folder_id)})
+
+
+@router.delete("/folders/{folder_id}", summary="删除文件夹，内容移到上一级")
+async def delete_folder(
+    folder_id: uuid.UUID, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Remove a folder; no note is ever deleted with it."""
+    await note_folder_service.delete_folder(session, user_id=current.user_id, folder_id=folder_id)
+    await session.commit()
+    return ok({"deleted": str(folder_id)})
 
 
 @router.delete("/ai/{result_id}", summary="删除一条 AI 结果")
@@ -136,6 +208,18 @@ async def update_note(
     await session.commit()
     await session.refresh(note)
     return ok(await notes_service.note_detail(session, note))
+
+
+@router.put("/{note_id}/folder", summary="移动笔记")
+async def move_note(
+    note_id: uuid.UUID, payload: NoteMoveIn, session: DbSession, current: CurrentUser
+) -> dict[str, Any]:
+    """Put a note into another folder."""
+    await note_folder_service.move_note(
+        session, user_id=current.user_id, note_id=note_id, folder_id=payload.folder_id
+    )
+    await session.commit()
+    return ok({"id": str(note_id)})
 
 
 @router.delete("/{note_id}", summary="删除笔记")

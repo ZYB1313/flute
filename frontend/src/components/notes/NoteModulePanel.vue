@@ -51,7 +51,7 @@ onMounted(async () => {
     <ul v-if="modules.length">
       <li v-for="item in modules" :key="item.id">
         <span>{{ item.title }}<small>{{ item.kind_label }}</small></span>
-        <button type="button" class="nmp__btn" @click="emit('insert', moduleBlock(item.id, item.title))">插入</button>
+        <button type="button" class="note-btn" @click="emit('insert', moduleBlock(item.id, item.title))">插入</button>
       </li>
     </ul>
     <label>名称<input v-model="title" type="text" maxlength="80" placeholder="不填就用网页标题" /></label>
@@ -68,10 +68,10 @@ onMounted(async () => {
     </label>
     <p class="nmp__hint">在隔离环境里运行，不能联网：样式和脚本都要写在代码里，图片用 data: 地址。</p>
     <div class="nmp__row">
-      <button type="button" class="nmp__btn" :disabled="!html.trim()" @click="trying = !trying">
+      <button type="button" class="note-btn" :disabled="!html.trim()" @click="trying = !trying">
         {{ trying ? "收起试运行" : "试运行" }}
       </button>
-      <button type="button" class="nmp__btn" :disabled="!html.trim() || busy" data-test="own-html-save" @click="save">
+      <button type="button" class="note-btn" :disabled="!html.trim() || busy" data-test="own-html-save" @click="save">
         {{ busy ? "保存中…" : "保存并插入" }}
       </button>
     </div>
@@ -100,7 +100,7 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  min-height: 48px;
+  min-height: 54px;
   border-bottom: 1px solid var(--c-border);
 }
 
@@ -142,21 +142,7 @@ onMounted(async () => {
   gap: var(--sp-2);
 }
 
-.nmp__btn {
-  min-height: 38px;
-  padding: 0 var(--sp-3);
-  border: 1px solid var(--c-accent);
-  border-radius: var(--r-md);
-  background: var(--c-bg-elev);
-  color: var(--c-accent);
-  font: inherit;
-  cursor: pointer;
-}
 
-.nmp__btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
 
 .nmp__error {
   color: var(--c-danger);

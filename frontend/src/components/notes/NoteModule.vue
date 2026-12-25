@@ -31,7 +31,7 @@ async function run(): Promise<void> {
   <HtmlModule v-if="html !== null" :html="html" :title="name" />
   <div v-else class="cover" data-test="note-module">
     <span class="cover__name">{{ name || "互动模块" }}</span>
-    <button type="button" class="cover__run" :disabled="loading" @click="run">
+    <button type="button" class="note-btn note-btn--main" :disabled="loading" @click="run">
       {{ loading ? "打开中…" : "运行" }}
     </button>
     <span v-if="error" class="cover__error" role="alert">{{ error }}</span>
@@ -56,16 +56,6 @@ async function run(): Promise<void> {
   color: var(--c-text);
 }
 
-.cover__run {
-  min-height: 40px;
-  padding: 0 var(--sp-4);
-  border: 1px solid var(--c-accent);
-  border-radius: var(--r-md);
-  background: var(--c-bg-elev);
-  color: var(--c-accent);
-  font: inherit;
-  cursor: pointer;
-}
 
 .cover__error {
   width: 100%;

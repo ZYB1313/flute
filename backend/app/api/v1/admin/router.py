@@ -29,6 +29,7 @@ from app.api.v1.admin import (
     audit,
     channels,
     config,
+    disk_cleanup,
     imports,
     nodes,
     payments,
@@ -101,6 +102,9 @@ admin_router.include_router(channels.router)
 # I18: disk / memory watermarks with the actions they triggered, AI counters and
 # alert history. Numbers only — no charts and no threshold editors, by decree.
 admin_router.include_router(system_status.router)
+
+# v3.7.0 一键清理：只留申请、读结果，真正动手的是宿主机上的 disk_cleaner.sh。
+admin_router.include_router(disk_cleanup.router)
 
 # 自建库控制台（v1.3）：MinerU 令牌与拥堵、解析任务监控、用户额度、用量估算。
 # 与 channels 同款泄漏纪律：令牌明文/密永不出现在任何响应里。

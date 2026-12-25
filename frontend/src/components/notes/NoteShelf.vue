@@ -1,0 +1,338 @@
+<script setup lang="ts">
+/**
+ * 笔记夹：文件夹在前，笔记在后，点进文件夹看里面的。
+ *
+ * 没打开笔记时铺满页面，打开后缩成左侧一栏，是同一个组件。
+ */
+import { computed, nextTick, ref, watch } from "vue";
+
+import { toApiError } from "@/api/client";
+import { createFolder, deleteFolder, moveNote, updateFolder, type NoteListItem } from "@/api/notes";
+import FolderPicker from "@/components/notes/FolderPicker.vue";
+import { countIn, pathOf, trail, type NoteFolder } from "@/utils/noteFolders";
+
+const props = defineProps<{
+  folders: NoteFolder[];
+  notes: NoteListItem[];
+  /** 正在看的文件夹；null 是最外层。 */
+  folderId: string | null;
+  activeId?: string;
+  loading: boolean;
+}>();
+const emit = defineEmits<{ open: [id: string]; enter: [folder: string | null]; create: []; changed: [] }>();
+
+type Form =
+  | { kind: "create" | "rename"; name: string }
+  | { kind: "delete" }
+  | { kind: "move"; note?: NoteListItem };
+const form = ref<Form | null>(null);
+const nameBox = ref<HTMLInputElement | null>(null);
+const busy = ref(false);
+const error = ref<string | null>(null);
+const filter = ref("");
+
+const path = computed(() => trail(props.folders, props.folderId));
+const here = computed(() => path.value.at(-1) ?? null);
+const query = computed(() => filter.value.trim().toLowerCase());
+const subfolders = computed(() =>
+  props.folders
+    .filter((f) => (query.value ? f.name.toLowerCase().includes(query.value) : f.parent_id === props.folderId))
+    .sort((a, b) => a.name.localeCompare(b.name, "zh-CN", { numeric: true })),
+);
+const shown = computed(() =>
+  props.notes.filter((n) =>
+    query.value
+      ? `${n.title} ${n.excerpt}`.toLowerCase().includes(query.value)
+      : (n.folder_id ?? null) === props.folderId,
+  ),
+);
+
+const plain = (text: string): string => text.replace(/[#>*`$\[\]]/g, "").trim() || "空白笔记";
+
+function ask(next: Form): void {
+  error.value = null;
+  form.value = next;
+  if ("name" in next) void nextTick(() => nameBox.value?.select());
+}
+
+async function run(work: () => Promise<unknown>): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = null;
+  try {
+    await work();
+    form.value = null;
+    emit("changed");
+  } catch (err) {
+    error.value = toApiError(err).message;
+  } finally {
+    busy.value = false;
+  }
+}
+
+function submitName(): void {
+  const current = form.value;
+  if (!current || !("name" in current) || !current.name.trim()) return;
+  const folder = here.value;
+  void run(() =>
+    current.kind === "create"
+      ? createFolder(current.name, props.folderId)
+      : updateFolder(folder!.id, current.name, folder!.parent_id),
+  );
+}
+
+function remove(): void {
+  const folder = here.value;
+  if (!folder) return;
+  void run(async () => {
+    await deleteFolder(folder.id);
+    emit("enter", folder.parent_id);
+  });
+}
+
+function move(to: string | null): void {
+  const current = form.value;
+  if (current?.kind !== "move") return;
+  const folder = here.value;
+  void run(() => (current.note ? moveNote(current.note.id, to) : updateFolder(folder!.id, folder!.name, to)));
+}
+
+watch(() => props.folderId, () => {
+  form.value = null;
+  error.value = null;
+});
+</script>
+
+<template>
+  <section class="shelf" aria-label="我的笔记">
+    <header class="shelf__head">
+      <nav v-if="here" class="shelf__path" aria-label="所在位置">
+        <button type="button" class="note-btn note-btn--small" data-test="folder-root" @click="emit('enter', null)">我的笔记</button>
+        <template v-for="f in path.slice(0, -1)" :key="f.id">
+          <span aria-hidden="true">/</span>
+          <button type="button" class="note-btn note-btn--small" @click="emit('enter', f.id)">{{ f.name }}</button>
+        </template>
+        <span aria-hidden="true">/</span>
+      </nav>
+      <h1>{{ here?.name ?? "我的笔记" }}</h1>
+      <div class="shelf__row">
+        <button type="button" class="note-btn note-btn--main" data-test="note-new" @click="emit('create')">新建笔记</button>
+        <button type="button" class="note-btn" data-test="folder-new" @click="ask({ kind: 'create', name: '' })">新建文件夹</button>
+        <slot name="actions" />
+        <!-- 正在写的时候左栏只留新建，整理文件夹回到笔记夹再做。 -->
+        <template v-if="here && !activeId">
+          <button type="button" class="note-btn" data-test="folder-rename" @click="ask({ kind: 'rename', name: here.name })">改名</button>
+          <button type="button" class="note-btn" data-test="folder-move" @click="ask({ kind: 'move' })">移动</button>
+          <button type="button" class="note-btn note-btn--danger" data-test="folder-delete" @click="ask({ kind: 'delete' })">删除文件夹</button>
+        </template>
+      </div>
+      <form v-if="form && 'name' in form" class="shelf__form" @submit.prevent="submitName" @keydown.esc="form = null">
+        <input
+          ref="nameBox"
+          v-model="form.name"
+          type="text"
+          maxlength="60"
+          :aria-label="form.kind === 'create' ? '新文件夹的名字' : '文件夹的新名字'"
+          placeholder="文件夹名字，比如：高等数学"
+          data-test="folder-name"
+        />
+        <button type="submit" class="note-btn note-btn--main" :disabled="busy || !form.name.trim()" data-test="folder-ok">
+          {{ form.kind === "create" ? "建好" : "改好" }}
+        </button>
+        <button type="button" class="note-btn" @click="form = null">取消</button>
+      </form>
+      <div v-else-if="form?.kind === 'delete'" class="shelf__form" role="alert">
+        <span>删除文件夹「{{ here?.name }}」？里面的笔记和文件夹会移到上一级，不会被删除。</span>
+        <button type="button" class="note-btn note-btn--danger" :disabled="busy" data-test="folder-delete-ok" @click="remove">删除文件夹</button>
+        <button type="button" class="note-btn" @click="form = null">取消</button>
+      </div>
+      <FolderPicker
+        v-else-if="form?.kind === 'move'"
+        :key="form.note?.id ?? here?.id"
+        class="shelf__form"
+        :folders="folders"
+        :name="form.note?.title ?? here?.name ?? ''"
+        :current="form.note ? (form.note.folder_id ?? null) : (here?.parent_id ?? null)"
+        :moving="form.note ? undefined : here?.id"
+        @pick="move"
+        @close="form = null"
+      />
+      <p v-if="error" class="shelf__error" role="alert">{{ error }}</p>
+      <slot />
+      <input v-if="notes.length > 5" v-model="filter" class="shelf__filter" type="search" placeholder="在全部笔记里找" aria-label="在全部笔记里找" />
+    </header>
+
+    <ul v-if="subfolders.length" class="shelf__grid">
+      <li v-for="f in subfolders" :key="f.id">
+        <button type="button" class="shelf__card shelf__card--folder" data-test="folder-item" @click="filter = ''; emit('enter', f.id)">
+          <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+            <path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.4c.6 0 1.2.3 1.6.7L12 6.5h6.5A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z" fill="currentColor" />
+          </svg>
+          <span class="shelf__text">
+            <b>{{ f.name }}</b>
+            <small>{{ countIn(folders, notes, f.id) }} 篇笔记</small>
+          </span>
+        </button>
+      </li>
+    </ul>
+    <ul v-if="shown.length" class="shelf__grid">
+      <li v-for="n in shown" :key="n.id" class="shelf__note">
+        <button type="button" class="shelf__card" :aria-current="n.id === activeId ? 'page' : undefined" data-test="note-item" @click="emit('open', n.id)">
+          <span class="shelf__text">
+            <b>{{ n.title }}</b>
+            <small>{{ query ? pathOf(folders, n.folder_id ?? null) : plain(n.excerpt) }}</small>
+          </span>
+        </button>
+        <button v-if="!activeId" type="button" class="note-btn note-btn--small" :aria-label="`移动「${n.title}」`" data-test="note-item-move" @click="ask({ kind: 'move', note: n })">移动</button>
+      </li>
+    </ul>
+    <p v-if="!loading && !subfolders.length && !shown.length" class="shelf__empty">
+      <template v-if="query">没有找到。换个词试试。</template>
+      <template v-else-if="here">这个文件夹还是空的。可以在这里新建笔记，或者把别处的笔记移过来。</template>
+      <template v-else>还没有笔记。写下第一篇后，它会自动进入知识图谱，也能拿来问 AI、出测验题。</template>
+    </p>
+  </section>
+</template>
+
+<style scoped>
+.shelf,
+.shelf__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.shelf {
+  gap: var(--sp-4);
+}
+
+.shelf h1,
+.shelf p,
+.shelf ul {
+  margin: 0;
+  padding: 0;
+}
+
+.shelf h1 {
+  font-size: var(--fs-xl);
+  overflow-wrap: anywhere;
+}
+
+.shelf__path,
+.shelf__row,
+.shelf__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.shelf__path {
+  color: var(--c-text-faint);
+}
+
+.shelf__form {
+  padding: var(--sp-3);
+  border-radius: var(--r-lg);
+  background: var(--c-bg-sunken);
+  font-size: var(--fs-sm);
+}
+
+.shelf__form input,
+.shelf__filter {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-border-strong);
+  border-radius: 10px;
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font: inherit;
+  /* 小于 16px 时 iOS 聚焦会整页放大。 */
+  font-size: 1rem;
+}
+
+.shelf__filter {
+  flex: none;
+  width: 100%;
+  max-width: 420px;
+}
+
+.shelf__error {
+  color: var(--c-danger);
+  font-size: var(--fs-sm);
+}
+
+/* 左栏里只放得下一列，铺满时自动排成几列。 */
+.shelf__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+  gap: var(--sp-2) var(--sp-3);
+  list-style: none;
+}
+
+.shelf__grid li {
+  min-width: 0;
+}
+
+.shelf__note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.shelf__card {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-width: 0;
+  min-height: 62px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border-strong);
+  border-radius: 12px;
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.shelf__card:hover,
+.shelf__card[aria-current] {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.shelf__card:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
+.shelf__card--folder svg {
+  flex: none;
+  color: var(--c-accent);
+}
+
+.shelf__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.shelf__text b,
+.shelf__text small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shelf__text small,
+.shelf__empty {
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+}
+</style>

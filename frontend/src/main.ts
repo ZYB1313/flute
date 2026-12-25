@@ -19,6 +19,7 @@ import { router } from "./router";
 // 必须放在 base.css 之前：base.css 里的 .katex 覆盖规则要能赢过它。
 import "katex/dist/katex.min.css";
 import "./styles/base.css";
+import "./styles/notes.css";
 
 const app = createApp(App);
 

@@ -46,13 +46,14 @@ async function save(): Promise<void> {
     <button
       v-if="!saved"
       type="button"
+      class="note-btn note-btn--small"
       :disabled="busy"
       data-test="save-to-note"
       @click="save"
     >
       {{ busy ? "保存中…" : "存成笔记" }}
     </button>
-    <button v-else type="button" @click="router.push({ name: 'notes', params: { noteId: saved } })">
+    <button v-else type="button" class="note-btn note-btn--small" @click="router.push({ name: 'notes', params: { noteId: saved } })">
       已存好，去看看
     </button>
     <span v-if="error" role="alert">{{ error }}</span>
@@ -66,19 +67,5 @@ async function save(): Promise<void> {
   color: var(--c-danger);
 }
 
-.save-note button {
-  min-height: 30px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--c-text-muted);
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
 
-.save-note button:hover {
-  color: var(--c-accent);
-}
 </style>

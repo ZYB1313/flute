@@ -18,6 +18,7 @@ import EmptyState from "@/components/common/EmptyState.vue";
 import NicknameDialog from "@/components/NicknameDialog.vue";
 import { spacePaletteByIndex } from "@/composables/useSpacePalette";
 import { useAccessStore } from "@/stores/access";
+import { isNotesSlug } from "@/utils/noteText";
 import { useAuthStore } from "@/stores/auth";
 import { useProjectStore } from "@/stores/project";
 import { useReaderStore } from "@/stores/reader";
@@ -399,6 +400,9 @@ function open(slug: string): void {
   void router.push({ name: "space", params: { slug } });
 }
 
+/** 「我的笔记」有自己的入口卡片，书架里不再重复列一次。 */
+const books = computed(() => (store.spaces ?? []).filter((s) => !isNotesSlug(s.slug)));
+
 /** 进入自建库页面；试用态跳试用锁落地页（v1.9，后端同步 403 TRIAL_BLOCKED）。 */
 function openSelfBuild(): void {
   if (access.isTrial) {
@@ -663,8 +667,37 @@ function openSelfBuild(): void {
             </span>
           </button>
         </li>
+        <!-- 我的笔记：每个账号都有，紧挨着自建库。 -->
+        <li class="home__cell" :style="{ '--enter-delay': '30ms' }">
+          <button
+            class="notes-card"
+            type="button"
+            data-test="home-notes"
+            aria-label="我的笔记：写笔记、管理文件夹"
+            @click="router.push({ name: 'notes' })"
+          >
+            <span class="notes-card__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 3.5h9l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19V5A1.5 1.5 0 0 1 6 3.5z" />
+                <path d="M8.5 11h7M8.5 15h4.5" />
+              </svg>
+            </span>
+            <span class="space-card__body">
+              <span class="space-card__name">我的笔记</span>
+              <span class="space-card__desc">写笔记、手写公式，用文件夹整理</span>
+              <span class="space-card__meta">
+                <span class="notes-card__tag">仅自己可见</span>
+              </span>
+            </span>
+            <span class="notes-card__arrow" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+                <path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
+          </button>
+        </li>
         <li
-          v-for="(space, index) in store.spaces ?? []"
+          v-for="(space, index) in books"
           :key="space.id"
           class="home__cell"
           :data-space-id="space.id"
@@ -742,7 +775,7 @@ function openSelfBuild(): void {
       </ul>
 
       <EmptyState
-        v-if="!store.spacesLoading && !store.spaces?.length"
+        v-if="!store.spacesLoading && !books.length"
         variant="no-access"
         title="暂无站长提供的知识库"
         description="你的激活码还没有关联任何知识库。你可以用上面的「自建库」上传自己的 PDF、Word、Excel、Markdown 或 PPT，或联系站长确认授权范围。"
@@ -1194,6 +1227,62 @@ function openSelfBuild(): void {
 .space-card--create:hover .space-card__plus {
   color: var(--c-text);
   border-color: var(--c-text-muted);
+}
+
+/* 我的笔记：尺寸与书卡片一致，用主色填底，进首页第一眼就能看到。 */
+.notes-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  width: 100%;
+  height: 100%;
+  padding: var(--sp-4);
+  border: 1px solid var(--c-accent);
+  border-radius: 18px;
+  background: var(--c-accent-soft);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.notes-card:hover {
+  box-shadow: var(--shadow-2);
+  transform: translateY(-3px);
+}
+
+.notes-card:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
+.notes-card__icon,
+.notes-card__arrow {
+  display: grid;
+  flex: none;
+  place-items: center;
+  background: var(--c-accent);
+  color: var(--c-text-inverse);
+}
+
+.notes-card__icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+}
+
+.notes-card__arrow {
+  align-self: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+}
+
+.notes-card__tag {
+  color: var(--c-accent);
+  font-weight: 560;
 }
 
 .space-card__body {

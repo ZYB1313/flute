@@ -156,7 +156,7 @@ def _stub_rag(monkeypatch: pytest.MonkeyPatch) -> None:
     """
 
     async def _fake_retrieve(
-        session: Any, scope: Any, *, space_id: Any, query: str, limit: int = 4
+        session: Any, scope: Any, *, space_id: Any, query: str, limit: int = 4, **kwargs: Any
     ) -> list[Passage]:
         return [Passage(title="极限与连续", text="epsilon 的定义", score=1.0)]
 

@@ -94,7 +94,7 @@ const priceText = computed(() => {
   if (q.trial_left !== null && pending.value.length > q.trial_left) {
     return `一个式子算一次。试用还可用 ${q.trial_left} 次，这里有 ${pending.value.length} 个式子，只会识别前 ${q.trial_left} 个。`;
   }
-  return `手写识别单独收费，不含在题价里：${props.multi ? "每个式子成功" : "成功"}一次 ${q.price} Credits，没认出来不扣${trial}。余额 ${q.balance}。`;
+  return `手写识别单独收费：${props.multi ? "每个式子成功" : "成功"}一次 ${q.price} Credits，没认出来不扣${trial}。余额 ${q.balance}。`;
 });
 
 function trace(ctx: CanvasRenderingContext2D, points: Point[], width: number): void {
@@ -374,8 +374,8 @@ onBeforeUnmount(() => {
           grouping
             ? "把属于同一个式子的笔迹圈起来，或者从上面划过去，它们就归成一个式子。"
             : formulas.length > 1
-              ? `看起来有 ${formulas.length} 个式子，会分开识别、分开判定。分得不对可以改。`
-              : "写了不止一个式子？可以分开识别、分开判定。"
+              ? `看起来有 ${formulas.length} 个式子，会逐个识别。分得不对可以改。`
+              : "写了不止一个式子？可以分开，逐个识别。"
         }}
       </p>
       <div class="ink__actions">

@@ -24,7 +24,12 @@ from app.models.link import Link
 from app.models.node import Node, NodeContent
 from app.models.space import Space
 from app.models.user import User
-from app.services import ai_chart_service, note_ai_service, notes_service
+from app.services import (
+    ai_chart_service,
+    note_ai_service,
+    note_folder_service,
+    notes_service,
+)
 from app.services.content import build_graph
 from app.services.rag_context import Passage
 from app.services.rag_retrieval import cite_sources, retrieve_passages
@@ -268,3 +273,68 @@ def test_each_formula_keeps_its_own_verdict(checks, judged, expected) -> None:
 
     model = (full(judged[0]), judged[1]) if judged else None
     assert combine_part_verdicts(full(checks), model) == (full(expected[0]), expected[1])
+
+
+async def test_folders_hold_notes_without_breaking_links_or_losing_anything(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session, "folders-v370@example.com")
+    other = await _user(session, "folders-other@example.com")
+    svc = note_folder_service
+
+    async def paths() -> dict[str, str]:
+        rows = await session.execute(select(Node.title, Node.path).where(Node.kind == NodeKind.MD))
+        return dict(rows.tuples().all())
+
+    math = await svc.create_folder(session, user_id=user.id, name="极限", parent_id=None)
+    sub = await svc.create_folder(session, user_id=user.id, name="例题.md", parent_id=math)
+    note = await notes_service.create_note(
+        session, user_id=user.id, title="极限", body="", folder_id=sub
+    )
+    # 文件夹与笔记同名：链接只认笔记。
+    source = await _note(session, user, "导数", "见 [[极限]]")
+    assert await _links(session, source) == [note.id]
+    assert (await paths())["极限"] == "极限/例题/极限.md"
+
+    with pytest.raises(Conflict):
+        await svc.create_folder(session, user_id=user.id, name="极限", parent_id=None)
+    with pytest.raises(BadRequest):
+        await svc.update_folder(
+            session, user_id=user.id, folder_id=math, name="极限", parent_id=sub
+        )
+    with pytest.raises(NotFound):
+        await svc.move_note(session, user_id=other.id, note_id=note.id, folder_id=None)
+    with pytest.raises(NotFound):
+        await svc.delete_folder(session, user_id=other.id, folder_id=math)
+    foreign = await svc.create_folder(session, user_id=other.id, name="别人的", parent_id=None)
+    with pytest.raises(NotFound):
+        await svc.move_note(session, user_id=user.id, note_id=note.id, folder_id=foreign)
+
+    await svc.update_folder(session, user_id=user.id, folder_id=math, name="数_学", parent_id=None)
+    await session.refresh(note)
+    assert note.path == "数_学/例题/极限.md"
+    await _save(session, user, note, "数列极限", "正文")
+    assert note.path == "数_学/例题/数列极限.md"
+
+    # 删掉的笔记不会随文件夹一起没了，撤销后落在上一级。
+    await notes_service.delete_note(session, user_id=user.id, note_id=note.id)
+    await svc.move_note(session, user_id=user.id, note_id=source.id, folder_id=sub)
+    await svc.delete_folder(session, user_id=user.id, folder_id=sub)
+    await session.refresh(note)
+    back = await notes_service.restore_note(session, user_id=user.id, note_id=note.id)
+    assert back.path == "数_学/数列极限.md"
+    assert (await paths())["导数"] == "数_学/导数.md"
+    listed = await notes_service.list_notes(session, user_id=user.id)
+    assert {n["folder_id"] for n in listed["notes"]} == {str(math)}
+    folders = await svc.list_folders(session, user_id=user.id)
+    assert folders == [{"id": str(math), "name": "数_学", "parent_id": None}]
+
+    deep: uuid.UUID | None = None
+    for n in range(5):
+        deep = await svc.create_folder(session, user_id=user.id, name=f"层{n}", parent_id=deep)
+    with pytest.raises(BadRequest):
+        await svc.create_folder(session, user_id=user.id, name="第六层", parent_id=deep)
+    with pytest.raises(BadRequest):
+        await svc.update_folder(
+            session, user_id=user.id, folder_id=math, name="数_学", parent_id=deep
+        )

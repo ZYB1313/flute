@@ -151,3 +151,33 @@ async def test_trial_user_has_notes_ai_counts_and_nothing_exports(
         signed = await http.post("/api/v1/highlights/export/sign", json={})
         text = (await http.get(signed.json()["data"]["url"])).text
     assert "书里的句子" in text and "笔记原句" not in text
+
+
+async def test_folder_routes_speak_the_frontend_contract(
+    db: AsyncSession,  # noqa: F811
+    session_factory: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> None:
+    user = await _trial_user(db, email=f"folder-{uuid.uuid4().hex[:8]}@example.com")
+    await db.commit()
+    app = _app(_NoteGateway(), session_factory, _auth_context(user))
+    app.include_router(notes.router, prefix="/api/v1")
+    base = "/api/v1/notes"
+    async with _client(app) as http:
+        assert (await http.get(base)).json()["data"] == {"slug": None, "notes": [], "folders": []}
+        made = await http.post(f"{base}/folders", json={"name": "高数", "parent_id": None})
+        folder = made.json()["data"]["id"]
+        inner = await http.post(f"{base}/folders", json={"name": "极限", "parent_id": folder})
+        sub = inner.json()["data"]["id"]
+        note = await http.post(base, json={"title": "ε-δ", "body": "", "folder_id": sub})
+        assert note.json()["data"]["folder_id"] == sub, note.text
+        note_id = note.json()["data"]["id"]
+        moved = await http.put(f"{base}/{note_id}/folder", json={"folder_id": folder})
+        body = {"name": "极限论", "parent_id": None}
+        renamed = await http.put(f"{base}/folders/{sub}", json=body)
+        gone = await http.delete(f"{base}/folders/{folder}")
+        assert [r.status_code for r in (moved, renamed, gone)] == [200, 200, 200]
+        blank = await http.post(f"{base}/folders", json={"name": "  ", "parent_id": None})
+        assert blank.status_code == 400
+        data = (await http.get(base)).json()["data"]
+    assert data["folders"] == [{"id": sub, "name": "极限论", "parent_id": None}]
+    assert [n["folder_id"] for n in data["notes"]] == [None]
