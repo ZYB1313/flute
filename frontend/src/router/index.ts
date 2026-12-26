@@ -322,6 +322,13 @@ const routes = [
         meta: { admin: true, title: "系统状态" },
       },
       {
+        // v4.0.1 一键更新：从 GitHub 拉取最新代码并上线。
+        path: "updates",
+        name: "admin-updates",
+        component: () => import("@/views/admin/AdminUpdateView.vue"),
+        meta: { admin: true, title: "系统更新" },
+      },
+      {
         path: "audit",
         name: "admin-audit",
         component: () => import("@/views/admin/AdminAuditView.vue"),

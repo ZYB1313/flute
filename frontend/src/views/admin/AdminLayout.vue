@@ -54,6 +54,8 @@ const menuOptions: MenuOption[] = [
   // 1.2.1 任务B：用户发给 AI 的内容（站主改约 I20），查看 + 导出 .md。
   { label: "用户 AI 内容", key: "admin-ai-content" },
   { label: "系统状态", key: "admin-system" },
+  // v4.0.1 一键更新紧跟系统状态：两者都是「服务器本身」的事。
+  { label: "系统更新", key: "admin-updates" },
   { label: "审计日志", key: "admin-audit" },
   { label: "站点配置", key: "admin-config" },
   { label: "上传知识库", key: "admin-imports" },

@@ -129,6 +129,15 @@ services:
     <<: *backend-common
     container_name: kbsite-app
     command: ["api"]
+    # v4.0.1 一键更新：后台只能往 requests/ 放申请单，进度与日志只读。
+    # 宿主机目录由 scripts/install_updater.sh 建立；没装执行器时后台显示“未安装”，不影响网站。
+    # YAML 列表不能合并，所以这里把 backend-volumes 的两项抄一遍。
+    volumes:
+      - attachments:/data/storage
+      - backups:/data/backup
+      - ${FLUTE_UPDATER_DIR:-/opt/flute-updater}/requests:/data/updater/requests
+      - ${FLUTE_UPDATER_DIR:-/opt/flute-updater}/state:/data/updater/state:ro
+      - ${FLUTE_UPDATER_DIR:-/opt/flute-updater}/logs:/data/updater/logs:ro
     expose:
       - "8000"
     healthcheck:
@@ -240,6 +249,8 @@ services:
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api/v1}
         VITE_APP_TITLE: ${VITE_APP_TITLE:-Flute}
+        # v4.0.1：版本号（提交号前 7 位）。一键更新执行器构建时传入，前端据此提示“有新版本”。
+        VITE_BUILD_SHA: ${BUILD_SHA:-dev}
     image: kbsite-frontend:latest
     container_name: kbsite-frontend
     restart: unless-stopped

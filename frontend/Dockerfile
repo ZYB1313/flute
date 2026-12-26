@@ -41,8 +41,11 @@ COPY . .
 
 ARG VITE_API_BASE_URL=/api/v1
 ARG VITE_APP_TITLE=Flute
+# v4.0.1：版本号，由一键更新执行器传入（compose 的 BUILD_SHA），用于“有新版本”提示。
+ARG VITE_BUILD_SHA=dev
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
-    VITE_APP_TITLE=${VITE_APP_TITLE}
+    VITE_APP_TITLE=${VITE_APP_TITLE} \
+    VITE_BUILD_SHA=${VITE_BUILD_SHA}
 
 # `npm run build` runs `vue-tsc --noEmit` before `vite build`, so a type error
 # fails the image build rather than shipping a broken bundle. That is the point

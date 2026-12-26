@@ -41,6 +41,7 @@ from app.api.v1.admin import (
     spaces,
     sponsor,
     system_status,
+    updates,
     users,
     versions,
 )
@@ -128,3 +129,6 @@ admin_router.include_router(solve.router)
 admin_router.include_router(pbl.router)
 # v4.0.0 AI 课程工作室（/admin/pbl/studio）。
 admin_router.include_router(pbl_studio.router)
+
+# v4.0.1 一键更新：只提交申请、读进度；真正执行的是宿主机上的 flute-updater 执行器。
+admin_router.include_router(updates.router)

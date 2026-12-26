@@ -26,6 +26,7 @@ import { computed, onMounted, ref, watch } from "vue";
 
 import CodeFloatingWidget from "@/components/common/CodeFloatingWidget.vue";
 import ChartNotifier from "@/components/ai/charts/ChartNotifier.vue";
+import NewVersionNotice from "@/components/common/NewVersionNotice.vue";
 import WelcomeOverlay from "@/components/common/WelcomeOverlay.vue";
 import WelfareClaimDialog from "@/components/common/WelfareClaimDialog.vue";
 import TrialExpiredModal from "@/components/trial/TrialExpiredModal.vue";
@@ -143,6 +144,8 @@ watch(
           <TrialFloatingBar />
           <ChartNotifier />
           <WelfareClaimDialog />
+          <!-- v4.0.1 网站更新后提示刷新；旧分块加载失败时自动整页刷新。 -->
+          <NewVersionNotice />
         </n-message-provider>
       </n-dialog-provider>
     </n-loading-bar-provider>

@@ -1,0 +1,19 @@
+[Unit]
+Description=Flute one-click updater (reads requests from the admin console)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=FLUTE_UPDATER_CONF=/etc/flute-updater.conf
+ExecStart=/usr/local/lib/flute-updater/flute-updater.sh
+# 执行器换用新版本时会正常退出，由 systemd 立刻按新文件重启。
+Restart=always
+RestartSec=5
+# 构建/更新进行中不要被随意打断：停止时给足时间。
+TimeoutStopSec=1800
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

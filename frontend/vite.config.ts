@@ -1,14 +1,36 @@
 import { fileURLToPath, URL } from "node:url";
 
 import vue from "@vitejs/plugin-vue";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+
+/**
+ * v4.0.1：构建时在 dist 里写一份 version.json（提交号 + 构建时间）。
+ * 已打开的页面定时读它，和自己打包时的版本号一比，就知道服务器上已经是新版本了。
+ * 走 nginx 的 SPA 兜底路由，那里统一 no-cache，所以总能读到最新的一份。
+ */
+function versionFile(): Plugin {
+  return {
+    name: "kbsite-version-file",
+    apply: "build",
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "version.json",
+        source: JSON.stringify({
+          sha: process.env.VITE_BUILD_SHA || "dev",
+          built_at: new Date().toISOString(),
+        }),
+      });
+    },
+  };
+}
 
 // The dev proxy is what lets the frontend call `/api/v1/...` without a
 // CORS preflight: the browser only ever talks to the Vite origin, and Vite
 // forwards to the backend container. In production nginx does the same job
 // (see deploy/nginx), so application code can always use a relative base URL.
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), versionFile()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
