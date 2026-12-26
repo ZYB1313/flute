@@ -15,6 +15,8 @@ const brief = ref("");
 const count = ref(2);
 const sourceCode = ref("");
 const sourceRef = ref("");
+/** v3.9.0：engineering 出带互动实验（sim）的工程类草稿，模型只能用已注册的仿真模型。 */
+const domain = ref<"math" | "engineering">("math");
 const generating = ref(false);
 const error = ref("");
 const reason = ref("");
@@ -44,6 +46,7 @@ async function generate(): Promise<void> {
       count: count.value,
       source_code: sourceCode.value.trim() || undefined,
       source_ref: sourceRef.value.trim() || undefined,
+      ...(domain.value === "engineering" ? { domain: "engineering" as const } : {}),
     });
     items.value = data.items;
     reason.value = data.reason;
@@ -94,6 +97,16 @@ function edit(item: PblDraftItem): void {
         />
         <span class="pblx-field__help" :style="{ color: briefLength > 0 && briefLength < 30 ? 'var(--c-warning)' : undefined }">
           {{ briefLength }} / 6000 字{{ briefLength > 0 && briefLength < 30 ? `，还差 ${30 - briefLength} 字` : "" }}
+        </span>
+      </div>
+      <div class="pblx-field">
+        <label for="pbl-draft-domain">草稿类型</label>
+        <select id="pbl-draft-domain" v-model="domain" class="pblx-select" data-test="pbl-draft-domain">
+          <option value="math">数学类（选择、数值、公式等题型）</option>
+          <option value="engineering">工程类 · 互动实验（机器人等，含 sim 实验步）</option>
+        </select>
+        <span v-if="domain === 'engineering'" class="pblx-field__help">
+          AI 只能使用已注册的仿真模型；每个实验的参考参数会在校验时由服务器复算，做不出来的草稿会标红。
         </span>
       </div>
       <div class="pblx-form-grid pblx-form-grid--three">

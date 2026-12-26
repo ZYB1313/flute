@@ -18,6 +18,8 @@ __all__ = [
     "Input",
     "Metric",
     "SimModel",
+    "catalog",
+    "catalog_text",
     "evaluate",
     "goal_met",
     "values_for",
@@ -75,3 +77,45 @@ def evaluate(
     metrics = model.run(values_for(model, step, chosen))
     missed = [g["id"] for g in step["goals"] if not goal_met(g, metrics[g["metric"]])]
     return metrics, missed
+
+
+def catalog() -> list[dict[str, Any]]:
+    """Every registered model with its inputs and metrics (for the console and AI drafts)."""
+    return [
+        {
+            "id": m.id,
+            "title": m.title,
+            "inputs": [
+                {
+                    "id": i.id,
+                    "label": i.label,
+                    "unit": i.unit,
+                    "default": i.default,
+                    "low": i.low,
+                    "high": i.high,
+                }
+                for i in m.inputs
+            ],
+            "metrics": [{"id": x.id, "label": x.label, "unit": x.unit} for x in m.metrics],
+        }
+        for m in MODELS.values()
+    ]
+
+
+def _unit(unit: str) -> str:
+    return f"（{unit}）" if unit else ""
+
+
+def catalog_text() -> str:
+    """The catalog as compact text, for the engineering draft prompt."""
+    lines: list[str] = []
+    for m in MODELS.values():
+        inputs = "；".join(
+            f"{i.id}={i.label}{_unit(i.unit)} 默认{i.default:g} 范围[{i.low:g},{i.high:g}]"
+            for i in m.inputs
+        )
+        metrics = "；".join(
+            f"{x.id}={x.label}{_unit(x.unit)}" for x in m.metrics
+        )
+        lines.append(f"- {m.id}：{m.title}\n  输入：{inputs}\n  指标：{metrics}")
+    return "\n".join(lines)

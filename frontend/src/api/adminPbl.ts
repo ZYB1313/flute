@@ -309,7 +309,27 @@ export const generatePblDrafts = (body: {
   count: number;
   source_code?: string;
   source_ref?: string;
+  /** v3.9.0：engineering 出带互动实验的工程类草稿；不传即数学类。 */
+  domain?: "engineering";
 }): Promise<{ items: PblDraftItem[]; reason: string }> => adminPost("/admin/pbl/drafts", body);
+
+/** v3.9.0：互动实验可用的仿真模型（输入的默认值与硬边界、可写目标的指标）。 */
+export interface PblSimModelInput {
+  id: string;
+  label: string;
+  unit: string;
+  default: number;
+  low: number;
+  high: number;
+}
+export interface PblSimModel {
+  id: string;
+  title: string;
+  inputs: PblSimModelInput[];
+  metrics: { id: string; label: string; unit: string }[];
+}
+export const listPblSimModels = (): Promise<{ items: PblSimModel[] }> =>
+  adminGet<{ items: PblSimModel[] }>("/admin/pbl/sim-models");
 
 export const listPblSources = (): Promise<{ items: PblSourceRow[] }> =>
   adminGet<{ items: PblSourceRow[] }>("/admin/pbl/sources");

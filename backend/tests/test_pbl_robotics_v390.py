@@ -14,9 +14,11 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.v1.pbl import _sim_facts
+from app.models.pbl import PblMicro
 from app.services.pbl import admin_ops, judge
 from app.services.pbl.projection import answer_view, public_id, step_view
 from app.services.pbl.prompts import COACH_GUARD, coach_prompt, guard_for, load_prompt
@@ -495,8 +497,12 @@ async def test_admin_lists_engineering_prompts_separately(factory: Any) -> None:
         "pbl_coach_eng_modeling",
         "pbl_coach_eng_solving",
         "pbl_coach_eng_expression",
+        "pbl_card_draft_eng",
     }
-    assert all("守则" in i["guard"] for i in eng["items"])
+    assert "pbl_card_draft_eng" not in {i["name"] for i in math}
+    guards = {i["name"]: i["guard"] for i in eng["items"]}
+    assert all("守则" in g for n, g in guards.items() if n.startswith("pbl_coach_eng_"))
+    assert '{"items"' in guards["pbl_card_draft_eng"]
     assert created.status_code == 200, created.text
 
 
@@ -507,3 +513,52 @@ def test_values_for_layers_defaults_fixed_and_learner() -> None:
     values = values_for(model, step, {"kp": 3})
     assert values["kp"] == 3 and values["tau"] == 0.15 and values["setpoint"] == 24
     assert values["friction"] == model.defaults()["friction"]
+
+
+async def test_console_lists_sim_models(factory: Any) -> None:
+    """Authors see every model's inputs, bounds and metrics, straight from the registry."""
+    admin = await new_user(factory, admin=True)
+    async with client_for(factory, admin) as console:
+        items = (await console.get("/api/v1/admin/pbl/sim-models")).json()["data"]["items"]
+    assert {m["id"] for m in items} == set(MODELS)
+    gimbal = next(m for m in items if m["id"] == "gimbal_pid")
+    kp = next(i for i in gimbal["inputs"] if i["id"] == "kp")
+    expected = {"id": "kp", "label": "比例 Kp", "unit": ""}
+    expected |= {"default": 5.0, "low": 0.0, "high": 120.0}
+    assert kp == expected
+    assert {"id": "overshoot_pct", "label": "超调", "unit": "%"} in gimbal["metrics"]
+
+
+async def test_engineering_drafts_use_the_catalog_and_are_self_checked(factory: Any) -> None:
+    """Engineering drafts get the engineering prompt, the model catalog and a robotics example;
+    a draft whose reference cannot pass comes back flagged, and nothing is stored."""
+    admin = await new_user(factory, admin=True)
+    good = copy.deepcopy(BY_CODE["robot-ballistics"])
+    good["code"] = "draft-robot-one"
+    bad = copy.deepcopy(BY_CODE["robot-ballistics"])
+    bad["code"] = "draft-robot-two"
+    bad["steps"][3]["reference"] = {"pitch_deg": 12}
+    gateway = Gateway(json.dumps({"items": [good, bad]}, ensure_ascii=False))
+    brief = "机器人发射机构打远处装甲板总是偏低的真实技术问题。" * 3
+    body = {"brief": brief, "count": 2, "domain": "engineering"}
+    async with client_for(factory, admin, gateway) as console:
+        data = (await console.post("/api/v1/admin/pbl/drafts", json=body)).json()["data"]
+    assert [bool(i["errors"]) for i in data["items"]] == [False, True]
+    assert any("题目会做不出来" in e for e in data["items"][1]["errors"])
+    system, user = gateway.calls[0][0]["content"], gateway.calls[0][1]["content"]
+    assert "工程课程设计者" in system and "kind 为 sim" in system
+    assert "可用的仿真模型" in user and "gimbal_pid" in user and "overshoot_pct" in user
+    assert '"model": "gimbal_pid"' in user  # 示例取机器人包，模型照着学 sim 的字段
+    async with factory() as session:
+        assert await session.scalar(select(func.count()).select_from(PblMicro)) == 0
+
+
+async def test_math_drafts_are_unchanged(factory: Any) -> None:
+    """Without a domain the old prompt and the maths example are used."""
+    admin = await new_user(factory, admin=True)
+    gateway = Gateway(json.dumps({"items": []}))
+    body = {"brief": "一个关于检测误报的真实问题。" * 4, "count": 1}
+    async with client_for(factory, admin, gateway) as console:
+        await console.post("/api/v1/admin/pbl/drafts", json=body)
+    system, user = gateway.calls[0][0]["content"], gateway.calls[0][1]["content"]
+    assert "大学数学知识点" in system and "可用的仿真模型" not in user

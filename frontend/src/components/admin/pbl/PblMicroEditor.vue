@@ -6,7 +6,7 @@
  * 保持可读的 JSON 编辑器并把校验交给服务端。这样新增步骤类型时，后台无需
  * 跟着复制一套校验规则。
  */
-import { computed, ref } from "vue";
+import { computed, defineAsyncComponent, ref } from "vue";
 
 import {
   createPblMicro,
@@ -70,6 +70,17 @@ const contentJson = ref(
     2,
   ),
 );
+
+/** v3.9.0：有互动实验时才加载预览（它会拉模型目录并带上整套实验台）。 */
+const PblSimPreview = defineAsyncComponent(() => import("./PblSimPreview.vue"));
+const hasSim = computed(() => {
+  try {
+    const parsed = JSON.parse(contentJson.value) as { steps?: unknown };
+    return Array.isArray(parsed?.steps) && parsed.steps.some((s) => (s as { kind?: unknown })?.kind === "sim");
+  } catch {
+    return false;
+  }
+});
 
 const errors = ref<string[]>(props.blockers ?? []);
 const warnings = ref<string[]>(props.warnings ?? []);
@@ -484,6 +495,13 @@ function removeKnowledge(index: number): void {
             保留 JSON 双引号；公式反斜杠需写成两个。可直接从 AI 拆解草稿或“导入与导出”模板复制结构。
           </span>
         </div>
+      </div>
+    </details>
+
+    <details v-if="hasSim" class="pblx-details" open data-test="pbl-editor-sim-preview">
+      <summary>互动实验预览</summary>
+      <div class="pblx-details__body">
+        <PblSimPreview :content-json="contentJson" />
       </div>
     </details>
 

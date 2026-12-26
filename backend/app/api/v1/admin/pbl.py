@@ -112,6 +112,8 @@ class DraftBody(_Body):
     count: int = Field(default=2, ge=1, le=3)
     source_code: str = Field(default="", max_length=64)
     source_ref: str = Field(default="", max_length=200)
+    #: v3.9.0：engineering 出带互动实验（sim）的工程类草稿。
+    domain: Literal["math", "engineering"] = "math"
 
 
 class PromptBody(_Body):
@@ -585,14 +587,23 @@ async def template(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
     )
 
 
+@router.get("/sim-models", summary="互动实验可用的仿真模型")
+async def sim_models(current: CurrentAdmin) -> dict[str, Any]:
+    """Registered models with inputs, bounds and metrics: what a ``sim`` step may use."""
+    from app.services.pbl.sim import catalog
+
+    return ok({"items": catalog()})
+
+
 @router.post("/drafts", summary="卡点拆解工作台：AI 出草稿")
 async def make_drafts(
     body: DraftBody, request: Request, gateway: Gateway, session: DbSession, current: CurrentAdmin
 ) -> dict[str, Any]:
     """Generate draft packs; nothing is stored until the operator saves them."""
-    example = admin_ops.starter_pack()["micros"][0]
+    bundle = "robotics" if body.domain == "engineering" else "starter"
+    example = admin_ops.bundled_pack(bundle)["micros"][0]
     packs, reason = await coach.draft_micros(
-        session, gateway, brief=body.brief, count=body.count, example=example
+        session, gateway, brief=body.brief, count=body.count, example=example, domain=body.domain
     )
     items = []
     for pack in packs:
@@ -608,6 +619,7 @@ async def make_drafts(
         "draft",
         wanted=body.count,
         got=len(items),
+        domain=body.domain,
     )
     await session.commit()
     return ok({"items": items, "reason": reason})
@@ -926,7 +938,7 @@ async def list_prompts(
         .all()
     )
     items = []
-    engineering = set(prompts.ENGINEERING_PERSONAS.values())
+    engineering = prompts.ENGINEERING_PROMPTS
     for name, default in prompts.PROMPTS.items():
         if (name in engineering) != (domain == "engineering"):
             continue

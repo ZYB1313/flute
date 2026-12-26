@@ -85,6 +85,10 @@ describe("adminPbl API 契约", () => {
     const draftBody = { brief: "一个真实问题的摘要".repeat(4), count: 2, source_code: "s1" };
     await api.generatePblDrafts(draftBody);
     expect(client.adminPost).toHaveBeenLastCalledWith("/admin/pbl/drafts", draftBody);
+    await api.generatePblDrafts({ ...draftBody, domain: "engineering" });
+    expect(client.adminPost).toHaveBeenLastCalledWith("/admin/pbl/drafts", { ...draftBody, domain: "engineering" });
+    await api.listPblSimModels();
+    expect(client.adminGet).toHaveBeenLastCalledWith("/admin/pbl/sim-models");
   });
 
   it("内容源 CRUD 与审核", async () => {

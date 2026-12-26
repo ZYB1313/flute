@@ -308,7 +308,13 @@ async def write_path_review(session: AsyncSession, gateway: Any, *, material: st
 
 
 async def draft_micros(
-    session: AsyncSession, gateway: Any, *, brief: str, count: int, example: dict[str, Any]
+    session: AsyncSession,
+    gateway: Any,
+    *,
+    brief: str,
+    count: int,
+    example: dict[str, Any],
+    domain: str = "math",
 ) -> tuple[list[dict[str, Any]], str]:
     """Generate draft packs for the operator's workbench.
 
@@ -318,6 +324,8 @@ async def draft_micros(
         brief: the operator's description of the real problem (facts only).
         count: how many packs to ask for.
         example: one complete pack, so the model copies field names exactly.
+        domain: ``math`` (choice/numeric steps) or ``engineering`` (v3.9.0: interactive
+            ``sim`` steps built only from the registered models, listed in the prompt).
 
     Returns:
         tuple[list[dict], str]: raw packs (unvalidated) and a failure reason.
@@ -325,9 +333,16 @@ async def draft_micros(
     from app.services.pbl import settings as pbl_settings
 
     channel_id = await pbl_settings.ai_channel_id(session)
-    system, _version = await load_prompt(session, "pbl_card_draft")
+    engineering = domain == "engineering"
+    name = "pbl_card_draft_eng" if engineering else "pbl_card_draft"
+    system, _version = await load_prompt(session, name)
+    models = ""
+    if engineering:
+        from app.services.pbl.sim import catalog_text
+
+        models = f"【可用的仿真模型（只能用这些输入名和指标名）】\n{catalog_text()}\n\n"
     user = (
-        f"【要拆解的真实问题】\n{brief[:6000]}\n\n【数量】{count} 个\n\n"
+        f"【要拆解的真实问题】\n{brief[:6000]}\n\n【数量】{count} 个\n\n{models}"
         "【字段示例，只学格式不学内容】\n"
         f"{json.dumps(example, ensure_ascii=False)}"
     )

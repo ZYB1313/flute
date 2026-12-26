@@ -22,6 +22,7 @@ const api = vi.hoisted(() => ({
   exportPblPack: vi.fn(),
   getPblTemplate: vi.fn(),
   generatePblDrafts: vi.fn(),
+  listPblSimModels: vi.fn(),
   listPblSources: vi.fn(),
   createPblSource: vi.fn(),
   updatePblSource: vi.fn(),
