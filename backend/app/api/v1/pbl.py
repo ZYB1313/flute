@@ -105,6 +105,8 @@ class CoachBody(_Body):
 
     question: str = Field(min_length=1, max_length=600)
     persona: Literal["modeling", "solving", "expression"] | None = None
+    #: v3.9.0：互动实验步里学生此刻的参数。教练拿到的结果由服务器按这组参数复算。
+    sim_values: dict[str, float] | None = Field(default=None, max_length=8)
 
 
 class RateBody(_Body):
@@ -682,7 +684,38 @@ async def _coach_limit(session: AsyncSession) -> int:
         return _DEFAULT_COACH_LIMIT
 
 
-def _stage_facts(run: PblSession, bundle: sessions.Bundle) -> dict[str, str]:
+def _sim_facts(step: dict[str, Any], chosen: dict[str, float] | None) -> str:
+    """An experiment in words: what can be tuned, the goals, and the learner's current result.
+
+    结果由服务器按学生发来的参数复算；能达标的参考参数不进上下文。
+    """
+    from app.services.pbl.judge import format_metric, sim_values
+    from app.services.pbl.sim import MODELS, evaluate
+
+    model = MODELS[step["model"]]
+    knobs = "、".join(
+        f"{p['label']}（{format_metric(p['min'])}~{format_metric(p['max'])}{p['unit']}）"
+        for p in step["params"]
+    )
+    goals = "；".join(g["label"] for g in step["goals"])
+    lines = [f"可调：{knobs}", f"达标条件：{goals}"]
+    values = sim_values(step, {"values": chosen}) if chosen else None
+    if values is not None:
+        metrics, missed = evaluate(step, values)
+        mine = "、".join(
+            f"{p['label']}={format_metric(values[p['id']])}{p['unit']}" for p in step["params"]
+        )
+        shown = "、".join(
+            f"{m.label}={format_metric(metrics[m.id])}{m.unit}" for m in model.metrics
+        )
+        left = "、".join(g["label"] for g in step["goals"] if g["id"] in missed) or "（全部达标）"
+        lines += [f"他现在的参数：{mine}", f"服务器算出的结果：{shown}", f"还没达标：{left}"]
+    return "\n".join(lines)
+
+
+def _stage_facts(
+    run: PblSession, bundle: sessions.Bundle, sim_values: dict[str, float] | None = None
+) -> dict[str, str]:
     """What the coach may know: the learner's side of the table, no answers."""
     if run.act <= 1:
         stage, current, hints = "第一幕：读情境、写预判", bundle.micro.question, ""
@@ -705,6 +738,9 @@ def _stage_facts(run: PblSession, bundle: sessions.Bundle) -> dict[str, str]:
         else:
             stage = f"第三幕：落子，正在做「{step['title']}」"
             current = step["prompt_md"]
+            if step["kind"] == "sim":
+                # 实验数据放前面：教练上下文按字数截断，题面可以少，学生的结果不能丢。
+                current = f"{_sim_facts(step, sim_values)}\n题目：{current}"
             hints = "；".join(step["hints"][:3])
     return {
         "scenario": bundle.micro.scenario_md,
@@ -768,9 +804,10 @@ async def ask_coach(
     messages = await coach.build_coach_messages(
         session,
         persona=persona,
-        facts=_stage_facts(run, bundle),
+        facts=_stage_facts(run, bundle, body.sim_values),
         history=list(run.coach_log or []),
         question=question,
+        subject=bundle.micro.subject,
     )
     run.coach_count += 1
     sessions.add_event(session, user_id, "coach", run=run, act=run.act, persona=persona)

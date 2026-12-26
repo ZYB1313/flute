@@ -8,9 +8,10 @@
 import { renderTex } from "@/composables/tex";
 import { computed } from "vue";
 
-import type { StepAnswer, StepFace } from "@/api/pbl";
+import type { SimAnswer, StepAnswer, StepFace } from "@/api/pbl";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import PlotBoard from "@/components/pbl/PlotBoard.vue";
+import SimLab from "@/components/pbl/sim/SimLab.vue";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
 
 const props = defineProps<{
@@ -25,11 +26,15 @@ const picked = computed(() => (Array.isArray(props.modelValue) ? props.modelValu
 const text = computed(() => (typeof props.modelValue === "string" ? props.modelValue : ""));
 const keyed = computed<Record<string, unknown>>(() =>
   props.modelValue && typeof props.modelValue === "object" && !Array.isArray(props.modelValue)
-    ? props.modelValue
+    ? (props.modelValue as Record<string, unknown>)
     : {},
 );
 const filled = computed(() => keyed.value as Record<string, string>);
 const points = computed(() => keyed.value as Record<string, [number, number]>);
+const simAnswer = computed<SimAnswer | null>(() => {
+  const v = props.modelValue as SimAnswer | null;
+  return v && typeof v === "object" && "values" in v ? v : null;
+});
 
 function choose(id: string): void {
   if (!props.step.multi) {
@@ -86,6 +91,15 @@ function isWrong(id: string): boolean {
         <AiMarkdown inline :text="o.text" />
       </label>
     </fieldset>
+
+    <SimLab
+      v-else-if="step.kind === 'sim'"
+      :step="step"
+      :model-value="simAnswer"
+      :wrong="wrong"
+      :disabled="disabled"
+      @update:model-value="emit('update:modelValue', $event)"
+    />
 
     <div v-else-if="step.kind === 'numeric'" class="numeric">
       <label

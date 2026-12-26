@@ -1040,3 +1040,10 @@ html[data-theme="dark"] .pblx-btn--primary {
     transition: none;
   }
 }
+
+/* v3.9.0：提示词按学科领域切换 */
+.pblx-prompt-domain {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 14px;
+}

@@ -9,6 +9,7 @@ import {
   activatePblPrompt,
   addPblPrompt,
   listPblPrompts,
+  type PblPromptDomain,
   type PblPromptRow,
 } from "@/api/adminPbl";
 import { toApiError } from "@/api/client";
@@ -22,6 +23,8 @@ const flash = ref("");
 const actionError = ref("");
 const busyKey = ref("");
 const selectedName = ref("");
+/** v3.9.0：数学类与工程类（机器人等）各有一组教练提示词。 */
+const domain = ref<PblPromptDomain>("math");
 
 const version = ref("");
 const content = ref("");
@@ -36,7 +39,7 @@ async function load(keepSelection = true): Promise<void> {
   loading.value = true;
   error.value = "";
   try {
-    const data = await listPblPrompts();
+    const data = await listPblPrompts(domain.value);
     items.value = data.items;
     if (!keepSelection || !data.items.some((item) => item.name === selectedName.value)) {
       selectedName.value = data.items[0]?.name ?? "";
@@ -46,6 +49,14 @@ async function load(keepSelection = true): Promise<void> {
   } finally {
     loading.value = false;
   }
+}
+
+function switchDomain(next: PblPromptDomain): void {
+  if (domain.value === next) return;
+  domain.value = next;
+  flash.value = "";
+  actionError.value = "";
+  void load(false);
 }
 
 function choose(name: string): void {
@@ -117,6 +128,31 @@ onMounted(() => load(false));
         <p>提示源按版本管理：改文案不是改旧版，而是冻结旧版、新增一个版本。可回退任一历史版本，无需重新部署。</p>
       </div>
       <button type="button" class="pblx-btn" :disabled="loading" @click="load()">刷新</button>
+    </div>
+
+    <div class="pblx-prompt-domain" role="tablist" aria-label="提示词所属学科">
+      <button
+        type="button"
+        role="tab"
+        class="pblx-btn"
+        :class="{ 'pblx-btn--primary': domain === 'math' }"
+        :aria-selected="domain === 'math'"
+        data-test="pbl-prompt-domain-math"
+        @click="switchDomain('math')"
+      >
+        数学类
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="pblx-btn"
+        :class="{ 'pblx-btn--primary': domain === 'engineering' }"
+        :aria-selected="domain === 'engineering'"
+        data-test="pbl-prompt-domain-engineering"
+        @click="switchDomain('engineering')"
+      >
+        工程类（机器人等）
+      </button>
     </div>
 
     <p v-if="flash" class="pblx-notice pblx-notice--success" role="status" data-test="pbl-prompt-flash">{{ flash }}</p>

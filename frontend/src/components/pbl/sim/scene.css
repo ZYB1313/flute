@@ -1,0 +1,111 @@
+/* 互动实验场景的共用样式（v3.9.0）。 */
+.scene {
+  min-width: 0;
+}
+.scene--split {
+  display: grid;
+  grid-template-columns: minmax(140px, 0.7fr) minmax(0, 1.8fr);
+  gap: var(--sp-3);
+  align-items: center;
+}
+/* 跟着实验台的宽度走（容器查询），而不是跟着整个窗口。 */
+@container (max-width: 430px) {
+  .scene--split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .scene__top {
+    max-width: 240px;
+    margin: 0 auto;
+  }
+}
+.scene--stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.scene svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.scene__top,
+.scene__view {
+  border-radius: var(--r-md);
+  background: var(--c-bg-sunken);
+}
+.scene__ring {
+  fill: none;
+  stroke: var(--c-border-strong);
+  stroke-dasharray: 3 4;
+}
+.scene__body {
+  fill: var(--c-bg-elev);
+  stroke: var(--c-text-muted);
+  stroke-width: 1.5;
+}
+.scene__hub {
+  fill: var(--c-text-muted);
+}
+.scene__barrel {
+  stroke: var(--c-accent);
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+.scene__target {
+  stroke: var(--c-project);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+}
+.scene__label {
+  fill: var(--c-project);
+  font-size: 11px;
+}
+.scene__value {
+  fill: var(--c-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.scene__hint {
+  fill: var(--c-text-faint);
+  font-size: 10px;
+}
+.scene__ok {
+  fill: var(--c-success);
+  stroke: var(--c-success);
+}
+.scene__bad {
+  fill: var(--c-danger);
+  stroke: var(--c-danger);
+}
+.scene__handle {
+  cursor: grab;
+  touch-action: none;
+}
+.scene__handle:active {
+  cursor: grabbing;
+}
+.scene__caption {
+  margin: 0;
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+}
+.scene__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-xs);
+}
+.scene__chips li {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--co-answer-bg);
+  color: var(--co-answer-title);
+  font-variant-numeric: tabular-nums;
+}
+.scene__chips li.is-bad {
+  background: var(--co-danger-bg);
+  color: var(--co-danger-title);
+}

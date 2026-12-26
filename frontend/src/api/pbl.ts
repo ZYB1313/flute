@@ -144,7 +144,40 @@ export interface TableCell {
   given?: string | number;
 }
 
-export type StepKind = "choice" | "numeric" | "formula" | "table" | "plot" | "text";
+export type StepKind = "choice" | "numeric" | "formula" | "table" | "plot" | "text" | "sim";
+
+/** v3.9.0 互动实验：学生可调的一个量。 */
+export interface SimParam {
+  id: string;
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+  step: number;
+  start: number;
+}
+
+/** 达标条件。目标本身就是任务，所以下发；能达标的参数不下发。 */
+export interface SimGoal {
+  id: string;
+  metric: string;
+  op: "<=" | ">=" | "<" | ">";
+  value: number;
+  label: string;
+}
+
+export interface SimMetricSpec {
+  id: string;
+  label: string;
+  unit: string;
+}
+
+/** 互动实验的作答：参数、试了几组、最近的实验记录（服务器复算，不信任浏览器的结论）。 */
+export interface SimAnswer {
+  values: Record<string, number>;
+  trials: number;
+  log: { values: Record<string, number>; ok: boolean }[];
+}
 
 /** 一步的题面；哪些字段有值取决于 kind。 */
 export interface StepFace {
@@ -168,6 +201,12 @@ export interface StepFace {
   connect?: boolean;
   handles?: PlotHandle[];
   placeholder?: string;
+  model?: string;
+  fixed?: Record<string, number>;
+  params?: SimParam[];
+  goals?: SimGoal[];
+  metrics?: SimMetricSpec[];
+  min_trials?: number;
 }
 
 export interface OpenStep extends StepFace {
@@ -199,6 +238,7 @@ export type StepAnswer =
   | string[]
   | Record<string, string>
   | Record<string, [number, number]>
+  | SimAnswer
   | null;
 
 export interface ChapterLink {
@@ -453,13 +493,15 @@ export async function* streamCoach(
   id: string,
   question: string,
   signal?: AbortSignal,
+  simValues?: Record<string, number> | null,
 ): AsyncGenerator<CoachEvent> {
   const response = await fetchSseWithRefresh(`${BASE_URL}/pbl/sessions/${enc(id)}/coach`, {
     method: "POST",
     credentials: "include",
     signal,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question }),
+    // v3.9.0：互动实验步带上学生此刻的参数，服务器复算结果后交给教练。
+    body: JSON.stringify(simValues ? { question, sim_values: simValues } : { question }),
   });
   if (!response.ok || !response.body) {
     let message = friendlyHttpMessage(response.status);

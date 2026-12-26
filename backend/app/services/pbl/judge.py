@@ -1,4 +1,4 @@
-"""Deterministic judging for the thread act and the six step kinds.
+"""Deterministic judging for the thread act and the seven step kinds.
 
 零模型（规划 §6.2「判定尽量确定性」）。只有两处会把决定权交出去，且都由调用方
 处理：公式题符号判定返回 ``uncertain``、一句话题的语义档位。
@@ -21,9 +21,12 @@ __all__ = [
     "TIER_VAGUE",
     "UNCERTAIN",
     "UNREADABLE",
+    "check_sim",
     "check_step",
     "check_thread",
+    "format_metric",
     "next_pin",
+    "sim_values",
     "text_tier",
     "within",
 ]
@@ -45,7 +48,9 @@ DEFER: Final[str] = "defer"
 def within(value: float, answer: float, tol: float, tol_type: str) -> bool:
     """Whether ``value`` matches ``answer`` inside the authored tolerance."""
     limit = tol * abs(answer) if tol_type == "rel" and answer else tol
-    return abs(value - answer) <= limit + 1e-9 * max(1.0, abs(answer))
+    # 浮点余量随量级缩放（v3.9.0）：旧写法固定给 1e-9 的绝对余量，答案是 1e-10 量级
+    # （电容、时间常数）时，学生填 0 也会被判对。
+    return abs(value - answer) <= limit + 1e-9 * max(abs(answer), limit)
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +187,8 @@ def check_step(step: dict[str, Any], answer: Any) -> dict[str, Any]:
         return _check_table(step, answer)
     if kind == "plot":
         return _check_plot(step, answer)
+    if kind == "sim":
+        return check_sim(step, answer)
     return _result(DEFER)
 
 
@@ -210,7 +217,7 @@ def _check_numeric(step: dict[str, Any], answer: Any) -> dict[str, Any]:
     parsed: dict[str, float] = {}
     unreadable: list[str] = []
     for spec in step["fields"]:
-        number = parse_number(values.get(spec["id"]))
+        number = parse_number(values.get(spec["id"]), str(spec.get("unit") or ""))
         if number is None:
             unreadable.append(spec["id"])
         else:
@@ -300,6 +307,73 @@ def _check_plot(step: dict[str, Any], answer: Any) -> dict[str, Any]:
     if not wrong:
         return _result(CORRECT)
     return _result(INCORRECT, ask or "标出来的点还不在位：它应该满足图上的哪个条件？", wrong)
+
+
+# ---------------------------------------------------------------------------
+# 互动实验（v3.9.0）
+# ---------------------------------------------------------------------------
+
+
+def format_metric(value: float) -> str:
+    """A metric the way a learner reads it: at most three significant decimals."""
+    if abs(value - round(value)) < 1e-9 and abs(value) < 1e9:
+        return str(round(value))
+    digits = 1 if abs(value) >= 100 else 2 if abs(value) >= 1 else 3
+    return f"{value:.{digits}f}".rstrip("0").rstrip(".")
+
+
+def sim_values(step: dict[str, Any], answer: Any) -> dict[str, float] | None:
+    """The learner's values for the step's params, or None when any is missing / out of range."""
+    raw = answer.get("values") if isinstance(answer, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    values: dict[str, float] = {}
+    for param in step["params"]:
+        number = parse_number(raw.get(param["id"]))
+        if number is None:
+            return None
+        if not param["min"] - 1e-9 <= number <= param["max"] + 1e-9:
+            return None
+        values[param["id"]] = number
+    return values
+
+
+def check_sim(step: dict[str, Any], answer: Any) -> dict[str, Any]:
+    """Re-run the model on the server and check every goal.
+
+    浏览器里的曲线只是预览；这里用服务器上的同一套公式复算，结果是唯一裁决。反馈报的
+    是**学生自己这次的结果**（「你这次超调 23.4%」），从不给出能达标的参数。
+    """
+    from app.services.pbl.sim import evaluate
+
+    values = sim_values(step, answer)
+    if values is None:
+        return _result(UNREADABLE, "参数没读到或超出了滑块范围，拖一下滑块再提交。")
+    trials = answer.get("trials") if isinstance(answer, dict) else 0
+    tried = trials if isinstance(trials, int) and not isinstance(trials, bool) else 0
+    need = int(step.get("min_trials", 1))
+    if tried < need:
+        return _result(
+            UNREADABLE,
+            f"这一步要多试几组再交：至少试 {need} 组，你现在试了 {max(tried, 0)} 组。"
+            "每次松开滑块都会记一组，看看结果怎么随参数变化。",
+        )
+    metrics, missed = evaluate(step, values)
+    if not missed:
+        return _result(CORRECT)
+    from app.services.pbl.sim import MODELS
+
+    model = MODELS[step["model"]]
+    goal = next(g for g in step["goals"] if g["id"] == missed[0])
+    spec = model.metric(goal["metric"])
+    unit = spec.unit if spec else ""
+    mine = format_metric(metrics[goal["metric"]])
+    head = f"还差「{goal['label']}」：你这次是 {mine}{unit}。"
+    passed = len(step["goals"]) - len(missed)
+    if passed:
+        head = f"{len(step['goals'])} 条里达到了 {passed} 条。{head}"
+    ask = goal.get("ask") or "先想清楚：要让这个指标往那个方向走，该动哪个参数？"
+    return _result(INCORRECT, f"{head}{ask}", missed)
 
 
 def text_tier(text: str, keywords: list[list[str]], *, min_chars: int = 10) -> str:

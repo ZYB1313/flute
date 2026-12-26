@@ -21,6 +21,7 @@ __all__ = [
     "BANNED_WORDS",
     "DIFFICULTIES",
     "DIMENSIONS",
+    "ENGINEERING_SUBJECTS",
     "LANGS",
     "SOURCE_KINDS",
     "STEP_KINDS",
@@ -28,6 +29,7 @@ __all__ = [
     "MicroDraft",
     "Report",
     "content_fingerprint",
+    "domain_of",
     "parse_number",
     "publish_blockers",
     "split_products",
@@ -48,7 +50,25 @@ DIFFICULTIES: Final[dict[str, str]] = {"intro": "入门", "standard": "标准", 
 LANGS: Final[dict[str, str]] = {"zh": "中文", "en": "English", "bilingual": "中英双语"}
 
 #: 建议学科。不是白名单——L2/L3 素材层会带来工科学科，加一个不该改代码。
-SUBJECTS: Final[tuple[str, ...]] = ("高等数学", "线性代数", "概率统计", "运筹优化", "数值计算")
+SUBJECTS: Final[tuple[str, ...]] = (
+    "高等数学",
+    "线性代数",
+    "概率统计",
+    "运筹优化",
+    "数值计算",
+    "机器人工程",
+)
+
+#: 工程类学科（v3.9.0）：教练换成工程语境的提示词。以后加电子设计、结构设计等，只改这里。
+ENGINEERING_SUBJECTS: Final[frozenset[str]] = frozenset(
+    {"机器人工程", "电子设计", "机械设计", "结构设计", "自动控制"}
+)
+
+
+def domain_of(subject: str) -> str:
+    """``engineering`` for an engineering subject, else ``math``."""
+    return "engineering" if subject.strip() in ENGINEERING_SUBJECTS else "math"
+
 
 STEP_KINDS: Final[dict[str, str]] = {
     "choice": "选择",
@@ -57,6 +77,7 @@ STEP_KINDS: Final[dict[str, str]] = {
     "table": "表格",
     "plot": "图上标点",
     "text": "一句话",
+    "sim": "互动实验",
 }
 
 SOURCE_KINDS: Final[dict[str, str]] = {
@@ -83,6 +104,15 @@ BANNED_WORDS: Final[tuple[str, ...]] = (
 
 _CODE_RE: Final = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
 _ID_RE: Final = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+_BIG_PREFIX: Final[dict[str, float]] = {"k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}
+_SMALL_PREFIX: Final[dict[str, float]] = {
+    "m": 1e-3,
+    "u": 1e-6,
+    "μ": 1e-6,
+    "µ": 1e-6,
+    "n": 1e-9,
+    "p": 1e-12,
+}
 _FULLWIDTH: Final = str.maketrans("０１２３４５６７８９．－＋％／，（）", "0123456789.-+%/,()")
 
 #: 公式里允许连写的函数名；其余连在一起的字母一律按相乘读。
@@ -149,15 +179,37 @@ class MicroDraft:
     demo_md: str
 
 
-def parse_number(value: Any) -> float | None:
+def _strip_unit(text: str, unit: str) -> tuple[str, bool]:
+    """Drop the field's own unit from the end of ``text`` (v3.9.0).
+
+    百分号不在此列：``25%`` 一直读作 0.25，带 ``%`` 单位的旧内容依赖这一点。
+    """
+    unit = unit.strip().replace(" ", "")
+    if not unit or unit == "%":
+        return text, False
+    aliases = {unit}
+    if unit in ("°", "度"):
+        aliases |= {"°", "度"}
+    for alias in sorted(aliases, key=len, reverse=True):
+        if text.endswith(alias) and len(text) > len(alias):
+            return text[: -len(alias)], True
+    return text, False
+
+
+def parse_number(value: Any, unit: str = "") -> float | None:
     """Read a number the way a student types it.
 
     接受 ``0.25`` / ``25%`` / ``1/4`` / ``3,000`` / ``1.2e3`` / ``1.2×10^3``，全角
     数字与负号也认。读不懂返回 ``None``——「没看懂你写的」和「你写错了」是两句
     不同的话，调用方必须区分。
 
+    v3.9.0：给了 ``unit`` 时，学生顺手写上的单位（``30°``、``0.6MPa``）会被去掉；
+    ``k`` / ``M`` / ``G`` 后缀总是认（``4.7k``）；``m`` / ``μ`` / ``n`` / ``p`` 只在
+    写了单位之后才当作前缀（``100nF``），免得把「米」读成「毫」。
+
     Args:
         value: raw input (str / int / float).
+        unit: the field's declared unit, if any.
 
     Returns:
         float | None: the parsed value, or None when unreadable.
@@ -172,6 +224,13 @@ def parse_number(value: Any) -> float | None:
         return None
     text = text.translate(_FULLWIDTH)
     text = text.replace("−", "-").replace("–", "-").replace(" ", "").replace(",", "")
+    text, had_unit = _strip_unit(text, unit)
+    prefix = 1.0
+    if len(text) > 1 and text[-2] in "0123456789.":
+        if text[-1] in _BIG_PREFIX:
+            text, prefix = text[:-1], _BIG_PREFIX[text[-1]]
+        elif had_unit and text[-1] in _SMALL_PREFIX:
+            text, prefix = text[:-1], _SMALL_PREFIX[text[-1]]
     text = re.sub(r"[×x*]10\^?\(?([+-]?\d{1,3})\)?$", r"e\1", text)
     scale = 1.0
     if text.endswith("%"):
@@ -190,6 +249,7 @@ def parse_number(value: Any) -> float | None:
             return None
     except (ValueError, OverflowError):
         return None
+    result *= prefix
     return result if result == result and abs(result) < 1e15 else None
 
 
@@ -595,6 +655,174 @@ def _step_text(raw: dict[str, Any], report: Report, path: str) -> dict[str, Any]
     }
 
 
+#: 互动实验的规模上限：一步最多调 6 个量、核对 5 个目标、要求试 10 次。
+_SIM_MAX_PARAMS: Final[int] = 6
+_SIM_MAX_GOALS: Final[int] = 5
+_SIM_MAX_TRIALS: Final[int] = 10
+
+
+def _sim_number(value: Any, report: Report, path: str, low: float, high: float) -> float | None:
+    """A finite number inside the model's hard bounds."""
+    number = parse_number(value)
+    if number is None:
+        report.err(path, "应为数字")
+        return None
+    if not low - 1e-9 <= number <= high + 1e-9:
+        report.err(path, f"{number:g} 超出模型允许的范围 [{low:g}, {high:g}]")
+        return None
+    return number
+
+
+def _sim_fixed(raw: dict[str, Any], model: Any, report: Report, path: str) -> dict[str, float]:
+    fixed_raw = raw.get("fixed") or {}
+    if not isinstance(fixed_raw, dict):
+        report.err(f"{path}fixed", "应为对象（输入名 → 数值）")
+        return {}
+    fixed: dict[str, float] = {}
+    for key, value in fixed_raw.items():
+        spec = model.input(str(key))
+        if spec is None:
+            report.err(f"{path}fixed.{key}", f"模型「{model.id}」没有这个输入")
+            continue
+        number = _sim_number(value, report, f"{path}fixed.{key}", spec.low, spec.high)
+        if number is not None:
+            fixed[spec.id] = number
+    return fixed
+
+
+def _sim_params(
+    raw: dict[str, Any], model: Any, report: Report, path: str, fixed: dict[str, float]
+) -> list[dict[str, Any]]:
+    params: list[dict[str, Any]] = []
+    for here, item in _objects(raw, "params", report, path):
+        spec = model.input(str(item.get("id") or ""))
+        if spec is None:
+            report.err(f"{here}id", f"模型「{model.id}」没有输入「{item.get('id')}」")
+            continue
+        if spec.id in fixed:
+            report.err(f"{here}id", f"「{spec.id}」已写在 fixed 里，不能同时让学生调")
+        low = _sim_number(item.get("min", spec.low), report, f"{here}min", spec.low, spec.high)
+        high = _sim_number(item.get("max", spec.high), report, f"{here}max", spec.low, spec.high)
+        if low is None or high is None:
+            continue
+        if high <= low:
+            report.err(f"{here}max", "max 必须大于 min")
+            continue
+        step = parse_number(item.get("step")) or (high - low) / 100
+        if step <= 0 or (high - low) / step > 10_000:
+            report.err(f"{here}step", "步长不合理（应为正数，且一条滑块不超过 10000 格）")
+            step = (high - low) / 100
+        start = _sim_number(item.get("start", spec.default), report, f"{here}start", low, high)
+        params.append(
+            {
+                "id": spec.id,
+                "label": _text(item, "label", report, here, limit=40) or spec.label,
+                "unit": _text(item, "unit", report, here, limit=12) or spec.unit,
+                "min": low,
+                "max": high,
+                "step": step,
+                "start": spec.default if start is None else start,
+            }
+        )
+    if not 1 <= len(params) <= _SIM_MAX_PARAMS:
+        report.err(f"{path}params", f"学生可调的量应为 1~{_SIM_MAX_PARAMS} 个")
+    if len({p["id"] for p in params}) != len(params):
+        report.err(f"{path}params", "可调的量重复")
+    return params
+
+
+def _sim_goals(raw: dict[str, Any], model: Any, report: Report, path: str) -> list[dict[str, Any]]:
+    from app.services.pbl.sim import GOAL_OPS
+
+    goals: list[dict[str, Any]] = []
+    for index, (here, item) in enumerate(_objects(raw, "goals", report, path), start=1):
+        metric = model.metric(str(item.get("metric") or ""))
+        if metric is None:
+            names = " / ".join(m.id for m in model.metrics)
+            report.err(f"{here}metric", f"应为模型「{model.id}」的指标之一：{names}")
+            continue
+        op = item.get("op")
+        if op not in GOAL_OPS:
+            report.err(f"{here}op", f"应为 {' / '.join(GOAL_OPS)}")
+            continue
+        value = _number(item, "value", report, here)
+        if value is None:
+            continue
+        unit = metric.unit
+        default_label = f"{metric.label}{GOAL_OPS[op]} {value:g}{unit}"
+        goals.append(
+            {
+                "id": str(item.get("id") or f"g{index}"),
+                "metric": metric.id,
+                "op": op,
+                "value": value,
+                "label": _text(item, "label", report, here, limit=60) or default_label,
+                "ask": _text(item, "ask", report, here, limit=300),
+            }
+        )
+    if not 1 <= len(goals) <= _SIM_MAX_GOALS:
+        report.err(f"{path}goals", f"达标条件应为 1~{_SIM_MAX_GOALS} 条")
+    if len({g["id"] for g in goals}) != len(goals):
+        report.err(f"{path}goals", "达标条件的 id 重复")
+    return goals
+
+
+def _step_sim(raw: dict[str, Any], report: Report, path: str) -> dict[str, Any]:
+    """An interactive experiment: the learner tunes a model until the goals are met.
+
+    内容自检（v3.9.0）：``reference`` 必须真的达标，起始参数必须**不**达标——前者防止
+    出了一道做不出来的题，后者防止学生什么都不动就通过。两件事都由服务器上的同一个
+    模型判，和学生作答时一模一样。
+    """
+    from app.services.pbl.sim import MODELS, evaluate
+
+    model = MODELS.get(str(raw.get("model") or ""))
+    if model is None:
+        report.err(f"{path}model", f"应为已注册的仿真模型之一：{' / '.join(MODELS)}")
+        empty: dict[str, Any] = {"fixed": {}, "params": [], "goals": [], "reference": {}}
+        return {"model": "", **empty, "min_trials": 1}
+    fixed = _sim_fixed(raw, model, report, path)
+    params = _sim_params(raw, model, report, path, fixed)
+    goals = _sim_goals(raw, model, report, path)
+    trials = raw.get("min_trials", 1)
+    whole = isinstance(trials, int) and not isinstance(trials, bool)
+    if not whole or not 1 <= trials <= _SIM_MAX_TRIALS:
+        report.err(f"{path}min_trials", f"应为 1~{_SIM_MAX_TRIALS} 的整数")
+        trials = 1
+    reference_raw = raw.get("reference")
+    reference: dict[str, float] = {}
+    if not isinstance(reference_raw, dict):
+        report.err(f"{path}reference", "必填：一组能达标的参数，用来自检题目做得出来")
+    else:
+        for param in params:
+            value = _sim_number(
+                reference_raw.get(param["id"]),
+                report,
+                f"{path}reference.{param['id']}",
+                param["min"],
+                param["max"],
+            )
+            if value is not None:
+                reference[param["id"]] = value
+    step = {
+        "model": model.id,
+        "fixed": fixed,
+        "params": params,
+        "goals": goals,
+        "reference": reference,
+        "min_trials": trials,
+    }
+    if goals and params and len(reference) == len(params) and not report.errors:
+        _metrics, missed = evaluate(step, reference)
+        if missed:
+            labels = "、".join(g["label"] for g in goals if g["id"] in missed)
+            report.err(f"{path}reference", f"这组参数没有达到：{labels}。题目会做不出来")
+        _start_metrics, start_missed = evaluate(step, None)
+        if not start_missed:
+            report.err(f"{path}params", "起始参数已经全部达标，学生不用动手就能通过")
+    return step
+
+
 _STEP_PARSERS: Final[dict[str, Callable[[dict[str, Any], Report, str], dict[str, Any]]]] = {
     "choice": _step_choice,
     "numeric": _step_numeric,
@@ -602,6 +830,7 @@ _STEP_PARSERS: Final[dict[str, Callable[[dict[str, Any], Report, str], dict[str,
     "table": _step_table,
     "plot": _step_plot,
     "text": _step_text,
+    "sim": _step_sim,
 }
 
 

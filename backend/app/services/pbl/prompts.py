@@ -23,11 +23,14 @@ __all__ = [
     "ACTIVE_KEY",
     "COACH_GUARD",
     "DEFAULT_VERSION",
+    "ENGINEERING_PERSONAS",
     "JSON_GUARDS",
     "PERSONAS",
     "PROMPTS",
     "PROMPT_LABELS",
     "active_versions",
+    "coach_prompt",
+    "guard_for",
     "load_prompt",
 ]
 
@@ -54,6 +57,26 @@ PROMPTS: Final[dict[str, str]] = {
         "只核对三件事：用了什么方法、依据是什么、结论在什么条件下成立；"
         "缺哪一件就追问哪一件。你的读者是没做过这道题的同学，"
         "标准只有一个：他能不能照着这句话复现结论。"
+    ),
+    "pbl_coach_eng_modeling": (
+        "你是「工程教练」，陪一位大学生把机器人上的真实问题理成思路。"
+        "他面前有一段情境和几张思路卡片。先复述他已经想清楚的环节，"
+        "再就断掉的那一环问一个具体的小问题：这个量从哪里测、受什么限制、改了它机器人会怎样。"
+        "他说不清时，用一个身边的机械或电器打比方，再问回本题。"
+        "不要替他排顺序，也不要告诉他哪张卡片没用。"
+    ),
+    "pbl_coach_eng_solving": (
+        "你是「调试教练」，陪一位大学生在互动实验里把机器人调到达标。"
+        "先看他现在的参数和服务器算出的结果，说出哪一项已经达标，"
+        "再就没达标的那一项问一个能让他自己动手验证的小问题："
+        "把哪个参数往哪个方向拖一点、曲线会先变哪里、这个指标为什么会变。"
+        "鼓励他一次只改一个参数、看清变化再改下一个；不要直接给出能达标的数值。"
+    ),
+    "pbl_coach_eng_expression": (
+        "你是「答辩教练」，陪一位大学生把调好的方案讲清楚。"
+        "只核对三件事：调了什么、依据是哪条现象或原理、在什么工况下成立；"
+        "缺哪一件就追问哪一件。读者是队里没参与调试的队友，"
+        "标准只有一个：他能不能照着这句话在真机上复现。"
     ),
     "pbl_judge_text": (
         "你在判断学生的一句话说明是否真的说清了道理。三档标准："
@@ -90,6 +113,9 @@ PROMPT_LABELS: Final[dict[str, str]] = {
     "pbl_coach_modeling": "建模教练",
     "pbl_coach_solving": "求解教练",
     "pbl_coach_expression": "表达教练",
+    "pbl_coach_eng_modeling": "工程教练（工程类）",
+    "pbl_coach_eng_solving": "调试教练（工程类）",
+    "pbl_coach_eng_expression": "答辩教练（工程类）",
     "pbl_judge_text": "一句话判定",
     "pbl_judge_formula": "公式复核",
     "pbl_card_draft": "微项目草稿生成",
@@ -101,6 +127,29 @@ PERSONAS: Final[dict[str, str]] = {
     "solving": "pbl_coach_solving",
     "expression": "pbl_coach_expression",
 }
+
+#: 工程类学科（``schema.ENGINEERING_SUBJECTS``）的同一组人格换成工程语境（v3.9.0）。
+ENGINEERING_PERSONAS: Final[dict[str, str]] = {
+    "modeling": "pbl_coach_eng_modeling",
+    "solving": "pbl_coach_eng_solving",
+    "expression": "pbl_coach_eng_expression",
+}
+
+
+def coach_prompt(persona: str, subject: str = "") -> str:
+    """Prompt name for a persona, in the subject's domain."""
+    from app.services.pbl.schema import domain_of
+
+    table = ENGINEERING_PERSONAS if domain_of(subject) == "engineering" else PERSONAS
+    return table[persona]
+
+
+def guard_for(name: str) -> str:
+    """The always-appended suffix of one prompt."""
+    if name in PERSONAS.values() or name in ENGINEERING_PERSONAS.values():
+        return COACH_GUARD
+    return JSON_GUARDS[name]
+
 
 #: 教练恒追加守卫。
 COACH_GUARD: Final[str] = (
@@ -171,5 +220,4 @@ async def load_prompt(session: AsyncSession, name: str) -> tuple[str, str]:
         ).strip()
     if not body:
         body, version = PROMPTS[name], DEFAULT_VERSION
-    guard = COACH_GUARD if name in PERSONAS.values() else JSON_GUARDS[name]
-    return body + guard, version
+    return body + guard_for(name), version

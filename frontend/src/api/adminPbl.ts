@@ -295,8 +295,12 @@ export const importPblPack = (body: {
   dry_run?: boolean;
   update?: boolean;
 }): Promise<PblImportReport> => adminPost<PblImportReport>("/admin/pbl/import", body);
-export const installPblStarter = (): Promise<PblImportReport> =>
-  adminPost<PblImportReport>("/admin/pbl/starter-pack");
+/** 内置内容包：数学建模起步包（默认）或 v3.9.0 的机器人互动课。 */
+export type PblBundledPack = "starter" | "robotics";
+export const installPblStarter = (pack: PblBundledPack = "starter"): Promise<PblImportReport> =>
+  adminPost<PblImportReport>(
+    pack === "starter" ? "/admin/pbl/starter-pack" : `/admin/pbl/starter-pack?pack=${pack}`,
+  );
 export const exportPblPack = (codes?: string[]): Promise<PblPack> =>
   adminGet<PblPack>("/admin/pbl/export", codes?.length ? { codes: codes.join(",") } : undefined);
 export const getPblTemplate = (): Promise<PblPack> => adminGet<PblPack>("/admin/pbl/template");
@@ -328,8 +332,12 @@ export const savePblPath = (spec: PblPathSpec): Promise<PblMutationResult> =>
 export const deletePblPath = (id: string): Promise<{ deleted: boolean }> =>
   adminDelete<{ deleted: boolean }>(`/admin/pbl/paths/${enc(id)}`);
 
-export const listPblPrompts = (): Promise<{ items: PblPromptRow[] }> =>
-  adminGet<{ items: PblPromptRow[] }>("/admin/pbl/prompts");
+/** v3.9.0：提示词按学科领域分组；不传即数学类（与旧接口一致）。 */
+export type PblPromptDomain = "math" | "engineering";
+export const listPblPrompts = (domain: PblPromptDomain = "math"): Promise<{ items: PblPromptRow[] }> =>
+  adminGet<{ items: PblPromptRow[] }>(
+    domain === "math" ? "/admin/pbl/prompts" : `/admin/pbl/prompts?domain=${domain}`,
+  );
 export const addPblPrompt = (
   name: string,
   body: { version: string; content: string; activate: boolean },

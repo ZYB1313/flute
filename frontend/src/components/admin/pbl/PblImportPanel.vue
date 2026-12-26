@@ -21,7 +21,7 @@ const emit = defineEmits<{ changed: [] }>();
 
 const text = ref("");
 const update = ref(false);
-const busy = ref<"" | "template" | "export" | "dry" | "write" | "starter">("");
+const busy = ref<"" | "template" | "export" | "dry" | "write" | "starter" | "robotics">("");
 const report = ref<PblImportReport | null>(null);
 const error = ref("");
 const flash = ref("");
@@ -155,21 +155,28 @@ async function write(): Promise<void> {
   }
 }
 
-async function installStarter(): Promise<void> {
+/** v3.9.0：机器人互动课单独装载，二次确认状态与起步包分开。 */
+const roboticsConfirm = ref(false);
+
+async function installStarter(pack: "starter" | "robotics" = "starter"): Promise<void> {
   if (busy.value) return;
-  if (!starterConfirm.value) {
-    starterConfirm.value = true;
+  const confirm = pack === "starter" ? starterConfirm : roboticsConfirm;
+  if (!confirm.value) {
+    confirm.value = true;
     return;
   }
-  starterConfirm.value = false;
-  busy.value = "starter";
+  confirm.value = false;
+  busy.value = pack;
   error.value = "";
   flash.value = "";
   try {
-    const result = await installPblStarter();
+    const result = await installPblStarter(pack);
     report.value = result;
     dryText.value = "";
-    flash.value = "已装载内置起步包。已有的 code 不会被覆盖；新增内容仍需审核。";
+    flash.value =
+      pack === "starter"
+        ? "已装载内置起步包。已有的 code 不会被覆盖；新增内容仍需审核。"
+        : "已装载机器人互动课（8 节 + 2 条路径）。已有的 code 不会被覆盖；内容源与微项目仍需审核后发布。";
     emit("changed");
   } catch (err) {
     error.value = toApiError(err).message;
@@ -326,11 +333,36 @@ function downloadJson(): void {
           :class="starterConfirm ? 'pblx-btn--danger' : ''"
           :disabled="Boolean(busy)"
           data-test="pbl-install-starter"
-          @click="installStarter"
+          @click="installStarter('starter')"
         >
           {{ busy === "starter" ? "正在装载…" : starterConfirm ? "再点一次确认装载（不会覆盖已有内容）" : "装载内置起步包" }}
         </button>
         <button v-if="starterConfirm" type="button" class="pblx-btn pblx-btn--ghost" @click="starterConfirm = false">取消</button>
+      </div>
+    </section>
+
+    <section class="pblx-card pblx-card--quiet" data-test="pbl-robotics-pack">
+      <div class="pblx-section-title">
+        <h3>机器人互动课</h3>
+        <span class="pblx-muted">v3.9.0 · 8 节互动实验课 + 2 条路径；不会覆盖已有 code</span>
+      </div>
+      <p class="pblx-muted">
+        以机器人竞赛中的真实技术问题为背景：云台 PID、摩擦轮射速、弹道补偿、装甲板测距、预测射击、
+        麦轮底盘、功率限制、小陀螺。每节都有学生亲手调参的互动实验，判题由服务器复算。
+        装载后请先审核内容源与微项目，再发布。
+      </p>
+      <div class="pblx-actions">
+        <button
+          type="button"
+          class="pblx-btn"
+          :class="roboticsConfirm ? 'pblx-btn--danger' : ''"
+          :disabled="Boolean(busy)"
+          data-test="pbl-install-robotics"
+          @click="installStarter('robotics')"
+        >
+          {{ busy === "robotics" ? "正在装载…" : roboticsConfirm ? "再点一次确认装载" : "装载机器人互动课" }}
+        </button>
+        <button v-if="roboticsConfirm" type="button" class="pblx-btn pblx-btn--ghost" @click="roboticsConfirm = false">取消</button>
       </div>
     </section>
   </div>

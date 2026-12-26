@@ -78,6 +78,8 @@ describe("adminPbl API 契约", () => {
     });
     await api.installPblStarter();
     expect(client.adminPost).toHaveBeenLastCalledWith("/admin/pbl/starter-pack");
+    await api.installPblStarter("robotics");
+    expect(client.adminPost).toHaveBeenLastCalledWith("/admin/pbl/starter-pack?pack=robotics");
     await api.getPblTemplate();
     expect(client.adminGet).toHaveBeenLastCalledWith("/admin/pbl/template");
     const draftBody = { brief: "一个真实问题的摘要".repeat(4), count: 2, source_code: "s1" };
@@ -118,6 +120,8 @@ describe("adminPbl API 契约", () => {
 
     await api.listPblPrompts();
     expect(client.adminGet).toHaveBeenLastCalledWith("/admin/pbl/prompts");
+    await api.listPblPrompts("engineering");
+    expect(client.adminGet).toHaveBeenLastCalledWith("/admin/pbl/prompts?domain=engineering");
     await api.addPblPrompt("pbl_coach_modeling", {
       version: "1.1.0",
       content: "新的建模教练提示词，至少二十个字。",

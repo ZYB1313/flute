@@ -531,14 +531,17 @@ async def import_pack(
     return ok(report)
 
 
-@router.post("/starter-pack", summary="装载内置的起步内容包")
+@router.post("/starter-pack", summary="装载内置的内容包")
 async def install_starter(
-    request: Request, session: DbSession, current: CurrentAdmin
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+    pack: Literal["starter", "robotics"] = "starter",
 ) -> dict[str, Any]:
-    """Load the built-in first batch; everything still goes through review."""
+    """Load a built-in pack (math starter, or the v3.9.0 robotics lessons); all go to review."""
     report = await admin_ops.import_pack(
         session,
-        admin_ops.starter_pack(),
+        admin_ops.bundled_pack(pack),
         actor_id=current.user.id,
         dry_run=False,
         update=False,
@@ -550,7 +553,7 @@ async def install_starter(
         current,
         AuditAction.PBL_IMPORT,
         "pbl_pack",
-        "starter",
+        pack,
         summary=report["summary"],
     )
     await session.commit()
@@ -901,8 +904,15 @@ async def delete_path(
 
 
 @router.get("/prompts", summary="提示词与版本")
-async def list_prompts(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
-    """Every PBL prompt, its versions and which one is live."""
+async def list_prompts(
+    session: DbSession,
+    current: CurrentAdmin,
+    domain: Literal["math", "engineering"] = "math",
+) -> dict[str, Any]:
+    """PBL prompts of one domain, their versions and which one is live.
+
+    v3.9.0 起工程类学科有自己的一组教练提示词，后台按「数学 / 工程」分开列。
+    """
     active = await prompts.active_versions(session)
     rows = (
         (
@@ -916,11 +926,12 @@ async def list_prompts(session: DbSession, current: CurrentAdmin) -> dict[str, A
         .all()
     )
     items = []
+    engineering = set(prompts.ENGINEERING_PERSONAS.values())
     for name, default in prompts.PROMPTS.items():
+        if (name in engineering) != (domain == "engineering"):
+            continue
         own = [r for r in rows if r.name == name and r.version != prompts.DEFAULT_VERSION]
-        guard = (
-            prompts.COACH_GUARD if name in prompts.PERSONAS.values() else prompts.JSON_GUARDS[name]
-        )
+        guard = prompts.guard_for(name)
         items.append(
             {
                 "name": name,

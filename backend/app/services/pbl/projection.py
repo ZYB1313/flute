@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-__all__ = ["answer_view", "private_ids", "public_id", "step_view", "thread_view"]
+__all__ = ["answer_view", "private_ids", "public_id", "sim_face", "step_view", "thread_view"]
 
 
 def public_id(code: str, scope: str, raw_id: str) -> str:
@@ -89,9 +89,50 @@ def step_view(code: str, step: dict[str, Any], *, block_title: str) -> dict[str,
             {"id": h["id"], "label": h["label"], "start": h["start"], "lock": h["lock"]}
             for h in step["handles"]
         ]
+    elif kind == "sim":
+        base.update(sim_face(step))
     else:
         base["placeholder"] = step["placeholder"]
     return base
+
+
+def sim_face(step: dict[str, Any]) -> dict[str, Any]:
+    """What a learner may see of an experiment: everything except ``reference``.
+
+    目标本身就是任务，必须给；常量是情境里的事实，也给。能达标的那组参数只在学生确认
+    「看答案」后经 :func:`answer_view` 出现。
+    """
+    from app.services.pbl.sim import MODELS
+
+    model = MODELS[step["model"]]
+    return {
+        "model": step["model"],
+        "fixed": dict(step["fixed"]),
+        "params": [
+            {
+                "id": p["id"],
+                "label": p["label"],
+                "unit": p["unit"],
+                "min": p["min"],
+                "max": p["max"],
+                "step": p["step"],
+                "start": p["start"],
+            }
+            for p in step["params"]
+        ],
+        "goals": [
+            {
+                "id": g["id"],
+                "metric": g["metric"],
+                "op": g["op"],
+                "value": g["value"],
+                "label": g["label"],
+            }
+            for g in step["goals"]
+        ],
+        "metrics": [{"id": m.id, "label": m.label, "unit": m.unit} for m in model.metrics],
+        "min_trials": step["min_trials"],
+    }
 
 
 def _number(value: Any) -> str:
@@ -143,6 +184,17 @@ def answer_view(code: str, step: dict[str, Any]) -> str:
                 f"- {handle['label']}：({_number(point[0])}, {_number(point[1])})"
             )
         return "**参考答案**\n\n" + "\n".join(rows)
+    if kind == "sim":
+        rows = [
+            f"- {p['label']}：{_number(step['reference'][p['id']])}{p['unit']}"
+            for p in step["params"]
+            if p["id"] in step["reference"]
+        ]
+        return (
+            "**一组能达标的参数**\n\n"
+            + "\n".join(rows)
+            + "\n\n能达标的参数不止这一组。把它填进去看看曲线，再想想它为什么能过。"
+        )
     sample = str(step.get("sample") or "").strip()
     if sample:
         return f"**参考说法**\n\n{sample}"

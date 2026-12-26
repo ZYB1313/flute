@@ -30,6 +30,7 @@ import {
   type MicroDetail,
   type OpenStep,
   type Run,
+  type SimAnswer,
   type StepAnswer,
   type StepResult,
 } from "@/api/pbl";
@@ -254,9 +255,15 @@ function clearDraft(): void {
   }
 }
 
+/** v3.9.0：互动实验步里学生此刻的参数，问教练时一并发给服务器复算。 */
+const liveSimValues = computed(() =>
+  current.value?.kind === "sim" ? ((answer.value as SimAnswer | null)?.values ?? null) : null,
+);
+
 const answered = computed(() => {
   const a = answer.value;
   if (current.value?.kind === "plot") return true;
+  if (current.value?.kind === "sim") return ((a as SimAnswer | null)?.trials ?? 0) >= 1;
   if (a === null) return false;
   if (typeof a === "string") return a.trim().length > 0;
   if (Array.isArray(a)) return a.length > 0;
@@ -803,6 +810,7 @@ onBeforeUnmount(() => {
             :hints="hints"
             :exhausted="hintsOver"
             :helping="helping"
+            :sim-values="liveSimValues"
             @help="help"
           />
         </FloatingPanel>

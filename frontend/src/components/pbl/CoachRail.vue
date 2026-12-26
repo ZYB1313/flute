@@ -17,6 +17,8 @@ const props = defineProps<{
   hints: string[];
   exhausted: boolean;
   helping: boolean;
+  /** v3.9.0：互动实验步里学生此刻的参数，随提问一起交给服务器复算。 */
+  simValues?: Record<string, number> | null;
 }>();
 const emit = defineEmits<{ help: []; demo: [] }>();
 
@@ -48,7 +50,7 @@ async function ask(): Promise<void> {
   const turn = turns.value[turns.value.length - 1];
   controller = new AbortController();
   try {
-    for await (const event of streamCoach(props.run.id, q, controller.signal)) {
+    for await (const event of streamCoach(props.run.id, q, controller.signal, props.simValues)) {
       if (event.type === "delta") turn.a += event.text;
       else if (event.type === "done") break;
       await nextTick();

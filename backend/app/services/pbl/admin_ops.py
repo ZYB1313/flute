@@ -48,10 +48,12 @@ from app.services.pbl.schema import (
 )
 
 __all__ = [
+    "BUNDLED_PACKS",
     "PACK_FORMAT",
     "advance_takedown",
     "apply_review",
     "blockers_for",
+    "bundled_pack",
     "export_pack",
     "import_pack",
     "pack_of",
@@ -62,9 +64,13 @@ __all__ = [
 
 PACK_FORMAT: Final[str] = "flute-pbl/1"
 MAX_PACK_ITEMS: Final[int] = 200
-_STARTER: Final[Path] = (
-    Path(__file__).resolve().parents[2] / "content" / "pbl" / "starter_pack.json"
-)
+_CONTENT: Final[Path] = Path(__file__).resolve().parents[2] / "content" / "pbl"
+#: 内置内容包。``starter`` 是数学建模起步包（「示例模板」取它的第一个微项目）；
+#: ``robotics`` 是 v3.9.0 的机器人互动课。后台分别装载，互不覆盖。
+BUNDLED_PACKS: Final[dict[str, tuple[str, str]]] = {
+    "starter": ("starter_pack.json", "数学建模起步包"),
+    "robotics": ("robotics_pack.json", "机器人互动课"),
+}
 _BEIJING: Final[ZoneInfo] = ZoneInfo("Asia/Shanghai")
 
 #: 投诉状态机：当前状态 -> 允许的下一步。
@@ -79,10 +85,15 @@ _TAKEDOWN_NEXT: Final[dict[PblTakedownStatus, frozenset[PblTakedownStatus]]] = {
 }
 
 
+def bundled_pack(name: str) -> dict[str, Any]:
+    """One built-in content pack by name (see :data:`BUNDLED_PACKS`)."""
+    filename, _label = BUNDLED_PACKS[name]
+    return dict(json.loads((_CONTENT / filename).read_text(encoding="utf-8")))
+
+
 def starter_pack() -> dict[str, Any]:
     """The built-in first batch of content."""
-    payload = json.loads(_STARTER.read_text(encoding="utf-8"))
-    return dict(payload)
+    return bundled_pack("starter")
 
 
 async def _knowledge_rows(session: AsyncSession, micro_id: uuid.UUID) -> list[PblMicroKnowledge]:

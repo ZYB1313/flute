@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import RoutingMode
 from app.services.pbl import judge
-from app.services.pbl.prompts import PERSONAS, load_prompt
+from app.services.pbl.prompts import PERSONAS, coach_prompt, load_prompt
 from app.services.pbl.schema import split_products
 
 __all__ = [
@@ -242,6 +242,7 @@ async def build_coach_messages(
     facts: dict[str, str],
     history: list[dict[str, Any]],
     question: str,
+    subject: str = "",
 ) -> list[dict[str, str]]:
     """Assemble one coach turn inside the character budget.
 
@@ -254,11 +255,12 @@ async def build_coach_messages(
         facts: ``scenario`` / ``stage`` / ``current`` / ``hints`` / ``prediction``.
         history: previous turns ``[{q, a}]``, oldest first.
         question: what the learner just typed.
+        subject: the micro's subject; engineering subjects get the engineering coaches.
 
     Returns:
         list[dict[str, str]]: messages for the gateway.
     """
-    system, _version = await load_prompt(session, PERSONAS[persona])
+    system, _version = await load_prompt(session, coach_prompt(persona, subject))
     head = (
         f"【进行到】{facts['stage']}\n【眼前这一步】{facts['current'][:900]}\n"
         f"【可以用来引导的线索】{facts['hints'][:500] or '（无）'}\n"
