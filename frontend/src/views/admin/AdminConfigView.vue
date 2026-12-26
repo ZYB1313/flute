@@ -177,21 +177,14 @@ const GROUPS: GroupSchema[] = [
       { key: "afdian_code_expire_days", label: "激活码有效天数", control: "number", min: 0, max: 3650, hint: "0 表示永久" },
     ],
   },
+  // v4.0.1：原「AI 大模型（预留）」组里的启用开关 / 提供方 / 接口地址 / 模型 / 温度 /
+  // 最大 tokens / 系统提示词早已没有任何功能在读（AI 全部走「模型通道」），从页面删除；
+  // 后端键与已存的值保持不动，不做迁移。仍在使用的三项留在这里。
   {
-    title: "AI 大模型（预留）",
-    description: "已接入但默认关闭。日后启用 AI 功能时在此填写，无需改代码或迁移。",
+    title: "AI 公共设置",
+    description: "模型本身在「模型通道」里配置；这里只放仍在使用的公共项。",
     fields: [
-      { key: "ai_enabled", label: "启用 AI", control: "switch" },
-      { key: "ai_provider", label: "提供方", control: "text", hint: "openai / dashscope / openai_compatible" },
-      // 接口地址与 Key 同等对待（I16 / 门禁一：DOM 内不得出现 base_url）。
-      // 后端已把它加进 SECRET_KEYS 做掩码，这里必须同步改成 secret 控件 ——
-      // 否则前端仍会把它当普通文本回显，掩码后端也挡不住一个明文输入框。
-      { key: "ai_base_url", label: "接口地址", control: "secret", hint: "只入不出；留空保持不变" },
-      { key: "ai_api_key", label: "API Key", control: "secret" },
-      { key: "ai_model", label: "模型名称", control: "text" },
-      { key: "ai_temperature", label: "温度", control: "number", min: 0, max: 2 },
-      { key: "ai_max_tokens", label: "最大 tokens", control: "number", min: 1, max: 128000 },
-      { key: "ai_system_prompt", label: "系统提示词", control: "textarea" },
+      { key: "ai_api_key", label: "公共 API Key", control: "secret", hint: "「大题陪写」模型池中 Key 留空的条目共用此 Key；只入不出，留空保持不变" },
       // v1.2.4 适度联网：书内检索为空且问题学科相关时联网简答。默认关，
       // 开启只是配置变更；超限自动降级为书内拒答，不会报错。
       { key: "ai_web_search_enabled", label: "允许联网搜索", control: "switch", default: false, hint: "书内检索为空且问题学科相关时联网简答；默认关" },
@@ -221,10 +214,6 @@ const GROUPS: GroupSchema[] = [
   },
   // v1.2.4：自建库（AI 解析与建库）配置已整体迁至「自建库」专栏
   // （AdminSelfBuildView.vue），站点配置页不再重复展示，避免两处入口改花。
-  {
-    title: "Git 同步",
-    fields: [{ key: "git_sync_enabled", label: "启用 Git 同步", control: "switch" }],
-  },
   {
     title: "免费试用（v1.9）",
     description: "总开关关闭后后端整体退回「必须激活码」旧逻辑，回滚不动数据。",
