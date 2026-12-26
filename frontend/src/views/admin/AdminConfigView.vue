@@ -33,7 +33,7 @@ import {
   NSwitch,
   useMessage,
 } from "naive-ui";
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 
 import {
   checkCaptcha,
@@ -535,16 +535,94 @@ onMounted(() => {
   void load();
   void refreshPreview();
 });
+
+// ---------------------------------------------------------------------------
+// v4.0.1 分区导航：这一页有十几张卡片、近十屏高。左侧粘性目录 + 滚动高亮，
+// 保存按钮固定在底部，不用再滚到页尾才能保存。
+// ---------------------------------------------------------------------------
+
+interface CfgSection {
+  id: string;
+  title: string;
+}
+
+const sections = computed<CfgSection[]>(() => [
+  { id: "cfg-board", title: "登录页告示板" },
+  ...GROUPS.map((group, i) => ({ id: `cfg-g${i}`, title: group.title })),
+  ...(preview.value ? [{ id: "cfg-preview", title: "公开页面预览" }] : []),
+]);
+
+const activeSection = ref("cfg-board");
+let observer: IntersectionObserver | null = null;
+
+/** 后台内容区是滚动容器（AdminLayout 的 .admin__content），不是 window。 */
+function scroller(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".admin__content");
+}
+
+function observeSections(): void {
+  observer?.disconnect();
+  if (typeof IntersectionObserver === "undefined") return;
+  const visible = new Map<string, number>();
+  observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) visible.set(entry.target.id, entry.boundingClientRect.top);
+        else visible.delete(entry.target.id);
+      }
+      // 取视口上部最靠上的那一节；都不在上部时保持原高亮，避免来回跳。
+      const top = [...visible.entries()].sort((a, b) => a[1] - b[1])[0];
+      if (top) activeSection.value = top[0];
+    },
+    { root: scroller(), rootMargin: "0px 0px -65% 0px", threshold: 0 },
+  );
+  for (const section of sections.value) {
+    const el = document.getElementById(section.id);
+    if (el) observer.observe(el);
+  }
+}
+
+function jumpTo(id: string): void {
+  const el = document.getElementById(id);
+  const root = scroller();
+  if (!el || !root) return;
+  activeSection.value = id;
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const top = el.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - 12;
+  root.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+}
+
+watch(
+  () => [loading.value, sections.value.length] as const,
+  ([isLoading]) => {
+    if (!isLoading) void nextTick(observeSections);
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => observer?.disconnect());
 </script>
 
 <template>
   <div class="cfg">
-    <n-spin :show="loading">
+    <nav class="cfg__nav" aria-label="配置分区">
+      <button
+        v-for="section in sections"
+        :key="section.id"
+        type="button"
+        class="cfg__nav-item"
+        :class="{ 'is-active': activeSection === section.id }"
+        @click="jumpTo(section.id)"
+      >
+        {{ section.title }}
+      </button>
+    </nav>
+    <n-spin :show="loading" class="cfg__body">
       <p v-if="loadError" class="cfg__error" role="alert">{{ loadError }}</p>
 
       <n-form label-placement="top" :disabled="loading">
         <!-- Notice board: the one value edited as a structured object. -->
-        <n-card class="cfg__card" title="登录页告示板" size="small">
+        <n-card id="cfg-board" class="cfg__card" title="登录页告示板" size="small">
           <template #header-extra>
             <n-switch v-model:value="board.enabled" size="small">
               <template #checked>显示</template>
@@ -573,7 +651,8 @@ onMounted(() => {
 
         <!-- Schema-driven groups. -->
         <n-card
-          v-for="group in GROUPS"
+          v-for="(group, gi) in GROUPS"
+          :id="`cfg-g${gi}`"
           :key="group.title"
           class="cfg__card"
           :title="group.title"
@@ -693,7 +772,7 @@ onMounted(() => {
       </n-form>
 
       <!-- Public preview: what the unauthenticated login page will receive. -->
-      <n-card v-if="preview" class="cfg__card" title="公开页面预览" size="small">
+      <n-card v-if="preview" id="cfg-preview" class="cfg__card" title="公开页面预览" size="small">
         <p class="cfg__group-desc">
           下面是未登录访客在登录页实际收到的配置。用于确认密钥不会外泄到公开接口。
         </p>
@@ -712,9 +791,100 @@ onMounted(() => {
 
 <style scoped>
 .cfg {
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
+  gap: var(--sp-5);
+  align-items: start;
+}
+
+.cfg__body {
+  min-width: 0;
+}
+
+/* v4.0.1 分区目录：粘在内容区顶部，跟随滚动高亮当前分区。 */
+.cfg__nav {
+  position: sticky;
+  top: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
+  gap: 2px;
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  padding: var(--sp-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  background: var(--c-bg-elev);
+}
+
+.cfg__nav-item {
+  position: relative;
+  padding: 7px 10px 7px 14px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--c-text-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast),
+    color var(--t-fast);
+}
+
+.cfg__nav-item::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  width: 3px;
+  height: 0;
+  border-radius: 2px;
+  background: var(--c-accent);
+  translate: 0 -50%;
+  transition: height 220ms var(--ease-out-soft);
+}
+
+.cfg__nav-item:hover {
+  background: var(--c-bg-hover);
+  color: var(--c-text);
+}
+
+.cfg__nav-item.is-active {
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font-weight: 600;
+}
+
+.cfg__nav-item.is-active::before {
+  height: 60%;
+}
+
+@media (max-width: 1000px) {
+  .cfg {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* 窄屏：目录改成顶部横向滚动的一排胶囊。 */
+  .cfg__nav {
+    z-index: 2;
+    flex-direction: row;
+    max-height: none;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-radius: var(--r-md);
+  }
+  .cfg__nav::-webkit-scrollbar {
+    display: none;
+  }
+  .cfg__nav-item {
+    flex: none;
+    white-space: nowrap;
+    padding: 6px 12px;
+  }
+  .cfg__nav-item::before {
+    display: none;
+  }
 }
 
 .cfg__card {
@@ -754,11 +924,20 @@ onMounted(() => {
   border-radius: var(--r-md);
 }
 
+/* v4.0.1：保存栏粘在底部，任何位置都能直接保存。 */
 .cfg__actions {
+  position: sticky;
+  bottom: calc(-1 * var(--sp-6));
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  padding-top: var(--sp-2);
+  margin: 0 calc(-1 * var(--sp-2));
+  padding: var(--sp-3) var(--sp-4) calc(var(--sp-3) + var(--sp-6));
+  margin-bottom: calc(-1 * var(--sp-6));
+  border-top: 1px solid var(--c-border);
+  background: color-mix(in srgb, var(--c-bg) 86%, transparent);
+  backdrop-filter: blur(10px);
 }
 
 .cfg__actions-hint {

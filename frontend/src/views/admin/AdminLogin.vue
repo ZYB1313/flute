@@ -75,8 +75,15 @@ const recoveryCodes = computed<string[]>(() => adminAuth.pendingRecoveryCodes ??
 /** Recovery codes outrank every stage: they must be shown before navigating. */
 const showRecovery = computed(() => recoveryCodes.value.length > 0);
 
+/**
+ * v4.0.1：回车会同时触发表单原生提交和输入框的 @keyup.enter，登录请求发两次、
+ * 「已进入管理后台」弹两遍。进行中的提交直接忽略第二次触发。
+ */
+let inFlight = false;
+
 async function submitPassword(): Promise<void> {
-  if (!canSubmitPassword.value) return;
+  if (!canSubmitPassword.value || inFlight) return;
+  inFlight = true;
   try {
     const next = await adminAuth.login(email.value.trim(), password.value);
     if (next === "password") {
@@ -89,6 +96,8 @@ async function submitPassword(): Promise<void> {
     // next === "totp": the panel switches on `stage` with nothing to fetch.
   } catch {
     message.error(adminAuth.error ?? "登录失败");
+  } finally {
+    inFlight = false;
   }
 }
 
@@ -111,7 +120,8 @@ async function loadEnrolQr(): Promise<void> {
 }
 
 async function submitCode(): Promise<void> {
-  if (!canSubmitCode.value) return;
+  if (!canSubmitCode.value || inFlight) return;
+  inFlight = true;
   const value = code.value.trim();
   try {
     if (stage.value === "enrol") {
@@ -127,6 +137,8 @@ async function submitCode(): Promise<void> {
     code.value = "";
   } catch {
     message.error(adminAuth.error ?? "验证失败");
+  } finally {
+    inFlight = false;
   }
 }
 

@@ -1,0 +1,179 @@
+/**
+ * v4.0.1 全站动效层。
+ *
+ * 只放「跨页面共用」的交互反馈：按钮按压、卡片悬浮、内容进场、后台页面转场、
+ * 回到顶部按钮。各页面自己的专属动效仍写在各自的 scoped 样式里。
+ *
+ * 原则：
+ * - 位移只用 2~8px 的小幅度，时长 160~360ms，减速曲线进场；动效是反馈，不是表演。
+ * - 只动 transform / opacity（合成层），不动 width/height/top，长列表也不掉帧。
+ * - prefers-reduced-motion 时全部关掉（文件末尾）。
+ */
+
+:root {
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-press: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --t-press: 160ms var(--ease-press);
+  --t-lift: 260ms var(--ease-out-soft);
+}
+
+/* ---------------------------------------------------------- 按钮按压反馈
+   naive-ui 的按钮只有变色，没有「按下去」的手感。用独立的 scale 属性（不占用
+   transform，不和组件自己的 transform 冲突），并把 naive 原有的过渡原样带上——
+   `.n-button.n-button` 提高优先级，压过运行时注入的组件样式。 */
+.n-button.n-button {
+  transition:
+    color 0.3s var(--n-bezier),
+    background-color 0.3s var(--n-bezier),
+    opacity 0.3s var(--n-bezier),
+    border-color 0.3s var(--n-bezier),
+    box-shadow 0.3s var(--n-bezier),
+    scale var(--t-press);
+}
+
+.n-button:not(.n-button--disabled):active {
+  scale: 0.965;
+}
+
+/* 标签页切换：下划线条本身 naive 已有动画，这里补上文字的颜色过渡。 */
+.n-tabs .n-tabs-tab {
+  transition: color 0.2s ease;
+}
+
+/* 可悬浮卡片（n-card hoverable）统一轻微上浮。 */
+.n-card.n-card--hoverable {
+  transition:
+    box-shadow 0.3s var(--n-bezier),
+    border-color 0.3s var(--n-bezier),
+    translate var(--t-lift);
+}
+
+.n-card.n-card--hoverable:hover {
+  translate: 0 -2px;
+}
+
+/* ---------------------------------------------------------- 内容进场
+   给列表 / 网格加 `kb-stagger`，子元素依次淡入上浮。只在挂载时跑一次
+   （animation 而非 transition），之后筛选、翻页不会反复闪。 */
+@keyframes kb-rise-in {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.kb-rise {
+  animation: kb-rise-in 360ms var(--ease-out-soft) both;
+}
+
+.kb-stagger > * {
+  animation: kb-rise-in 360ms var(--ease-out-soft) both;
+}
+
+.kb-stagger > :nth-child(1) { animation-delay: 0ms; }
+.kb-stagger > :nth-child(2) { animation-delay: 30ms; }
+.kb-stagger > :nth-child(3) { animation-delay: 60ms; }
+.kb-stagger > :nth-child(4) { animation-delay: 90ms; }
+.kb-stagger > :nth-child(5) { animation-delay: 120ms; }
+.kb-stagger > :nth-child(6) { animation-delay: 150ms; }
+.kb-stagger > :nth-child(7) { animation-delay: 180ms; }
+.kb-stagger > :nth-child(8) { animation-delay: 210ms; }
+.kb-stagger > :nth-child(n + 9) { animation-delay: 240ms; }
+
+/* ---------------------------------------------------------- 后台页面转场
+   后台切菜单原来是硬切。这里用「旧页快速淡出、新页上浮淡入」的 out-in：
+   后台页面普遍很高，两页叠放会在内滚容器里撑出一瞬间的双倍高度。 */
+.admin-page-enter-active {
+  transition:
+    opacity 220ms ease,
+    translate 280ms var(--ease-out-soft);
+}
+
+.admin-page-leave-active {
+  transition: opacity 90ms ease;
+}
+
+.admin-page-enter-from {
+  opacity: 0;
+  translate: 0 10px;
+}
+
+.admin-page-leave-to {
+  opacity: 0;
+}
+
+/* ---------------------------------------------------------- 回到顶部 */
+.kb-scrolltop {
+  position: absolute;
+  right: 22px;
+  bottom: 22px;
+  z-index: var(--z-header);
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--c-border);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--c-bg-elev) 88%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--c-text-muted);
+  box-shadow: var(--shadow-2);
+  cursor: pointer;
+  transition:
+    color var(--t-fast),
+    border-color var(--t-fast),
+    scale var(--t-press);
+}
+
+.kb-scrolltop:hover {
+  color: var(--c-accent);
+  border-color: var(--c-accent);
+}
+
+.kb-scrolltop:active {
+  scale: 0.92;
+}
+
+.kb-scrolltop-enter-active,
+.kb-scrolltop-leave-active {
+  transition:
+    opacity 200ms ease,
+    translate 240ms var(--ease-out-soft);
+}
+
+.kb-scrolltop-enter-from,
+.kb-scrolltop-leave-to {
+  opacity: 0;
+  translate: 0 10px;
+}
+
+/* ---------------------------------------------------------- 减弱动效 */
+@media (prefers-reduced-motion: reduce) {
+  .kb-rise,
+  .kb-stagger > * {
+    animation: none;
+  }
+  .n-button:not(.n-button--disabled):active,
+  .kb-scrolltop:active {
+    scale: none;
+  }
+  .n-card.n-card--hoverable:hover {
+    translate: none;
+  }
+  .admin-page-enter-active,
+  .admin-page-leave-active,
+  .kb-scrolltop-enter-active,
+  .kb-scrolltop-leave-active {
+    transition-duration: 1ms;
+  }
+  .admin-page-enter-from,
+  .kb-scrolltop-enter-from,
+  .kb-scrolltop-leave-to {
+    translate: none;
+  }
+}

@@ -18,6 +18,24 @@ __all__ = ["enqueue", "run_studio_job"]
 logger = logging.getLogger("kbsite.tasks.pbl_studio")
 
 
+#: v4.0.1：工作室专用超时。在线问答的 A2 值（首字 6s / 总 60s）是给学生等回答定的；
+#: 工作室一次要写完整节课（上万 token 的 JSON），上游首字常要十几秒、全文要几分钟，
+#: 套 A2 的值必然中途被掐断，表现成「模型不可用或返回格式不对」。只在后台 worker 上放宽。
+STUDIO_FIRST_BYTE_SECONDS = 90.0
+STUDIO_TOTAL_SECONDS = 480.0
+
+
+def _studio_policy(_mode: Any) -> Any:
+    from app.core.config import get_settings
+    from app.services.ai_gateway.stream import TimeoutPolicy
+
+    return TimeoutPolicy(
+        connect=get_settings().ai_connect_timeout_seconds,
+        first_byte=STUDIO_FIRST_BYTE_SECONDS,
+        total=STUDIO_TOTAL_SECONDS,
+    )
+
+
 def _gateway() -> Any:
     """A gateway bound to this task's event loop (each task runs in its own loop)."""
     from app.core.cache import get_cache
@@ -31,6 +49,7 @@ def _gateway() -> Any:
         session_factory=get_task_session_factory(),
         gate_client=client,
         metrics_sink=RedisUsageSink(client=client),
+        policy_factory=_studio_policy,
     )
 
 

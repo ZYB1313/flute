@@ -283,7 +283,7 @@ onMounted(() => {
         </template>
         <p v-else>问题库正在准备第一批内容，过几天再来看看。</p>
       </div>
-      <div v-else class="library__grid" :aria-busy="loading">
+      <div v-else class="library__grid kb-stagger" :aria-busy="loading">
         <MicroCard v-for="c in cards" :key="c.code" :card="c" />
       </div>
       <button

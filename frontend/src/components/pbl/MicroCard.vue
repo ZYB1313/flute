@@ -49,11 +49,26 @@ const state = computed(() => {
   background: var(--c-bg-elev);
   color: var(--c-text);
   text-decoration: none;
-  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+  transition:
+    border-color var(--t-fast),
+    box-shadow 260ms var(--ease-out-soft),
+    translate 260ms var(--ease-out-soft);
 }
 .micro-card:hover {
   border-color: var(--c-project);
-  box-shadow: var(--shadow-2);
+  box-shadow:
+    0 10px 28px -14px color-mix(in srgb, var(--c-project) 55%, transparent),
+    var(--shadow-2);
+  translate: 0 -3px;
+}
+.micro-card:active {
+  translate: 0 -1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .micro-card:hover,
+  .micro-card:active {
+    translate: none;
+  }
 }
 .micro-card:focus-visible {
   outline: 2px solid var(--c-project);

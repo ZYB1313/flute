@@ -234,3 +234,48 @@ async def test_authored_lessons_round_trip_through_the_studio(factory: Any, inli
             assert view["report"]["ok"] and not view["report"]["warnings"], (raw["code"], view["report"])
             saved = await client.post(f"/api/v1/admin/pbl/studio/sessions/{view['id']}/save")
             assert saved.status_code == 200, saved.text
+
+
+async def test_truncated_full_text_is_retried_once_and_lands(factory: Any, inline: dict[str, Any]) -> None:
+    """v4.0.1：整节课的 JSON 被截断时带纠正提示自动再问一次，而不是直接报「格式不对」。"""
+    admin = await new_user(factory, admin=True)
+    good = json.dumps({"pack": GOOD, "reply": "写好了"}, ensure_ascii=False)
+    inline["gateway"] = Gateway(OUTLINE, good[: len(good) // 2], good)
+    async with studio_client(factory, admin) as client:
+        sid = (await client.post("/api/v1/admin/pbl/studio/sessions", json={"brief": "教大学生用阻尼比一次算出云台 PID 参数"})).json()["data"]["id"]
+        await drain(factory, inline)
+        view = (await client.get(f"/api/v1/admin/pbl/studio/sessions/{sid}")).json()["data"]
+        await client.post(f"/api/v1/admin/pbl/studio/sessions/{sid}/outline", json={"outline": view["outline"]})
+        await drain(factory, inline)
+        view = (await client.get(f"/api/v1/admin/pbl/studio/sessions/{sid}")).json()["data"]
+        assert view["status"] == "ready" and view["current_revision"] == 1, view["messages"]
+    retry_prompt = inline["gateway"].calls[2][1]["content"]
+    assert "无法解析成完整 JSON" in retry_prompt
+
+
+async def test_full_text_failure_names_the_reason_and_keeps_the_outline(factory: Any, inline: dict[str, Any]) -> None:
+    admin = await new_user(factory, admin=True)
+    inline["gateway"] = Gateway(OUTLINE, "我先想想……", "还是没有 JSON")
+    async with studio_client(factory, admin) as client:
+        sid = (await client.post("/api/v1/admin/pbl/studio/sessions", json={"brief": "教大学生用阻尼比一次算出云台 PID 参数"})).json()["data"]["id"]
+        await drain(factory, inline)
+        view = (await client.get(f"/api/v1/admin/pbl/studio/sessions/{sid}")).json()["data"]
+        await client.post(f"/api/v1/admin/pbl/studio/sessions/{sid}/outline", json={"outline": view["outline"]})
+        await drain(factory, inline)
+        view = (await client.get(f"/api/v1/admin/pbl/studio/sessions/{sid}")).json()["data"]
+        assert view["status"] == "outline" and view["outline"] and not view["busy"]
+        last = view["messages"][-1]["content"]
+        assert "全文没有生成出来" in last and "截断或格式不对" in last
+
+
+def test_json_parse_survives_code_fences_inside_values() -> None:
+    raw = json.dumps({"pack": {"scenario_md": "示例：\n```python\nprint(1)\n```\n"}, "reply": "ok"}, ensure_ascii=False)
+    assert studio._json(raw)["pack"]["scenario_md"].startswith("示例")
+
+
+def test_studio_worker_uses_a_long_timeout_policy() -> None:
+    from app.tasks import pbl_studio_tasks
+
+    policy = pbl_studio_tasks._studio_policy(None)
+    assert policy.total >= 300 and policy.first_byte >= 60
+    assert studio._TIMEOUT > policy.total

@@ -13,9 +13,10 @@
  * reads, so the menu cannot drift from where the operator actually is.
  */
 import { NButton, NMenu, useMessage, type MenuOption } from "naive-ui";
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
+import ScrollTopButton from "@/components/common/ScrollTopButton.vue";
 import { useViewport } from "@/composables/useViewport";
 import { useAdminAuthStore } from "@/stores/adminAuth";
 import { useUiStore } from "@/stores/ui";
@@ -26,6 +27,14 @@ const message = useMessage();
 const adminAuth = useAdminAuthStore();
 const ui = useUiStore();
 const { isCompact } = useViewport();
+
+/** 后台内容区（内滚容器）：回到顶部按钮监听它，切页时把它滚回顶部。 */
+const contentEl = ref<HTMLElement | null>(null);
+
+/** 新页进场前回到顶部：out-in 转场下旧页已经淡出，这一跳不可见。 */
+function resetScroll(): void {
+  if (contentEl.value) contentEl.value.scrollTop = 0;
+}
 
 const menuOptions: MenuOption[] = [
   // 内容治理排在最前：运营每天先看书与文件，配置类是偶尔才动的。
@@ -147,9 +156,16 @@ function backToSite(): void {
         </div>
       </header>
 
-      <main class="admin__content">
-        <router-view />
-      </main>
+      <div class="admin__viewport">
+        <main ref="contentEl" class="admin__content">
+          <router-view v-slot="{ Component }">
+            <transition name="admin-page" mode="out-in" @before-enter="resetScroll">
+              <component :is="Component" />
+            </transition>
+          </router-view>
+        </main>
+        <ScrollTopButton :target="contentEl" />
+      </div>
     </div>
   </div>
 </template>
@@ -245,6 +261,15 @@ function backToSite(): void {
 .admin__email {
   font-size: var(--fs-sm);
   color: var(--c-text-muted);
+}
+
+/* v4.0.1：内容区外包一层定位容器，回到顶部按钮钉在它的右下角，不随内容滚走。 */
+.admin__viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .admin__content {

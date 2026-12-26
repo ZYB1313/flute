@@ -268,6 +268,7 @@ def build_gateway(
     upstream_factory: UpstreamFactory | None = None,
     metrics_sink: Any = None,
     settings: Settings | None = None,
+    policy_factory: Callable[[RoutingMode], TimeoutPolicy] | None = None,
 ) -> Any:
     """从 Settings 组装出进程级网关（A13 的那根线）。
 
@@ -281,6 +282,8 @@ def build_gateway(
             的生产实现（测试注入假的）。
         metrics_sink: 埋点钩子（C7）；``None`` 表示不落库。
         settings: 配置；``None`` 取进程单例。
+        policy_factory: v4.0.1 超时策略覆盖；``None`` 用 :func:`policy_from_settings`。
+            只给后台长任务用（AI 课程工作室写整节课要几分钟），在线问答不传。
 
     Returns:
         Any: 组装好的 :class:`AIGateway`。返回类型写成 ``Any`` 只是为了不在这里
@@ -301,5 +304,5 @@ def build_gateway(
         queue_poll_seconds=cfg.ai_queue_poll_seconds,
         max_retries=cfg.ai_max_retries,
         breaker_factory=_breaker_factory_from_settings(cfg),
-        policy_factory=policy_from_settings(cfg),
+        policy_factory=policy_factory or policy_from_settings(cfg),
     )

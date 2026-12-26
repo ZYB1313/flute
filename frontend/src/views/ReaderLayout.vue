@@ -13,7 +13,7 @@
  * circulating without attribution.
  */
 import { useMessage } from "naive-ui";
-import { computed, onBeforeUnmount, onMounted, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 
 import AiCapsule from "@/components/ai/AiCapsule.vue";
@@ -21,6 +21,7 @@ import AppHeader from "@/components/layout/AppHeader.vue";
 import AppSidebar from "@/components/layout/AppSidebar.vue";
 import WatermarkLayer from "@/components/layout/WatermarkLayer.vue";
 import ScientificCalculator from "@/components/common/ScientificCalculator.vue";
+import ScrollTopButton from "@/components/common/ScrollTopButton.vue";
 import { useAccessStore } from "@/stores/access";
 import { useAuthStore } from "@/stores/auth";
 import { useProjectStore } from "@/stores/project";
@@ -34,6 +35,14 @@ const access = useAccessStore();
 const projectBook = useProjectStore();
 const route = useRoute();
 const message = useMessage();
+
+/** v4.0.1：主栏外壳；每个页面自己滚动，回到顶部按钮跟随其中的主滚动区。 */
+const mainEl = ref<HTMLElement | null>(null);
+const scrollTop = ref<InstanceType<typeof ScrollTopButton> | null>(null);
+watch(
+  () => route.fullPath,
+  () => scrollTop.value?.reset(),
+);
 
 // The personal project book is account data, not global browser state. Clear a
 // previous account's in-memory/local cache synchronously before any signed-in
@@ -192,6 +201,7 @@ watch(
            "colour break" at the foot of the table of contents. -->
       <div class="reader-layout__content">
         <main
+          ref="mainEl"
           class="reader-layout__main"
           :class="{ 'reader-layout__main--ai-open': ui.aiRailOpen }"
         >
@@ -202,6 +212,7 @@ watch(
               <component :is="Component" />
             </transition>
           </router-view>
+          <ScrollTopButton ref="scrollTop" :target="mainEl" deep />
         </main>
 
         <footer v-if="auth.user" class="reader-layout__footer">

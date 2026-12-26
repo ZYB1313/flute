@@ -52,8 +52,19 @@ logger = logging.getLogger("kbsite.pbl.studio")
 
 JOBS: Final[frozenset[str]] = frozenset({"outline", "author", "message", "student"})
 MAX_REPAIR_ROUNDS: Final[int] = 2
-_TIMEOUT: Final[float] = 180.0
-_MAX_REPLY: Final[int] = 60_000
+#: v4.0.1：整节课的 JSON 常有上万 token，180s / 6 万字会把它掐成半截（再被当成「格式不对」）。
+#: 总时长要盖过 worker 的网关总超时（pbl_studio_tasks.STUDIO_TOTAL_SECONDS）加排队等待。
+_TIMEOUT: Final[float] = 560.0
+_MAX_REPLY: Final[int] = 200_000
+#: 写全文 / 修改 / 修复的输出上限；不传时很多供应商默认只给 4k，整包必然被截断。
+_LONG_OUTPUT_TOKENS: Final[int] = 16000
+#: 格式不对时带着纠正提示再问一次。
+_FORMAT_RETRIES: Final[int] = 1
+_RETRY_HINT: Final[str] = (
+    "\n\n【重要】上一次的输出无法解析成完整 JSON（可能太长被截断，或夹了说明文字）。"
+    "这次只输出一个紧凑的 JSON 对象（不要换行缩进、不要 Markdown 代码块、不要任何其他文字），"
+    "情境与讲解写精炼些，确保 JSON 完整闭合。"
+)
 _MAX_BRIEF: Final[int] = 2000
 _MAX_MESSAGE: Final[int] = 1000
 
@@ -551,22 +562,56 @@ async def revision_pack(db: AsyncSession, session_id: uuid.UUID, n: int) -> dict
 # ---------------------------------------------------------------------------
 
 
-async def _ask(db: AsyncSession, gateway: Any, prompt: str, user: str) -> tuple[str, int]:
-    """One buffered reply through the PBL channel; ``("", 0)`` on failure."""
+class _Reply:
+    """One model reply plus why it failed (``reason`` is ``""`` on success)."""
+
+    __slots__ = ("reason", "text", "tokens")
+
+    def __init__(self, text: str, tokens: int, reason: str = "") -> None:
+        self.text = text
+        self.tokens = tokens
+        self.reason = reason
+
+
+#: 失败原因 → 给运营看的一句话（不是程序员，要能照着去查）。
+_REASONS: Final[dict[str, str]] = {
+    "unavailable": "没有可用的模型通道：请到「模型通道」确认 PBL 通道已启用、余额充足",
+    "timeout": "模型响应超时（内容较长时偶发）",
+    "upstream": "模型服务返回了错误",
+    "truncated": "模型输出被截断或格式不对（已自动重试）",
+    "empty": "模型没有返回内容",
+}
+
+
+def _why(reason: str) -> str:
+    return _REASONS.get(reason, _REASONS["truncated"])
+
+
+async def _ask_once(
+    db: AsyncSession, gateway: Any, prompt: str, user: str, *, max_tokens: int | None = None
+) -> _Reply:
+    """One buffered reply through the PBL channel; ``text == ""`` on failure."""
     import asyncio
 
     from app.services.ai_gateway.gateway import GatewayEventKind
-    from app.services.pbl.coach import RoutingMode
     from app.services.pbl import settings as pbl_settings
+    from app.services.pbl.coach import RoutingMode
     from app.services.pbl.prompts import load_prompt
 
     system, _version = await load_prompt(db, prompt)
     channel_id = await pbl_settings.ai_channel_id(db)
     prefs: dict[str, Any] = {"preferred_channel_id": channel_id} if channel_id else {}
+    if max_tokens is not None:
+        prefs["max_tokens"] = max_tokens
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    failure = {"reason": ""}
 
     async def _run() -> str:
-        await gateway.ensure_available(RoutingMode.SOLVE, **prefs)
+        try:
+            await gateway.ensure_available(RoutingMode.SOLVE, **{k: v for k, v in prefs.items() if k != "max_tokens"})
+        except Exception:
+            failure["reason"] = "unavailable"
+            raise
         parts: list[str] = []
         size = 0
         async for event in gateway.stream(
@@ -579,21 +624,97 @@ async def _ask(db: AsyncSession, gateway: Any, prompt: str, user: str) -> tuple[
                 if size > _MAX_REPLY:
                     break
             elif event.kind is GatewayEventKind.ERROR:
-                return ""
+                message = str(getattr(event, "message", "") or "")
+                failure["reason"] = "timeout" if ("超时" in message or "timeout" in message.lower()) else "upstream"
+                logger.warning("studio 模型流报错（%s）：%s", prompt, message)
+                return "".join(parts) if parts else ""
         return "".join(parts)
 
     try:
         text = await asyncio.wait_for(_run(), timeout=_TIMEOUT)
+    except TimeoutError:
+        logger.warning("studio 模型调用超时（%s）", prompt)
+        return _Reply("", len(system) + len(user), "timeout")
     except Exception:
         logger.warning("studio 模型调用失败（%s）", prompt, exc_info=True)
-        return "", 0
-    return text, len(system) + len(user) + len(text)
+        return _Reply("", len(system) + len(user), failure["reason"] or "unavailable")
+    reason = failure["reason"] if not text.strip() else ""
+    if not text.strip() and not reason:
+        reason = "empty"
+    return _Reply(text, len(system) + len(user) + len(text), reason)
+
+
+async def _ask_reply(
+    db: AsyncSession, gateway: Any, prompt: str, user: str, *, long: bool = False
+) -> _Reply:
+    """Ask with an output ceiling for long jobs; drop it once if the upstream rejects it."""
+    reply = await _ask_once(db, gateway, prompt, user, max_tokens=_LONG_OUTPUT_TOKENS if long else None)
+    if long and reply.reason == "upstream":
+        # 少数供应商的输出上限低于 16k，会直接 400；去掉上限再试一次。
+        retry = await _ask_once(db, gateway, prompt, user)
+        retry.tokens += reply.tokens
+        return retry
+    return reply
+
+
+async def _ask(db: AsyncSession, gateway: Any, prompt: str, user: str) -> tuple[str, int]:
+    """Back-compat shape: ``(text, tokens)``; ``("", tokens)`` on failure."""
+    reply = await _ask_reply(db, gateway, prompt, user)
+    return reply.text, reply.tokens
+
+
+async def _ask_json(
+    db: AsyncSession, gateway: Any, prompt: str, user: str, *, ok: Any, long: bool = False
+) -> tuple[dict[str, Any], int, str]:
+    """Ask until ``ok(payload)``; retries once with a format nudge.
+
+    Returns ``(payload, tokens, reason)``; ``reason`` is ``""`` when ``ok`` passed.
+    """
+    tokens = 0
+    reason = ""
+    for attempt in range(_FORMAT_RETRIES + 1):
+        reply = await _ask_reply(db, gateway, prompt, user + (_RETRY_HINT if attempt else ""), long=long)
+        tokens += reply.tokens
+        if reply.reason in ("unavailable",):
+            return {}, tokens, reply.reason
+        payload = _json(reply.text)
+        if ok(payload):
+            return payload, tokens, ""
+        reason = reply.reason or "truncated"
+        if reply.text:
+            logger.info("studio %s 第 %d 次输出不可用（%d 字，结尾：%r）", prompt, attempt + 1,
+                        len(reply.text), reply.text[-120:])
+    return {}, tokens, reason
 
 
 def _json(raw: str) -> dict[str, Any]:
+    """Parse a JSON reply; tolerant of code fences inside string values."""
     from app.services.pbl.coach import _json as parse
 
-    return parse(raw)
+    payload = parse(raw)
+    if payload:
+        return payload
+    # coach 的解析会先取第一个 ``` 代码块——内容里夹着代码示例时会截到半截。
+    # 只剥掉首尾的围栏，按首个 { 到最后一个 } 再解析一次。
+    import re
+
+    text = (raw or "").strip()
+    text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return {}
+    from app.services.solve.ai_problem import _double_invalid_escapes
+
+    body = text[start : end + 1]
+    payload: Any = None
+    for candidate in (body, _double_invalid_escapes(body)):
+        try:
+            payload = json.loads(candidate)
+            break
+        except (ValueError, TypeError):
+            continue
+    return payload if isinstance(payload, dict) else {}
 
 
 async def _repair(db: AsyncSession, gateway: Any, row: PblAuthoringSession, revision: PblAuthoringRevision) -> PblAuthoringRevision:
@@ -609,8 +730,12 @@ async def _repair(db: AsyncSession, gateway: Any, row: PblAuthoringSession, revi
             + f"\n\n【当前内容包】\n{json.dumps(revision.pack, ensure_ascii=False)}"
             + f"\n\n【契约】\n{contract_text()}"
         )
-        raw, tokens = await _ask(db, gateway, "pbl_studio_repair", user)
-        payload = _json(raw)
+        payload, tokens, reason = await _ask_json(
+            db, gateway, "pbl_studio_repair", user, ok=lambda p: isinstance(p.get("patch"), list), long=True
+        )
+        if reason:
+            _say(db, row, "system", f"第 {round_no} 轮自动修复没有成功：{_why(reason)}。", tokens=tokens)
+            continue
         try:
             pack = apply_patch(dict(revision.pack), payload.get("patch"))
         except PatchError as exc:
@@ -628,10 +753,11 @@ async def _job_outline(db: AsyncSession, gateway: Any, row: PblAuthoringSession)
     _progress(row, "outline", "AI 正在拟大纲…")
     await db.commit()
     user = f"【需求】\n{row.brief}\n\n【可用题型与模型】\n{contract_text()}"
-    raw, tokens = await _ask(db, gateway, "pbl_studio_outline", user)
-    payload = _json(raw)
-    if not payload.get("steps"):
-        _say(db, row, "system", "大纲没有生成出来（模型不可用或返回格式不对），请稍后点「重试」。", tokens=tokens)
+    payload, tokens, reason = await _ask_json(
+        db, gateway, "pbl_studio_outline", user, ok=lambda p: bool(p.get("steps"))
+    )
+    if reason:
+        _say(db, row, "system", f"大纲没有生成出来：{_why(reason)}。请稍后点「重试」。", tokens=tokens)
         row.status = "outline"
         return
     reply = str(payload.pop("reply", "") or "大纲在中间一栏，改好后点「确认大纲」。")
@@ -650,11 +776,13 @@ async def _job_author(db: AsyncSession, gateway: Any, row: PblAuthoringSession) 
         f"【题型契约与模型】\n{contract_text()}\n\n【完整示例，只学格式不学内容】\n"
         f"{json.dumps(_example(), ensure_ascii=False)}"
     )
-    raw, tokens = await _ask(db, gateway, "pbl_studio_author", user)
-    payload = _json(raw)
+    payload, tokens, reason = await _ask_json(
+        db, gateway, "pbl_studio_author", user, ok=lambda p: isinstance(p.get("pack"), dict), long=True
+    )
     pack = payload.get("pack")
-    if not isinstance(pack, dict):
-        _say(db, row, "system", "全文没有生成出来（模型不可用或返回格式不对），请稍后重试。", tokens=tokens)
+    if reason or not isinstance(pack, dict):
+        _say(db, row, "system", f"全文没有生成出来：{_why(reason)}。大纲已保留，可直接再点「确认大纲」重试。",
+             tokens=tokens)
         row.status = "outline"
         return
     revision = await _add_revision(db, row, pack=pack, source="ai", note="按大纲生成")
@@ -671,8 +799,13 @@ async def _job_message(db: AsyncSession, gateway: Any, row: PblAuthoringSession,
         f"【修改意见】\n{text}\n\n【当前内容包（第 {row.current_revision} 版）】\n"
         f"{json.dumps(current, ensure_ascii=False)}\n\n【题型契约与模型】\n{contract_text()}"
     )
-    raw, tokens = await _ask(db, gateway, "pbl_studio_author", user)
-    payload = _json(raw)
+    payload, tokens, reason = await _ask_json(
+        db, gateway, "pbl_studio_author", user,
+        ok=lambda p: p.get("patch") is not None or isinstance(p.get("pack"), dict), long=True,
+    )
+    if reason:
+        _say(db, row, "system", f"这次没改成：{_why(reason)}。换个说法再试一次？", tokens=tokens)
+        return
     pack: dict[str, Any] | None = None
     patch = payload.get("patch")
     note = "按修改意见"
