@@ -18,7 +18,11 @@ const props = defineProps<{
   editable: boolean;
   goals: SimGoal[];
   tunable?: string[];
+  /** 打开的辅助层（v4.0.0，见 src/sim/layers.ts）。 */
+  layers?: string[];
 }>();
+
+const has = (id: string): boolean => (props.layers ?? []).includes(id);
 
 const W = 560;
 const trace = computed(() => props.result.trace as PredictTrace);
@@ -66,6 +70,18 @@ const trueVelocity = computed(() =>
         y2="58"
         class="pr__estimate"
       />
+      <g v-if="has('lead')" data-test="pbl-layer-lead">
+        <line
+          :x1="sx(trace.estimate[i] ?? 0)"
+          :x2="sx((trace.estimate[i] ?? 0) + (trace.velocity[i] ?? 0) * (values.lead_ms / 1000))"
+          y1="64"
+          y2="64"
+          class="layer__arrow"
+        />
+        <text :x="sx(trace.estimate[i] ?? 0)" y="74" class="layer__tag" text-anchor="middle">
+          提前量 = 速度 × {{ values.lead_ms }} ms
+        </text>
+      </g>
       <g v-for="(s, k) in shown" :key="k">
         <circle :cx="sx(s.aim)" :cy="80 + (k % 3) * 9" r="4" :class="s.hit ? 'scene__ok' : 'scene__bad'" />
       </g>
@@ -101,6 +117,9 @@ const trueVelocity = computed(() =>
         { x: trace.t, y: trace.measured, tone: 'muted', dots: true, label: '相机读数（带噪声）' },
         { x: trace.t, y: trace.truth, tone: 'project', label: '真实位置' },
         { x: trace.t, y: trace.estimate, tone: 'accent', label: '你的估计' },
+        ...(has('filter_compare')
+          ? [{ x: trace.t, y: trace.measured, tone: 'danger' as const, dashed: true, label: '不滤波：直接用读数' }]
+          : []),
       ]"
       :marks="trace.shots.map((s) => ({ x: s.t + trace.delay, y: s.aim, tone: s.hit ? 'success' : 'danger' }))"
       :cursor="playhead < 1 ? now : null"

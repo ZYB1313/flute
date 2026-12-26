@@ -446,6 +446,9 @@ class AuditAction(StrEnum):
     PBL_PATH_EDIT = "pbl_path_edit"
     PBL_PROMPT_UPDATE = "pbl_prompt_update"
     PBL_TAKEDOWN = "pbl_takedown"
+    #: v4.0.0 AI 课程工作室（迁移 0057 同步扩 CHECK）：新建 / 确认大纲 / 对话改动 / 回退 /
+    #: 分支 / 模拟学生 / 保存 / 删除都记这一个动词，detail 里写具体动作。
+    PBL_STUDIO = "pbl_studio"
     #: The pool watchdog topping up available codes on its own. Separate from
     #: CODE_GENERATE so "how many codes did the system mint without a human
     #: asking" is one filter, not a guess over detail payloads.

@@ -1,7 +1,7 @@
 /**
  * 底盘类模型：麦克纳姆轮运动学、功率限制。逐行对应 backend/app/services/pbl/sim/models.py。
  */
-import { degrees, MAX_STEPS, pyRound, thin, type SimModel } from "../core";
+import { clamp, degrees, MAX_STEPS, pyRound, thin, type SimModel, HOOK_FAILED, type SimHooks, type SimMetrics } from "../core";
 
 export interface MecanumTrace {
   /** [x, y, heading(rad)] 抽稀后的轨迹。 */
@@ -24,16 +24,31 @@ export const mecanum: SimModel<MecanumTrace> = {
     target_x: 1,
     target_y: 0,
     target_heading: 0,
+    cmd_vx: 0,
+    cmd_vy: 0,
+    cmd_wz: 0,
   },
-  run(v) {
+  run(v, hooks?: SimHooks) {
     const dt = 0.01;
     const rpm = (2 * Math.PI) / 60;
-    const w1 = v.w1 * rpm;
-    const w2 = v.w2 * rpm;
-    const w3 = v.w3 * rpm;
-    const w4 = v.w4 * rpm;
+    let w1 = v.w1 * rpm;
+    let w2 = v.w2 * rpm;
+    let w3 = v.w3 * rpm;
+    let w4 = v.w4 * rpm;
     const r = v.radius;
     const half = v.lx + v.ly;
+    const wheels = hooks?.wheel_speeds;
+    if (wheels) {
+      const out = wheels({ vx: v.cmd_vx, vy: v.cmd_vy, wz: v.cmd_wz, r, L: half });
+      if (out === null || out.length !== 4) {
+        return {
+          metrics: { pos_err_m: 0, heading_err_deg: 0, end_x: 0, end_y: 0, [HOOK_FAILED]: 1 } as SimMetrics,
+          trace: { path: [[0, 0, 0]], body: { vx: 0, vy: 0, wz: 0 }, target: [v.target_x, v.target_y] },
+        };
+      }
+      const lim = 400 * rpm;
+      [w1, w2, w3, w4] = out.map((w) => clamp(w, -lim, lim));
+    }
     const vx = (r / 4) * (w1 + w2 + w3 + w4);
     const vy = (r / 4) * (-w1 + w2 + w3 - w4);
     const wz = (r / (4 * half)) * (-w1 + w2 - w3 + w4);

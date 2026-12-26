@@ -109,3 +109,56 @@
   background: var(--co-danger-bg);
   color: var(--co-danger-title);
 }
+
+/* v4.0.0 辅助层：只加在画面上，不改指标。 */
+.layer__arrow {
+  stroke: var(--c-accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+.layer__arrow--alt {
+  stroke: var(--c-success);
+}
+.layer__arrow--bad {
+  stroke: var(--c-danger);
+}
+.layer__tag {
+  fill: var(--c-text);
+  font-size: 11px;
+  paint-order: stroke;
+  stroke: var(--c-bg-sunken);
+  stroke-width: 3px;
+}
+.layer__ghost {
+  fill: none;
+  stroke: var(--c-text-muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+.layer__ray {
+  stroke: var(--c-project);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 3;
+}
+.layer__tri {
+  fill: var(--c-accent);
+  fill-opacity: 0.12;
+  stroke: var(--c-accent);
+  stroke-width: 1;
+}
+.layer__tri--alt {
+  fill: var(--c-success);
+  stroke: var(--c-success);
+}
+.layer__tank {
+  fill: var(--c-bg-elev);
+  stroke: var(--c-border-strong);
+}
+.layer__fill {
+  fill: var(--c-project);
+  fill-opacity: 0.7;
+}
+/* v4.0.0：左右分栏的场景里，辅助层追加的图表与说明占满整行。 */
+.scene--split > .scene__wide {
+  grid-column: 1 / -1;
+}

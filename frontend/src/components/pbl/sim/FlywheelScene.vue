@@ -15,7 +15,11 @@ const props = defineProps<{
   editable: boolean;
   goals: SimGoal[];
   tunable?: string[];
+  /** 打开的辅助层（v4.0.0，见 src/sim/layers.ts）。 */
+  layers?: string[];
 }>();
+
+const has = (id: string): boolean => (props.layers ?? []).includes(id);
 
 const trace = computed(() => props.result.trace as FlywheelTrace);
 const now = computed(() => props.playhead * trace.value.end);
@@ -23,6 +27,18 @@ const limit = computed(() => props.goals.find((g) => g.metric === "max_speed")?.
 const fired = computed(() => trace.value.bullets.filter((b) => b.t <= now.value + 1e-9));
 /** 轮子转过的角度（示意，转速越高转得越快）。 */
 const spin = computed(() => now.value * trace.value.setpoint * 40);
+/** 误差积分（画面用，按抽稀后的曲线做梯形积分；判题不用它）。 */
+const integral = computed(() => {
+  const { x, y } = trace.value.speed;
+  let acc = 0;
+  for (let k = 1; k < x.length && x[k] <= now.value; k++) {
+    const e0 = trace.value.setpoint - y[k - 1];
+    const e1 = trace.value.setpoint - y[k];
+    acc += ((e0 + e1) / 2) * (x[k] - x[k - 1]);
+  }
+  return acc;
+});
+const dropPerShot = computed(() => props.values.drop ?? 0);
 
 function over(v: number): boolean {
   return limit.value !== null && v > limit.value + 1e-9;
@@ -45,6 +61,17 @@ function over(v: number): boolean {
           :class="over(b.v) ? 'scene__bad' : 'scene__ok'"
         />
       </g>
+      <g v-if="has('integral_bar')" data-test="pbl-layer-integral_bar">
+        <rect x="470" y="10" width="24" height="90" class="layer__tank" />
+        <rect
+          x="470"
+          :y="100 - Math.min(90, Math.abs(integral) * 60)"
+          width="24"
+          :height="Math.min(90, Math.abs(integral) * 60)"
+          class="layer__fill"
+        />
+        <text x="466" y="8" class="layer__tag" text-anchor="end">∫e dt = {{ integral.toFixed(3) }}</text>
+      </g>
       <text x="140" y="114" class="scene__value">
         t = {{ now.toFixed(2) }} s · 已发射 {{ fired.length }} / {{ trace.bullets.length }} 发
       </text>
@@ -61,6 +88,10 @@ function over(v: number): boolean {
       :marks="trace.bullets.map((b, i) => ({ x: b.t, y: b.v, tone: over(b.v) ? 'danger' : 'success', label: `${i + 1}` }))"
       :cursor="playhead < 1 ? now : null"
     />
+    <p v-if="has('energy_loss')" class="scene__caption" data-test="pbl-layer-energy_loss">
+      每发弹丸从摩擦轮上带走约 {{ dropPerShot }} m/s 的转速；下一发到来前（{{ (1000 / (values.rate_hz || 1)).toFixed(0) }} ms）
+      控制器要把它补回来，补不回来就一发比一发慢。
+    </p>
     <ul class="scene__chips" aria-label="每一发的弹速">
       <li v-for="(b, i) in trace.bullets" :key="i" :class="{ 'is-bad': over(b.v) }">
         第 {{ i + 1 }} 发 {{ b.v.toFixed(2) }} m/s

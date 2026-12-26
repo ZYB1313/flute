@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Final
 
-__all__ = ["MAX_STEPS", "Input", "Lcg", "Metric", "SimModel", "clamp"]
+__all__ = ["HOOK_FAILED", "MAX_STEPS", "Hook", "HookFn", "Input", "Lcg", "Metric", "SimModel", "clamp"]
 
 #: 任何模型单次运行的积分步数上限。
 MAX_STEPS: Final[int] = 20_000
@@ -55,6 +55,32 @@ class Metric:
     unit: str
 
 
+#: 学生公式算不出来（除零等）时，带钩子的运行在指标里放这个键 = 1.0。
+HOOK_FAILED: Final[str] = "_hook_failed"
+
+#: 一个钩子的实现：读环境变量，返回各输出值；算不出来返回 None。
+HookFn = Callable[[dict[str, float]], "list[float] | None"]
+
+
+@dataclass(frozen=True, slots=True)
+class Hook:
+    """A formula hook: a piece of the model the learner may write (v4.0.0).
+
+    Attributes:
+        id: key used in content (``hook`` of a ``formula_sim`` step).
+        label: Chinese name.
+        inputs: variable names the expression may read.
+        outputs: what the hook returns (one expression per output).
+        labels: Chinese label per input variable.
+    """
+
+    id: str
+    label: str
+    inputs: tuple[str, ...]
+    outputs: tuple[str, ...]
+    labels: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True, slots=True)
 class SimModel:
     """A registered simulation model.
@@ -72,6 +98,14 @@ class SimModel:
     inputs: tuple[Input, ...]
     metrics: tuple[Metric, ...]
     run: Callable[[dict[str, float]], dict[str, float]] = field(repr=False)
+    hooks: tuple[Hook, ...] = ()
+    run_hooked: Callable[[dict[str, float], dict[str, HookFn]], dict[str, float]] | None = field(
+        default=None, repr=False
+    )
+
+    def hook(self, key: str) -> Hook | None:
+        """The hook declared under ``key``, if any."""
+        return next((h for h in self.hooks if h.id == key), None)
 
     def input(self, key: str) -> Input | None:
         """The input declared under ``key``, if any."""

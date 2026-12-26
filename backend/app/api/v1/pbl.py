@@ -474,6 +474,7 @@ async def check_step(
     step = sessions.current_step(run, bundle)
     if run.act < 3 or step is None or step["id"] != step_id:
         raise Conflict("这一步已经完成，进度已更新")
+    step = sessions.resolve_step(run, step)
     await _require_feature(session, current, "step_check")
     use_model = sessions.judge_allowed(run)
     await session.commit()
@@ -507,6 +508,17 @@ async def defer_step(
     """Carry an unsolved step forward."""
     run, bundle = await _open(session, current, session_id, lock=True)
     sessions.defer_step(session, run, bundle, step_id)
+    await session.commit()
+    return ok(await _run_payload(session, current, run, bundle))
+
+
+@router.post("/sessions/{session_id}/steps/{step_id}/skip")
+async def skip_step(
+    session_id: str, step_id: str, current: CurrentUser, session: DbSession
+) -> dict[str, Any]:
+    """Skip an optional challenge step (v4.0.0); never lowers the mastery grade."""
+    run, bundle = await _open(session, current, session_id, lock=True)
+    sessions.skip_step(session, run, bundle, step_id)
     await session.commit()
     return ok(await _run_payload(session, current, run, bundle))
 
@@ -690,9 +702,9 @@ def _sim_facts(step: dict[str, Any], chosen: dict[str, float] | None) -> str:
     结果由服务器按学生发来的参数复算；能达标的参考参数不进上下文。
     """
     from app.services.pbl.judge import format_metric, sim_values
-    from app.services.pbl.sim import MODELS, evaluate
+    from app.services.pbl.sim import evaluate, model_for
 
-    model = MODELS[step["model"]]
+    model = model_for(step)
     knobs = "、".join(
         f"{p['label']}（{format_metric(p['min'])}~{format_metric(p['max'])}{p['unit']}）"
         for p in step["params"]
@@ -736,8 +748,13 @@ def _stage_facts(
             stage, current = "第三幕收尾：写一句交付", bundle.delivery["prompt"]
             hints = "用了什么、凭什么能用、结论在什么条件下成立"
         else:
+            step = sessions.resolve_step(run, step)
             stage = f"第三幕：落子，正在做「{step['title']}」"
             current = step["prompt_md"]
+            if step["kind"] in ("explain", "calc_verify", "diagnose", "predict", "formula_sim", "fit"):
+                from app.services.pbl import kinds_v4
+
+                current = f"{kinds_v4.facts(step)}\n题目：{current}"
             if step["kind"] == "sim":
                 # 实验数据放前面：教练上下文按字数截断，题面可以少，学生的结果不能丢。
                 current = f"{_sim_facts(step, sim_values)}\n题目：{current}"

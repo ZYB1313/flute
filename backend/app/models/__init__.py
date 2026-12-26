@@ -29,6 +29,9 @@ from app.models.payment import PaymentCallback, PaymentOrder
 from app.models.payment_cancel import PaymentCancelUsage
 from app.models.pbl import (
     ContentSource,
+    PblAuthoringMessage,
+    PblAuthoringRevision,
+    PblAuthoringSession,
     PblEvent,
     PblL4Unlock,
     PblMastery,
@@ -148,4 +151,7 @@ __all__ = [
     "PblL4Unlock",
     "PblPathReview",
     "PblTakedown",
+    "PblAuthoringMessage",
+    "PblAuthoringRevision",
+    "PblAuthoringSession",
 ]

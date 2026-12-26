@@ -70,6 +70,8 @@ _CONTENT: Final[Path] = Path(__file__).resolve().parents[2] / "content" / "pbl"
 BUNDLED_PACKS: Final[dict[str, tuple[str, str]]] = {
     "starter": ("starter_pack.json", "数学建模起步包"),
     "robotics": ("robotics_pack.json", "机器人互动课"),
+    # v4.0.0：云台 PID、弹道补偿各三节的深化课；需先装载 robotics（路径引用了那里的课）。
+    "robotics_v2": ("robotics_v2_pack.json", "机器人深化课（PID 与弹道）"),
 }
 _BEIJING: Final[ZoneInfo] = ZoneInfo("Asia/Shanghai")
 
@@ -134,6 +136,8 @@ async def pack_of(session: AsyncSession, micro: PblMicro) -> dict[str, Any]:
         "steps": micro.content.get("steps", []),
         "delivery": micro.content.get("delivery", {}),
         "demo_md": micro.demo_md,
+        # v4.0.0 跨课传值；没有时不写这个键，老内容的往返结果不变。
+        **({"carry_in": micro.content["carry_in"]} if micro.content.get("carry_in") else {}),
     }
 
 

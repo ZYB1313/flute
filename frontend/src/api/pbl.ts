@@ -144,7 +144,50 @@ export interface TableCell {
   given?: string | number;
 }
 
-export type StepKind = "choice" | "numeric" | "formula" | "table" | "plot" | "text" | "sim";
+export type StepKind =
+  | "choice"
+  | "numeric"
+  | "formula"
+  | "table"
+  | "plot"
+  | "text"
+  | "sim"
+  // v4.0.0
+  | "explain"
+  | "calc_verify"
+  | "diagnose"
+  | "predict"
+  | "formula_sim"
+  | "fit";
+
+/** v4.0.0 分镜动画的一帧：在模型画面上停一下，配一句说明。 */
+export interface StoryFrame {
+  caption_md: string;
+  values: Record<string, number>;
+  layers: string[];
+  hold_ms: number;
+}
+
+export interface ChoiceFace {
+  prompt_md: string;
+  options: { id: string; text: string }[];
+  multi: boolean;
+}
+
+/** 互动实验的「先想后调」：选完就给反馈，不阻塞。 */
+export interface IntentFace {
+  prompt_md: string;
+  options: { id: string; text: string; good: boolean; feedback: string }[];
+}
+
+export interface FitParam extends SimParam {}
+
+export interface ClipFace {
+  model: string;
+  fixed: Record<string, number>;
+  frames: StoryFrame[];
+  spec?: unknown;
+}
 
 /** v3.9.0 互动实验：学生可调的一个量。 */
 export interface SimParam {
@@ -177,6 +220,8 @@ export interface SimAnswer {
   values: Record<string, number>;
   trials: number;
   log: { values: Record<string, number>; ok: boolean }[];
+  /** v4.0.0「先想后调」选的选项。 */
+  intent?: string[];
 }
 
 /** 一步的题面；哪些字段有值取决于 kind。 */
@@ -207,11 +252,44 @@ export interface StepFace {
   goals?: SimGoal[];
   metrics?: SimMetricSpec[];
   min_trials?: number;
+  // ---- v4.0.0 ----
+  spec?: unknown;
+  layers?: string[];
+  intent?: IntentFace;
+  frames?: StoryFrame[];
+  check?: ChoiceFace;
+  formula_md?: string;
+  cause_prompt?: string;
+  causes?: { id: string; text: string }[];
+  fix_prompt?: string;
+  fixes?: { id: string; text: string }[];
+  mode?: "choice" | "curve";
+  change?: Record<string, number>;
+  observe?: string;
+  curve_x?: number[];
+  hook?: string;
+  hook_label?: string;
+  variables?: { name: string; label: string }[];
+  outputs?: string[];
+  cases?: { id: string; label: string; fixed: Record<string, number>; goals: SimGoal[] }[];
+  target?: string;
+  x_var?: string;
+  x_label?: string;
+  y_label?: string;
+  constants?: Record<string, number>;
+  fit_params?: FitParam[];
+  data?: [number, number][];
+  tolerance?: { kind: "rel" | "rmse"; value: number };
+  save_as?: string[];
+  optional?: boolean;
+  clip?: ClipFace;
+  /** 用到的、来自学生自己前面结果的常量（课内 / 跨课传值）。 */
+  carried?: { key: string; label: string; unit: string; value: number }[];
 }
 
 export interface OpenStep extends StepFace {
   locked: false;
-  status: "open" | "done" | "waived" | "deferred";
+  status: "open" | "done" | "waived" | "deferred" | "skipped";
   attempts: number;
   answer: StepAnswer;
   hints: string[];
@@ -221,6 +299,9 @@ export interface OpenStep extends StepFace {
   answer_viewed?: boolean;
   /** 只有查看过答案后才由服务端下发。 */
   answer_md?: string;
+  /** v4.0.0 先猜再验：已经锁定的预测。 */
+  prediction?: unknown;
+  prediction_ok?: boolean | null;
 }
 
 export interface LockedStep {
@@ -239,6 +320,8 @@ export type StepAnswer =
   | Record<string, string>
   | Record<string, [number, number]>
   | SimAnswer
+  /** v4.0.0 新题型的作答对象（形状见 components/pbl/steps/*）。 */
+  | { [key: string]: unknown }
   | null;
 
 export interface ChapterLink {
@@ -270,6 +353,8 @@ export interface CoachTurn {
 }
 
 export interface Run {
+  /** v4.0.0 跨课传值：开课时从前一课带来的值（没做过时用典型值）。 */
+  carry?: Record<string, { value: number; from_default: boolean; label: string }>;
   id: string;
   status: "active" | "completed" | "abandoned";
   act: number;
@@ -311,6 +396,20 @@ export interface StepResult {
   success_md?: string;
   can_defer?: boolean;
   session?: Run;
+  /** v4.0.0：服务器复算的结果，用来在画面里回放。 */
+  replay?: Record<string, unknown>;
+  /** v4.0.0 先猜再验：真实结果与预测对比。 */
+  reveal?: PredictReveal;
+}
+
+export interface PredictReveal {
+  before: Record<string, number>;
+  after: Record<string, number>;
+  prediction: unknown;
+  prediction_ok: boolean;
+  metrics_before: Record<string, number>;
+  metrics_after: Record<string, number>;
+  actual?: number[];
 }
 
 export interface RevealAnswerResult {
@@ -458,6 +557,9 @@ export const revealStepAnswer = (id: string, step: string): Promise<RevealAnswer
   apiPost(`/pbl/sessions/${enc(id)}/steps/${enc(step)}/answer`, {}, JUDGE);
 export const deferStep = (id: string, step: string): Promise<Run> =>
   apiPost(`/pbl/sessions/${enc(id)}/steps/${enc(step)}/defer`);
+/** v4.0.0：跳过挑战步（不影响掌握度）。 */
+export const skipChallenge = (id: string, step: string): Promise<Run> =>
+  apiPost(`/pbl/sessions/${enc(id)}/steps/${enc(step)}/skip`);
 export const askHelp = (id: string): Promise<HelpResult> => apiPost(`/pbl/sessions/${enc(id)}/help`);
 export const openDemo = (
   id: string,

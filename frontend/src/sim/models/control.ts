@@ -1,12 +1,25 @@
 /**
  * 控制类模型：云台 PID、摩擦轮射速、小陀螺。逐行对应 backend/app/services/pbl/sim/models.py。
  */
-import { clamp, MAX_STEPS, pyRound, settleMetrics, thin, type Series, type SimModel } from "../core";
+import {
+  clamp,
+  HOOK_FAILED,
+  MAX_STEPS,
+  pyRound,
+  settleMetrics,
+  thin,
+  type Series,
+  type SimHooks, type SimMetrics,
+  type SimModel,
+} from "../core";
 
 export interface StepTrace {
   response: Series;
   target: number;
   duration: number;
+  /** 辅助层用（v4.0.0）：与 response.x 对齐的 P/I/D 三项、总输出与饱和上限。不参与判题。 */
+  terms?: { p: number[]; i: number[]; d: number[]; u: number[]; uMax: number };
+  failed?: boolean;
 }
 
 export const gimbalPid: SimModel<StepTrace> = {
@@ -21,7 +34,9 @@ export const gimbalPid: SimModel<StepTrace> = {
     u_max: 1500,
     duration: 1,
   },
-  run(v) {
+  run(v, hooks?: SimHooks) {
+    const law = hooks?.control_law;
+    let failed = false;
     const dt = 0.0005;
     const steps = Math.min(MAX_STEPS, pyRound(v.duration / dt));
     const { kp, ki, kd, target_deg: target, tau, load, u_max: uMax } = v;
@@ -29,14 +44,38 @@ export const gimbalPid: SimModel<StepTrace> = {
     let omega = 0;
     let integ = 0;
     const trace: number[] = [];
+    const tp: number[] = [];
+    const ti: number[] = [];
+    const td: number[] = [];
+    const tu: number[] = [];
     for (let i = 0; i < steps; i++) {
       const err = target - theta;
       integ += err * dt;
       if (ki > 0) integ = clamp(integ, -uMax / ki, uMax / ki);
-      const u = clamp(kp * err + ki * integ - kd * omega, -uMax, uMax);
+      let raw: number;
+      if (!law) raw = kp * err + ki * integ - kd * omega;
+      else {
+        const out = law({ e: err, ie: integ, w: omega, kp, ki, kd });
+        if (out === null) {
+          failed = true;
+          break;
+        }
+        raw = out[0];
+      }
+      const u = clamp(raw, -uMax, uMax);
+      tp.push(kp * err);
+      ti.push(ki * integ);
+      td.push(-kd * omega);
+      tu.push(u);
       omega += ((u - load - omega) / tau) * dt;
       theta += omega * dt;
       trace.push(theta);
+    }
+    if (failed || !trace.length) {
+      return {
+        metrics: { overshoot_pct: 0, settle_s: 0, steady_err_deg: 0, peak_deg: 0, [HOOK_FAILED]: 1 } as SimMetrics,
+        trace: { response: { x: [], y: [] }, target, duration: steps * dt, failed: true },
+      };
     }
     const [overshoot, settle, steady] = settleMetrics(trace, dt, target);
     let peak = -Infinity;
@@ -48,6 +87,13 @@ export const gimbalPid: SimModel<StepTrace> = {
         response: { x: idx.map((i) => (i + 1) * dt), y: idx.map((i) => trace[i]) },
         target,
         duration: steps * dt,
+        terms: {
+          p: idx.map((i) => tp[i]),
+          i: idx.map((i) => ti[i]),
+          d: idx.map((i) => td[i]),
+          u: idx.map((i) => tu[i]),
+          uMax,
+        },
       },
     };
   },
@@ -143,7 +189,8 @@ export const spinTop: SimModel<SpinTrace> = {
     duration: 2,
     settle: 0.5,
   },
-  run(v) {
+  run(v, hooks?: SimHooks) {
+    const law = hooks?.control_law;
     const dt = 0.0005;
     const { kp, kff, tau, spin_base: base, spin_amp: amp, spin_period: period } = v;
     const lag = Math.max(0, pyRound(v.gyro_delay_ms / 1000 / dt));
@@ -165,7 +212,18 @@ export const spinTop: SimModel<SpinTrace> = {
       history.push(omega);
       const measured = i >= lag ? history[i - lag] : history[0];
       const aim = psi + phi;
-      const u = kp * (0 - aim) - kff * measured;
+      let u: number;
+      if (!law) u = kp * (0 - aim) - kff * measured;
+      else {
+        const out = law({ aim, w_meas: measured, kp, kff });
+        if (out === null) {
+          return {
+            metrics: { max_err_deg: 0, rms_err_deg: 0, [HOOK_FAILED]: 1 } as SimMetrics,
+            trace: { t: ts, chassis, aim: aims, settle },
+          };
+        }
+        u = out[0];
+      }
       rate += ((u - rate) / tau) * dt;
       psi += omega * dt;
       phi += rate * dt;

@@ -17,7 +17,11 @@ const props = defineProps<{
   editable: boolean;
   goals: SimGoal[];
   tunable?: string[];
+  /** 打开的辅助层（v4.0.0，见 src/sim/layers.ts）。 */
+  layers?: string[];
 }>();
+
+const has = (id: string): boolean => (props.layers ?? []).includes(id);
 const emit = defineEmits<{ set: [id: string, value: number]; commit: [] }>();
 
 const W = 560;
@@ -52,6 +56,31 @@ const pathD = computed(() =>
 );
 const bullet = computed(() => trace.value.path[at(trace.value.path.length, props.playhead)] ?? [0, 0]);
 const miss = computed(() => props.result.metrics.miss_cm);
+/** 当前点的速度（由轨迹差分得到，画面用）。 */
+const velocity = computed(() => {
+  const path = trace.value.path;
+  const k = Math.min(path.length - 1, Math.max(1, at(path.length, props.playhead)));
+  const [x0, y0] = path[k - 1] ?? [0, 0];
+  const [x1, y1] = path[k] ?? [0, 0];
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy) || 1;
+  return { ux: dx / len, uy: dy / len };
+});
+const vacuumD = computed(() => {
+  const a = (props.values.pitch_deg * Math.PI) / 180;
+  const v0 = props.values.v0;
+  const g = props.values.g ?? 9.8;
+  const pts: string[] = [];
+  const tEnd = distance.value / Math.max(0.1, v0 * Math.cos(a));
+  for (let k = 0; k <= 40; k++) {
+    const t = (tEnd * k) / 40;
+    const x = v0 * Math.cos(a) * t;
+    const y = v0 * Math.sin(a) * t - 0.5 * g * t * t;
+    pts.push(`${k ? "L" : "M"}${sx(x).toFixed(1)},${sy(y).toFixed(1)}`);
+  }
+  return pts.join("");
+});
 const canDrag = computed(() => props.editable && (props.tunable ?? []).includes("pitch_deg"));
 
 /** 枪管按真实角度画（不随竖直放大变形），拖动时也按真实角度换算。 */
@@ -115,7 +144,35 @@ function onUp(): void {
         装甲板 ±{{ Math.round(hitWindow * 100) }} cm
       </text>
       <path :d="pathD" class="bal__path" />
+      <path v-if="has('vacuum_path')" :d="vacuumD" class="layer__ghost" data-test="pbl-layer-vacuum_path" />
+      <text v-if="has('vacuum_path')" :x="sx(distance) - 20" :y="sy(targetH) - 30" class="layer__tag" text-anchor="end">
+        虚线：没有空气阻力时
+      </text>
       <circle :cx="sx(bullet[0])" :cy="sy(bullet[1])" r="4" class="bal__bullet" />
+      <g v-if="has('velocity_triangle')" data-test="pbl-layer-velocity_triangle">
+        <line :x1="sx(bullet[0])" :y1="sy(bullet[1])" :x2="sx(bullet[0]) + 40 * velocity.ux" :y2="sy(bullet[1])" class="layer__arrow" />
+        <line
+          :x1="sx(bullet[0]) + 40 * velocity.ux"
+          :y1="sy(bullet[1])"
+          :x2="sx(bullet[0]) + 40 * velocity.ux"
+          :y2="sy(bullet[1]) - 40 * velocity.uy * 6"
+          class="layer__arrow layer__arrow--alt"
+        />
+        <text :x="sx(bullet[0]) + 20" :y="sy(bullet[1]) + 14" class="layer__tag" text-anchor="middle">vx</text>
+        <text :x="sx(bullet[0]) + 46 * velocity.ux" :y="sy(bullet[1]) - 20 * velocity.uy * 6" class="layer__tag">vy</text>
+      </g>
+      <g v-if="has('drag_vector') && values.k_drag > 0" data-test="pbl-layer-drag_vector">
+        <line
+          :x1="sx(bullet[0])"
+          :y1="sy(bullet[1])"
+          :x2="sx(bullet[0]) - 34 * velocity.ux"
+          :y2="sy(bullet[1]) + 34 * velocity.uy * 6"
+          class="layer__arrow layer__arrow--bad"
+        />
+        <text :x="sx(bullet[0]) - 38 * velocity.ux" :y="sy(bullet[1]) - 8" class="layer__tag" text-anchor="end">
+          阻力 ∝ k·v²
+        </text>
+      </g>
       <rect :x="GUN.x - 30" :y="gunY - 12" width="34" height="24" rx="5" class="scene__body" />
       <line :x1="GUN.x" :y1="gunY" :x2="barrel.x" :y2="barrel.y" class="scene__barrel" />
       <circle

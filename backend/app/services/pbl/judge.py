@@ -189,6 +189,10 @@ def check_step(step: dict[str, Any], answer: Any) -> dict[str, Any]:
         return _check_plot(step, answer)
     if kind == "sim":
         return check_sim(step, answer)
+    if kind in ("explain", "calc_verify", "diagnose", "formula_sim", "fit"):
+        from app.services.pbl import kinds_v4
+
+        return kinds_v4.check(step, answer)
     return _result(DEFER)
 
 
@@ -349,6 +353,10 @@ def check_sim(step: dict[str, Any], answer: Any) -> dict[str, Any]:
     values = sim_values(step, answer)
     if values is None:
         return _result(UNREADABLE, "参数没读到或超出了滑块范围，拖一下滑块再提交。")
+    if step.get("intent"):
+        picked = answer.get("intent") if isinstance(answer, dict) else None
+        if not picked:
+            return _result(UNREADABLE, "先回答上面的小问题：你打算先动哪个参数、为什么？")
     trials = answer.get("trials") if isinstance(answer, dict) else 0
     tried = trials if isinstance(trials, int) and not isinstance(trials, bool) else 0
     need = int(step.get("min_trials", 1))
@@ -361,9 +369,9 @@ def check_sim(step: dict[str, Any], answer: Any) -> dict[str, Any]:
     metrics, missed = evaluate(step, values)
     if not missed:
         return _result(CORRECT)
-    from app.services.pbl.sim import MODELS
+    from app.services.pbl.sim import model_for
 
-    model = MODELS[step["model"]]
+    model = model_for(step)
     goal = next(g for g in step["goals"] if g["id"] == missed[0])
     spec = model.metric(goal["metric"])
     unit = spec.unit if spec else ""

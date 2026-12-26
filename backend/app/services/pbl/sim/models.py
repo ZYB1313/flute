@@ -10,9 +10,19 @@ from __future__ import annotations
 import math
 from typing import Final
 
-from app.services.pbl.sim.core import MAX_STEPS, Input, Lcg, Metric, SimModel, clamp
+from app.services.pbl.sim.core import (
+    HOOK_FAILED,
+    MAX_STEPS,
+    Hook,
+    HookFn,
+    Input,
+    Lcg,
+    Metric,
+    SimModel,
+    clamp,
+)
 
-__all__ = ["MODELS"]
+__all__ = ["MODELS", "gimbal_response"]
 
 _TAU: Final[float] = 2.0 * math.pi
 
@@ -44,7 +54,9 @@ def _settle_metrics(
 # ---------------------------------------------------------------------------
 
 
-def _gimbal_pid(v: dict[str, float]) -> dict[str, float]:
+def _gimbal_pid(v: dict[str, float], hooks: dict[str, HookFn] | None = None) -> dict[str, float]:
+    law = (hooks or {}).get("control_law")
+    failed = False
     dt = 0.0005
     steps = min(MAX_STEPS, round(v["duration"] / dt))
     kp, ki, kd = v["kp"], v["ki"], v["kd"]
@@ -58,10 +70,21 @@ def _gimbal_pid(v: dict[str, float]) -> dict[str, float]:
         integ += err * dt
         if ki > 0:
             integ = clamp(integ, -u_max / ki, u_max / ki)
-        u = clamp(kp * err + ki * integ - kd * omega, -u_max, u_max)
+        if law is None:
+            raw = kp * err + ki * integ - kd * omega
+        else:
+            out = law({"e": err, "ie": integ, "w": omega, "kp": kp, "ki": ki, "kd": kd})
+            if out is None:
+                failed = True
+                break
+            raw = out[0]
+        u = clamp(raw, -u_max, u_max)
         omega += (u - load - omega) / tau * dt
         theta += omega * dt
         trace.append(theta)
+    if failed or not trace:
+        return {"overshoot_pct": 0.0, "settle_s": 0.0, "steady_err_deg": 0.0, "peak_deg": 0.0,
+                HOOK_FAILED: 1.0}
     overshoot, settle, steady = _settle_metrics(trace, dt, target)
     return {
         "overshoot_pct": overshoot,
@@ -69,6 +92,31 @@ def _gimbal_pid(v: dict[str, float]) -> dict[str, float]:
         "steady_err_deg": steady,
         "peak_deg": max(trace),
     }
+
+
+def gimbal_response(v: dict[str, float]) -> tuple[list[float], list[float]]:
+    """The gimbal step response as (times, angles), for curve predictions (v4.0.0).
+
+    与 :func:`_gimbal_pid` 同一段积分；只给「先猜再验」的画曲线模式打分用。
+    """
+    dt = 0.0005
+    steps = min(MAX_STEPS, round(v["duration"] / dt))
+    kp, ki, kd = v["kp"], v["ki"], v["kd"]
+    target, tau, load, u_max = v["target_deg"], v["tau"], v["load"], v["u_max"]
+    theta = omega = integ = 0.0
+    ts: list[float] = []
+    ys: list[float] = []
+    for i in range(steps):
+        err = target - theta
+        integ += err * dt
+        if ki > 0:
+            integ = clamp(integ, -u_max / ki, u_max / ki)
+        u = clamp(kp * err + ki * integ - kd * omega, -u_max, u_max)
+        omega += (u - load - omega) / tau * dt
+        theta += omega * dt
+        ts.append((i + 1) * dt)
+        ys.append(theta)
+    return ts, ys
 
 
 GIMBAL_PID = SimModel(
@@ -91,6 +139,16 @@ GIMBAL_PID = SimModel(
         Metric("peak_deg", "最大角度", "°"),
     ),
     run=_gimbal_pid,
+    hooks=(
+        Hook(
+            "control_law",
+            "控制律 u",
+            ("e", "ie", "w", "kp", "ki", "kd"),
+            ("u",),
+            ("误差 e（°）", "误差积分 ie", "角速度 w（°/s）", "Kp", "Ki", "Kd"),
+        ),
+    ),
+    run_hooked=_gimbal_pid,
 )
 
 
@@ -276,7 +334,8 @@ def _strafe(t: float, amp: float, speed: float) -> float:
     return -amp + speed * (s - 3.0 * quarter)
 
 
-def _predict_shot(v: dict[str, float]) -> dict[str, float]:
+def _predict_shot(v: dict[str, float], hooks: dict[str, HookFn] | None = None) -> dict[str, float]:
+    aim_fn = (hooks or {}).get("aim")
     dt = 0.01
     amp, speed, noise = v["amp"], v["speed"], v["noise"]
     alpha, beta = v["alpha"], v["beta"]
@@ -299,7 +358,13 @@ def _predict_shot(v: dict[str, float]) -> dict[str, float]:
         x_est = pred + alpha * resid
         v_est = v_est + beta / dt * resid
         while shot < shots and fire_at[shot] == n:
-            aim = x_est + v_est * lead
+            if aim_fn is None:
+                aim = x_est + v_est * lead
+            else:
+                out = aim_fn({"x_est": x_est, "v_est": v_est, "lead": lead})
+                if out is None:
+                    return {"hits": 0.0, "mean_err_cm": 0.0, HOOK_FAILED: 1.0}
+                aim = out[0]
             truth = _strafe(n * dt + delay, amp, speed)
             err = abs(aim - truth)
             total_err += err
@@ -328,6 +393,16 @@ PREDICT_SHOT = SimModel(
         Metric("mean_err_cm", "平均偏差", "cm"),
     ),
     run=_predict_shot,
+    hooks=(
+        Hook(
+            "aim",
+            "瞄准点",
+            ("x_est", "v_est", "lead"),
+            ("aim",),
+            ("估计位置 x_est（m）", "估计速度 v_est（m/s）", "提前量 lead（s）"),
+        ),
+    ),
+    run_hooked=_predict_shot,
 )
 
 
@@ -336,11 +411,21 @@ PREDICT_SHOT = SimModel(
 # ---------------------------------------------------------------------------
 
 
-def _mecanum(v: dict[str, float]) -> dict[str, float]:
+def _mecanum(v: dict[str, float], hooks: dict[str, HookFn] | None = None) -> dict[str, float]:
     dt = 0.01
     rpm = _TAU / 60.0
     w1, w2, w3, w4 = v["w1"] * rpm, v["w2"] * rpm, v["w3"] * rpm, v["w4"] * rpm
     r, half = v["radius"], v["lx"] + v["ly"]
+    wheels = (hooks or {}).get("wheel_speeds")
+    if wheels is not None:
+        env = {"vx": v["cmd_vx"], "vy": v["cmd_vy"], "wz": v["cmd_wz"], "r": r, "L": half}
+        out = wheels(env)
+        if out is None or len(out) != 4:
+            return {"pos_err_m": 0.0, "heading_err_deg": 0.0, "end_x": 0.0, "end_y": 0.0,
+                    HOOK_FAILED: 1.0}
+        # 学生式子给的是轮子角速度（rad/s），超出电机能力时按 ±400 rpm 截断。
+        lim = 400.0 * rpm
+        w1, w2, w3, w4 = (clamp(w, -lim, lim) for w in out)
     vx = r / 4.0 * (w1 + w2 + w3 + w4)
     vy = r / 4.0 * (-w1 + w2 + w3 - w4)
     wz = r / (4.0 * half) * (-w1 + w2 - w3 + w4)
@@ -378,6 +463,9 @@ MECANUM = SimModel(
         Input("target_x", "目标点 x（前）", "m", 1.0, -5.0, 5.0),
         Input("target_y", "目标点 y（左）", "m", 0.0, -5.0, 5.0),
         Input("target_heading", "目标朝向", "°", 0.0, -180.0, 180.0),
+        Input("cmd_vx", "期望前进速度（写公式时用）", "m/s", 0.0, -3.0, 3.0),
+        Input("cmd_vy", "期望左移速度（写公式时用）", "m/s", 0.0, -3.0, 3.0),
+        Input("cmd_wz", "期望自转角速度（写公式时用）", "rad/s", 0.0, -6.0, 6.0),
     ),
     metrics=(
         Metric("pos_err_m", "离目标点", "m"),
@@ -386,6 +474,16 @@ MECANUM = SimModel(
         Metric("end_y", "终点 y", "m"),
     ),
     run=_mecanum,
+    hooks=(
+        Hook(
+            "wheel_speeds",
+            "四个轮子的角速度（左前、右前、左后、右后，rad/s）",
+            ("vx", "vy", "wz", "r", "L"),
+            ("w1", "w2", "w3", "w4"),
+            ("前进速度 vx", "左移速度 vy", "自转角速度 wz", "轮半径 r", "L = lx + ly"),
+        ),
+    ),
+    run_hooked=_mecanum,
 )
 
 
@@ -461,7 +559,8 @@ POWER_LIMIT = SimModel(
 # ---------------------------------------------------------------------------
 
 
-def _spin_top(v: dict[str, float]) -> dict[str, float]:
+def _spin_top(v: dict[str, float], hooks: dict[str, HookFn] | None = None) -> dict[str, float]:
+    law = (hooks or {}).get("control_law")
     dt = 0.0005
     kp, kff, tau = v["kp"], v["kff"], v["tau"]
     base, amp, period = v["spin_base"], v["spin_amp"], v["spin_period"]
@@ -481,7 +580,13 @@ def _spin_top(v: dict[str, float]) -> dict[str, float]:
         history.append(omega)
         measured = history[i - lag] if i >= lag else history[0]
         aim = psi + phi
-        u = kp * (0.0 - aim) - kff * measured
+        if law is None:
+            u = kp * (0.0 - aim) - kff * measured
+        else:
+            out = law({"aim": aim, "w_meas": measured, "kp": kp, "kff": kff})
+            if out is None:
+                return {"max_err_deg": 0.0, "rms_err_deg": 0.0, HOOK_FAILED: 1.0}
+            u = out[0]
         rate += (u - rate) / tau * dt
         psi += omega * dt
         phi += rate * dt
@@ -515,6 +620,16 @@ SPIN_TOP = SimModel(
         Metric("rms_err_deg", "平均指向误差（均方根）", "°"),
     ),
     run=_spin_top,
+    hooks=(
+        Hook(
+            "control_law",
+            "云台速度指令 u",
+            ("aim", "w_meas", "kp", "kff"),
+            ("u",),
+            ("枪口指向误差 aim（°）", "陀螺仪测得的自旋速度 w_meas（°/s）", "Kp", "前馈比例 kff"),
+        ),
+    ),
+    run_hooked=_spin_top,
 )
 
 

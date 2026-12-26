@@ -16,7 +16,11 @@ const props = defineProps<{
   editable: boolean;
   goals: SimGoal[];
   tunable?: string[];
+  /** 打开的辅助层（v4.0.0，见 src/sim/layers.ts）。 */
+  layers?: string[];
 }>();
+
+const has = (id: string): boolean => (props.layers ?? []).includes(id);
 
 const W = 560;
 const trace = computed(() => props.result.trace as PowerTrace);
@@ -42,6 +46,17 @@ function sx(v: number): number {
         t = {{ now.toFixed(2) }} s · 速度 {{ (trace.speed[i] ?? 0).toFixed(2) }} m/s · 功率
         {{ (trace.power[i] ?? 0).toFixed(0) }} W · 缓冲 {{ (trace.buffer[i] ?? 0).toFixed(1) }} J
       </text>
+      <g v-if="has('buffer_tank')" data-test="pbl-layer-buffer_tank">
+        <rect :x="W - 34" y="24" width="22" height="50" class="layer__tank" />
+        <rect
+          :x="W - 34"
+          :y="74 - 50 * Math.max(0, (trace.buffer[i] ?? 0) / (trace.cap || 1))"
+          width="22"
+          :height="50 * Math.max(0, (trace.buffer[i] ?? 0) / (trace.cap || 1))"
+          class="layer__fill"
+        />
+        <text :x="W - 38" y="72" class="layer__tag" text-anchor="end">缓冲</text>
+      </g>
       <text v-if="over" :x="W - 10" y="18" class="pw__warn" text-anchor="end">超过功率上限，正在消耗缓冲能量</text>
     </svg>
     <SimChart
@@ -49,7 +64,12 @@ function sx(v: number): number {
       x-label="时间 / s"
       y-label="W"
       :height="140"
-      :series="[{ x: trace.t, y: trace.power, tone: 'accent', label: '功率' }]"
+      :series="[
+        { x: trace.t, y: trace.power, tone: 'accent', label: '功率' },
+        ...(has('power_area')
+          ? [{ x: trace.t, y: trace.power.map((p) => Math.max(p, trace.limit)), tone: 'danger' as const, label: '超出上限的部分', dashed: true }]
+          : []),
+      ]"
       :lines="[{ y: trace.limit, label: `上限 ${trace.limit} W`, tone: 'danger' }]"
       :cursor="playhead < 1 ? now : null"
     />
@@ -63,6 +83,10 @@ function sx(v: number): number {
       :y-range="[Math.min(-5, ...trace.buffer) * 1.1, trace.cap * 1.1]"
       :cursor="playhead < 1 ? now : null"
     />
+    <p v-if="has('power_area')" class="scene__caption" data-test="pbl-layer-power_area">
+      功率曲线高出上限的那块面积，就是消耗掉的缓冲能量：这次最多用掉
+      {{ Math.max(0, trace.cap - result.metrics.min_buffer_j).toFixed(1) }} J。
+    </p>
     <p class="scene__caption">
       到点用时 {{ result.metrics.time_s.toFixed(2) }} s{{ timeGoal !== null ? `（要求 ≤ ${timeGoal} s）` : "" }}，
       峰值功率 {{ result.metrics.peak_power_w.toFixed(0) }} W。

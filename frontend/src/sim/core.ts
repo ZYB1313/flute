@@ -21,11 +21,17 @@ export interface SimResult<T = unknown> {
   trace: T;
 }
 
+/** 公式钩子的实现：读环境变量，返回各输出；算不出来返回 null（v4.0.0）。 */
+export type HookFn = (env: Record<string, number>) => number[] | null;
+export type SimHooks = Record<string, HookFn>;
+/** 带钩子的运行算不出来时，指标里放这个键 = 1。 */
+export const HOOK_FAILED = "_hook_failed";
+
 export interface SimModel<T = unknown> {
   id: string;
   /** 与 Python 模型的默认值逐项一致（vitest 核对）。 */
   defaults: SimValues;
-  run: (values: SimValues) => SimResult<T>;
+  run: (values: SimValues, hooks?: SimHooks) => SimResult<T>;
 }
 
 /** 积分步数上限，与 Python 的 MAX_STEPS 一致。 */

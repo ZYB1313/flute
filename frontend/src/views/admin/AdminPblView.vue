@@ -17,6 +17,7 @@ import PblPathPanel from "@/components/admin/pbl/PblPathPanel.vue";
 import PblPromptPanel from "@/components/admin/pbl/PblPromptPanel.vue";
 import PblSettingsPanel from "@/components/admin/pbl/PblSettingsPanel.vue";
 import PblSourcePanel from "@/components/admin/pbl/PblSourcePanel.vue";
+import PblStudioPanel from "@/components/admin/pbl/PblStudioPanel.vue";
 import PblTakedownPanel from "@/components/admin/pbl/PblTakedownPanel.vue";
 import "@/styles/pbl-admin.css";
 
@@ -25,6 +26,7 @@ type TabKey =
   | "micros"
   | "sources"
   | "drafts"
+  | "studio"
   | "paths"
   | "prompts"
   | "settings"
@@ -36,6 +38,7 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: "micros", label: "微项目" },
   { key: "sources", label: "内容源" },
   { key: "drafts", label: "AI 拆解草稿" },
+  { key: "studio", label: "AI 课程工作室" },
   { key: "paths", label: "学习路径" },
   { key: "prompts", label: "教练提示词" },
   { key: "settings", label: "模型与权限" },
@@ -190,6 +193,10 @@ onMounted(refreshMeta);
           :meta="meta"
           @edit="openDraft"
           @changed="refreshMeta"
+        />
+        <PblStudioPanel
+          v-else-if="active === 'studio'"
+          @saved="refreshMeta"
         />
         <PblPathPanel v-else-if="active === 'paths'" @changed="refreshMeta" />
         <PblPromptPanel v-else-if="active === 'prompts'" @changed="refreshMeta" />

@@ -379,3 +379,94 @@ class PblTakedown(UUIDPkMixin, TimestampMixin, Base):
     history: Mapped[list[Any]] = mapped_column(
         JsonDict, nullable=False, default=list, server_default=text("'[]'")
     )
+
+
+# ---------------------------------------------------------------------------
+# v4.0.0 AI 课程工作室（迁移 0057）
+# ---------------------------------------------------------------------------
+
+
+class PblAuthoringSession(UUIDPkMixin, TimestampMixin, Base):
+    """一次 AI 课程工作室的创作：从一句需求到一节能保存进审核队列的微项目.
+
+    Attributes:
+        status: ``outline`` 大纲待确认 / ``drafting`` 生成中 / ``ready`` 可编辑 / ``saved`` 已存为微项目。
+        outline: AI 给出的大纲（目标、误区、三级步骤规划），运营可改后确认。
+        current_revision: 当前修订号（``pbl_authoring_revisions.n``）。
+        progress: 后台任务的进度事件（浏览器每 2 秒轮询）。
+    """
+
+    __tablename__ = "pbl_authoring_sessions"
+    __table_args__ = (
+        Index("ix_pbl_authoring_sessions_owner", "created_by", "updated_at"),
+        {"comment": "V4.0 AI 课程工作室：创作会话"},
+    )
+
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Guid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    title: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    brief: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    domain: Mapped[str] = mapped_column(String(16), nullable=False, default="engineering")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="outline")
+    outline: Mapped[dict[str, Any]] = mapped_column(
+        JsonDict, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    current_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    busy: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    progress: Mapped[dict[str, Any]] = mapped_column(
+        JsonDict, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    saved_micro_id: Mapped[uuid.UUID | None] = mapped_column(
+        Guid, ForeignKey("pbl_micros.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class PblAuthoringRevision(UUIDPkMixin, Base):
+    """工作室里内容包的一个版本：每次 AI 改动、自动修复、人工改动、导入都是一条."""
+
+    __tablename__ = "pbl_authoring_revisions"
+    __table_args__ = (
+        UniqueConstraint("session_id", "n", name="uq_pbl_authoring_revisions_session_n"),
+        {"comment": "V4.0 AI 课程工作室：内容包修订"},
+    )
+
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        Guid, ForeignKey("pbl_authoring_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    n: Mapped[int] = mapped_column(Integer, nullable=False)
+    pack: Mapped[dict[str, Any]] = mapped_column(
+        JsonDict, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    patch: Mapped[dict[str, Any]] = mapped_column(
+        JsonDict, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="ai")
+    note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    report: Mapped[dict[str, Any]] = mapped_column(
+        JsonDict, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), nullable=False
+    )
+
+
+class PblAuthoringMessage(UUIDPkMixin, Base):
+    """工作室对话记录（中文）：运营说的话、AI 的说明、系统进度."""
+
+    __tablename__ = "pbl_authoring_messages"
+    __table_args__ = (
+        Index("ix_pbl_authoring_messages_session", "session_id", "created_at"),
+        {"comment": "V4.0 AI 课程工作室：对话"},
+    )
+
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        Guid, ForeignKey("pbl_authoring_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    revision_n: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), nullable=False
+    )

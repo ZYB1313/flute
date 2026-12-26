@@ -277,6 +277,12 @@ export const getPblMicro = (id: string): Promise<PblMicroDetail> =>
   adminGet<PblMicroDetail>(`/admin/pbl/micros/${enc(id)}`);
 export const validatePblMicro = (pack: PblMicroPack): Promise<PblCheckReport> =>
   adminPost<PblCheckReport>("/admin/pbl/validate", { pack });
+/** v4.0.0：每一步的学生视图 + 参考答案（服务器投影，与学生端一致）。 */
+export interface PblStepPreview extends PblCheckReport {
+  steps: { face: import("@/api/pbl").StepFace; answer_md: string }[];
+}
+export const previewPblSteps = (pack: PblMicroPack): Promise<PblStepPreview> =>
+  adminPost<PblStepPreview>("/admin/pbl/preview-steps", { pack });
 export const createPblMicro = (pack: PblMicroPack): Promise<PblMutationResult> =>
   adminPost<PblMutationResult>("/admin/pbl/micros", { pack });
 export const updatePblMicro = (id: string, pack: PblMicroPack): Promise<PblMutationResult> =>
@@ -296,7 +302,7 @@ export const importPblPack = (body: {
   update?: boolean;
 }): Promise<PblImportReport> => adminPost<PblImportReport>("/admin/pbl/import", body);
 /** 内置内容包：数学建模起步包（默认）或 v3.9.0 的机器人互动课。 */
-export type PblBundledPack = "starter" | "robotics";
+export type PblBundledPack = "starter" | "robotics" | "robotics_v2";
 export const installPblStarter = (pack: PblBundledPack = "starter"): Promise<PblImportReport> =>
   adminPost<PblImportReport>(
     pack === "starter" ? "/admin/pbl/starter-pack" : `/admin/pbl/starter-pack?pack=${pack}`,
@@ -376,3 +382,81 @@ export const movePblTakedown = (
   body: { status: Exclude<PblTakedownStatus, "received">; note?: string },
 ): Promise<{ id: string; status: PblTakedownStatus }> =>
   adminPost(`/admin/pbl/takedowns/${enc(id)}`, body);
+
+// ---------------------------------------------------------------------------
+// v4.0.0 AI 课程工作室
+// ---------------------------------------------------------------------------
+
+export interface StudioRevisionRow {
+  n: number;
+  source: "ai" | "operator" | "repair" | "import";
+  note: string;
+  ok: boolean;
+  errors: number;
+  created_at: string;
+}
+
+export interface StudioMessage {
+  role: "user" | "assistant" | "system" | "student";
+  content: string;
+  revision_n: number | null;
+  created_at: string;
+}
+
+export interface StudioSession {
+  id: string;
+  title: string;
+  brief: string;
+  domain: string;
+  status: "outline" | "drafting" | "ready" | "saved";
+  busy: boolean;
+  progress: { stage?: string; text?: string; at?: string };
+  outline: Record<string, unknown>;
+  current_revision: number;
+  saved_micro_id: string | null;
+  pack: PblMicroPack | null;
+  report: PblCheckReport | null;
+  revisions: StudioRevisionRow[];
+  messages: StudioMessage[];
+}
+
+export interface StudioSessionRow {
+  id: string;
+  title: string;
+  status: string;
+  busy: boolean;
+  current_revision: number;
+  updated_at: string;
+}
+
+const STUDIO = "/admin/pbl/studio";
+
+export const listStudioSessions = (): Promise<{ items: StudioSessionRow[] }> => adminGet(`${STUDIO}/sessions`);
+export const createStudioSession = (brief: string, title = ""): Promise<StudioSession> =>
+  adminPost(`${STUDIO}/sessions`, { brief, title });
+export const importStudioPack = (pack: PblMicroPack): Promise<StudioSession> => adminPost(`${STUDIO}/import`, { pack });
+export const getStudioSession = (id: string): Promise<StudioSession> => adminGet(`${STUDIO}/sessions/${enc(id)}`);
+export const getStudioRevision = (
+  id: string,
+  n: number,
+): Promise<{ n: number; pack: PblMicroPack; report: PblCheckReport; patch: Record<string, unknown> }> =>
+  adminGet(`${STUDIO}/sessions/${enc(id)}/revisions/${n}`);
+export const confirmStudioOutline = (id: string, outline: Record<string, unknown> | null): Promise<StudioSession> =>
+  adminPost(`${STUDIO}/sessions/${enc(id)}/outline`, { outline });
+export const retryStudioOutline = (id: string): Promise<StudioSession> =>
+  adminPost(`${STUDIO}/sessions/${enc(id)}/retry-outline`, {});
+export const sendStudioMessage = (id: string, text: string): Promise<StudioSession> =>
+  adminPost(`${STUDIO}/sessions/${enc(id)}/messages`, { text });
+export const simulateStudioStudent = (id: string): Promise<StudioSession> =>
+  adminPost(`${STUDIO}/sessions/${enc(id)}/simulate`, {});
+export const revertStudio = (id: string, n: number): Promise<StudioSession> =>
+  adminPost(`${STUDIO}/sessions/${enc(id)}/revert`, { n });
+export const editStudio = (
+  id: string,
+  body: { pack?: PblMicroPack; block_from?: number; block_path?: string; note?: string },
+): Promise<StudioSession> => adminPost(`${STUDIO}/sessions/${enc(id)}/edit`, body);
+export const branchStudio = (id: string, n: number): Promise<StudioSession> =>
+  adminPost(`${STUDIO}/sessions/${enc(id)}/branch`, { n });
+export const saveStudio = (id: string): Promise<{ micro_id: string; session: StudioSession }> =>
+  adminPost(`${STUDIO}/sessions/${enc(id)}/save`, {});
+export const deleteStudio = (id: string): Promise<{ deleted: boolean }> => adminDelete(`${STUDIO}/sessions/${enc(id)}`);

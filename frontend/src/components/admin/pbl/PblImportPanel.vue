@@ -21,7 +21,7 @@ const emit = defineEmits<{ changed: [] }>();
 
 const text = ref("");
 const update = ref(false);
-const busy = ref<"" | "template" | "export" | "dry" | "write" | "starter" | "robotics">("");
+const busy = ref<"" | "template" | "export" | "dry" | "write" | "starter" | "robotics" | "robotics_v2">("");
 const report = ref<PblImportReport | null>(null);
 const error = ref("");
 const flash = ref("");
@@ -157,10 +157,12 @@ async function write(): Promise<void> {
 
 /** v3.9.0：机器人互动课单独装载，二次确认状态与起步包分开。 */
 const roboticsConfirm = ref(false);
+/** v4.0.0：深化课（PID、弹道各三节）。 */
+const deepConfirm = ref(false);
 
-async function installStarter(pack: "starter" | "robotics" = "starter"): Promise<void> {
+async function installStarter(pack: "starter" | "robotics" | "robotics_v2" = "starter"): Promise<void> {
   if (busy.value) return;
-  const confirm = pack === "starter" ? starterConfirm : roboticsConfirm;
+  const confirm = pack === "starter" ? starterConfirm : pack === "robotics" ? roboticsConfirm : deepConfirm;
   if (!confirm.value) {
     confirm.value = true;
     return;
@@ -176,7 +178,9 @@ async function installStarter(pack: "starter" | "robotics" = "starter"): Promise
     flash.value =
       pack === "starter"
         ? "已装载内置起步包。已有的 code 不会被覆盖；新增内容仍需审核。"
-        : "已装载机器人互动课（8 节 + 2 条路径）。已有的 code 不会被覆盖；内容源与微项目仍需审核后发布。";
+        : pack === "robotics"
+          ? "已装载机器人互动课（8 节 + 2 条路径）。已有的 code 不会被覆盖；内容源与微项目仍需审核后发布。"
+          : "已装载机器人深化课（6 节 + 2 条新路径，两条老路径改为引用新课）。新课仍需审核后发布。";
     emit("changed");
   } catch (err) {
     error.value = toApiError(err).message;
@@ -363,6 +367,23 @@ function downloadJson(): void {
           {{ busy === "robotics" ? "正在装载…" : roboticsConfirm ? "再点一次确认装载" : "装载机器人互动课" }}
         </button>
         <button v-if="roboticsConfirm" type="button" class="pblx-btn pblx-btn--ghost" @click="roboticsConfirm = false">取消</button>
+      </div>
+      <p class="pblx-hint">
+        <strong>深化课（v4.0）</strong>：云台 PID 与弹道补偿各拆成「看懂 → 算出 → 实战」三节，含分镜动画、先算再验、
+        故障诊断、先猜再验、写公式、拟合数据。请先装载上面的机器人互动课。
+      </p>
+      <div class="pblx-actions">
+        <button
+          type="button"
+          class="pblx-btn"
+          :class="deepConfirm ? 'pblx-btn--danger' : ''"
+          :disabled="Boolean(busy)"
+          data-test="pbl-install-robotics-v2"
+          @click="installStarter('robotics_v2')"
+        >
+          {{ busy === "robotics_v2" ? "正在装载…" : deepConfirm ? "再点一次确认装载" : "装载机器人深化课" }}
+        </button>
+        <button v-if="deepConfirm" type="button" class="pblx-btn pblx-btn--ghost" @click="deepConfirm = false">取消</button>
       </div>
     </section>
   </div>

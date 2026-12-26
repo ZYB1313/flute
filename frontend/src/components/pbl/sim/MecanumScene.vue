@@ -18,7 +18,11 @@ const props = defineProps<{
   editable: boolean;
   goals: SimGoal[];
   tunable?: string[];
+  /** 打开的辅助层（v4.0.0，见 src/sim/layers.ts）。 */
+  layers?: string[];
 }>();
+
+const has = (id: string): boolean => (props.layers ?? []).includes(id);
 
 const SIZE = 360;
 const trace = computed(() => props.result.trace as MecanumTrace);
@@ -102,6 +106,15 @@ const headingDeg = computed(() => (-pose.value[2] * 180) / Math.PI);
         <g v-for="w in wheels" :key="w.key" :transform="`translate(${w.dx} ${w.dy})`">
           <rect x="-7" y="-13" width="14" height="26" rx="3" class="mec__wheel" />
           <line v-for="k in 3" :key="k" :x1="-6" :y1="-9 + (k - 1) * 8 - 3 * w.slant" :x2="6" :y2="-9 + (k - 1) * 8 + 3 * w.slant" class="mec__roller" />
+          <line
+            v-if="has('roller_forces') && Math.abs(values[w.key]) > 0.5"
+            x1="0"
+            y1="0"
+            :x2="(values[w.key] / maxRpm) * 24 * w.slant"
+            :y2="(-values[w.key] / maxRpm) * 24"
+            class="layer__arrow layer__arrow--alt"
+            data-test="pbl-layer-roller_forces"
+          />
           <line
             v-if="Math.abs(values[w.key]) > 0.5"
             x1="0"

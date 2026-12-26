@@ -16,7 +16,11 @@ const props = defineProps<{
   editable: boolean;
   goals: SimGoal[];
   tunable?: string[];
+  /** 打开的辅助层（v4.0.0，见 src/sim/layers.ts）。 */
+  layers?: string[];
 }>();
+
+const has = (id: string): boolean => (props.layers ?? []).includes(id);
 
 const trace = computed(() => props.result.trace as SpinTrace);
 const i = computed(() => at(trace.value.t.length, props.playhead));
@@ -38,6 +42,11 @@ const errors = computed(() => trace.value.aim.map((a) => a));
       <g :transform="`rotate(${-aim} 100 100)`">
         <circle cx="100" cy="100" r="16" class="spin__turret" />
         <line x1="100" y1="100" x2="100" y2="40" class="scene__barrel" />
+      </g>
+      <g v-if="has('angle_sum')" data-test="pbl-layer-angle_sum">
+        <text x="6" y="14" class="layer__tag">底盘转过 ψ = {{ chassis.toFixed(0) }}°</text>
+        <text x="6" y="28" class="layer__tag">云台相对底盘 φ = {{ (aim - chassis).toFixed(0) }}°</text>
+        <text x="6" y="42" class="layer__tag">ψ + φ = {{ aim.toFixed(1) }}°（要保持 0）</text>
       </g>
       <text x="100" y="194" class="scene__value" text-anchor="middle">
         枪口偏差 {{ aim >= 0 ? "+" : "" }}{{ aim.toFixed(1) }}°

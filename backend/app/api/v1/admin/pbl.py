@@ -373,6 +373,30 @@ async def validate(body: MicroBody, session: DbSession, current: CurrentAdmin) -
     return ok({"ok": report.ok, "errors": report.errors, "warnings": report.warnings})
 
 
+@router.post("/preview-steps", summary="按学生视图预览每一步（不落库）")
+async def preview_steps(body: MicroBody, session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """v4.0.0：每一步的学生视图 + 参考答案，用与学生端完全相同的投影生成。
+
+    新题型（分镜、先算再验、诊断、先猜再验、写公式、拟合）的预览都靠它；判题仍要「校验」。
+    """
+    from app.services.pbl.projection import answer_view, step_view
+
+    draft, report = validate_micro(body.pack)
+    steps: list[dict[str, Any]] = []
+    if draft is not None:
+        code = draft.code or "preview"
+        titles = {b["id"]: b["title"] for b in draft.content["thread"]["blocks"]}
+        for step in draft.content["steps"]:
+            try:
+                face = step_view(code, step, block_title=titles.get(step["block"], ""))
+                answer = answer_view(code, step)
+            except (KeyError, TypeError, ValueError):
+                # 有校验错误的步骤可能缺字段：跳过它，错误清单里会写清楚。
+                continue
+            steps.append({"face": face, "answer_md": answer})
+    return ok({"ok": report.ok, "errors": report.errors, "warnings": report.warnings, "steps": steps})
+
+
 @router.post("/micros", summary="新建微项目")
 async def create_micro(
     body: MicroBody, request: Request, session: DbSession, current: CurrentAdmin
@@ -538,15 +562,18 @@ async def install_starter(
     request: Request,
     session: DbSession,
     current: CurrentAdmin,
-    pack: Literal["starter", "robotics"] = "starter",
+    pack: Literal["starter", "robotics", "robotics_v2"] = "starter",
 ) -> dict[str, Any]:
-    """Load a built-in pack (math starter, or the v3.9.0 robotics lessons); all go to review."""
+    """Load a built-in pack (math starter, the v3.9.0 robotics lessons, or the v4.0.0 deepening).
+
+    深化包要把两条老路径改为引用新课，所以以「覆盖已有 code」方式装载；内容源内容相同时不会变动。
+    """
     report = await admin_ops.import_pack(
         session,
         admin_ops.bundled_pack(pack),
         actor_id=current.user.id,
         dry_run=False,
-        update=False,
+        update=pack == "robotics_v2",
         origin="starter",
     )
     await _audit(
@@ -919,7 +946,7 @@ async def delete_path(
 async def list_prompts(
     session: DbSession,
     current: CurrentAdmin,
-    domain: Literal["math", "engineering"] = "math",
+    domain: Literal["math", "engineering", "studio"] = "math",
 ) -> dict[str, Any]:
     """PBL prompts of one domain, their versions and which one is live.
 
@@ -938,9 +965,9 @@ async def list_prompts(
         .all()
     )
     items = []
-    engineering = prompts.ENGINEERING_PROMPTS
+    wanted = domain if domain in ("engineering", "studio") else "math"
     for name, default in prompts.PROMPTS.items():
-        if (name in engineering) != (domain == "engineering"):
+        if prompts.prompt_domain(name) != wanted:
             continue
         own = [r for r in rows if r.name == name and r.version != prompts.DEFAULT_VERSION]
         guard = prompts.guard_for(name)

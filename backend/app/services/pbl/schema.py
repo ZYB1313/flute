@@ -78,6 +78,13 @@ STEP_KINDS: Final[dict[str, str]] = {
     "plot": "图上标点",
     "text": "一句话",
     "sim": "互动实验",
+    # v4.0.0
+    "explain": "分镜讲解",
+    "calc_verify": "先算再验",
+    "diagnose": "故障诊断",
+    "predict": "先猜再验",
+    "formula_sim": "写公式驱动模型",
+    "fit": "拟合实测数据",
 }
 
 SOURCE_KINDS: Final[dict[str, str]] = {
@@ -774,14 +781,14 @@ def _step_sim(raw: dict[str, Any], report: Report, path: str) -> dict[str, Any]:
     出了一道做不出来的题，后者防止学生什么都不动就通过。两件事都由服务器上的同一个
     模型判，和学生作答时一模一样。
     """
-    from app.services.pbl.sim import MODELS, evaluate
+    from app.services.pbl import kinds_v4
+    from app.services.pbl.sim import evaluate
 
-    model = MODELS.get(str(raw.get("model") or ""))
+    model, base = kinds_v4.model_base(raw, report, path)
     if model is None:
-        report.err(f"{path}model", f"应为已注册的仿真模型之一：{' / '.join(MODELS)}")
         empty: dict[str, Any] = {"fixed": {}, "params": [], "goals": [], "reference": {}}
-        return {"model": "", **empty, "min_trials": 1}
-    fixed = _sim_fixed(raw, model, report, path)
+        return {**base, **empty, "min_trials": 1}
+    fixed = base["fixed"]
     params = _sim_params(raw, model, report, path, fixed)
     goals = _sim_goals(raw, model, report, path)
     trials = raw.get("min_trials", 1)
@@ -805,13 +812,18 @@ def _step_sim(raw: dict[str, Any], report: Report, path: str) -> dict[str, Any]:
             if value is not None:
                 reference[param["id"]] = value
     step = {
-        "model": model.id,
-        "fixed": fixed,
+        **base,
         "params": params,
         "goals": goals,
         "reference": reference,
         "min_trials": trials,
     }
+    layers = kinds_v4.parse_layers(raw.get("layers"), base["model"], report, f"{path}layers")
+    if layers:
+        step["layers"] = layers
+    intent = kinds_v4.parse_intent(raw.get("intent"), report, f"{path}intent.")
+    if intent is not None:
+        step["intent"] = intent
     if goals and params and len(reference) == len(params) and not report.errors:
         _metrics, missed = evaluate(step, reference)
         if missed:
@@ -926,23 +938,67 @@ def _steps(raw: dict[str, Any], report: Report, block_ids: set[str]) -> list[dic
             report.err(f"{here}hints", "最多 4 条：L0 提问 / L1 定位 / L2 类比 / L3 拆解")
         elif len(hints) < _LEVELS:
             report.warn(f"{here}hints", f"只写了 {len(hints)} 条提示，求助阶梯会提前见底")
-        steps.append(
-            {
-                "id": step_id,
-                "block": block,
-                "kind": kind,
-                "title": _text(item, "title", report, here, limit=60, required=True),
-                "prompt_md": _text(item, "prompt_md", report, here, limit=1200, required=True),
-                "success_md": _text(item, "success_md", report, here, limit=600),
-                "hints": hints[:_LEVELS],
-                **_STEP_PARSERS[kind](item, report, here),
-            }
-        )
+        built = {
+            "id": step_id,
+            "block": block,
+            "kind": kind,
+            "title": _text(item, "title", report, here, limit=60, required=True),
+            "prompt_md": _text(item, "prompt_md", report, here, limit=1200, required=True),
+            "success_md": _text(item, "success_md", report, here, limit=600),
+            "hints": hints[:_LEVELS],
+            **_STEP_PARSERS[kind](item, report, here),
+        }
+        # v4.0.0：挑战步（可跳过）与「卡两次后给动画提示」。
+        if item.get("optional") is True:
+            built["optional"] = True
+        if item.get("clip") is not None:
+            from app.services.pbl import kinds_v4
+
+            clip = kinds_v4.parse_clip(item.get("clip"), report, f"{here}clip.")
+            if clip is not None:
+                built["clip"] = clip
+        steps.append(built)
     if not 2 <= len(steps) <= 8:
         report.err("steps", f"落子步骤应为 2~8 步，现在 {len(steps)} 步")
+    if steps and all(s.get("optional") for s in steps):
+        report.err("steps", "不能每一步都是挑战步")
     if len({s["id"] for s in steps}) != len(steps):
         report.err("steps", "步骤 id 重复")
     return steps
+
+
+def _carry_in(raw: dict[str, Any], report: Report) -> dict[str, dict[str, Any]]:
+    """Values brought in from an earlier lesson (v4.0.0 跨课传值).
+
+    ``{"tau": {"from_micro": "robot-pid-3-real", "from_key": "tau", "default": 0.08}}``：开课时
+    取学习者在那一课最近一次完成的运行里 ``save_as`` 存下的值，没做过就用 ``default``。
+    """
+    value = raw.get("carry_in")
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        report.err("carry_in", "应为对象（名字 → {from_micro, from_key, default}）")
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for key, item in value.items():
+        here = f"carry_in.{key}."
+        if not _ID_RE.match(str(key)) or not isinstance(item, dict):
+            report.err(f"carry_in.{key}", "名字不合法或不是对象")
+            continue
+        source = str(item.get("from_micro") or "")
+        if not _CODE_RE.match(source):
+            report.err(f"{here}from_micro", "应为另一个微项目的 code")
+            continue
+        default = _number(item, "default", report, here)
+        if default is None:
+            continue
+        out[str(key)] = {
+            "from_micro": source,
+            "from_key": str(item.get("from_key") or key),
+            "default": default,
+            "label": _text(item, "label", report, here, limit=40),
+        }
+    return out
 
 
 def validate_micro(raw: Any) -> tuple[MicroDraft | None, Report]:
@@ -995,6 +1051,10 @@ def validate_micro(raw: Any) -> tuple[MicroDraft | None, Report]:
     for name in sorted(names - used):
         report.warn("thread.blocks", f"没有任何卡片标注知识点「{name}」，学生看不出它用在哪")
     steps = _steps(raw, report, {b["id"] for b in thread["blocks"]})
+    carry_in = _carry_in(raw, report)
+    from app.services.pbl import kinds_v4
+
+    kinds_v4.check_links(steps, set(carry_in), report)
 
     delivery_raw = raw.get("delivery")
     delivery_raw = delivery_raw if isinstance(delivery_raw, dict) else {}
@@ -1029,7 +1089,12 @@ def validate_micro(raw: Any) -> tuple[MicroDraft | None, Report]:
         source_code=_text(source, "code", report, "source.", limit=64),
         source_ref=_text(source, "ref", report, "source.", limit=200),
         knowledge=knowledge,
-        content={"thread": thread, "steps": steps, "delivery": delivery},
+        content={
+            "thread": thread,
+            "steps": steps,
+            "delivery": delivery,
+            **({"carry_in": carry_in} if carry_in else {}),
+        },
         demo_md=_text(raw, "demo_md", report, "", limit=6000),
     )
     flat = json.dumps(raw, ensure_ascii=False)
@@ -1067,6 +1132,11 @@ def publish_blockers(draft: MicroDraft, *, source_status: str | None, source_url
     for index, step in enumerate(draft.content["steps"], start=1):
         if not step["hints"]:
             reasons.append(f"第 {index} 步没有任何提示：AI 不在线时学生会卡死")
+        # v4.0.0：内容里自建的公式模型（多半来自 AI 课程工作室）必须由开发者复核过物理再发布。
+        for where in (step, step.get("clip") or {}):
+            if where.get("model") == "formula" and not where.get("spec_reviewed"):
+                reasons.append(f"第 {index} 步用了 AI 自建的公式模型，需开发者复核后勾选「已复核」（spec_reviewed）")
+                break
     return reasons
 
 
@@ -1142,3 +1212,9 @@ def validate_path(raw: Any) -> tuple[dict[str, Any], Report]:
         },
         report,
     )
+
+
+# v4.0.0 的新题型集中在 kinds_v4（它反过来用到本模块的校验小工具，所以放在文件末尾导入）。
+from app.services.pbl.kinds_v4 import PARSERS as _V4_PARSERS  # noqa: E402
+
+_STEP_PARSERS.update(_V4_PARSERS)

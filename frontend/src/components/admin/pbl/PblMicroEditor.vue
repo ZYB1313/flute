@@ -73,6 +73,8 @@ const contentJson = ref(
 
 /** v3.9.0：有互动实验时才加载预览（它会拉模型目录并带上整套实验台）。 */
 const PblSimPreview = defineAsyncComponent(() => import("./PblSimPreview.vue"));
+/** v4.0.0：全部步骤的学生视图预览（新题型都在这里看）。 */
+const PblStepPreview = defineAsyncComponent(() => import("./PblStepPreview.vue"));
 const hasSim = computed(() => {
   try {
     const parsed = JSON.parse(contentJson.value) as { steps?: unknown };
@@ -502,6 +504,13 @@ function removeKnowledge(index: number): void {
       <summary>互动实验预览</summary>
       <div class="pblx-details__body">
         <PblSimPreview :content-json="contentJson" />
+      </div>
+    </details>
+
+    <details class="pblx-details" data-test="pbl-editor-step-preview">
+      <summary>全部步骤预览（学生视图，含分镜动画、先算再验、诊断、预测、写公式、拟合）</summary>
+      <div class="pblx-details__body">
+        <PblStepPreview :build="buildPack" />
       </div>
     </details>
 

@@ -12,6 +12,13 @@ import type { SimAnswer, StepAnswer, StepFace } from "@/api/pbl";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import PlotBoard from "@/components/pbl/PlotBoard.vue";
 import SimLab from "@/components/pbl/sim/SimLab.vue";
+import CalcVerifyStep from "@/components/pbl/steps/CalcVerifyStep.vue";
+import DiagnoseStep from "@/components/pbl/steps/DiagnoseStep.vue";
+import ExplainStep from "@/components/pbl/steps/ExplainStep.vue";
+import FitStep from "@/components/pbl/steps/FitStep.vue";
+import FormulaSimStep from "@/components/pbl/steps/FormulaSimStep.vue";
+import PredictStep from "@/components/pbl/steps/PredictStep.vue";
+import type { PredictReveal } from "@/api/pbl";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
 
 const props = defineProps<{
@@ -19,8 +26,19 @@ const props = defineProps<{
   modelValue: StepAnswer;
   wrong?: string[];
   disabled?: boolean;
+  /** v4.0.0：服务器复算结果（先算再验、故障诊断、写公式）与先猜再验的真实结果。 */
+  replay?: Record<string, unknown> | null;
+  reveal?: PredictReveal | null;
 }>();
 const emit = defineEmits<{ "update:modelValue": [value: StepAnswer]; submit: [] }>();
+
+/** 新题型的作答是对象，统一透传（形状见各组件）。 */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const anyAnswer = computed<any>(() =>
+  props.modelValue && typeof props.modelValue === "object" && !Array.isArray(props.modelValue)
+    ? props.modelValue
+    : null,
+);
 
 const picked = computed(() => (Array.isArray(props.modelValue) ? props.modelValue : []));
 const text = computed(() => (typeof props.modelValue === "string" ? props.modelValue : ""));
@@ -91,6 +109,59 @@ function isWrong(id: string): boolean {
         <AiMarkdown inline :text="o.text" />
       </label>
     </fieldset>
+
+    <ExplainStep
+      v-else-if="step.kind === 'explain'"
+      :step="step"
+      :model-value="anyAnswer"
+      :wrong="wrong"
+      :disabled="disabled"
+      @update:model-value="emit('update:modelValue', $event as never)"
+    />
+    <CalcVerifyStep
+      v-else-if="step.kind === 'calc_verify'"
+      :step="step"
+      :model-value="anyAnswer"
+      :replay="replay"
+      :wrong="wrong"
+      :disabled="disabled"
+      @update:model-value="emit('update:modelValue', $event as never)"
+    />
+    <DiagnoseStep
+      v-else-if="step.kind === 'diagnose'"
+      :step="step"
+      :model-value="anyAnswer"
+      :replay="replay"
+      :wrong="wrong"
+      :disabled="disabled"
+      @update:model-value="emit('update:modelValue', $event as never)"
+    />
+    <PredictStep
+      v-else-if="step.kind === 'predict'"
+      :step="step"
+      :model-value="anyAnswer"
+      :reveal="reveal"
+      :wrong="wrong"
+      :disabled="disabled"
+      @update:model-value="emit('update:modelValue', $event as never)"
+    />
+    <FormulaSimStep
+      v-else-if="step.kind === 'formula_sim'"
+      :step="step"
+      :model-value="anyAnswer"
+      :replay="replay"
+      :wrong="wrong"
+      :disabled="disabled"
+      @update:model-value="emit('update:modelValue', $event as never)"
+    />
+    <FitStep
+      v-else-if="step.kind === 'fit'"
+      :step="step"
+      :model-value="anyAnswer"
+      :wrong="wrong"
+      :disabled="disabled"
+      @update:model-value="emit('update:modelValue', $event as never)"
+    />
 
     <SimLab
       v-else-if="step.kind === 'sim'"

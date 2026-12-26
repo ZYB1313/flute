@@ -8,9 +8,12 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import type { SimAnswer, SimGoal, StepFace } from "@/api/pbl";
-import { goalMet, SIM_MODELS, simValues, type SimResult, type SimValues } from "@/sim";
+import { goalMet, layerLabel, modelFor, type SimResult, type SimValues } from "@/sim";
 
-import { SCENES } from "./scenes";
+import AiMarkdown from "@/components/ai/AiMarkdown.vue";
+import CarriedNote from "@/components/pbl/steps/CarriedNote.vue";
+
+import { sceneFor } from "./scenes";
 
 const props = defineProps<{
   step: StepFace;
@@ -26,7 +29,7 @@ const LOG_LIMIT = 24;
 const params = computed(() => props.step.params ?? []);
 const goals = computed<SimGoal[]>(() => props.step.goals ?? []);
 const needTrials = computed(() => props.step.min_trials ?? 1);
-const scene = computed(() => SCENES[props.step.model ?? ""]);
+const scene = computed(() => sceneFor(props.step.model));
 
 function startValues(): SimValues {
   return Object.fromEntries(params.value.map((p) => [p.id, p.start]));
@@ -46,11 +49,28 @@ watch(
   },
 );
 
-const full = computed(() => simValues(props.step.model ?? "", props.step.fixed, values.value));
-const result = computed<SimResult<unknown> | null>(() => {
-  const model = SIM_MODELS[props.step.model ?? ""];
-  return model ? model.run(full.value) : null;
-});
+const sim = computed(() => modelFor(props.step.model, props.step.spec));
+const full = computed(() => ({ ...(sim.value?.defaults ?? {}), ...(props.step.fixed ?? {}), ...values.value }));
+const result = computed<SimResult<unknown> | null>(() => (sim.value ? sim.value.run(full.value) : null));
+
+/* v4.0.0：辅助线开关与「先想后调」。 */
+const layersOn = ref<string[]>([]);
+function toggleLayer(id: string): void {
+  layersOn.value = layersOn.value.includes(id) ? layersOn.value.filter((l) => l !== id) : [...layersOn.value, id];
+}
+const intent = ref<string[]>([...(props.modelValue?.intent ?? [])]);
+const needIntent = computed(() => !!props.step.intent && !intent.value.length);
+const intentPicked = computed(() => props.step.intent?.options.find((o) => o.id === intent.value[0]) ?? null);
+function pickIntent(id: string): void {
+  if (props.disabled) return;
+  intent.value = [id];
+  emit("update:modelValue", {
+    values: { ...values.value },
+    trials: trials.value,
+    log: [...log.value],
+    intent: [id],
+  });
+}
 
 function metricLabel(id: string): { label: string; unit: string } {
   const spec = props.step.metrics?.find((m) => m.id === id);
@@ -76,7 +96,12 @@ const otherMetrics = computed(() =>
 );
 
 function publish(): void {
-  emit("update:modelValue", { values: { ...values.value }, trials: trials.value, log: [...log.value] });
+  emit("update:modelValue", {
+    values: { ...values.value },
+    trials: trials.value,
+    log: [...log.value],
+    ...(intent.value.length ? { intent: [...intent.value] } : {}),
+  });
 }
 
 function set(id: string, raw: number): void {
@@ -174,6 +199,7 @@ onBeforeUnmount(stop);
 
 <template>
   <div class="sim" :class="{ 'sim--done': disabled }" data-test="pbl-sim">
+    <CarriedNote :items="step.carried" />
     <div class="sim__stage">
       <component
         :is="scene.component"
@@ -184,6 +210,8 @@ onBeforeUnmount(stop);
         :editable="!disabled"
         :goals="goals"
         :tunable="params.map((p) => p.id)"
+        :layers="layersOn"
+        :spec="step.spec"
         @set="set"
         @commit="commit"
       />
@@ -197,11 +225,49 @@ onBeforeUnmount(stop);
         </button>
         <span class="sim__note">画面是实时预览，提交后由服务器复算判定。</span>
       </div>
+      <div v-if="(step.layers ?? []).length" class="sim__layers" aria-label="辅助线">
+        <span>辅助线：</span>
+        <button
+          v-for="l in step.layers"
+          :key="l"
+          type="button"
+          class="sim__btn sim__btn--ghost"
+          :class="{ 'sim__btn--on': layersOn.includes(l) }"
+          :aria-pressed="layersOn.includes(l)"
+          :data-test="`pbl-layer-toggle-${l}`"
+          @click="toggleLayer(l)"
+        >
+          {{ layerLabel(step.model ?? "", l) }}
+        </button>
+      </div>
     </div>
 
     <div class="sim__side">
-      <section class="sim__knobs" aria-label="可调参数">
-        <h4>动手调</h4>
+      <section v-if="step.intent" class="sim__intent" aria-label="先想后调" data-test="pbl-sim-intent">
+        <h4>先想一想</h4>
+        <AiMarkdown :text="step.intent.prompt_md" />
+        <label
+          v-for="o in step.intent.options"
+          :key="o.id"
+          class="sim__intentopt"
+          :class="{ 'sim__intentopt--on': intent.includes(o.id) }"
+        >
+          <input
+            type="radio"
+            :name="`intent-${step.id}`"
+            :checked="intent.includes(o.id)"
+            :disabled="disabled"
+            :data-test="`pbl-sim-intent-${o.id}`"
+            @change="pickIntent(o.id)"
+          />
+          <span>{{ o.text }}</span>
+        </label>
+        <p v-if="intentPicked?.feedback" class="sim__note" :class="intentPicked.good ? 'sim__ok' : 'sim__no'">
+          {{ intentPicked.feedback }}
+        </p>
+      </section>
+      <section class="sim__knobs" :class="{ 'sim__knobs--locked': needIntent }" aria-label="可调参数">
+        <h4>动手调{{ needIntent ? "（先回答上面的小问题）" : "" }}</h4>
         <div v-for="p in params" :key="p.id" class="sim__knob">
           <label :for="`sim-${step.id}-${p.id}`">
             <span>{{ p.label }}</span>
@@ -210,7 +276,7 @@ onBeforeUnmount(stop);
                 type="text"
                 inputmode="decimal"
                 :value="values[p.id]"
-                :disabled="disabled"
+                :disabled="disabled || needIntent"
                 :aria-label="`${p.label} 数值`"
                 :data-test="`pbl-sim-box-${p.id}`"
                 @change="onBox(p.id, $event)"
@@ -226,7 +292,7 @@ onBeforeUnmount(stop);
             :max="p.max"
             :step="p.step"
             :value="values[p.id]"
-            :disabled="disabled"
+            :disabled="disabled || needIntent"
             :data-test="`pbl-sim-range-${p.id}`"
             @input="onRange(p.id, $event)"
             @change="commit"
@@ -294,6 +360,43 @@ onBeforeUnmount(stop);
 </template>
 
 <style scoped>
+.sim__layers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--c-text-muted);
+}
+.sim__btn--on {
+  border-color: var(--c-accent) !important;
+  color: var(--c-accent) !important;
+}
+.sim__intent {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-accent);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+}
+.sim__intent h4,
+.sim__intent p {
+  margin: 0;
+}
+.sim__intentopt {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+.sim__intentopt--on {
+  font-weight: 600;
+}
+.sim__knobs--locked {
+  opacity: 0.55;
+}
 .sim {
   display: flex;
   flex-direction: column;

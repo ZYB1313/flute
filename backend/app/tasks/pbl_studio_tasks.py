@@ -1,0 +1,52 @@
+"""AI Course Studio jobs (v4.0.0), routed to the ``selfbuild`` queue.
+
+模型调用是异步 I/O、可能要一两分钟；放在请求路径上会占住 uvicorn 的单 worker，放在主 worker 上
+会让登录邮件排队（低内存档并发为 1）。所以路由到建库专职 worker 已在消费的 ``selfbuild`` 队列
+（不新增队列、不改 compose）。进度写在 ``pbl_authoring_sessions.progress``，浏览器每 2 秒轮询。
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from typing import Any
+
+from app.tasks.celery_app import app, get_task_session_factory, run_async, task_session
+
+__all__ = ["enqueue", "run_studio_job"]
+
+logger = logging.getLogger("kbsite.tasks.pbl_studio")
+
+
+def _gateway() -> Any:
+    """A gateway bound to this task's event loop (each task runs in its own loop)."""
+    from app.core.cache import get_cache
+    from app.services.ai_gateway.metrics import RedisUsageSink
+    from app.services.ai_gateway.wiring import build_gateway
+
+    client = get_cache().client
+    if client is None:
+        raise RuntimeError("Redis 客户端不可用，无法装配 AI 网关")
+    return build_gateway(
+        session_factory=get_task_session_factory(),
+        gate_client=client,
+        metrics_sink=RedisUsageSink(client=client),
+    )
+
+
+async def _run(session_id: str, job: str, payload: dict[str, Any] | None) -> None:
+    from app.services.pbl import studio
+
+    async with task_session(None) as db:
+        await studio.run_job(db, _gateway(), uuid.UUID(session_id), job, payload)
+
+
+@app.task(name="app.tasks.pbl_studio_tasks.run_studio_job", soft_time_limit=900, time_limit=960)
+def run_studio_job(session_id: str, job: str, payload: dict[str, Any] | None = None) -> None:
+    """Run one studio job (outline / author / message / student)."""
+    run_async(_run(session_id, job, payload))
+
+
+def enqueue(session_id: uuid.UUID, job: str, payload: dict[str, Any] | None = None) -> None:
+    """Queue a job; tests replace this to run inline with a scripted gateway."""
+    run_studio_job.delay(str(session_id), job, payload or {})

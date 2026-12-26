@@ -1,7 +1,7 @@
 /**
  * 瞄准类模型：弹道补偿、装甲板测距、预测射击。逐行对应 backend/app/services/pbl/sim/models.py。
  */
-import { Lcg, MAX_STEPS, pyRound, radians, thin, type SimModel } from "../core";
+import { Lcg, MAX_STEPS, pyRound, radians, thin, type SimModel, HOOK_FAILED, type SimHooks, type SimMetrics } from "../core";
 
 export interface BallisticsTrace {
   path: [number, number][];
@@ -129,7 +129,8 @@ export const predictShot: SimModel<PredictTrace> = {
     half_w: 0.0675,
     seed: 7,
   },
-  run(v) {
+  run(v, hooks?: SimHooks) {
+    const aimFn = hooks?.aim;
     const dt = 0.01;
     const { amp, speed, noise, alpha, beta } = v;
     const lead = v.lead_ms / 1000;
@@ -172,7 +173,13 @@ export const predictShot: SimModel<PredictTrace> = {
         trace.velocity.push(vEst);
       }
       while (shot < shots && fireAt[shot] === n) {
-        const aim = xEst + vEst * lead;
+        let aim: number;
+        if (!aimFn) aim = xEst + vEst * lead;
+        else {
+          const out = aimFn({ x_est: xEst, v_est: vEst, lead });
+          if (out === null) return { metrics: { hits: 0, mean_err_cm: 0, [HOOK_FAILED]: 1 } as SimMetrics, trace };
+          aim = out[0];
+        }
         const truth = strafe(n * dt + delay, amp, speed);
         const err = Math.abs(aim - truth);
         totalErr += err;

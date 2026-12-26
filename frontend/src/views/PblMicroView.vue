@@ -17,6 +17,7 @@ import {
   checkStep,
   checkThread,
   deferStep,
+  skipChallenge,
   deliver,
   FAMILIARITY_LABELS,
   fetchMicro,
@@ -41,6 +42,7 @@ import FloatingPanel from "@/components/pbl/FloatingPanel.vue";
 import MicroCard from "@/components/pbl/MicroCard.vue";
 import StepAnswerPanel from "@/components/pbl/StepAnswer.vue";
 import StepInput from "@/components/pbl/StepInput.vue";
+import ExplainStep from "@/components/pbl/steps/ExplainStep.vue";
 import ThreadCanvas from "@/components/pbl/ThreadCanvas.vue";
 
 const props = defineProps<{ code: string }>();
@@ -262,8 +264,36 @@ const liveSimValues = computed(() =>
 
 const answered = computed(() => {
   const a = answer.value;
-  if (current.value?.kind === "plot") return true;
-  if (current.value?.kind === "sim") return ((a as SimAnswer | null)?.trials ?? 0) >= 1;
+  const kind = current.value?.kind;
+  if (kind === "plot") return true;
+  if (kind === "sim") {
+    const sim = a as SimAnswer | null;
+    return (sim?.trials ?? 0) >= 1 && (!current.value?.intent || (sim?.intent?.length ?? 0) > 0);
+  }
+  // v4.0.0 新题型
+  const obj = (a && typeof a === "object" && !Array.isArray(a) ? a : {}) as Record<string, unknown>;
+  if (kind === "explain") {
+    const seen = Number(obj.seen ?? 0);
+    const all = seen >= (current.value?.frames?.length ?? 0);
+    return all && (!current.value?.check || ((obj.check as string[] | undefined)?.length ?? 0) > 0);
+  }
+  if (kind === "calc_verify") {
+    const vals = (obj.values ?? {}) as Record<string, string>;
+    return (current.value?.params ?? []).every((p) => String(vals[p.id] ?? "").trim().length > 0);
+  }
+  if (kind === "diagnose") {
+    return ((obj.cause as string[] | undefined)?.length ?? 0) > 0 && ((obj.fix as string[] | undefined)?.length ?? 0) > 0;
+  }
+  if (kind === "predict") {
+    const locked = current.value?.prediction != null || !!feedback.value?.reveal;
+    const pred = obj.prediction as unknown[] | undefined;
+    if (!locked) return (pred?.length ?? 0) > 0;
+    return String(obj.explain ?? "").trim().length > 0;
+  }
+  if (kind === "formula_sim") {
+    return ((obj.exprs as string[] | undefined) ?? []).some((t) => t.trim().length > 0);
+  }
+  if (kind === "fit") return !!obj.values;
   if (a === null) return false;
   if (typeof a === "string") return a.trim().length > 0;
   if (Array.isArray(a)) return a.length > 0;
@@ -280,6 +310,7 @@ function submitStep(): Promise<void> {
     if (!run.value || !step || !answered.value) return;
     const value = step.kind === "plot" ? (answer.value ?? plotStart(step)) : answer.value;
     const result = await checkStep(run.value.id, step.id, value);
+    if (result.reveal && !step.prediction) step.prediction = result.reveal.prediction;
     if (result.passed && result.session) {
       clearDraft();
       adopt(result.session);
@@ -299,6 +330,25 @@ function skipStep(): Promise<void> {
 }
 
 const canDefer = computed(() => feedback.value?.can_defer ?? current.value?.can_defer ?? false);
+
+/** v4.0.0：跳过挑战步（不影响掌握度）。 */
+function skipOptional(): Promise<void> {
+  return act$(async () => {
+    if (!run.value || !current.value) return;
+    clearDraft();
+    adopt(await skipChallenge(run.value.id, current.value.id));
+  });
+}
+
+/** v4.0.0：卡了两次以后，提示区多一个「看动画提示」。 */
+const clipOpen = ref(false);
+const clipReady = computed(() => !!current.value?.clip && (feedback.value ? true : false) && (current.value?.attempts ?? 0) + (feedback.value ? 1 : 0) >= 2);
+watch(
+  () => current.value?.id,
+  () => {
+    clipOpen.value = false;
+  },
+);
 
 /* ---------------- 求助 ---------------- */
 
@@ -421,6 +471,7 @@ const STATUS_TEXT: Record<string, string> = {
   done: "完成",
   waived: "先算过",
   deferred: "先带着走",
+  skipped: "跳过了挑战",
 };
 
 function day(iso: string | null): string {
@@ -598,6 +649,7 @@ onBeforeUnmount(() => {
                   <small v-if="!step.locked && step.status !== 'open'">
                     {{ STATUS_TEXT[step.status] }}
                   </small>
+                  <small v-if="!step.locked && step.optional" class="steps__challenge" data-test="pbl-challenge-tag">挑战</small>
                 </p>
                 <template v-if="!step.locked && step.status === 'open'">
                   <AiMarkdown class="steps__prompt" :text="step.prompt_md" />
@@ -605,9 +657,21 @@ onBeforeUnmount(() => {
                     :step="step"
                     :model-value="answer"
                     :wrong="feedback?.wrong"
+                    :replay="feedback?.replay ?? null"
+                    :reveal="feedback?.reveal ?? null"
                     @update:model-value="onAnswer"
                     @submit="submitStep"
                   />
+                  <div v-if="clipReady && step.clip" class="micro__clip" data-test="pbl-clip">
+                    <button type="button" class="btn-ghost" @click="clipOpen = !clipOpen">
+                      {{ clipOpen ? "收起动画提示" : "🎬 看动画提示" }}
+                    </button>
+                    <ExplainStep
+                      v-if="clipOpen"
+                      :step="{ id: `${step.id}-clip`, model: step.clip.model, spec: step.clip.spec, fixed: step.clip.fixed, frames: step.clip.frames }"
+                      :model-value="null"
+                    />
+                  </div>
                   <div v-if="feedback?.ask" class="micro__ask" role="status" data-test="pbl-ask">
                     <AiMarkdown :text="feedback.ask" />
                   </div>
@@ -630,6 +694,16 @@ onBeforeUnmount(() => {
                       @click="skipStep"
                     >
                       先带着走
+                    </button>
+                    <button
+                      v-if="step.optional"
+                      type="button"
+                      class="btn-ghost"
+                      :disabled="busy"
+                      data-test="pbl-skip-challenge"
+                      @click="skipOptional"
+                    >
+                      跳过挑战
                     </button>
                   </div>
                   <StepAnswerPanel

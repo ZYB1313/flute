@@ -17,7 +17,11 @@ const props = defineProps<{
   editable: boolean;
   goals: SimGoal[];
   tunable?: string[];
+  /** 打开的辅助层（v4.0.0，见 src/sim/layers.ts）。 */
+  layers?: string[];
 }>();
+
+const has = (id: string): boolean => (props.layers ?? []).includes(id);
 const emit = defineEmits<{ set: [id: string, value: number]; commit: [] }>();
 
 const W = 640;
@@ -131,6 +135,34 @@ function lensBox(y: number): string {
         量出 {{ metrics.pixel_h.toFixed(1) }} px → 距离 = {{ values.focal_px }} × {{ values.plate_h }} ÷
         {{ metrics.pixel_h.toFixed(1) }} = {{ metrics.est_dist_m.toFixed(2) }} m
       </text>
+    </svg>
+    <svg
+      v-if="has('light_path') || has('similar_triangles')"
+      class="scene__view"
+      viewBox="0 0 560 150"
+      role="img"
+      aria-label="小孔成像示意：物高、距离、焦距与像高"
+      data-test="pbl-layer-light_path"
+    >
+      <line x1="20" y1="75" x2="540" y2="75" class="scene__ring" />
+      <line x1="420" y1="20" x2="420" y2="130" class="scene__target" />
+      <text x="424" y="16" class="layer__tag">镜头（小孔）</text>
+      <line x1="40" y1="35" x2="40" y2="115" class="layer__arrow" />
+      <text x="44" y="30" class="layer__tag">灯条实际高 H = {{ values.plate_h }} m</text>
+      <line x1="520" :y1="75 - 40 * 0.35" x2="520" :y2="75 + 40 * 0.35" class="layer__arrow layer__arrow--alt" />
+      <text x="516" y="140" class="layer__tag" text-anchor="end">像高 h = {{ metrics.pixel_h.toFixed(1) }} px</text>
+      <template v-if="has('light_path')">
+        <line x1="40" y1="35" :x2="520" :y2="75 + 40 * 0.35" class="layer__ray" />
+        <line x1="40" y1="115" :x2="520" :y2="75 - 40 * 0.35" class="layer__ray" />
+      </template>
+      <template v-if="has('similar_triangles')">
+        <polygon points="40,35 40,115 420,75" class="layer__tri" data-test="pbl-layer-similar_triangles" />
+        <polygon :points="`420,75 520,${75 + 14} 520,${75 - 14}`" class="layer__tri layer__tri--alt" />
+        <text x="230" y="140" class="layer__tag" text-anchor="middle">
+          距离 D ＝ {{ metrics.est_dist_m.toFixed(2) }} m　　　H ／ D ＝ h ／ f　⇒　D ＝ f·H ／ h
+        </text>
+        <text x="470" y="68" class="layer__tag" text-anchor="middle">f = {{ values.focal_px }} px</text>
+      </template>
     </svg>
     <p class="scene__caption">
       焦距 {{ values.focal_px }} px。拖动画面上的两条橙色线，或用下方滑块微调；右上角的放大镜里可以看清像素边缘。

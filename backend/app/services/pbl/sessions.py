@@ -74,7 +74,9 @@ _DEFER_ATTEMPTS: Final[int] = 3
 _JUDGE_BUDGET: Final[int] = 20
 _MAX_SESSIONS_PER_MICRO: Final[int] = 30
 _MAX_ANSWER_BYTES: Final[int] = 6000
-_FINISHED: Final[frozenset[str]] = frozenset({"done", "waived", "deferred"})
+_FINISHED: Final[frozenset[str]] = frozenset({"done", "waived", "deferred", "skipped"})
+#: steps_state 里的保留键（以下划线开头，不是步骤）：开课时解析好的跨课传值。
+_CARRY_KEY: Final[str] = "_carry"
 _RATING_STATE: Final[dict[str, str]] = {"new": "red", "vague": "yellow", "known": "green"}
 _DELIVERY_KEY: Final[str] = "_delivery"
 
@@ -234,8 +236,51 @@ async def start_session(
         if other is None:
             raise Conflict("请再点一次开始") from None
         return other
+    carry = await _resolve_carry_in(session, user_id, bundle)
+    if carry:
+        run.steps_state = {_CARRY_KEY: carry}
     add_event(session, user_id, "redo" if total else "start", run=run)
     return run
+
+
+async def _resolve_carry_in(
+    session: AsyncSession, user_id: uuid.UUID, bundle: Bundle
+) -> dict[str, dict[str, Any]]:
+    """跨课传值：从学习者在前一课最近一次完成的运行里取 save_as 存下的值（没做过用典型值）."""
+    wanted = (bundle.micro.content or {}).get("carry_in") or {}
+    if not wanted:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for key, spec in wanted.items():
+        value: float | None = None
+        source = await session.scalar(select(PblMicro).where(PblMicro.code == spec["from_micro"]))
+        if source is not None:
+            rows = await session.scalars(
+                select(PblSession)
+                .where(
+                    PblSession.user_id == user_id,
+                    PblSession.micro_id == source.id,
+                    PblSession.completed_at.is_not(None),
+                )
+                .order_by(PblSession.completed_at.desc())
+                .limit(3)
+            )
+            for row in rows:
+                for item_key, item in (row.steps_state or {}).items():
+                    if item_key.startswith("_") or not isinstance(item, dict):
+                        continue
+                    saved = (item.get("saved") or {}).get(spec["from_key"])
+                    if isinstance(saved, (int, float)):
+                        value = float(saved)
+                if value is not None:
+                    break
+        out[key] = {
+            "value": value if value is not None else float(spec["default"]),
+            "from_default": value is None,
+            "label": spec.get("label", ""),
+            "from_micro": spec["from_micro"],
+        }
+    return out
 
 
 async def set_prediction(
@@ -374,7 +419,36 @@ def _step_state(run: PblSession, step_id: str) -> dict[str, Any]:
         "tier": raw.get("tier", ""),
         "retried": bool(raw.get("retried", False)),
         "answer_viewed": bool(raw.get("answer_viewed", False)),
+        "prediction": raw.get("prediction"),
+        "prediction_ok": raw.get("prediction_ok"),
+        "saved": dict(raw.get("saved") or {}),
     }
+
+
+def carry_values(run: PblSession) -> dict[str, float]:
+    """Values later steps may use: brought in from earlier lessons, then saved in this run."""
+    state = run.steps_state or {}
+    out: dict[str, float] = {
+        key: float(item["value"])
+        for key, item in (state.get(_CARRY_KEY) or {}).items()
+        if isinstance(item, dict) and isinstance(item.get("value"), (int, float))
+    }
+    for key, item in state.items():
+        if key.startswith("_") or not isinstance(item, dict):
+            continue
+        for name, value in (item.get("saved") or {}).items():
+            if isinstance(value, (int, float)):
+                out[name] = float(value)
+    return out
+
+
+def resolve_step(run: PblSession, step: dict[str, Any]) -> dict[str, Any]:
+    """The step with ``{"from": key}`` constants replaced by this learner's own values."""
+    from app.services.pbl.sim import resolve_carry
+
+    if not step.get("fixed_from"):
+        return step
+    return resolve_carry(step, carry_values(run))
 
 
 def _store_step(run: PblSession, step_id: str, state: dict[str, Any]) -> None:
@@ -391,6 +465,17 @@ def current_step(run: PblSession, bundle: Bundle) -> dict[str, Any] | None:
 
 def _private_answer(code: str, step: dict[str, Any], answer: Any) -> Any:
     """Translate public option ids back to the authored ones."""
+    from app.services.pbl import kinds_v4
+
+    scopes = kinds_v4.public_choice_scopes(step)
+    if scopes and isinstance(answer, dict):
+        out = dict(answer)
+        for key, ids in scopes.items():
+            table = private_ids(code, f"{step['id']}.{key}", ids)
+            raw_value = answer.get(key)
+            picked = raw_value if isinstance(raw_value, list) else [raw_value]
+            out[key] = [table[a] for a in picked if isinstance(a, str) and a in table]
+        return out
     if step["kind"] != "choice":
         return answer
     table = private_ids(code, step["id"], [o["id"] for o in step["options"]])
@@ -415,6 +500,11 @@ async def evaluate_step(
     if len(json.dumps(answer, ensure_ascii=False, default=str).encode("utf-8")) > _MAX_ANSWER_BYTES:
         raise BadRequest("写得太长了，留下最关键的部分就好")
     kind = step["kind"]
+    if kind == "predict":
+        return await _evaluate_predict(
+            session, gateway, step=step, answer=_private_answer(bundle.micro.code, step, answer),
+            use_model=use_model,
+        )
     if kind == "text":
         text = answer if isinstance(answer, str) else ""
         if not text.strip():
@@ -462,6 +552,48 @@ async def evaluate_step(
     return {**outcome, "tier": "", "by": "rule"}
 
 
+async def _evaluate_predict(
+    session: AsyncSession, gateway: Any, *, step: dict[str, Any], answer: Any, use_model: bool
+) -> dict[str, Any]:
+    """先猜再验：第一次只交预测 → 返回真实结果；第二次交解释句 → 像 ``text`` 一样分档."""
+    from app.services.pbl import kinds_v4
+
+    prediction = answer.get("prediction") if isinstance(answer, dict) else None
+    reveal = kinds_v4.predict_reveal(step, prediction)
+    if reveal is None:
+        return {"verdict": judge.UNREADABLE, "ask": "先给出你的预测。", "wrong": [], "tier": "",
+                "by": "rule"}
+    text = answer.get("explain") if isinstance(answer.get("explain"), str) else ""
+    if not text.strip():
+        same = "和你预测的一样" if reveal["prediction_ok"] else "和你预测的不太一样"
+        return {
+            "verdict": judge.UNREADABLE,
+            "ask": f"这是真实结果，{same}。用一句话解释：为什么会这样？",
+            "wrong": [],
+            "tier": "",
+            "by": "rule",
+            "reveal": reveal,
+        }
+    tiered = await coach.judge_text(
+        session,
+        gateway,
+        question=step["prompt_md"],
+        text=text,
+        keywords=step["keywords"],
+        sample=step["sample"],
+        use_model=use_model,
+    )
+    passed = tiered["tier"] != judge.TIER_VAGUE
+    return {
+        "verdict": judge.CORRECT if passed else judge.INCORRECT,
+        "ask": tiered["ask"],
+        "wrong": [],
+        "tier": tiered["tier"],
+        "by": tiered["by"],
+        "reveal": reveal,
+    }
+
+
 def submit_step(
     session: AsyncSession,
     run: PblSession,
@@ -478,12 +610,22 @@ def submit_step(
         raise Conflict("这一步已经完成，进度已更新")
     state = _step_state(run, step["id"])
     verdict = outcome["verdict"]
+    reveal = outcome.get("reveal")
+    if reveal is not None and state["prediction"] is None:
+        # 预测只记第一次：看过真实结果再改就不算预测了。
+        state["prediction"] = reveal.get("prediction")
+        state["prediction_ok"] = reveal.get("prediction_ok")
+        _store_step(run, step["id"], state)
+        add_event(session, run.user_id, "step_predict", run=run, step=step["id"],
+                  ok=bool(reveal.get("prediction_ok")))
     if verdict != judge.UNREADABLE:
         state["attempts"] += 1
         state["answer"] = answer
         state["tier"] = outcome["tier"]
         if verdict == judge.CORRECT:
             state["status"] = "done"
+            if outcome.get("save"):
+                state["saved"] = {k: float(v) for k, v in outcome["save"].items()}
         elif verdict == judge.UNCERTAIN:
             state["status"] = "waived"
         _store_step(run, step["id"], state)
@@ -508,7 +650,24 @@ def submit_step(
         "tier": outcome["tier"],
         "success_md": step["success_md"] if passed else "",
         "can_defer": _can_defer(state),
+        **({"replay": outcome["replay"]} if outcome.get("replay") is not None else {}),
+        **({"reveal": reveal} if reveal is not None else {}),
+        **({"prediction_locked": state["prediction"]} if state["prediction"] is not None else {}),
     }
+
+
+def skip_step(session: AsyncSession, run: PblSession, bundle: Bundle, step_id: str) -> None:
+    """「跳过挑战」：挑战步可以不做，不影响掌握度（v4.0.0）."""
+    _require_active(run)
+    step = current_step(run, bundle)
+    if step is None or step["id"] != step_id:
+        raise Conflict("这一步已经完成，进度已更新")
+    if not step.get("optional"):
+        raise BadRequest("这一步不是挑战步，不能跳过")
+    state = _step_state(run, step_id)
+    state["status"] = "skipped"
+    _store_step(run, step_id, state)
+    add_event(session, run.user_id, "step_skip", run=run, step=step_id)
 
 
 def _can_defer(state: dict[str, Any]) -> bool:
@@ -654,12 +813,22 @@ def _grade(run: PblSession, bundle: Bundle, tier: str) -> str:
     绿：独立走完，最多看过类比级提示。黄：看过拆解级提示、反复试才过、或者交付句
     没说清。红：有步骤是带着疑问跳过的。
     """
-    states = [_step_state(run, s["id"]) for s in bundle.steps]
+    pairs = [(s, _step_state(run, s["id"])) for s in bundle.steps]
+    # 挑战步：跳过不扣分；做了算加分（v4.0.0）。
+    states = [st for s, st in pairs if not (s.get("optional") and st["status"] == "skipped")]
     if any(s["status"] == "deferred" for s in states):
         return "red"
-    strained = any(s["hint"] >= 4 or s["attempts"] > 3 for s in states)
-    if strained or tier == judge.TIER_VAGUE or (run.thread_state or {}).get("pinned"):
+    core = [st for s, st in pairs if not s.get("optional")]
+    strained = any(s["hint"] >= 4 or s["attempts"] > 3 for s in core)
+    challenge_done = any(
+        s.get("optional") and st["status"] == "done" and st["hint"] < 4 for s, st in pairs
+    )
+    vague = tier == judge.TIER_VAGUE
+    if vague or (run.thread_state or {}).get("pinned"):
         return "yellow"
+    if strained:
+        # 核心步吃力，但独立做完了挑战步：说明后来掌握了。
+        return "green" if challenge_done else "yellow"
     return "green"
 
 
@@ -722,6 +891,16 @@ def _thread_public(code: str, state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _prediction_public(code: str, step: dict[str, Any], own: dict[str, Any]) -> dict[str, Any]:
+    """A locked prediction, with option ids made public again (先猜再验刷新后仍能看到)."""
+    if step["kind"] != "predict" or own["prediction"] is None:
+        return {}
+    value = own["prediction"]
+    if step["mode"] == "choice" and isinstance(value, list):
+        value = [public_id(code, f"{step['id']}.prediction", v) for v in value if isinstance(v, str)]
+    return {"prediction": value, "prediction_ok": own["prediction_ok"]}
+
+
 def session_view(run: PblSession, bundle: Bundle) -> dict[str, Any]:
     """Everything the workspace needs, and nothing it must not see yet."""
     code = bundle.micro.code
@@ -762,6 +941,7 @@ def session_view(run: PblSession, bundle: Bundle) -> dict[str, Any]:
             )
             continue
         active_seen = active_seen or not finished
+        step = resolve_step(run, step)
         steps.append(
             {
                 **step_view(code, step, block_title=titles.get(step["block"], "")),
@@ -769,6 +949,7 @@ def session_view(run: PblSession, bundle: Bundle) -> dict[str, Any]:
                 "status": own["status"],
                 "attempts": own["attempts"],
                 "answer": own["answer"],
+                **_prediction_public(code, step, own),
                 "hints": step["hints"][: own["hint"]],
                 "can_defer": _can_defer(own),
                 "success_md": step["success_md"] if finished else "",
@@ -794,6 +975,10 @@ def session_view(run: PblSession, bundle: Bundle) -> dict[str, Any]:
         "demo_after": DEMO_MIN_HELPS,
         "coach_log": list(run.coach_log or []),
         "completed_at": run.completed_at.isoformat() if run.completed_at else None,
+        "carry": {
+            key: {"value": item["value"], "from_default": item["from_default"], "label": item.get("label", "")}
+            for key, item in ((run.steps_state or {}).get(_CARRY_KEY) or {}).items()
+        },
     }
 
 

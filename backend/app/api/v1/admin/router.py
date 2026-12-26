@@ -34,6 +34,7 @@ from app.api.v1.admin import (
     nodes,
     payments,
     pbl,
+    pbl_studio,
     security,
     self_build,
     solve,
@@ -125,3 +126,5 @@ admin_router.include_router(solve.router)
 # V2.3.0「PBL 与内容源」：内容源注册与审核、微项目编辑/导入/发布、路径、提示词
 # 版本、投诉下架、试点看板。未经人工发布的内容学生端一律不可见。
 admin_router.include_router(pbl.router)
+# v4.0.0 AI 课程工作室（/admin/pbl/studio）。
+admin_router.include_router(pbl_studio.router)

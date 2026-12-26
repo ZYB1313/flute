@@ -124,6 +124,9 @@ app.conf.update(
         "app.tasks.apk_tasks.*": {"queue": "maintenance"},
         # V2.3.0 微项目复习提醒：每日一扫、每人每周至多一封，默认关。
         "app.tasks.pbl_tasks.*": {"queue": "maintenance"},
+        # v4.0.0 AI 课程工作室：模型调用一两分钟，不能占主 worker（低内存档并发 1，会让
+        # 登录邮件排队）。复用 selfbuild 队列——建库专职 worker 已在消费它，不改 compose。
+        "app.tasks.pbl_studio_tasks.*": {"queue": "selfbuild"},
     },
     # Default queue for anything unrouted.
     task_default_queue="default",
@@ -183,6 +186,7 @@ app.conf.imports = (
     "app.tasks.trial_tasks",
     "app.tasks.apk_tasks",
     "app.tasks.pbl_tasks",
+    "app.tasks.pbl_studio_tasks",
     # v2.0.5 修复：resource_tasks 一直缺席这份清单——beat 每分钟调度
     # check_resource_watermarks，worker 却从未 import 它，日志每分钟报
     # unregistered task（线上实锤）。任务定义、调度条目都在，唯独漏了注册。
