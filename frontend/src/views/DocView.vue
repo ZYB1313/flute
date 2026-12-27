@@ -30,6 +30,7 @@ import { flashQuote, pendingQuote } from "@/composables/useSourceJump";
 import { useViewport } from "@/composables/useViewport";
 import { useHighlightStore } from "@/stores/highlight";
 import { useReaderStore } from "@/stores/reader";
+import { starPop } from "@/utils/playfulMotion";
 import { useUiStore } from "@/stores/ui";
 
 const props = defineProps<{ slug: string; nodeId: string }>();
@@ -502,6 +503,12 @@ watch(
     buildToc();
   },
 );
+
+/** 收藏：先给手感，再发请求。 */
+function onStar(event: MouseEvent, id: string, starred: boolean): void {
+  starPop(event.currentTarget, starred);
+  void store.toggleStar(id, starred);
+}
 </script>
 
 <template>
@@ -558,7 +565,7 @@ watch(
                   class="doc-view__star"
                   type="button"
                   :class="{ 'doc-view__star--on': doc.is_starred }"
-                  @click="store.toggleStar(doc.id, !doc.is_starred)"
+                  @click="onStar($event, doc.id, !doc.is_starred)"
                 >
                   {{ doc.is_starred ? "★ 已收藏" : "☆ 收藏" }}
                 </button>
@@ -683,7 +690,7 @@ watch(
           tabindex="-1"
           aria-hidden="true"
           :title="doc.is_starred ? '取消收藏' : '收藏本文'"
-          @click="store.toggleStar(doc.id, !doc.is_starred)"
+          @click="onStar($event, doc.id, !doc.is_starred)"
         >
           {{ doc.is_starred ? "★" : "☆" }}
         </button>

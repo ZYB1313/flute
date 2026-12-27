@@ -14,6 +14,7 @@ vi.mock("@/api/adminConsole", () => ({
   deleteSpace: vi.fn(),
   listUsers: vi.fn(),
   setUserStatus: vi.fn(),
+  setUserRole: vi.fn(),
   extendUserLicense: vi.fn(),
   extendUserTrial: vi.fn(),
   getTrialFunnel: vi.fn().mockResolvedValue(null),
@@ -138,6 +139,47 @@ describe("v1.6 需求11：自定义任意用户 Credits", () => {
     await modal.find(".stub-positive").trigger("click");
     await flushPromises();
     expect(api.adjustUserCredits).toHaveBeenCalledWith("u1", 500, "后台自定义");
+    wrapper.unmount();
+  });
+});
+
+describe("v4.1.1：设为 / 取消管理员", () => {
+  it("提升要填对方初始密码和自己的密码，填完才提交", async () => {
+    vi.mocked(api.setUserRole).mockResolvedValue({ id: "u1", role: "admin" });
+    const wrapper = mount(AdminUsersView);
+    await flushPromises();
+    expect(wrapper.find("[data-test='user-role']").text()).toBe("设为管理员");
+    await wrapper.find("[data-test='user-role']").trigger("click");
+    await wrapper.find(".stub-positive").trigger("click");
+    expect(api.setUserRole).not.toHaveBeenCalled();
+    for (const [name, value] of [
+      ["user-role-new-password", "violet-Tango-7391"],
+      ["user-role-confirm", "my own password"],
+    ] as const) {
+      wrapper
+        .findAllComponents({ name: "NInput" })
+        .find((c) => c.attributes("data-test") === name)!
+        .vm.$emit("update:value", value);
+    }
+    await wrapper.find(".stub-positive").trigger("click");
+    await flushPromises();
+    expect(api.setUserRole).toHaveBeenCalledWith("u1", {
+      role: "admin",
+      new_password: "violet-Tango-7391",
+      password: "my own password",
+    });
+    wrapper.unmount();
+  });
+
+  it("自己那一行没有改角色按钮", async () => {
+    vi.mocked(api.listUsers).mockResolvedValue({
+      items: [{ ...USER, role: "admin" }],
+      meta: { total: 1, pages: 1 },
+      me: "u1",
+    } as never);
+    const wrapper = mount(AdminUsersView);
+    await flushPromises();
+    expect(wrapper.find("[data-test='user-role']").exists()).toBe(false);
     wrapper.unmount();
   });
 });

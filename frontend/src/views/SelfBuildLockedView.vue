@@ -12,6 +12,7 @@ import { NButton } from "naive-ui";
 import { useRouter } from "vue-router";
 
 import PurchaseFlow from "@/components/auth/PurchaseFlow.vue";
+import CodeLookupCard from "@/components/common/CodeLookupCard.vue";
 import { useAccessStore } from "@/stores/access";
 import { useAuthStore } from "@/stores/auth";
 
@@ -52,6 +53,7 @@ async function onCodeAcquired(code: string): Promise<void> {
         购买激活码解锁
       </n-button>
       <n-button secondary size="large" block @click="router.back()">返回</n-button>
+      <CodeLookupCard class="code-lookup" />
     </div>
     <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" force-afdian @acquired="onCodeAcquired" />
   </div>
@@ -84,4 +86,5 @@ async function onCodeAcquired(code: string): Promise<void> {
   flex-direction: column;
   gap: var(--sp-1);
 }
+.code-lookup { margin-top: var(--sp-2); text-align: left; }
 </style>

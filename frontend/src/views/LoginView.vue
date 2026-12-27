@@ -13,12 +13,10 @@
  * is always null) never renders it.
  */
 import { NButton, NInput, NSpin, useMessage } from "naive-ui";
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
-import { getMyCodes } from "@/api/siteApi";
-import type { BuyerCode } from "@/api/adminTypes";
-import { ErrCode, toApiError } from "@/api/client";
+import { ErrCode } from "@/api/client";
 import PurchaseFlow from "@/components/auth/PurchaseFlow.vue";
 import LightfallBackground from "@/components/common/LightfallBackground.vue";
 import { FEEDBACK_EMAIL } from "@/constants/site";
@@ -26,6 +24,7 @@ import { refreshCaptcha, runWithCaptcha, setupCaptcha } from "@/composables/useA
 import { useAuthStore } from "@/stores/auth";
 import { useSiteStore } from "@/stores/site";
 import { useUiStore } from "@/stores/ui";
+import { shake } from "@/utils/playfulMotion";
 
 const auth = useAuthStore();
 const site = useSiteStore();
@@ -54,20 +53,29 @@ function openPurchase(): void {
  * 切模式而不是只填值：用户可能是在登录页点开的购买，付完当然要去注册。
  */
 function onCodeAcquired(codeValue: string): void {
+  if (mode.value !== "register") switchMode("register");
+  hasCode.value = true;
   activationCode.value = codeValue;
-  if (mode.value !== "register") {
-    switchMode("register");
-    activationCode.value = codeValue;
-  }
   showToast("激活码已填入，请获取验证码完成注册");
 }
 
-type Mode = "login" | "register" | "trial";
+/**
+ * v4.1.1：页面只有「登录」「注册」两个标签，免费试用并入注册。
+ *
+ * 注册时不填激活码就是免费试用，点「我有激活码」展开输入框则是激活注册。
+ * 后端仍是两种验证码用途（trial / register），由 purpose 换算。
+ */
+type Mode = "login" | "register";
 
 const mode = ref<Mode>("login");
 const email = ref("");
 const code = ref("");
 const activationCode = ref("");
+/** 注册时是否展开激活码输入框。 */
+const hasCode = ref(false);
+/** 注册须先同意协议；默认不勾选。 */
+const agreed = ref(false);
+const cardRef = ref<HTMLElement | null>(null);
 /** Optional referral code (v1.5). Blank is fine; unknown codes are ignored server-side. */
 const inviteCode = ref("");
 /** 「邀请说明」面板开关，默认收起，点按钮展开。 */
@@ -102,24 +110,35 @@ const redirectTo = computed<string>(() => {
 });
 
 const isRegister = computed(() => mode.value === "register");
-const isTrial = computed(() => mode.value === "trial");
-/** v1.9：试用 Tab 是否渲染（公开配置总开关，默认开）。 */
+
+/** 试用总开关（公开配置，默认开）。关闭时注册必须填激活码。 */
 const trialEnabled = computed(() => site.config?.trial_enabled !== false);
 const trialDays = computed(() => site.config?.trial_days ?? 7);
-/** 三 Tab 的滑动指示条位置索引。 */
-const tabIndex = computed(() => (mode.value === "login" ? 0 : mode.value === "trial" ? 1 : 2));
+/** 是否显示激活码输入框。 */
+const needsCode = computed(() => isRegister.value && (hasCode.value || !trialEnabled.value));
+/** 免费试用注册：注册且不使用激活码。 */
+const isTrial = computed(() => isRegister.value && !needsCode.value);
+/** 验证码用途。后端按用途校验，登录码不能拿来注册，试用码也不能拿来激活注册。 */
+const purpose = computed(() => (!isRegister.value ? "login" : isTrial.value ? "trial" : "register"));
+// 用途变了，手上的旧验证码就作废：清掉它，免得提交后才报错。
+watch(purpose, () => {
+  if (code.value && isRegister.value) showToast("注册方式已切换，请重新获取验证码");
+  code.value = "";
+  devCode.value = null;
+  auth.error = null;
+});
 const emailValid = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim()));
 const canSubmit = computed(
   () =>
     emailValid.value &&
     code.value.trim().length >= 4 &&
-    (!isRegister.value || activationCode.value.trim().length >= 4),
+    (!needsCode.value || activationCode.value.trim().length >= 4),
 );
 
 let resendTimer: ReturnType<typeof setInterval> | null = null;
 
 // ---------------------------------------------------------------------------
-// notice board + afdian entry point (E8)
+// notice board (E8)
 // ---------------------------------------------------------------------------
 
 /** The site display name; falls back to the static brand until config loads. */
@@ -129,45 +148,11 @@ const board = computed(() => {
   const b = site.noticeBoard;
   return b.enabled && (b.title || b.body) ? b : null;
 });
-/**
- * The afdian "buy a code" affordance. Gated on TWO flags:
- * `afdian_enabled` (the channel is on) AND `afdian_entry_visible` (the operator
- * wants the buttons shown). The second defaults to false, so the afdian entry
- * points are hidden now that the own-QR channel is the live one — but flipping
- * `afdian_entry_visible` in the admin re-opens them without a redeploy.
- */
-const afdianUrl = computed(() => {
-  const cfg = site.config;
-  return cfg?.afdian_enabled && cfg.afdian_entry_visible && cfg.afdian_home_url
-    ? cfg.afdian_home_url
-    : "";
-});
-/** Whether the afdian code-lookup panel should render (same visibility gate). */
-const afdianEntryVisible = computed(() => Boolean(site.config?.afdian_entry_visible));
-/** Whether the own-QR purchase flow is switched on, for its buy button. */
-const manualPayEnabled = computed(() => Boolean(site.config?.manual_pay_enabled));
-
-// ---------------------------------------------------------------------------
-// buyer self-service code lookup
-// ---------------------------------------------------------------------------
-
-// 1.1: collapsed by default. The lookup is a secondary affordance — a buyer who
-// needs it clicks the toggle; everyone else sees the sign-in form first.
-const lookupOpen = ref(false);
-const lookupEmail = ref("");
-const lookingUp = ref(false);
-const lookupError = ref<string | null>(null);
-const lookupCodes = ref<BuyerCode[] | null>(null);
-
-const lookupEmailValid = computed(() =>
-  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lookupEmail.value.trim()),
-);
-
 onMounted(() => {
   ui.setThemeForLogin();
   // Drive the A1 resend countdown once per second.
   resendTimer = setInterval(() => auth.tickResend(), 1000);
-  // Load the public config for the board and the afdian entry point. Failure is
+  // Load the public config for the board. Failure is
   // non-fatal: the page keeps its static brand and simply shows no board.
   void site.load().then(() => {
     // 尽早初始化：官方要求脚本加载与验证请求间隔大于 2 秒，以便采集完整的
@@ -182,70 +167,13 @@ onMounted(() => {
     inviteCode.value = inv.trim().toUpperCase();
     switchMode("register");
   }
+  // 从赞助页查到激活码过来：带着码进注册（走 history state，不进网址）。
+  const carried = window.history.state as { activationCode?: unknown; email?: unknown } | null;
+  if (typeof carried?.activationCode === "string" && carried.activationCode) {
+    if (typeof carried.email === "string") email.value = carried.email;
+    onCodeAcquired(carried.activationCode);
+  }
 });
-
-/**
- * Look up this buyer's activation codes by the email they paid with.
- *
- * The endpoint is rate-limited and returns an empty list for an unknown address,
- * so this deliberately cannot tell a buyer "no such email" — the message is the
- * same empty state either way, which is what stops it being an enumeration
- * oracle for other people's purchases.
- */
-async function runLookup(): Promise<void> {
-  if (!lookupEmailValid.value || lookingUp.value) return;
-  lookingUp.value = true;
-  lookupError.value = null;
-  lookupCodes.value = null;
-  try {
-    const out = await getMyCodes(lookupEmail.value.trim());
-    lookupCodes.value = out.codes;
-    if (out.codes.length === 0) {
-      // Same wording whether the address is unknown or has no live codes.
-      message.info("未找到该邮箱对应的激活码，请确认购买邮箱，或稍后刷新重试");
-    }
-  } catch (err) {
-    lookupError.value = toApiError(err).message;
-    message.error(lookupError.value);
-  } finally {
-    lookingUp.value = false;
-  }
-}
-
-function toggleLookup(): void {
-  lookupOpen.value = !lookupOpen.value;
-  if (!lookupOpen.value) {
-    lookupError.value = null;
-    lookupCodes.value = null;
-  }
-}
-
-/**
- * Re-run the lookup and refresh the site config.
- *
- * The buyer's most common complaint is "I just paid and nothing shows". The code
- * is minted when the platform's order arrives, which can lag the payment by
- * seconds — so the right answer is a retry button, not "reload the whole page".
- * This also force-reloads the public config, so a notice board the operator just
- * edited appears without a manual refresh.
- *
- * Returns:
- *   Promise<void>: resolves once both refreshes settle.
- */
-async function refreshLookup(): Promise<void> {
-  await Promise.all([runLookup(), site.load(true)]);
-}
-
-async function copyCode(value: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(value);
-    message.success("激活码已复制");
-  } catch {
-    // Clipboard access can be denied (insecure context, permission). Fall back
-    // to telling the user to select it — the code is on screen either way.
-    message.warning("复制失败，请手动选择激活码文本复制");
-  }
-}
 
 onBeforeUnmount(() => {
   if (resendTimer) clearInterval(resendTimer);
@@ -271,7 +199,7 @@ function switchMode(next: Mode): void {
 const modeInner = ref<HTMLElement | null>(null);
 const modeHeight = ref<number | null>(null);
 const modeStyle = computed(() =>
-  modeHeight.value !== null && (isRegister.value || isTrial.value)
+  modeHeight.value !== null && isRegister.value
     ? { gridTemplateRows: `${modeHeight.value}px` }
     : undefined,
 );
@@ -284,16 +212,18 @@ function onModeEnter(el: Element): void {
 
 function onModeBeforeLeave(): void {
   // 收起（回登录）时撤掉像素行高，让 0px 接管过渡；试用↔注册互切不撤。
-  if (!isRegister.value && !isTrial.value) modeHeight.value = null;
+  if (!isRegister.value) modeHeight.value = null;
 }
 
 function remeasureMode(): void {
-  if (!isRegister.value && !isTrial.value) return;
-  const inner = modeInner.value;
-  // 叠放淡化期间 scrollHeight 取两者较大值，离场结束后复量得到精确高度。
-  if (inner && inner.scrollHeight > 0) modeHeight.value = inner.scrollHeight;
+  if (!isRegister.value) return;
+  // 量内容本身而不是容器：容器此刻还是旧行高，内容变矮时量容器会偏大。
+  const h = modeInner.value?.firstElementChild?.getBoundingClientRect().height ?? 0;
+  if (h > 0) modeHeight.value = h;
 }
 
+// 展开/收起激活码输入框后重新量高，否则新露出的输入框会被裁掉。
+watch(needsCode, () => void nextTick(remeasureMode));
 onMounted(() => window.addEventListener("resize", remeasureMode));
 onBeforeUnmount(() => window.removeEventListener("resize", remeasureMode));
 
@@ -328,7 +258,7 @@ async function requestCode(verifyParam = ""): Promise<{ captchaResult: boolean; 
   sending.value = true;
   try {
     const addr = email.value.trim();
-    const returned = await auth.requestCode(addr, mode.value, verifyParam);
+    const returned = await auth.requestCode(addr, purpose.value, verifyParam);
     devCode.value = returned;
     if (returned) {
       // 本地 dev 模式直接回码：保留自动填入的便利，但送达说明同样展示，
@@ -372,6 +302,11 @@ async function onSendClick(): Promise<void> {
 
 async function submit(): Promise<void> {
   if (!canSubmit.value) return;
+  if (isRegister.value && !agreed.value) {
+    showToast("请先阅读并同意用户协议和隐私政策");
+    shake(cardRef.value?.querySelector(".login__agree"));
+    return;
+  }
   try {
     if (isTrial.value) {
       // v1.9：免激活码试用注册，验证码通过即建号并开始试用。
@@ -393,11 +328,12 @@ async function submit(): Promise<void> {
   } catch {
     // 1.2.1 需求3：邮箱已注册（40115）不是失败终点——切回登录并保留邮箱，
     // 用户只需重新获取登录验证码；switchMode 会清掉注册用途的旧码。
-    if ((isTrial.value || isRegister.value) && auth.errorCode === ErrCode.EMAIL_ALREADY_REGISTERED) {
+    if (isRegister.value && auth.errorCode === ErrCode.EMAIL_ALREADY_REGISTERED) {
       switchMode("login");
       showToast("该邮箱已注册，已为你切换到登录，请获取验证码登录");
     } else {
       message.error(auth.error ?? "登录失败");
+      shake(cardRef.value);
     }
   }
 }
@@ -444,133 +380,26 @@ async function submit(): Promise<void> {
         </a>
       </section>
 
-      <!-- Purchase entry point. The own-QR channel is the live one: shown when
-           the operator switched it on. Sits above the sign-in form because a
-           first-time visitor's next step is to buy, not to log in. -->
-      <button
-        v-if="manualPayEnabled"
-        type="button"
-        class="login__buy login__buy--primary"
-        @click="router.push({ name: 'purchase' })"
-      >
-        开通会员
-      </button>
-
-      <!-- Sales entry point: shown only when the operator switched the afdian
-           channel on AND set a home URL AND re-enabled its entry points
-           (afdian_entry_visible, off by default now that the own-QR channel is live). -->
-      <a
-        v-if="afdianUrl"
-        class="login__buy"
-        :href="afdianUrl"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        前往爱发电赞助激活码
-      </a>
-
-      <!-- Buyer self-service code lookup, placed at the TOP of the card on
-           purpose: a buyer who just paid arrives here to read their code, and
-           burying it under the sign-in form would send them hunting. COLLAPSED
-           by default (1.1): the toggle keeps it one click away without pushing
-           the sign-in form down for every other visitor.
-           Gated on afdianEntryVisible: these are afdian-channel codes looked up
-           by the email used on an afdian order, so the panel is hidden together
-           with the rest of the afdian entry points. Own-QR buyers need no
-           lookup — paying binds the licence to their email and they sign in. -->
-      <div v-if="afdianEntryVisible" class="login__lookup">
-        <button type="button" class="login__lookup-toggle" @click="toggleLookup">
-          {{ lookupOpen ? "收起激活码查询 ▲" : "已赞助？点此查询激活码 ▼" }}
-        </button>
-
-        <div v-if="lookupOpen" class="login__lookup-panel">
-          <p class="login__lookup-note">
-            输入你在爱发电赞助时填写的邮箱，查询自动发放的激活码。若刚完成赞助还没显示，请点「刷新重试」或稍后再来。
-          </p>
-
-          <div class="login__code-row">
-            <n-input
-              v-model:value="lookupEmail"
-              type="text"
-              inputmode="email"
-              placeholder="赞助时填写的邮箱"
-              size="large"
-              :disabled="lookingUp"
-              autocomplete="email"
-              @keyup.enter="runLookup"
-            />
-            <n-button
-              size="large"
-              secondary
-              :disabled="!lookupEmailValid || lookingUp"
-              :loading="lookingUp"
-              @click="runLookup"
-            >
-              查询
-            </n-button>
-          </div>
-
-          <p v-if="lookupError" class="login__error" role="alert">{{ lookupError }}</p>
-
-          <!-- A non-empty result renders each code with a copy button. The
-               `status` is shown so a redeemed code reads as such rather than
-               looking claimable again. -->
-          <ul v-if="lookupCodes && lookupCodes.length" class="login__codes">
-            <li v-for="c in lookupCodes" :key="c.out_trade_no" class="login__code-item">
-              <code class="login__code-value">{{ c.code }}</code>
-              <n-button size="tiny" secondary @click="copyCode(c.code)">复制</n-button>
-              <span class="login__code-meta">{{ c.out_trade_no }} · {{ c.status }}</span>
-            </li>
-          </ul>
-
-          <!-- Explicit retry: the buyer's most common failure is "I just paid and
-               nothing shows". A button beats telling them to reload the tab, and
-               it also re-reads the site config so a board edited mid-visit
-               appears without a manual refresh. -->
-          <n-button
-            v-if="lookupEmail"
-            size="tiny"
-            tertiary
-            :loading="lookingUp"
-            class="login__lookup-retry"
-            @click="refreshLookup"
-          >
-            刷新重试
-          </n-button>
-        </div>
-      </div>
       </aside>
 
-      <form class="login__card" @submit.prevent="submit">
-      <div class="login__tabs" :class="{ 'login__tabs--three': trialEnabled }" role="tablist">
-        <!-- 滑动指示条：一个实体在标签间平移，比各自闪变背景更有方向感。
-             v1.9 三 Tab（登录/免费试用/注册），位置由 tabIndex 驱动。 -->
+      <form ref="cardRef" class="login__card" @submit.prevent="submit">
+      <div class="login__tabs" role="tablist">
+        <!-- 滑动指示条：一个实体在标签间平移，比各自闪变背景更有方向感。 -->
         <span
           class="login__tab-glide"
-          :style="{ transform: `translateX(calc(${tabIndex} * (100% + var(--sp-1) + 2px)))` }"
+          :class="{ 'login__tab-glide--right': isRegister }"
           aria-hidden="true"
         />
         <button
           type="button"
           role="tab"
-          :aria-selected="mode === 'login'"
+          :aria-selected="!isRegister"
           class="login__tab"
-          :class="{ 'login__tab--active': mode === 'login' }"
+          :class="{ 'login__tab--active': !isRegister }"
+          data-test="tab-login"
           @click="switchMode('login')"
         >
           登录
-        </button>
-        <button
-          v-if="trialEnabled"
-          type="button"
-          role="tab"
-          :aria-selected="isTrial"
-          class="login__tab"
-          :class="{ 'login__tab--active': isTrial }"
-          data-test="tab-trial"
-          @click="switchMode('trial')"
-        >
-          {{ trialDays }} 天免费试用
         </button>
         <button
           type="button"
@@ -578,6 +407,7 @@ async function submit(): Promise<void> {
           :aria-selected="isRegister"
           class="login__tab"
           :class="{ 'login__tab--active': isRegister }"
+          data-test="tab-register"
           @click="switchMode('register')"
         >
           注册
@@ -625,10 +455,10 @@ async function submit(): Promise<void> {
       <div id="login-captcha-element" />
 
       <!-- 高度平滑容器：grid-rows 0fr↔1fr 过渡，切换时卡片高度连续变化不跳变。
-           v1.9：试用态也展开（只露邀请码可选字段，不消耗激活码、不弹购买须知）。 -->
+           只有注册展开：默认是免费试用，点「我有激活码」再露出激活码输入框。 -->
       <div
         class="login__mode"
-        :class="{ 'login__mode--open': isRegister || isTrial }"
+        :class="{ 'login__mode--open': isRegister }"
         :style="modeStyle"
       >
         <div ref="modeInner" class="login__mode-inner">
@@ -639,35 +469,9 @@ async function submit(): Promise<void> {
         @before-leave="onModeBeforeLeave"
         @after-leave="remeasureMode"
       >
-        <div v-if="isTrial" key="trial" class="login__field-group">
-          <p class="login__trial-note" data-test="trial-note">
-            注册即开始 {{ trialDays }} 天免费试用：官方知识库阅读/搜索/图谱、AI 问答/命题/费曼、
-            画线批注/收藏/错题/学习地图全开；自建库为激活专属。试用无需激活码。
-          </p>
-          <label class="login__field">
-            <span class="login__label">邀请码（可选）</span>
-            <n-input
-              v-model:value="inviteCode"
-              placeholder="好友的邀请码，填了双方得 Credits"
-              size="large"
-              autocomplete="off"
-              maxlength="16"
-            />
-          </label>
-        </div>
-        <div v-else-if="isRegister" key="register" class="login__field-group">
-          <label class="login__field">
-            <span class="login__label">
-              激活码
-              <button
-                type="button"
-                class="login__buy-link"
-                data-test="open-purchase"
-                @click="openPurchase"
-              >
-                没有激活码？点此赞助
-              </button>
-            </span>
+        <div v-if="isRegister" key="register" class="login__field-group">
+          <label v-if="needsCode" class="login__field">
+            <span class="login__label">激活码</span>
             <n-input
               v-model:value="activationCode"
               placeholder="站长发放的激活码，如 KB-XXXX-XXXX-XXXX-XXXX"
@@ -715,11 +519,41 @@ async function submit(): Promise<void> {
         :loading="auth.submitting"
         attr-type="submit"
       >
-        {{ isTrial ? "开始免费试用" : isRegister ? "注册并登录" : "登录" }}
+        {{ isRegister ? "注册" : "登录" }}
       </n-button>
 
-      <p class="login__hint">
-        登录使用邮箱验证码，无需密码。新用户可点「{{ trialDays }} 天免费试用」直接注册试用；已有激活码请在「注册」中填写。
+      <!-- 小字说明：注册与试用是同一件事，把天数、费用和激活码说清楚。 -->
+      <div v-if="isRegister" class="login__notes">
+        <label class="login__agree">
+          <input v-model="agreed" type="checkbox" data-test="agree" />
+          <span>
+            我已阅读并同意<router-link :to="{ name: 'terms' }" target="_blank">《用户协议》</router-link>和<router-link
+              :to="{ name: 'privacy' }"
+              target="_blank"
+              >《隐私政策》</router-link>
+          </span>
+        </label>
+        <p v-if="isTrial" data-test="trial-note">
+          注册即送 {{ trialDays }} 天免费试用，不用付款，到期不会自动扣费。自建库需激活后使用。
+        </p>
+        <p>
+          <button
+            v-if="trialEnabled"
+            type="button"
+            class="login__text-btn"
+            data-test="toggle-code"
+            @click="hasCode = !hasCode"
+          >
+            {{ hasCode ? "没有激活码，先免费试用" : "我有激活码" }}
+          </button>
+          <button type="button" class="login__text-btn" data-test="open-purchase" @click="openPurchase">
+            如何获取激活码
+          </button>
+        </p>
+      </div>
+      <p v-else class="login__notes" data-test="login-legal">
+        用邮箱验证码登录，无需密码。登录即表示你同意<router-link :to="{ name: 'terms' }" target="_blank"
+          >《用户协议》</router-link>和<router-link :to="{ name: 'privacy' }" target="_blank">《隐私政策》</router-link>。
       </p>
 
       <footer class="login__footer">
@@ -780,16 +614,21 @@ async function submit(): Promise<void> {
   position: relative;
   height: 100%;
   display: grid;
-  place-items: center;
+  place-items: safe center;
   padding: var(--sp-3);
-  /* 站主要求：严格单屏，禁止下拉滚动。内容靠压缩与媒体查询适配。 */
-  overflow: hidden;
+  /* 站主要求单屏：放得下时没有滚动条。小屏手机展开注册表单放不下时才可滚动，
+     否则底部的注册按钮和协议会被裁掉。 */
+  overflow: hidden auto;
   /* 深空底色。登录页固定深色，所以这里用确定的深色值而不是主题变量：
      星空的星点是亮的，浅色底上会整片消失。 */
   background: radial-gradient(120% 90% at 50% 0%, #131a2e 0%, #080b14 55%, #05070d 100%);
 }
 
-/* 背景由 LightfallBackground.vue 自带样式（WebGL 光流 + CSS 星空回退）。 */
+/* 背景由 LightfallBackground.vue 自带样式（WebGL 光流 + CSS 星空回退）；固定住，
+   表单滚动时背景不跟着走。 */
+.login > .lightfall {
+  position: fixed;
+}
 
 /* 双栏外壳：左品牌/购买/查询，右表单。整体限高保证单屏。 */
 .login__shell {
@@ -983,21 +822,6 @@ async function submit(): Promise<void> {
   transform: translateX(calc(100% + var(--sp-1) + 2px));
 }
 
-/* v1.9 三 Tab：等宽三列，指示条宽度按三分之一计。位置由内联 transform
-   驱动（tabIndex），这里只改几何。试用关闭时回退两列旧布局。 */
-.login__tabs--three {
-  grid-template-columns: 1fr 1fr 1fr;
-}
-.login__tabs--three .login__tab-glide {
-  width: calc(33.333% - var(--sp-1) - 2px);
-}
-.login__trial-note {
-  margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--c-text-muted);
-  line-height: 1.6;
-}
-
 .login__tab {
   position: relative;
   z-index: 1;
@@ -1079,23 +903,6 @@ async function submit(): Promise<void> {
 /* 登录态下这块是空的，但保留一个极小的占位高度，避免切换时卡片高度突变。 */
 .login__field-group--empty {
   min-height: 0;
-}
-
-.login__buy-link {
-  float: right;
-  border: 0;
-  background: none;
-  padding: 0;
-  font: inherit;
-  font-size: var(--fs-xs);
-  color: var(--c-accent);
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.login__buy-link:hover {
-  opacity: 0.8;
 }
 
 /* 「邀请说明」小按钮：玻璃胶囊，与液态玻璃卡片同语言。 */
@@ -1268,12 +1075,59 @@ async function submit(): Promise<void> {
   border-radius: var(--r-md);
 }
 
-.login__hint {
+/* 合规说明：任何屏高都不隐藏。 */
+.login__notes {
   margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
   font-size: var(--fs-xs);
   line-height: 1.7;
-  color: var(--c-text-faint);
+  color: var(--c-text-muted);
+}
+
+p.login__notes {
+  display: block;
   text-align: center;
+}
+
+.login__notes p {
+  margin: 0;
+}
+
+.login__notes a {
+  color: var(--c-accent);
+  text-decoration: none;
+}
+
+.login__notes a:hover {
+  text-decoration: underline;
+}
+
+.login__agree {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-1) 0;
+  cursor: pointer;
+}
+
+.login__agree input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--c-accent);
+}
+
+.login__text-btn {
+  margin-right: var(--sp-4);
+  padding: var(--sp-1) 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--c-accent);
+  cursor: pointer;
 }
 
 .login__notice {
@@ -1310,119 +1164,6 @@ async function submit(): Promise<void> {
 
 .login__notice-link:hover {
   text-decoration: underline;
-}
-
-.login__buy {
-  display: block;
-  padding: var(--sp-3);
-  text-align: center;
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--c-text);
-  text-decoration: none;
-  background: color-mix(in srgb, var(--c-warning) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--c-warning) 40%, transparent);
-  border-radius: var(--r-md);
-}
-
-.login__buy:hover {
-  background: color-mix(in srgb, var(--c-warning) 22%, transparent);
-}
-
-/* The own-QR purchase entry is the primary action, so it reads in the accent colour
-   rather than the warning tone used by the (now-hidden) afdian link. It is a
-   <button> that navigates via the router, hence cursor/width/font that an <a>
-   would inherit for free. */
-.login__buy--primary {
-  width: 100%;
-  cursor: pointer;
-  font-family: inherit;
-  color: #fff;
-  background: var(--c-accent, var(--c-primary, #18a058));
-  border: 1px solid transparent;
-}
-
-.login__buy--primary:hover {
-  background: color-mix(in srgb, var(--c-accent, var(--c-primary, #18a058)) 88%, #000);
-}
-
-.login__lookup {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-}
-
-.login__lookup-toggle {
-  border: 0;
-  background: none;
-  padding: 0;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: var(--fs-sm);
-  color: var(--c-text-muted);
-  text-align: center;
-}
-
-.login__lookup-toggle:hover {
-  color: var(--c-accent);
-}
-
-.login__lookup-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-  padding: var(--sp-3);
-  background: var(--c-bg-sunken);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-}
-
-.login__lookup-note {
-  margin: 0;
-  font-size: var(--fs-xs);
-  line-height: 1.7;
-  color: var(--c-text-faint);
-}
-
-.login__codes {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
-
-.login__code-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-sm);
-}
-
-.login__code-value {
-  flex: 1;
-  min-width: 120px;
-  user-select: all;
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: var(--fs-sm);
-  font-weight: 650;
-  color: var(--c-accent);
-  letter-spacing: 0.04em;
-}
-
-.login__code-meta {
-  width: 100%;
-  font-size: var(--fs-xs);
-  color: var(--c-text-faint);
-}
-
-.login__lookup-retry {
-  align-self: flex-end;
 }
 
 .login__boot {
@@ -1544,7 +1285,6 @@ async function submit(): Promise<void> {
     width: 44px;
     height: 44px;
   }
-  .login__hint,
   .login__footer,
   .login__slogan {
     display: none;

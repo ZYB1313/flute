@@ -372,9 +372,15 @@ export function getSystemStatus(): Promise<SystemStatus> {
 // ---------------------------------------------------------------------------
 
 /** 用户列表（分页，含许可证状态；v1.9 可按访问状态筛选）。 */
-export function listUsers(page = 1, size = 20, accessState = ""): Promise<AdminUserPage> {
+export function listUsers(
+  page = 1,
+  size = 20,
+  accessState = "",
+  q = "",
+): Promise<AdminUserPage> {
   const params: Record<string, unknown> = { page, size };
   if (accessState) params.access_state = accessState;
+  if (q) params.q = q;
   return adminGet<AdminUserPage>("/admin/users", params);
 }
 
@@ -444,6 +450,14 @@ export function extendUserLicense(
   return adminPost<{ user_id: string; new_expire_at: string; extended_days: number }>(
     `/admin/users/${userId}/extend-license?days=${days}`,
   );
+}
+
+/** 提升为管理员 / 取消管理员。提升时必须带初始后台密码（读者账号没有密码）。 */
+export function setUserRole(
+  userId: string,
+  payload: { role: "admin" | "user"; new_password?: string; password?: string; code?: string },
+): Promise<{ id: string; role: string }> {
+  return adminPatch<{ id: string; role: string }>(`/admin/users/${userId}/role`, payload);
 }
 
 /** 强制登出：撤销该用户所有未失效会话。 */

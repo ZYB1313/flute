@@ -95,56 +95,22 @@ test.describe("login page — notice board & buyer code lookup", () => {
     await installApiMocks(page);
   });
 
-  test("renders the operator's notice board and afdian entry point", async ({ page }) => {
+  test("renders the operator's notice board; no purchase or lookup buttons on login", async ({ page }) => {
     await page.goto("/login");
 
     await expect(page.getByText("购买说明")).toBeVisible();
     await expect(page.getByText("在爱发电下单后可凭邮箱查询激活码。")).toBeVisible();
-    const buy = page.getByRole("link", { name: /前往爱发电赞助激活码/ });
-    await expect(buy).toBeVisible();
-    await expect(buy).toHaveAttribute("href", "https://afdian.com/a/example");
+    await expect(page.getByRole("button", { name: /查.*激活码/ })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /赞助激活码/ })).toHaveCount(0);
   });
 
-  test("a buyer retrieves their code by email", async ({ page }) => {
-    await page.goto("/login");
-    // 1.1 起查找面板默认收起，先展开再填邮箱。
-    await page.getByRole("button", { name: /点此查询激活码/ }).click();
-    await expect(page.getByPlaceholder("赞助时填写的邮箱")).toBeVisible();
-
-    await page.getByPlaceholder("赞助时填写的邮箱").fill("buyer@example.com");
-    // `exact`: the collapse toggle also contains "查询" ("点此查询激活码"), and a
-    // substring match would hit both.
-    await page.getByRole("button", { name: "查询", exact: true }).click();
-
-    await expect(page.getByText("KB-TEST-CODE-0001")).toBeVisible();
-  });
-
-  test("an unknown email yields the same non-committal empty state", async ({ page }) => {
-    await page.goto("/login");
-    await page.getByRole("button", { name: /点此查询激活码/ }).click();
-    await expect(page.getByPlaceholder("赞助时填写的邮箱")).toBeVisible();
-
+  test("an unknown email yields a non-committal empty state on the sponsor page", async ({ page }) => {
+    await page.goto("/purchase");
     await page.getByPlaceholder("赞助时填写的邮箱").fill("nobody@example.com");
-    // `exact`: the collapse toggle also contains "查询" ("点此查询激活码"), and a
-    // substring match would hit both.
     await page.getByRole("button", { name: "查询", exact: true }).click();
-
     // Deliberately indistinguishable from "no such address" — no leak of which
-    // emails have purchased.
-    await expect(page.getByText(/未找到该邮箱对应的激活码/)).toBeVisible();
-  });
-
-  test("the retry button re-queries without a page reload", async ({ page }) => {
-    await page.goto("/login");
-    // 1.1 起查找面板默认收起，先展开。
-    await page.getByRole("button", { name: /点此查询激活码/ }).click();
-    await page.getByPlaceholder("赞助时填写的邮箱").fill("nobody@example.com");
-    await page.getByRole("button", { name: "查询", exact: true }).click();
-    await expect(page.getByText(/未找到该邮箱对应的激活码/)).toBeVisible();
-
-    // "刷新重试" must re-run the lookup in place. A full page reload would also
-    // clear the entered email, which is exactly what the buyer does not want.
-    await page.getByRole("button", { name: "刷新重试" }).click();
+    // emails have purchased. The address stays filled in, so retrying is one click.
+    await expect(page.getByText(/没有查到激活码/)).toBeVisible();
     await expect(page.getByPlaceholder("赞助时填写的邮箱")).toHaveValue("nobody@example.com");
   });
 });

@@ -8,7 +8,7 @@
  * state worth explaining rather than a blank page.
  */
 import { NSpin } from "naive-ui";
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import { deleteManagedSpaces } from "@/api/content";
@@ -23,6 +23,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useProjectStore } from "@/stores/project";
 import { useReaderStore } from "@/stores/reader";
 import { useSolveStore } from "@/stores/solve";
+import { shake, springFrom, tossOffScreen, zoomOpen } from "@/utils/playfulMotion";
 
 const store = useReaderStore();
 const access = useAccessStore();
@@ -162,193 +163,127 @@ function onHeroCorrect(): void {
 }
 
 /* ------------------------------------------------------------------ */
-/* V2.0.0 T3：管理知识库（多选删除自建库）                                */
+/* v4.1.1：管理知识库，按 iOS 主屏的方式                                  */
+/* 全部知识库抖动；自建库左上角出现减号，确认后才删；公共知识库删不掉。       */
 /* ------------------------------------------------------------------ */
+
+type Space = (typeof store.spaces)[number];
 
 /** 管理态开关：默认关闭，普通浏览不受影响。 */
 const manageMode = ref(false);
-/** 已勾选的自建库 id。 */
-const selectedIds = ref<string[]>([]);
+/** 等待二次确认的知识库；null 表示确认框关着。 */
+const pendingDelete = ref<Space | null>(null);
 /** 删除请求进行中。 */
 const deleting = ref(false);
-/** 删除失败的人话原因（成功/取消时为空）。 */
+/** 删除失败的人话原因，显示在确认框里。 */
 const manageError = ref<string | null>(null);
-/** 二次确认气泡：先问再删，绝不一点即删。 */
-const confirmOpen = ref(false);
-
-/* ------------------------------------------------------------------ */
-/* V2.0.1 需求1：管理态动效（wiggle / 删除 shrink-out / FLIP 补齐）       */
-/* ------------------------------------------------------------------ */
-
-/** 被删卡片的缩小消失时长（ms），与 CSS home-card-out 保持一致。 */
-const REMOVE_ANIM_MS = 240;
-/** FLIP 补齐的过渡时长（ms）。 */
-const FLIP_MS = 320;
-/** FLIP 补齐用的减速曲线。 */
-const FLIP_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
-
-/** 正在播放「缩小消失」的卡片 id（删除动画期间仍留在列表里）。 */
-const removingIds = ref<string[]>([]);
-
-/** 网格容器：FLIP 需要按 data-space-id 找到存活卡片。 */
+/** 标题下的一行提示；点了删不掉的公共库时换成原因。 */
+const manageHint = ref("");
 const gridRef = ref<HTMLElement | null>(null);
+const cancelBtn = ref<HTMLButtonElement | null>(null);
 
-/** 尊重系统「减少动态效果」：开了就不播位移/缩放动画，直接更新。 */
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
+/** 只有自己建的私有库能删。is_owner 由服务端按访问者计算，后端删除时会再校验。 */
+function canDelete(space: Space): boolean {
+  return space.is_owner === true && space.visibility === "private";
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * 删除前记录每张存活卡片的屏幕位置（FLIP 的 First）。
- * happy-dom 不布局，getBoundingClientRect 恒 0，反演位移自然为 0，
- * 测试只断言类名/状态机，不断言坐标。
- */
-function captureCardRects(): Map<string, DOMRect> {
-  const map = new Map<string, DOMRect>();
-  const grid = gridRef.value;
-  if (!grid) return map;
-  grid.querySelectorAll<HTMLElement>("[data-space-id]").forEach((el) => {
-    const id = el.dataset.spaceId;
-    if (id) map.set(id, el.getBoundingClientRect());
-  });
-  return map;
-}
-
-/**
- * DOM 更新后把存活卡片「反演」回旧位置再过渡到 0（FLIP 的 Last/Invert/Play），
- * 视觉上就是其余卡片向上/向前补齐被删卡片留下的空位。
- */
-function playFlip(before: Map<string, DOMRect>): void {
-  const grid = gridRef.value;
-  if (!grid || prefersReducedMotion()) return;
-  grid.querySelectorAll<HTMLElement>("[data-space-id]").forEach((el) => {
-    const id = el.dataset.spaceId;
-    const first = id ? before.get(id) : undefined;
-    if (!first) return;
-    const last = el.getBoundingClientRect();
-    const dx = first.left - last.left;
-    const dy = first.top - last.top;
-    if (dx === 0 && dy === 0) return;
-    // Invert：先无过渡地摆回旧位置。
-    el.style.transition = "none";
-    el.style.transform = `translate(${dx}px, ${dy}px)`;
-    // Play：下一帧过渡到 0，卡片滑向新位置（向上/向前补齐）。
-    requestAnimationFrame(() => {
-      el.style.transition = `transform ${FLIP_MS}ms ${FLIP_EASING}`;
-      el.style.transform = "";
-      window.setTimeout(() => {
-        el.style.transition = "";
-      }, FLIP_MS + 40);
-    });
-  });
-}
-
-/** 该卡片是否正在播放删除缩小动画。 */
-function isRemoving(id: string): boolean {
-  return removingIds.value.includes(id);
-}
-
-/** 只有「我拥有的」库可勾选——服务端 is_owner 按访问者计算。 */
-const manageableSpaces = computed(() =>
-  (store.spaces ?? []).filter((s) => s.is_owner === true),
+const defaultHint = computed(() =>
+  books.value.some(canDelete)
+    ? "点左上角的减号删除自建知识库"
+    : "你还没有自建知识库，公共知识库不能删除",
 );
-
-const allSelected = computed(
-  () =>
-    manageableSpaces.value.length > 0 &&
-    manageableSpaces.value.every((s) => selectedIds.value.includes(s.id)),
-);
-
-function enterManage(): void {
-  manageMode.value = true;
-  selectedIds.value = [];
-  manageError.value = null;
-  confirmOpen.value = false;
-}
-
-function exitManage(): void {
-  manageMode.value = false;
-  selectedIds.value = [];
-  manageError.value = null;
-  confirmOpen.value = false;
-}
 
 function toggleManage(): void {
-  if (manageMode.value) exitManage();
-  else enterManage();
+  manageMode.value = !manageMode.value;
+  pendingDelete.value = null;
+  manageHint.value = "";
 }
 
-function isSelected(id: string): boolean {
-  return selectedIds.value.includes(id);
+function cells(): HTMLElement[] {
+  return Array.from(gridRef.value?.querySelectorAll<HTMLElement>("[data-space-id]") ?? []);
 }
 
-function toggleSelect(id: string): void {
-  if (isSelected(id)) {
-    selectedIds.value = selectedIds.value.filter((x) => x !== id);
-  } else {
-    selectedIds.value = [...selectedIds.value, id];
-  }
-  confirmOpen.value = false;
-}
-
-function toggleSelectAll(): void {
-  selectedIds.value = allSelected.value ? [] : manageableSpaces.value.map((s) => s.id);
-  confirmOpen.value = false;
-}
-
-/** 管理态下点卡片=勾选；普通态=打开阅读。 */
-function onCardClick(space: { id: string; slug: string; is_owner?: boolean }): void {
-  if (manageMode.value) {
-    if (space.is_owner === true) toggleSelect(space.id);
+/** 管理态下点卡片不打开：能删的弹确认，不能删的摇摇头说明原因。 */
+function onCardClick(space: Space, event: MouseEvent): void {
+  const card = event.currentTarget as HTMLElement;
+  if (!manageMode.value) {
+    zoomOpen(card, "var(--c-accent)");
+    open(space.slug);
     return;
   }
-  open(space.slug);
+  if (canDelete(space)) {
+    askDelete(space);
+    return;
+  }
+  manageHint.value = `「${space.name}」是公共知识库，不能删除`;
+  shake(card);
 }
 
-function requestDelete(): void {
-  if (!selectedIds.value.length || deleting.value) return;
+function askDelete(space: Space): void {
   manageError.value = null;
-  confirmOpen.value = true;
+  pendingDelete.value = space;
 }
 
 function cancelDelete(): void {
-  confirmOpen.value = false;
+  if (!deleting.value) pendingDelete.value = null;
 }
 
+// 焦点先落在「取消」上：误按回车不会删库。
+watch(pendingDelete, async (space) => {
+  if (!space) return;
+  await nextTick();
+  cancelBtn.value?.focus();
+});
+
 async function confirmDelete(): Promise<void> {
-  if (!selectedIds.value.length || deleting.value) return;
+  const space = pendingDelete.value;
+  if (!space || deleting.value) return;
   deleting.value = true;
   manageError.value = null;
-  const ids = [...selectedIds.value];
   try {
-    await deleteManagedSpaces(ids);
-    confirmOpen.value = false;
-    // FLIP 的 First：在列表变化前记录所有卡片位置。
-    const before = captureCardRects();
-    // 被删卡片先播「非线性缩小消失」，期间仍留在列表里。
-    removingIds.value = ids;
-    if (!prefersReducedMotion()) await sleep(REMOVE_ANIM_MS);
-    exitManage();
-    await store.loadSpaces();
-    removingIds.value = [];
-    await nextTick();
-    // DOM 更新后反演存活卡片并过渡到 0：其余卡片向上/向前补齐。
-    playFlip(before);
+    await deleteManagedSpaces([space.id]);
   } catch (err) {
     manageError.value = toApiError(err).message;
-    confirmOpen.value = false;
-    removingIds.value = [];
-  } finally {
     deleting.value = false;
+    return;
   }
+  pendingDelete.value = null;
+  // 先掉下去、消失，再让后面的补上来。
+  const cell = cells().find((el) => el.dataset.spaceId === space.id);
+  const card = cell?.querySelector<HTMLElement>(".home__jiggle");
+  const hue = spacePaletteByIndex(books.value.findIndex((b) => b.id === space.id)).hue;
+  if (card) await tossOffScreen(card, hue);
+  const before = new Map(cells().map((el) => [el.dataset.spaceId ?? "", el.getBoundingClientRect()]));
+  // 只从本地列表摘掉，不整表重载：重载会把网格换成加载圈，补位动画就没了。
+  store.spaces = store.spaces.filter((s) => s.id !== space.id);
+  await nextTick();
+  springFrom(cells(), before);
+  manageHint.value = `已删除「${space.name}」`;
+  deleting.value = false;
+}
+
+/** 鼠标划过书卡时朝指针轻轻倾斜；触屏没有悬停，不处理。 */
+function onTilt(event: PointerEvent): void {
+  if (event.pointerType !== "mouse" || manageMode.value) return;
+  const card = event.currentTarget as HTMLElement;
+  const r = card.getBoundingClientRect();
+  card.style.setProperty("--tilt-y", `${((event.clientX - r.left) / r.width - 0.5) * 7}deg`);
+  card.style.setProperty("--tilt-x", `${(0.5 - (event.clientY - r.top) / r.height) * 7}deg`);
+}
+
+function endTilt(event: PointerEvent): void {
+  const card = event.currentTarget as HTMLElement;
+  card.style.removeProperty("--tilt-x");
+  card.style.removeProperty("--tilt-y");
+}
+
+/** 首屏大卡的点纸：指针附近的点亮起来。 */
+function onHeroMove(event: PointerEvent): void {
+  if (event.pointerType !== "mouse") return;
+  const hero = event.currentTarget as HTMLElement;
+  const r = hero.getBoundingClientRect();
+  hero.style.setProperty("--mx", `${event.clientX - r.left}px`);
+  hero.style.setProperty("--my", `${event.clientY - r.top}px`);
 }
 
 /**
@@ -420,7 +355,12 @@ function openSelfBuild(): void {
            「今天做些什么，{昵称}？」。称呼带虚线下划线，点击弹昵称浮窗；
            未设昵称退回邮箱。有进行中 attempt → 「继续这道题」；有待订正 →
            次按钮「去订正」；都无 → 「开始一道新题」。书架网格保留其下。 -->
-      <section class="home__hero" aria-label="今天做些什么" data-test="home-hero">
+      <section
+        class="home__hero"
+        aria-label="今天做些什么"
+        data-test="home-hero"
+        @pointermove="onHeroMove"
+      >
         <span v-if="heroMeta" class="home__hero-meta" data-test="home-hero-meta">
           {{ heroMeta }}
         </span>
@@ -539,8 +479,8 @@ function openSelfBuild(): void {
       <header class="home__head">
         <div class="home__head-text">
           <h1 class="home__title">知识库</h1>
-          <p class="home__subtitle">
-            {{ manageMode ? "勾选要删除的自建知识库" : "选择一个知识库开始阅读" }}
+          <p class="home__subtitle" role="status" data-test="home-manage-hint">
+            {{ manageMode ? manageHint || defaultHint : "选择一个知识库开始阅读" }}
           </p>
         </div>
         <button
@@ -553,68 +493,6 @@ function openSelfBuild(): void {
           {{ manageMode ? "完成" : "管理知识库" }}
         </button>
       </header>
-
-      <!-- 管理态操作条：全选 / 已选计数 / 删除（二次确认）。
-           V2.0.1 需求1：从上往下推进出现（slide-down 过渡），不再 v-if 硬切。 -->
-      <Transition name="manage-bar-slide">
-        <div v-if="manageMode" class="home__manage-bar" data-test="home-manage-bar">
-          <label class="home__manage-all">
-            <input
-              type="checkbox"
-              :checked="allSelected"
-              :disabled="!manageableSpaces.length"
-              data-test="home-manage-select-all"
-              @change="toggleSelectAll"
-            />
-            <span>全选</span>
-          </label>
-          <span class="home__manage-count" data-test="home-manage-count">
-            已选 {{ selectedIds.length }} 个
-          </span>
-          <span v-if="!manageableSpaces.length" class="home__manage-empty">
-            暂无可管理的自建知识库
-          </span>
-          <button
-            class="home__manage-delete"
-            type="button"
-            :disabled="!selectedIds.length || deleting"
-            data-test="home-manage-delete"
-            @click="requestDelete"
-          >
-            {{ deleting ? "删除中…" : "删除" }}
-          </button>
-        </div>
-      </Transition>
-
-      <!-- 二次确认：删除不可恢复，必须明确确认。 -->
-      <div v-if="confirmOpen" class="home__manage-confirm" data-test="home-manage-confirm">
-        <p class="home__manage-confirm-text">
-          确定删除选中的 {{ selectedIds.length }} 个知识库？库内笔记、画线与学习记录将一并删除，且不可恢复。
-        </p>
-        <div class="home__manage-confirm-actions">
-          <button
-            class="home__manage-cancel"
-            type="button"
-            data-test="home-manage-cancel"
-            @click="cancelDelete"
-          >
-            取消
-          </button>
-          <button
-            class="home__manage-confirm-btn"
-            type="button"
-            :disabled="deleting"
-            data-test="home-manage-confirm-delete"
-            @click="confirmDelete"
-          >
-            确认删除
-          </button>
-        </div>
-      </div>
-
-      <p v-if="manageError" class="home__manage-error" data-test="home-manage-error">
-        {{ manageError }}
-      </p>
 
       <div v-if="store.spacesLoading" class="home__loading">
         <n-spin :size="22" />
@@ -701,53 +579,29 @@ function openSelfBuild(): void {
           :key="space.id"
           class="home__cell"
           :data-space-id="space.id"
-          :class="{ 'home__cell--removing': isRemoving(space.id) }"
           :style="{
             '--enter-delay': `${(index + 1) * 55}ms`,
-            '--wiggle-delay': `${(index % 4) * -70}ms`,
+            '--jiggle-delay': `${(index % 5) * -53}ms`,
+            '--jiggle-time': `${128 + (index % 3) * 14}ms`,
           }"
         >
+          <div class="home__jiggle" :class="{ 'home__jiggle--on': manageMode }">
           <button
             class="space-card"
-            :class="{
-              'space-card--selectable': manageMode && space.is_owner === true,
-              'space-card--selected': manageMode && isSelected(space.id),
-              'space-card--locked': manageMode && space.is_owner !== true,
-              'space-card--removing': isRemoving(space.id),
-            }"
+            :class="{ 'space-card--managing': manageMode }"
             type="button"
             :style="cardVars(index)"
             :aria-label="
-              manageMode && space.is_owner === true
-                ? `选择知识库 ${space.name}`
-                : `打开知识库 ${space.name}`
+              !manageMode
+                ? `打开知识库 ${space.name}`
+                : canDelete(space)
+                  ? `删除知识库 ${space.name}`
+                  : `${space.name}，公共知识库，不能删除`
             "
-            @click="onCardClick(space)"
+            @click="onCardClick(space, $event)"
+            @pointermove="onTilt"
+            @pointerleave="endTilt"
           >
-            <span
-              v-if="manageMode && space.is_owner === true"
-              class="space-card__check"
-              :class="{ 'space-card__check--on': isSelected(space.id) }"
-              aria-hidden="true"
-              data-test="home-manage-check"
-            >
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-                <path
-                  d="M3 8.5 6.5 12 13 4.5"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            </span>
-            <!-- v2.1.2 需求6：液态玻璃图标删除，专属色改由常驻彩边与代表色箭头表达。
-                 wiggle 壳保留：管理态抖动契约（home-manage.spec）仍挂在它上面。 -->
-            <span
-              class="home__icon-wiggle"
-              :class="{ 'home__icon-wiggle--on': manageMode && !isRemoving(space.id) }"
-              data-test="home-icon-wiggle"
-            ></span>
             <span class="space-card__body">
               <span class="space-card__name">{{ space.name }}</span>
               <span class="space-card__desc">
@@ -771,6 +625,19 @@ function openSelfBuild(): void {
               </svg>
             </span>
           </button>
+          <Transition name="minus-pop">
+            <button
+              v-if="manageMode && canDelete(space)"
+              class="home__minus"
+              type="button"
+              :aria-label="`删除 ${space.name}`"
+              data-test="home-minus"
+              @click="askDelete(space)"
+            >
+              <span aria-hidden="true" />
+            </button>
+          </Transition>
+          </div>
         </li>
       </ul>
 
@@ -781,6 +648,53 @@ function openSelfBuild(): void {
         description="你的激活码还没有关联任何知识库。你可以用上面的「自建库」上传自己的 PDF、Word、Excel、Markdown 或 PPT，或联系站长确认授权范围。"
       />
     </div>
+
+    <!-- 二次确认：删除不可恢复。 -->
+    <Teleport to="body">
+      <Transition name="del-alert">
+        <div
+          v-if="pendingDelete"
+          class="del-alert"
+          data-test="home-manage-confirm"
+          @click.self="cancelDelete"
+          @keydown.esc="cancelDelete"
+        >
+          <div
+            class="del-alert__box"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="del-alert-title"
+            aria-describedby="del-alert-text"
+          >
+            <h2 id="del-alert-title">删除「{{ pendingDelete.name }}」？</h2>
+            <p id="del-alert-text">库里的内容、划线和学习记录会一起删除，无法恢复。</p>
+            <p v-if="manageError" class="del-alert__error" role="alert" data-test="home-manage-error">
+              {{ manageError }}
+            </p>
+            <div class="del-alert__actions">
+              <button
+                ref="cancelBtn"
+                type="button"
+                :disabled="deleting"
+                data-test="home-manage-cancel"
+                @click="cancelDelete"
+              >
+                取消
+              </button>
+              <button
+                class="del-alert__danger"
+                type="button"
+                :disabled="deleting"
+                data-test="home-manage-confirm-delete"
+                @click="confirmDelete"
+              >
+                {{ deleting ? "正在删除" : "删除" }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
 
     <!-- V2.1.2（需求2/4）：昵称浮窗——首进自动弹＋大字虚线手动弹共用。 -->
     <NicknameDialog v-model:open="nicknameOpen" @skip="onNicknameSkip" />
@@ -820,6 +734,28 @@ function openSelfBuild(): void {
   );
   background-size: var(--paper-dot-gap, 22px) var(--paper-dot-gap, 22px);
   box-shadow: var(--shadow-2);
+  position: relative;
+  isolation: isolate;
+}
+
+/* 指针附近的点变成强调色：同一张点阵换个颜色，用遮罩只露出一圈。 */
+.home__hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-image: radial-gradient(var(--c-accent) 1.6px, transparent 2px);
+  background-size: var(--paper-dot-gap, 22px) var(--paper-dot-gap, 22px);
+  -webkit-mask-image: radial-gradient(130px circle at var(--mx, 50%) var(--my, 50%), #000, transparent);
+  mask-image: radial-gradient(130px circle at var(--mx, 50%) var(--my, 50%), #000, transparent);
+  opacity: 0;
+  transition: opacity 320ms ease;
+  pointer-events: none;
+}
+
+.home__hero:hover::before {
+  opacity: 0.75;
 }
 
 .home__hero-meta {
@@ -1091,57 +1027,177 @@ function openSelfBuild(): void {
   }
 }
 
-/* V2.0.1 需求1：删除知识库——被删卡片以非线性加速曲线迅速缩小消失。
-   动画期间卡片仍在列表里（removingIds），播完才真正从 store 移除并 FLIP 补齐。 */
-.home__cell--removing {
-  animation: home-card-out 240ms cubic-bezier(0.55, 0, 0.85, 0.36) forwards;
-  pointer-events: none;
+/* 管理态：整张卡片抖动（iOS 主屏编辑模式）。用独立的 rotate/translate 属性，
+   不和卡片自己的 transform、入场动画、补位动画抢同一个属性。 */
+.home__jiggle {
+  position: relative;
+  height: 100%;
 }
 
-@keyframes home-card-out {
+.home__jiggle--on {
+  animation: home-jiggle var(--jiggle-time, 140ms) ease-in-out var(--jiggle-delay, 0ms) infinite alternate;
+}
+
+@keyframes home-jiggle {
   from {
-    opacity: 1;
-    transform: scale(1);
+    rotate: -0.75deg;
+    translate: -0.6px 0.5px;
   }
   to {
-    opacity: 0;
-    transform: scale(0.55);
+    rotate: 0.75deg;
+    translate: 0.6px -0.5px;
   }
 }
 
-.space-card--removing {
-  pointer-events: none;
+/* 减号：可见 26px，点击范围 44px。 */
+.home__minus {
+  position: absolute;
+  top: -20px;
+  left: -20px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
 }
 
-/* V2.0.1 需求1：管理态图标轻微抖动（iOS 卸载应用式 wiggle）。
-   小幅 rotate/translate，错相位由列表项上的 --wiggle-delay 注入。 */
-.home__icon-wiggle {
-  display: inline-grid;
-  flex: none;
+.home__minus span {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--c-danger);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.28);
+  transition: scale 200ms cubic-bezier(0.3, 1.6, 0.5, 1);
 }
 
-.home__icon-wiggle--on {
-  animation: home-icon-wiggle 320ms ease-in-out infinite;
-  animation-delay: var(--wiggle-delay, 0ms);
-  transform-origin: 50% 50%;
+.home__minus span::before {
+  content: "";
+  width: 12px;
+  height: 2.5px;
+  border-radius: 2px;
+  background: #fff;
 }
 
-@keyframes home-icon-wiggle {
-  0% {
-    transform: rotate(0deg) translate(0, 0);
-  }
-  25% {
-    transform: rotate(-2.4deg) translate(-0.6px, 0.4px);
-  }
-  50% {
-    transform: rotate(0deg) translate(0.4px, -0.4px);
-  }
-  75% {
-    transform: rotate(2.4deg) translate(0.6px, 0.4px);
-  }
-  100% {
-    transform: rotate(0deg) translate(0, 0);
-  }
+.home__minus:hover span {
+  scale: 1.15;
+}
+
+.home__minus:active span {
+  scale: 0.88;
+}
+
+.home__minus:focus-visible {
+  outline: 2px solid var(--c-danger);
+  outline-offset: -6px;
+  border-radius: 50%;
+}
+
+.minus-pop-enter-active {
+  transition: scale 340ms cubic-bezier(0.3, 1.7, 0.5, 1);
+}
+
+.minus-pop-leave-active {
+  transition: scale 140ms ease-in;
+}
+
+.minus-pop-enter-from,
+.minus-pop-leave-to {
+  scale: 0;
+}
+
+/* 二次确认框。 */
+.del-alert {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: grid;
+  place-items: center;
+  padding: var(--sp-5);
+  background: rgb(0 0 0 / 0.38);
+}
+
+.del-alert__box {
+  width: min(320px, 100%);
+  padding: var(--sp-5) var(--sp-4) var(--sp-4);
+  border-radius: 20px;
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  text-align: center;
+  box-shadow: var(--shadow-2);
+}
+
+.del-alert__box h2 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  overflow-wrap: anywhere;
+}
+
+.del-alert__box p {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  color: var(--c-text-muted);
+}
+
+.del-alert__box .del-alert__error {
+  color: var(--c-danger);
+}
+
+.del-alert__actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
+}
+
+.del-alert__actions button {
+  min-height: 46px;
+  border: 0;
+  border-radius: 13px;
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.del-alert__actions .del-alert__danger {
+  background: var(--c-danger);
+  color: #fff;
+}
+
+.del-alert__actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.del-alert__actions button:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
+.del-alert-enter-active,
+.del-alert-leave-active {
+  transition: opacity 180ms ease;
+}
+
+.del-alert-enter-active .del-alert__box {
+  transition: transform 340ms cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+.del-alert-enter-from,
+.del-alert-leave-to {
+  opacity: 0;
+}
+
+.del-alert-enter-from .del-alert__box {
+  transform: scale(1.14);
 }
 
 .space-card {
@@ -1186,7 +1242,12 @@ function openSelfBuild(): void {
   box-shadow:
     0 10px 30px -12px color-mix(in srgb, var(--space-hue) 45%, transparent),
     var(--shadow-2);
-  transform: translateY(-3px);
+  transform: perspective(700px) translateY(-3px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+}
+
+/* 管理态下卡片只抖不浮。 */
+.space-card--managing:hover {
+  transform: none;
 }
 
 .space-card:hover::before {
@@ -1222,6 +1283,24 @@ function openSelfBuild(): void {
   transition:
     color 220ms ease,
     border-color 220ms ease;
+}
+
+.space-card__plus svg {
+  transition: rotate 520ms cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.space-card--create:hover .space-card__plus svg:not([data-test]) {
+  rotate: 180deg;
+}
+
+.notes-card:hover .notes-card__icon svg {
+  animation: notes-wobble 620ms ease-in-out;
+}
+
+@keyframes notes-wobble {
+  20% { rotate: -14deg; }
+  45% { rotate: 11deg; }
+  70% { rotate: -6deg; }
 }
 
 .space-card--create:hover .space-card__plus {
@@ -1354,214 +1433,10 @@ function openSelfBuild(): void {
   background: var(--space-soft);
 }
 
-/* ------------------------------------------------------------------ */
-/* V2.0.0 T3：管理态                                                    */
-/* ------------------------------------------------------------------ */
-
-.home__manage-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-4);
-  padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--c-border);
-  border-radius: 14px;
-  background: var(--c-bg-elev);
-}
-
-/* V2.0.1 需求1：管理操作条从上往下推进出现（slide-down），收起时反向滑出。 */
-.manage-bar-slide-enter-active {
-  transition:
-    opacity 220ms ease,
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.manage-bar-slide-leave-active {
-  transition:
-    opacity 160ms ease,
-    transform 180ms cubic-bezier(0.55, 0, 0.85, 0.36);
-}
-
-.manage-bar-slide-enter-from,
-.manage-bar-slide-leave-to {
-  opacity: 0;
-  transform: translateY(-14px);
-}
-
-.home__manage-all {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-height: 44px;
-  font-size: var(--fs-sm);
-  color: var(--c-text);
-  cursor: pointer;
-}
-
-.home__manage-all input {
-  width: 18px;
-  height: 18px;
-  accent-color: var(--c-accent);
-  cursor: pointer;
-}
-
-.home__manage-count {
-  font-size: var(--fs-sm);
-  color: var(--c-text-muted);
-}
-
-.home__manage-empty {
-  font-size: var(--fs-sm);
-  color: var(--c-text-faint);
-}
-
-.home__manage-delete {
-  margin-left: auto;
-  min-height: 44px;
-  padding: 0 var(--sp-5);
-  border: 1px solid var(--c-danger);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--c-danger);
-  font-size: var(--fs-sm);
-  font-family: inherit;
-  cursor: pointer;
-  transition:
-    background-color 200ms ease,
-    color 200ms ease,
-    opacity 200ms ease;
-}
-
-.home__manage-delete:hover:not(:disabled) {
-  background: var(--c-danger);
-  color: #fff;
-}
-
-.home__manage-delete:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.home__manage-confirm {
-  margin-bottom: var(--sp-4);
-  padding: var(--sp-4);
-  border: 1px solid var(--c-danger);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--c-danger) 7%, var(--c-bg-elev));
-}
-
-.home__manage-confirm-text {
-  margin: 0 0 var(--sp-3);
-  font-size: var(--fs-sm);
-  line-height: 1.6;
-  color: var(--c-text);
-}
-
-.home__manage-confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-3);
-}
-
-.home__manage-cancel,
-.home__manage-confirm-btn {
-  min-height: 44px;
-  padding: 0 var(--sp-5);
-  border-radius: 999px;
-  font-size: var(--fs-sm);
-  font-family: inherit;
-  cursor: pointer;
-}
-
-.home__manage-cancel {
-  border: 1px solid var(--c-border-strong);
-  background: var(--c-bg-elev);
-  color: var(--c-text-muted);
-}
-
-.home__manage-confirm-btn {
-  border: 1px solid var(--c-danger);
-  background: var(--c-danger);
-  color: #fff;
-}
-
-.home__manage-confirm-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.home__manage-error {
-  margin: 0 0 var(--sp-4);
-  font-size: var(--fs-sm);
-  color: var(--c-danger);
-}
-
-/* 卡片左上角复选标记：仅管理态的自有库显示。 */
-.space-card__check {
-  position: absolute;
-  top: var(--sp-3);
-  right: var(--sp-3);
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  border: 1.5px solid var(--c-border-strong);
-  background: var(--c-bg-elev);
-  color: transparent;
-  transition:
-    background-color 180ms ease,
-    border-color 180ms ease,
-    color 180ms ease;
-}
-
-.space-card__check--on {
-  border-color: var(--c-accent);
-  background: var(--c-accent);
-  color: #fff;
-}
-
-.space-card--selectable {
-  cursor: pointer;
-}
-
-.space-card--selected {
-  border-color: var(--c-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-accent) 35%, transparent);
-}
-
-/* 管理态下不可选的库（站长授权书）：降低视觉权重，明示不可删。 */
-.space-card--locked {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.space-card--locked:hover {
-  transform: none;
-  border-color: var(--c-border);
-  box-shadow: none;
-}
-
-/* 窄屏（平板竖屏/手机）：操作条换行不溢出，按钮保持 ≥44px 触控目标。 */
+/* 窄屏：标题与管理按钮换行不溢出。 */
 @media (max-width: 640px) {
   .home__head {
     flex-wrap: wrap;
-  }
-  .home__manage-bar {
-    gap: var(--sp-2);
-  }
-  .home__manage-delete {
-    margin-left: 0;
-    width: 100%;
-  }
-  .home__manage-confirm-actions {
-    flex-direction: column-reverse;
-  }
-  .home__manage-cancel,
-  .home__manage-confirm-btn {
-    width: 100%;
   }
 }
 
@@ -1570,15 +1445,14 @@ function openSelfBuild(): void {
   .home__cell {
     animation: none;
   }
-  .home__cell--removing {
-    animation: none;
-    opacity: 0;
-  }
-  .home__icon-wiggle--on {
+  .home__jiggle--on,
+  .notes-card:hover .notes-card__icon svg {
     animation: none;
   }
-  .manage-bar-slide-enter-active,
-  .manage-bar-slide-leave-active {
+  .minus-pop-enter-active,
+  .minus-pop-leave-active,
+  .del-alert-enter-active .del-alert__box,
+  .space-card__plus svg {
     transition: none;
   }
   .space-card,

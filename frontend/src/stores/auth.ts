@@ -130,7 +130,7 @@ export const useAuthStore = defineStore("auth", () => {
     // An unregistered address is not a failure to show as a scary error: the
     // flow simply continues into registration.
     if (apiErr.code === ErrCode.EMAIL_NOT_REGISTERED) {
-      error.value = "该邮箱尚未注册，请使用激活码完成注册";
+      error.value = "该邮箱尚未注册，请切换到“注册”";
     } else {
       error.value = apiErr.message;
     }

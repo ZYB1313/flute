@@ -133,6 +133,17 @@ main{position:relative;z-index:1;background:#000}
 }
 @media (max-width:560px){.nav-links li:nth-child(1),.nav-links li:nth-child(2){display:none}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.scroll-cue,.scroll-cue svg{animation:none}.btn,.pcard{transition:none}.btn .spin{animation:none;border-top-color:currentColor}}
+.dvh{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:24px;background:rgba(0,0,0,.6)}
+.dvh[hidden]{display:none}
+.dvh-card{position:relative;width:min(330px,100%);padding:30px 22px 14px;border-radius:22px;background:#17191f;border:1px solid rgba(255,255,255,.16);text-align:center;animation:dvh-in .42s cubic-bezier(.3,1.35,.45,1) both}
+.dvh-card h2{margin:0;font-size:19px}
+.dvh-card p{margin:10px 0 18px;font-size:14px;line-height:1.7;color:#b9bec9}
+.dvh-card button{font:inherit;cursor:pointer;border:0;color:#fff}
+.dvh-ok{width:100%;min-height:46px;border-radius:14px;background:#2f6feb;font-weight:600}
+.dvh-x{position:absolute;top:2px;right:2px;width:44px;height:44px;background:none;font-size:22px}
+.dvh-card label{display:inline-flex;align-items:center;gap:6px;min-height:44px;font-size:13px;color:#b9bec9}
+@keyframes dvh-in{from{opacity:0;transform:translateY(28px) scale(.92)}}
+@media (prefers-reduced-motion:reduce){.dvh-card{animation:none}}
 </style>
 </head>
 <body>
@@ -244,7 +255,7 @@ main{position:relative;z-index:1;background:#000}
       </div>
     </div>
   </div>
-  <p class="copy">© 2026 Flute · www.flutekb.cn</p>
+  <p class="copy">© 2026 Flute · www.flutekb.cn · <a href="/privacy" style="color:inherit">隐私政策</a> · <a href="/terms" style="color:inherit">用户协议</a></p>
 </footer>
 
 <script>
@@ -680,6 +691,37 @@ void main(){
       meta.textContent = '最新版 v' + version + ' · 本站高速下载';
     })
     .catch(fail);
+})();
+</script>
+<!-- 手机打开时推荐用平板或电脑。应用内 DeviceHint.vue 是同款，共用一个已读标记，不会连弹两次。 -->
+<div class="dvh" id="dvh" data-test="device-hint" hidden>
+  <div class="dvh-card" role="dialog" aria-modal="true" aria-labelledby="dvh-title">
+    <button class="dvh-x" type="button" aria-label="关闭" data-close>×</button>
+    <h2 id="dvh-title">推荐用平板或电脑打开</h2>
+    <p>手写公式、看图谱和写大题需要大一点的屏幕。手机上也可以继续使用。</p>
+    <button class="dvh-ok" type="button" data-close>继续用手机浏览</button>
+    <label><input type="checkbox" id="dvh-never"> 不再提示</label>
+  </div>
+</div>
+<script>
+(function () {
+  var KEY = 'kbsite.deviceHint.v1';
+  var box = document.getElementById('dvh');
+  var phone = window.matchMedia('(pointer: coarse)').matches &&
+    Math.min(window.innerWidth, window.innerHeight, screen.width || Infinity) < 600;
+  var seen = false;
+  try { seen = sessionStorage.getItem(KEY) !== null || localStorage.getItem(KEY) !== null; } catch (e) {}
+  if (!phone || seen) return;
+  box.hidden = false;
+  box.querySelector('.dvh-ok').focus();
+  function close() {
+    box.hidden = true;
+    try { (document.getElementById('dvh-never').checked ? localStorage : sessionStorage).setItem(KEY, '1'); } catch (e) {}
+  }
+  box.addEventListener('click', function (e) {
+    if (e.target === box || e.target.closest('[data-close]')) close();
+  });
+  box.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
 })();
 </script>
 </body>

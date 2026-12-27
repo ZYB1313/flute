@@ -18,7 +18,7 @@
  * 「不让这个人再用」的全部效果。需要真删时走后端接口，那应该是一次有意的操作。
  */
 import { computed, onMounted, ref } from "vue";
-import { NButton, NInputNumber, NModal, NSelect, NSpin, NTag, useMessage } from "naive-ui";
+import { NButton, NInput, NInputNumber, NModal, NSelect, NSpin, NTag, useMessage } from "naive-ui";
 
 import {
   adjustUserCredits,
@@ -28,6 +28,7 @@ import {
   getTrialFunnel,
   getUserActivity,
   listUsers,
+  setUserRole,
   setUserStatus,
   type TrialFunnel,
   type UserActivity,
@@ -43,6 +44,9 @@ const page = ref(1);
 const size = ref(20);
 const total = ref(0);
 const pages = ref(1);
+
+/** 按邮箱片段搜索；账号一多，靠翻页找人不现实。 */
+const emailQuery = ref("");
 
 /** v1.9 访问状态筛选与转化漏斗。 */
 const accessFilter = ref("");
@@ -109,7 +113,14 @@ const hasNext = computed(() => page.value < pages.value);
 async function refresh(): Promise<void> {
   loading.value = true;
   try {
-    const data = await listUsers(page.value, size.value, accessFilter.value);
+    const data = await listUsers(
+      page.value,
+      size.value,
+      accessFilter.value,
+      emailQuery.value.trim(),
+    );
+    confirmWith.value = data.confirm_with ?? "password";
+    myId.value = data.me ?? "";
     users.value = data.items;
     total.value = data.meta.total;
     pages.value = data.meta.pages;
@@ -188,6 +199,58 @@ async function onForceLogout(row: AdminUserRow): Promise<void> {
   }
 }
 
+/** v4.1.1 改角色：提升为管理员 / 取消管理员，需再验证一次操作者本人。 */
+const roleTarget = ref<AdminUserRow | null>(null);
+const roleNewPassword = ref("");
+const roleConfirm = ref("");
+const roleBusy = ref(false);
+const roleError = ref("");
+const confirmWith = ref<"code" | "password">("password");
+const myId = ref("");
+const promoting = computed(() => roleTarget.value?.role !== "admin");
+
+function openRole(row: AdminUserRow): void {
+  roleTarget.value = row;
+  roleNewPassword.value = "";
+  roleConfirm.value = "";
+  roleError.value = "";
+}
+
+/** 返回 false 让弹窗保持打开：填错密码不该把已填的内容清掉。 */
+async function onChangeRole(): Promise<boolean> {
+  const row = roleTarget.value;
+  if (!row || roleBusy.value) return false;
+  if (promoting.value && !roleNewPassword.value) {
+    roleError.value = "请为对方设置后台初始密码";
+    return false;
+  }
+  if (!roleConfirm.value.trim()) {
+    roleError.value = confirmWith.value === "code" ? "请输入你的动态码" : "请输入你的登录密码";
+    return false;
+  }
+  roleBusy.value = true;
+  roleError.value = "";
+  const toAdmin = promoting.value;
+  try {
+    await setUserRole(row.id, {
+      role: toAdmin ? "admin" : "user",
+      ...(toAdmin ? { new_password: roleNewPassword.value } : {}),
+      ...(confirmWith.value === "code"
+        ? { code: roleConfirm.value.trim() }
+        : { password: roleConfirm.value }),
+    });
+    message.success(toAdmin ? `${row.email} 已成为管理员` : `已取消 ${row.email} 的管理员身份`);
+    roleTarget.value = null;
+    await refresh();
+    return true;
+  } catch (err) {
+    roleError.value = toApiError(err).message;
+    return false;
+  } finally {
+    roleBusy.value = false;
+  }
+}
+
 /** v1.6 需求11：自定义任意用户 Credits（可加可减，写审计）。 */
 const creditTarget = ref<AdminUserRow | null>(null);
 const creditValue = ref<number>(0);
@@ -233,7 +296,7 @@ function isExpired(iso: string | null): boolean {
     <header class="us-head">
       <h1 class="us-title">用户管理</h1>
       <p class="us-sub">
-        共 {{ total }} 个账号。禁用、强制下线、延长权限都会记入审计日志。
+        共 {{ total }} 个账号。禁用、强制下线、延长权限、更改管理员身份都会记入审计日志。
       </p>
     </header>
 
@@ -261,6 +324,16 @@ function isExpired(iso: string | null): boolean {
     </div>
 
     <div class="us-filter">
+      <NInput
+        v-model:value="emailQuery"
+        size="small"
+        clearable
+        placeholder="按邮箱搜索，回车查找"
+        :style="{ width: '220px' }"
+        data-test="user-search"
+        @keyup.enter="onFilterChange"
+        @clear="onFilterChange"
+      />
       <NSelect
         v-model:value="accessFilter"
         :options="filterOptions"
@@ -319,6 +392,16 @@ function isExpired(iso: string | null): boolean {
               <NButton size="tiny" secondary data-test="user-force-logout" @click="onForceLogout(u)">
                 强制下线
               </NButton>
+              <NButton
+                v-if="u.id !== myId"
+                size="tiny"
+                secondary
+                :type="u.role === 'admin' ? 'warning' : 'info'"
+                data-test="user-role"
+                @click="openRole(u)"
+              >
+                {{ u.role === "admin" ? "取消管理员" : "设为管理员" }}
+              </NButton>
               <NButton size="tiny" secondary data-test="user-credits" @click="openCredits(u)">
                 Credits
               </NButton>
@@ -366,6 +449,54 @@ function isExpired(iso: string | null): boolean {
         </NButton>
       </div>
     </NSpin>
+
+    <!-- v4.1.1：改角色。管理员能看到全部用户与配置，所以要再验证一次操作者。 -->
+    <NModal
+      :show="roleTarget !== null"
+      preset="dialog"
+      :title="promoting ? '设为管理员' : '取消管理员'"
+      :positive-text="promoting ? '确认提升' : '确认取消'"
+      negative-text="返回"
+      :positive-button-props="{ loading: roleBusy }"
+      data-test="user-role-dialog"
+      @positive-click="onChangeRole"
+      @negative-click="roleTarget = null"
+      @close="roleTarget = null"
+      @mask-click="roleTarget = null"
+    >
+      <div class="us-role">
+        <p v-if="promoting">
+          <strong>{{ roleTarget?.email }}</strong>
+          将拥有和你相同的后台权限，可以管理用户、内容和站点配置。
+        </p>
+        <p v-else>
+          <strong>{{ roleTarget?.email }}</strong>
+          将无法再进入后台，所有设备会立即下线。读者账号和学习数据保留。
+        </p>
+        <label v-if="promoting" class="us-role-field">
+          <span>给对方设置后台初始密码（至少 12 位）</span>
+          <NInput
+            v-model:value="roleNewPassword"
+            type="password"
+            show-password-on="click"
+            :input-props="{ autocomplete: 'new-password' }"
+            placeholder="请通过安全的方式告诉对方"
+            data-test="user-role-new-password"
+          />
+        </label>
+        <label class="us-role-field">
+          <span>{{ confirmWith === "code" ? "你的两步验证动态码" : "你自己的登录密码" }}</span>
+          <NInput
+            v-model:value="roleConfirm"
+            :type="confirmWith === 'code' ? 'text' : 'password'"
+            :input-props="{ autocomplete: confirmWith === 'code' ? 'one-time-code' : 'current-password' }"
+            placeholder="用于确认是你本人在操作"
+            data-test="user-role-confirm"
+          />
+        </label>
+        <p v-if="roleError" class="us-role-error" role="alert">{{ roleError }}</p>
+      </div>
+    </NModal>
 
     <!-- v1.6 需求11：自定义任意用户 Credits。 -->
     <NModal
@@ -421,7 +552,11 @@ function isExpired(iso: string | null): boolean {
   flex-basis: 100%; margin: 0;
   font-size: var(--fs-xs); color: var(--c-text-faint); line-height: var(--lh-tight);
 }
-.us-filter { margin-top: var(--sp-3); }
+.us-filter { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
+.us-role { display: flex; flex-direction: column; gap: var(--sp-3); }
+.us-role p { margin: 0; line-height: 1.6; }
+.us-role-field { display: flex; flex-direction: column; gap: var(--sp-1); font-size: var(--fs-sm); }
+.us-role-error { color: var(--c-danger); font-size: var(--fs-sm); }
 .us-extend { display: inline-flex; gap: var(--sp-1); align-items: center; }
 
 .us-pager { display: flex; gap: var(--sp-3); align-items: center; justify-content: center; margin-top: var(--sp-4); }

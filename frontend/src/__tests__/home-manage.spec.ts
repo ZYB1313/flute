@@ -1,16 +1,16 @@
 /**
- * V2.0.0 T3：首页「管理知识库」接线测试。
+ * 首页「管理知识库」接线测试（v4.1.1 改为 iOS 式）。
  *
  * 产品硬要求：
- * - 管理入口在首页头部，进入管理态后只有「我拥有的自建库」可勾选；
+ * - 管理态下全部知识库抖动，只有自建私有库有减号，公共库删不掉；
  * - 删除必须二次确认，取消不删；
- * - 删除成功后刷新列表并退出管理态；失败给出人话原因且不退出。
+ * - 删除成功后其余卡片补位；失败给出人话原因。
  *
  * 这些是 typecheck 看不见的装配细节，只能挂载真实组件断言 DOM。
  */
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/api/content", () => ({
   listSpaces: vi.fn(),
@@ -123,197 +123,107 @@ beforeEach(() => {
   vi.mocked(fetchAccess).mockResolvedValue(null as never);
 });
 
-describe("管理态开关", () => {
-  it("默认不显示操作条；点「管理知识库」进入，按钮变「完成」", async () => {
-    const wrapper = mountHome();
-    expect(wrapper.find('[data-test="home-manage-bar"]').exists()).toBe(false);
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    expect(wrapper.find('[data-test="home-manage-bar"]').exists()).toBe(true);
+/** 确认框 Teleport 到 body，不在 wrapper 里。 */
+function inBody(sel: string): HTMLElement | null {
+  return document.body.querySelector<HTMLElement>(sel);
+}
+
+async function enterManage(wrapper: ReturnType<typeof mountHome>): Promise<void> {
+  await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
+}
+
+describe("v4.1.1 管理知识库：iOS 式抖动与删除", () => {
+  afterEach(() => document.body.replaceChildren());
+
+  it("进入管理态全部知识库抖动，只有自建私有库出现减号；点「完成」恢复", async () => {
+    const publicOwned = { ...MINE2, id: "s-pub", name: "我公开的库", visibility: "public" };
+    const wrapper = mountHome([MINE, publicOwned, OPERATOR]);
+    expect(wrapper.findAll(".home__jiggle--on")).toHaveLength(0);
+    await enterManage(wrapper);
     expect(wrapper.find('[data-test="home-manage-toggle"]').text()).toBe("完成");
+    expect(wrapper.findAll(".home__jiggle--on")).toHaveLength(3);
+    const minus = wrapper.findAll('[data-test="home-minus"]');
+    expect(minus).toHaveLength(1);
+    expect(minus[0]!.attributes("aria-label")).toBe("删除 我的自建库");
+    await enterManage(wrapper);
+    expect(wrapper.findAll(".home__jiggle--on")).toHaveLength(0);
     wrapper.unmount();
   });
 
-  it("再点「完成」退出管理态并清空勾选", async () => {
+  it("相邻卡片抖动相位错开", async () => {
     const wrapper = mountHome();
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    const cards = wrapper.findAll(".space-card");
-    await cards[1]!.trigger("click"); // 第一张是自建入口卡，第二张才是 MINE
-    expect(wrapper.find('[data-test="home-manage-count"]').text()).toContain("已选 1");
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    expect(wrapper.find('[data-test="home-manage-bar"]').exists()).toBe(false);
-    wrapper.unmount();
-  });
-});
-
-describe("勾选范围：仅自有自建库", () => {
-  it("只有 is_owner 的库显示复选标记；站长书不可选", async () => {
-    const wrapper = mountHome();
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    const checks = wrapper.findAll('[data-test="home-manage-check"]');
-    expect(checks.length).toBe(2);
-    const cards = wrapper.findAll(".space-card");
-    // cards[0]=自建入口，cards[1]=MINE，cards[2]=MINE2，cards[3]=OPERATOR
-    expect(cards[3]!.classes()).toContain("space-card--locked");
-    await cards[3]!.trigger("click");
-    expect(wrapper.find('[data-test="home-manage-count"]').text()).toContain("已选 0");
+    const delays = wrapper
+      .findAll("[data-space-id]")
+      .map((c) => (c.attributes("style") ?? "").match(/--jiggle-delay:\s*([^;]+)/)?.[1]);
+    expect(new Set(delays).size).toBe(3);
     wrapper.unmount();
   });
 
-  it("管理态点自有卡片=勾选而非跳转；再点取消", async () => {
+  it("点公共知识库：不打开、不弹确认，说明不能删除", async () => {
     const wrapper = mountHome();
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    const cards = wrapper.findAll(".space-card");
-    await cards[1]!.trigger("click");
+    await enterManage(wrapper);
+    await wrapper.find('[data-space-id="s-op"] .space-card').trigger("click");
     expect(push).not.toHaveBeenCalled();
-    expect(cards[1]!.classes()).toContain("space-card--selected");
-    await cards[1]!.trigger("click");
-    expect(cards[1]!.classes()).not.toContain("space-card--selected");
+    expect(inBody('[data-test="home-manage-confirm"]')).toBeNull();
+    expect(wrapper.find('[data-test="home-manage-hint"]').text()).toContain("不能删除");
     wrapper.unmount();
   });
 
   it("普通态点卡片仍是打开阅读", async () => {
     const wrapper = mountHome();
-    const cards = wrapper.findAll(".space-card");
-    await cards[1]!.trigger("click");
+    await wrapper.find('[data-space-id="s-mine"] .space-card').trigger("click");
     expect(push).toHaveBeenCalledWith({ name: "space", params: { slug: "my-abc" } });
     wrapper.unmount();
   });
 
-  it("全选只选自有库；再点清空", async () => {
+  it("点减号先弹确认，焦点在「取消」；取消不删", async () => {
     const wrapper = mountHome();
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    const all = wrapper.find('[data-test="home-manage-select-all"]');
-    await all.setValue(true);
-    expect(wrapper.find('[data-test="home-manage-count"]').text()).toContain("已选 2");
-    await all.setValue(false);
-    expect(wrapper.find('[data-test="home-manage-count"]').text()).toContain("已选 0");
-    wrapper.unmount();
-  });
-});
-
-describe("删除：二次确认 + 刷新", () => {
-  it("未勾选时删除按钮禁用；勾选后先弹确认，不直接调接口", async () => {
-    const wrapper = mountHome();
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    const del = wrapper.find('[data-test="home-manage-delete"]');
-    expect((del.element as HTMLButtonElement).disabled).toBe(true);
-    await wrapper.findAll(".space-card")[1]!.trigger("click");
-    expect((del.element as HTMLButtonElement).disabled).toBe(false);
-    await del.trigger("click");
-    expect(wrapper.find('[data-test="home-manage-confirm"]').exists()).toBe(true);
+    await enterManage(wrapper);
+    await wrapper.find('[data-test="home-minus"]').trigger("click");
+    await flushPromises();
+    expect(inBody('[data-test="home-manage-confirm"]')?.textContent).toContain("我的自建库");
+    expect(document.activeElement).toBe(inBody('[data-test="home-manage-cancel"]'));
+    inBody('[data-test="home-manage-cancel"]')!.click();
+    await flushPromises();
     expect(contentApi.deleteManagedSpaces).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
-  it("取消确认：不调接口、保留勾选", async () => {
-    const wrapper = mountHome();
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    await wrapper.findAll(".space-card")[1]!.trigger("click");
-    await wrapper.find('[data-test="home-manage-delete"]').trigger("click");
-    await wrapper.find('[data-test="home-manage-cancel"]').trigger("click");
-    expect(contentApi.deleteManagedSpaces).not.toHaveBeenCalled();
-    expect(wrapper.find('[data-test="home-manage-confirm"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="home-manage-count"]').text()).toContain("已选 1");
-    wrapper.unmount();
-  });
-
-  it("确认删除：调接口→刷新列表→退出管理态", async () => {
+  it("确认后只删这一个，从列表摘掉且不整表重载，仍留在管理态", async () => {
     vi.mocked(contentApi.deleteManagedSpaces).mockResolvedValue({
       deleted: [{ id: "s-mine", slug: "my-abc", name: "我的自建库" }],
       count: 1,
     });
-    vi.mocked(contentApi.listSpaces).mockResolvedValue([MINE2, OPERATOR] as never);
     const wrapper = mountHome();
     const store = useReaderStore();
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    await wrapper.findAll(".space-card")[1]!.trigger("click");
-    await wrapper.find('[data-test="home-manage-delete"]').trigger("click");
-    // 删除动画用 setTimeout(240ms)：先装假钟再触发，动画期间可精确断言。
-    vi.useFakeTimers();
-    await wrapper.find('[data-test="home-manage-confirm-delete"]').trigger("click");
-    await vi.advanceTimersByTimeAsync(0); // 让 delete 接口的微任务落地
+    await enterManage(wrapper);
+    await wrapper.find('[data-test="home-minus"]').trigger("click");
+    inBody('[data-test="home-manage-confirm-delete"]')!.click();
+    await vi.waitFor(() => expect(store.spaces.map((x) => x.id)).toEqual(["s-mine2", "s-op"]));
     expect(contentApi.deleteManagedSpaces).toHaveBeenCalledWith(["s-mine"]);
-    // V2.0.1 需求1：被删卡片先播「非线性缩小消失」（removing 类），期间仍在列表。
-    const removing = wrapper.find('[data-space-id="s-mine"]');
-    expect(removing.classes()).toContain("home__cell--removing");
+    // 重载会把网格换成加载圈，「往上补位」就看不到了。
     expect(contentApi.listSpaces).not.toHaveBeenCalled();
-    // 动画时长（240ms）走完才刷新列表并 FLIP 补齐。
-    await vi.advanceTimersByTimeAsync(300);
-    vi.useRealTimers();
-    await flushPromises();
-    expect(contentApi.listSpaces).toHaveBeenCalled();
-    expect(store.spaces.map((s) => s.id)).toEqual(["s-mine2", "s-op"]);
-    expect(wrapper.find('[data-test="home-manage-bar"]').exists()).toBe(false);
+    expect(wrapper.findAll(".home__jiggle--on")).toHaveLength(2);
     wrapper.unmount();
   });
 
-  it("删除失败：显示人话原因，留在管理态", async () => {
+  it("删除失败：确认框里显示原因，知识库还在", async () => {
     vi.mocked(contentApi.deleteManagedSpaces).mockRejectedValue(new Error("网络异常"));
     const wrapper = mountHome();
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    await wrapper.findAll(".space-card")[1]!.trigger("click");
-    await wrapper.find('[data-test="home-manage-delete"]').trigger("click");
-    await wrapper.find('[data-test="home-manage-confirm-delete"]').trigger("click");
+    await enterManage(wrapper);
+    await wrapper.find('[data-test="home-minus"]').trigger("click");
+    inBody('[data-test="home-manage-confirm-delete"]')!.click();
     await flushPromises();
-    expect(wrapper.find('[data-test="home-manage-error"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="home-manage-bar"]').exists()).toBe(true);
+    expect(inBody('[data-test="home-manage-error"]')).not.toBeNull();
+    expect(useReaderStore().spaces).toHaveLength(3);
     wrapper.unmount();
-  });
-
-  it("没有自有库时给出空提示，全选禁用", async () => {
-    const wrapper = mountHome([OPERATOR]);
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    expect(wrapper.text()).toContain("暂无可管理的自建知识库");
-    const all = wrapper.find('[data-test="home-manage-select-all"]');
-    expect((all.element as HTMLInputElement).disabled).toBe(true);
-    wrapper.unmount();
-  });
-});
-
-describe("V2.0.1 需求1：管理态动效（happy-dom 只断类名/状态机，不断坐标）", () => {
-  it("进入管理态图标挂 wiggle 类且错相位；退出即摘除", async () => {
-    const wrapper = mountHome();
-    expect(wrapper.findAll(".home__icon-wiggle--on").length).toBe(0);
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    const wiggles = wrapper.findAll(".home__icon-wiggle--on");
-    expect(wiggles.length).toBe(3); // 每张书卡一个（自建入口卡不抖）
-    // 错相位：各卡 --wiggle-delay 不全相同。
-    const delays = wrapper
-      .findAll("[data-space-id]")
-      .map((cell) => cell.attributes("style") ?? "");
-    // index 0/1/2 → 0/-70/-140ms：三种相位。
-    expect(new Set(delays.map((s) => s.match(/--wiggle-delay:\s*([^;]+)/)?.[1])).size).toBe(3);
-    await wrapper.find('[data-test="home-manage-toggle"]').trigger("click");
-    expect(wrapper.findAll(".home__icon-wiggle--on").length).toBe(0);
-    wrapper.unmount();
-  });
-
-  it("源码契约：加速缩小曲线、FLIP 反演、操作条 Transition 滑入", () => {
-    const home = src("../views/HomeView.vue");
-    // 被删卡片：非线性加速 cubic-bezier 迅速缩小消失。
-    expect(home).toContain("home-card-out 240ms cubic-bezier(0.55, 0, 0.85, 0.36) forwards");
-    // 其余卡片 FLIP：删除前记 rect，更新后反演过渡到 0。
-    expect(home).toContain("captureCardRects");
-    expect(home).toContain("playFlip(before)");
-    expect(home).toContain("getBoundingClientRect");
-    // 管理操作条：Transition 从上往下推进出现，不再是 v-if 硬切。
-    expect(home).toContain('<Transition name="manage-bar-slide">');
-    expect(home).toContain("manage-bar-slide-enter-from");
-    expect(home).toContain("translateY(-14px)");
-    // iOS 式 wiggle 关键帧与错相位注入。
-    expect(home).toContain("@keyframes home-icon-wiggle");
-    expect(home).toContain("--wiggle-delay");
-    // reduced-motion 降级。
-    expect(home).toContain("prefers-reduced-motion");
   });
 });
 
 describe("v2.1.2 首页知识库视觉收紧（需求6）", () => {
-  it("书卡不再渲染液态玻璃图标，wiggle 壳保留", () => {
+  it("书卡不再渲染液态玻璃图标", () => {
     const wrapper = mountHome();
     expect(wrapper.find(".gi__glass").exists()).toBe(false);
-    // 管理态抖动壳仍在（既有 wiggle 契约不破）。
-    expect(wrapper.findAll(".home__icon-wiggle").length).toBe(3);
     const home = src("../views/HomeView.vue");
     expect(home).not.toContain("GlassIcon");
     wrapper.unmount();

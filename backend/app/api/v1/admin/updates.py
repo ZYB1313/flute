@@ -10,28 +10,19 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
 
 from app.api.deps import CurrentAdmin
+from app.api.v1.admin.reauth import ConfirmIn, confirm_operator
 from app.core.deps import DbSession, request_ip
-from app.core.errors import BadRequest
-from app.core.security import verify_password
 from app.models.enums import AuditAction
 from app.schemas.common import ok
 from app.services import site_update
-from app.services.audit import write_audit, write_audit_durable
-from app.services.totp_service import totp_status, verify_login_code
+from app.services.audit import write_audit
+from app.services.totp_service import totp_status
 
 __all__ = ["router"]
 
 router = APIRouter(prefix="/updates", tags=["admin-updates"])
-
-
-class ConfirmIn(BaseModel):
-    """Second confirmation for actions that restart the site."""
-
-    password: str = Field(default="", max_length=256)
-    code: str = Field(default="", max_length=64)
 
 
 async def _audit(
@@ -52,25 +43,7 @@ async def _audit(
 async def _confirm(
     session: DbSession, request: Request, current: CurrentAdmin, body: ConfirmIn, op: str
 ) -> None:
-    user = current.user
-    if totp_status(user).get("enabled"):
-        accepted, method = await verify_login_code(session, user=user, code=body.code.strip())
-        reason = "动态码不正确或已用过，请输入验证器 App 上最新的 6 位数字"
-    else:
-        accepted = bool(user.password_hash) and verify_password(body.password, user.password_hash)
-        method = "password"
-        reason = "登录密码不正确"
-    if not accepted:
-        await write_audit_durable(
-            session,
-            action=AuditAction.CONFIG_UPDATE,
-            actor_user_id=user.id,
-            target_type="site_update",
-            ip=request_ip(request),
-            detail={"op": f"{op}_confirm_failed"},
-        )
-        raise BadRequest(reason)
-    _ = method
+    await confirm_operator(session, request, current, body, op=op, target_type="site_update")
 
 
 @router.get("", summary="一键更新：执行器状态、当前版本、检查结果与进度")

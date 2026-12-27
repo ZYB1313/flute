@@ -7,6 +7,7 @@ Operations for managing registered readers:
   and ``disabled``. A disabled user cannot log in.
 * **Extend a license** -- pushes ``License.expire_at`` forward by N days.
 * **Force logout** -- revokes all active sessions for a user.
+* **Change role** -- promotes a reader to admin, or takes the role back.
 
 All routes require ``CurrentAdmin``.
 """
@@ -18,24 +19,28 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
+from pydantic import Field
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import CurrentAdmin
+from app.api.v1.admin.reauth import ConfirmIn, confirm_operator
 from app.core.deps import (
     DbSession,
     parse_enum_param,
     parse_uuid_param,
     request_ip,
 )
-from app.core.errors import NotFound
+from app.core.errors import BadRequest, NotFound
+from app.core.security import hash_password, validate_password_strength
 from app.models.activation import License
-from app.models.enums import AuditAction, LicenseStatus, UserStatus
+from app.models.enums import AuditAction, LicenseStatus, UserRole, UserStatus
 from app.models.session import LoginSession
 from app.models.user import User
 from app.schemas.common import ok
 from app.services.audit import write_audit
+from app.services.totp_service import totp_status
 
 __all__ = ["router"]
 
@@ -83,6 +88,7 @@ async def list_users(
     page: int = Query(default=1, ge=1),
     size: int = Query(default=20, ge=1, le=200),
     access_state: str = Query(default="", description="按访问状态筛选：trial/expired/activated"),
+    q: str = Query(default="", max_length=120, description="按邮箱片段搜索"),
 ) -> dict[str, Any]:
     """List registered users with their license and trial access state.
 
@@ -95,6 +101,7 @@ async def list_users(
         page: 1-based page number.
         size: rows per page.
         access_state: optional derived-state filter.
+        q: optional case-insensitive fragment of the email address.
 
     Returns:
         dict[str, Any]: paginated user list.
@@ -111,6 +118,10 @@ async def list_users(
         base_where.append(
             User.id.in_(select(License.user_id).where(License.status == LicenseStatus.ACTIVE))
         )
+
+    if q.strip():
+        # autoescape：邮箱里的下划线很常见，不能被当成 LIKE 通配符。
+        base_where.append(func.lower(User.email).contains(q.strip().lower(), autoescape=True))
 
     # Count total non-deleted users (with the optional state filter).
     count_stmt = select(func.count()).select_from(User).where(*base_where)
@@ -158,7 +169,105 @@ async def list_users(
     return ok({
         "items": items,
         "meta": {"page": page, "size": size, "total": total, "pages": pages},
+        # 改角色弹窗据此决定让操作者填动态码还是登录密码，以及哪一行是自己。
+        "confirm_with": "code" if totp_status(current.user).get("enabled") else "password",
+        "me": str(current.user.id),
     })
+
+
+class RoleChangeIn(ConfirmIn):
+    """Role change request: the operator's credential plus the target role."""
+
+    role: UserRole
+    #: 提升时必填：读者用邮箱验证码登录、没有密码，而后台只认密码。
+    new_password: str = Field(default="", max_length=256)
+
+
+@router.patch("/users/{user_id}/role")
+async def update_user_role(
+    user_id: str,
+    body: RoleChangeIn,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Promote a reader to admin, or take the role back.
+
+    Args:
+        user_id: UUID of the user.
+        body: target role, the operator's own credential, and (on promotion)
+            the initial console password.
+        request: the incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin principal.
+
+    Returns:
+        dict[str, Any]: the user id and its new role.
+
+    Raises:
+        BadRequest: wrong confirmation, weak password, disabled account, no-op
+            change, or an operator trying to demote themselves.
+        NotFound: when the user does not exist.
+    """
+    uid = _uid(user_id)
+    promoting = body.role == UserRole.ADMIN
+    # 不能取消自己：这也保证了系统里始终至少有一个管理员。
+    if uid == current.user.id:
+        raise BadRequest("不能修改自己的管理员身份，请让另一位管理员操作")
+
+    op = "promote_admin" if promoting else "demote_admin"
+    await confirm_operator(
+        session, request, current, body, op=op, target_type="user_role", target_id=str(uid)
+    )
+
+    # 行锁：两个管理员同时互相取消时，后一个必须看到前一个的结果。
+    rows = (
+        await session.execute(
+            select(User)
+            .where(User.id.in_([uid, current.user.id]))
+            .order_by(User.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalars().all()
+    by_id = {row.id: row for row in rows}
+    actor, user = by_id.get(current.user.id), by_id.get(uid)
+    if actor is None or actor.role != UserRole.ADMIN:
+        raise BadRequest("你的管理员身份已被取消，无法继续操作")
+    if user is None or user.status == UserStatus.DELETED:
+        raise NotFound("用户不存在")
+    if user.role == body.role:
+        raise BadRequest("该账号已经是管理员" if promoting else "该账号不是管理员")
+
+    if promoting:
+        if user.status != UserStatus.ACTIVE:
+            raise BadRequest("该账号已被禁用，请先启用再提升为管理员")
+        weakness = validate_password_strength(body.new_password)
+        if weakness is not None:
+            raise BadRequest(f"初始密码不符合要求：{weakness}")
+        user.password_hash = hash_password(body.new_password)
+    else:
+        # 清掉后台密码并让所有会话失效，取消立即生效。
+        user.password_hash = None
+        await session.execute(
+            update(LoginSession)
+            .where(LoginSession.user_id == uid, LoginSession.revoked_at.is_(None))
+            .values(revoked_at=datetime.now(UTC))
+        )
+    user.role = body.role
+    await session.flush()
+
+    # 复用 config_update 审计动作（新增动作需要改数据库约束），用 detail.op 区分。
+    await write_audit(
+        session,
+        action=AuditAction.CONFIG_UPDATE,
+        actor_user_id=current.user.id,
+        target_type="user_role",
+        target_id=str(uid),
+        ip=request_ip(request),
+        detail={"op": op, "new_role": body.role.value},
+    )
+    return ok({"id": user_id, "role": body.role.value})
 
 
 @router.patch("/users/{user_id}/status")

@@ -41,6 +41,7 @@ import { createOrder, getOrderStatus } from "@/api/paymentApi";
 import type { CreateOrderOut } from "@/api/adminTypes";
 import { toApiError } from "@/api/client";
 import PurchaseFlow from "@/components/auth/PurchaseFlow.vue";
+import CodeLookupCard from "@/components/common/CodeLookupCard.vue";
 import { useAuthStore } from "@/stores/auth";
 import { useSiteStore } from "@/stores/site";
 import { useUiStore } from "@/stores/ui";
@@ -70,7 +71,7 @@ const codeValid = computed(() => code.value.trim().length >= 4);
  * Afdian mode: the own-QR channel is off, so the purchase page shows the
  * creator's Afdian homepage instead of the email-verification-code + QR flow.
  * The buyer pays on Afdian (entering their registration email in the custom
- * info field); the code then appears in the persistent floating widget.
+ * info field) and looks the code up at the bottom of this page.
  */
 const afdianMode = computed(
   () => !!site.config?.afdian_enabled && !site.config?.manual_pay_enabled,
@@ -233,7 +234,7 @@ function goLogin(): void {
         <p class="purchase__hint">
           请前往爱发电，赞助作者，永久使用。在作者主页赞助作者的第一个发电（18.80），并在
           <strong>自定义信息</strong> 中准确填写你的注册邮箱；激活码会与该邮箱
-          一对一绑定，并显示在页面底部的常驻浮窗中。
+          一对一绑定，赞助后在本页下方查询。
         </p>
         <a
           class="purchase__afdian-link"
@@ -245,10 +246,6 @@ function goLogin(): void {
           前往爱发电主页赞助 →
         </a>
         <p class="purchase__hint purchase__hint--center">{{ afdianUrl }}</p>
-        <p class="purchase__hint">
-          赞助后回到本站，底部浮窗会高亮显示你的激活码（可自动/手动复制）。
-          注册并登录成功后，浮窗将不再显示。
-        </p>
         <n-button text class="purchase__back" data-test="purchase-notice-open" @click="noticeOpen = true">
           赞助须知
         </n-button>
@@ -356,6 +353,9 @@ function goLogin(): void {
         </p>
         <n-button type="primary" size="large" block @click="goLogin">前往登录</n-button>
       </section>
+
+      <!-- v4.1.1：激活码查询从全站浮窗移到这里。付款进行中不显示，免得分心。 -->
+      <CodeLookupCard v-if="afdianMode || step === 'email'" />
     </div>
 
     <!-- 赞助须知弹窗：爱发电模式下读完须知下一步跳作者主页。 -->
@@ -371,8 +371,7 @@ function goLogin(): void {
   /* safe：内容超高时回退 start，避免居中裁切、保证能滚到底。 */
   place-content: safe center;
   justify-items: center;
-  /* 底部预留常驻浮窗高度，内容不被遮挡、滚动可达。 */
-  padding: var(--sp-7) var(--sp-5) 150px;
+  padding: var(--sp-7) var(--sp-5);
   overflow-y: auto;
 }
 

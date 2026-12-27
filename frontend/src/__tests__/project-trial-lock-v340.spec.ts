@@ -3,6 +3,9 @@ import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/components/common/CodeLookupCard.vue", () => ({
+  default: { name: "CodeLookupCard", template: "<div />" },
+}));
 vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/views/ProjectView.vue", () => ({
   default: { template: '<div data-test="workbench" />' },

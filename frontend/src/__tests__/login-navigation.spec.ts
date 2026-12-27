@@ -248,13 +248,15 @@ describe("登录后立即进入站点（无需刷新）", () => {
       attachTo: document.body,
     });
 
-    // Switch to the register tab (v1.9 三 Tab：登录/试用/注册，末位).
+    // Switch to the register tab (v4.1.1 两个标签：登录/注册).
     const tabs = wrapper.findAll("button.login__tab");
     await tabs[tabs.length - 1]!.trigger("click");
     await nextTick();
+    await wrapper.find('[data-test="toggle-code"]').trigger("click");
 
     await wrapper.find('input[placeholder="you@example.com"]').setValue("new@example.com");
     await wrapper.find('input[placeholder="6 位数字"]').setValue("654321");
+    await wrapper.find('[data-test="agree"]').setValue(true);
     await wrapper
       .find('input[placeholder^="站长发放的激活码"]')
       .setValue("KB-AAAA-BBBB-CCCC-DDDD");
@@ -282,8 +284,10 @@ describe("登录后立即进入站点（无需刷新）", () => {
     const tabs = wrapper.findAll("button.login__tab");
     await tabs[tabs.length - 1]!.trigger("click");
     await nextTick();
+    await wrapper.find('[data-test="toggle-code"]').trigger("click");
     await wrapper.find('input[placeholder="you@example.com"]').setValue("dup@example.com");
     await wrapper.find('input[placeholder="6 位数字"]').setValue("111222");
+    await wrapper.find('[data-test="agree"]').setValue(true);
     await wrapper
       .find('input[placeholder^="站长发放的激活码"]')
       .setValue("KB-AAAA-BBBB-CCCC-DDDD");
@@ -314,8 +318,9 @@ describe("登录后立即进入站点（无需刷新）", () => {
       global: { plugins: [pinia, router] },
       attachTo: document.body,
     });
-    await wrapper.find('[data-test="tab-trial"]').trigger("click");
+    await wrapper.find('[data-test="tab-register"]').trigger("click");
     await nextTick();
+    await wrapper.find('[data-test="agree"]').setValue(true);
     await wrapper.find('input[placeholder="you@example.com"]').setValue("dup@example.com");
     await wrapper.find('input[placeholder="6 位数字"]').setValue("111222");
     await nextTick();
@@ -328,6 +333,50 @@ describe("登录后立即进入站点（无需刷新）", () => {
     expect(
       (wrapper.find('input[placeholder="you@example.com"]').element as HTMLInputElement).value,
     ).toBe("dup@example.com");
+    wrapper.unmount();
+  });
+
+  it("只有登录、注册两个标签；不填激活码注册即免费试用，未同意协议不提交（v4.1.1）", async () => {
+    vi.mocked(authApi.registerTrial).mockResolvedValue(sessionFor());
+    const LoginView = (await import("@/views/LoginView.vue")).default;
+    const wrapper: VueWrapper = mount(LoginView, {
+      global: { plugins: [pinia, router] },
+      attachTo: document.body,
+    });
+    expect(wrapper.findAll("[role='tab']").map((t) => t.text())).toEqual(["登录", "注册"]);
+    expect(wrapper.text()).not.toContain("查询激活码");
+    await wrapper.find('[data-test="tab-register"]').trigger("click");
+    await wrapper.find('input[placeholder="you@example.com"]').setValue("new@example.com");
+    // 验证码用途随是否填激活码变化，后端按用途校验。
+    await wrapper.find("#login-send-code").trigger("click");
+    await vi.waitFor(() => expect(authApi.sendCode).toHaveBeenCalled());
+    expect(vi.mocked(authApi.sendCode).mock.calls[0]).toContain("trial");
+
+    await wrapper.find('input[placeholder="6 位数字"]').setValue("123456");
+    await wrapper.find("form").trigger("submit");
+    await nextTick();
+    expect(authApi.registerTrial).not.toHaveBeenCalled();
+    expect(wrapper.find("[data-test='login-toast']").text()).toContain("同意");
+
+    await wrapper.find('[data-test="agree"]').setValue(true);
+    await wrapper.find("form").trigger("submit");
+    await vi.waitFor(() => expect(authApi.registerTrial).toHaveBeenCalledTimes(1));
+    expect(authApi.register).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("切换注册方式后旧验证码作废，要求重新获取（v4.1.1）", async () => {
+    const LoginView = (await import("@/views/LoginView.vue")).default;
+    const wrapper: VueWrapper = mount(LoginView, {
+      global: { plugins: [pinia, router] },
+      attachTo: document.body,
+    });
+    await wrapper.find('[data-test="tab-register"]').trigger("click");
+    const codeInput = wrapper.find('input[placeholder="6 位数字"]');
+    await codeInput.setValue("123456");
+    await wrapper.find('[data-test="toggle-code"]').trigger("click");
+    await nextTick();
+    expect((codeInput.element as HTMLInputElement).value).toBe("");
     wrapper.unmount();
   });
 });

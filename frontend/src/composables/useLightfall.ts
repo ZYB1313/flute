@@ -30,6 +30,7 @@ void main() {
 const STREAKS = `#version 300 es
 precision highp float;
 uniform vec2 uView;
+uniform float uSpan;
 uniform float uZoom;
 uniform float uPhase;
 uniform float uTwinkleClock;
@@ -77,7 +78,7 @@ float orb(float d, float r) {
 
 void main() {
   vec2 frag = gl_FragCoord.xy;
-  vec2 screen = (2.0 * frag - uView) / uView.x;
+  vec2 screen = (2.0 * frag - uView) / uSpan;
   vec2 p = screen;
 
   vec3 dir = vec3(p, uZoom);
@@ -100,7 +101,7 @@ void main() {
     (hit.y * stepX.z - hit.z * stepX.y) / ring,
     stepY.x,
     (hit.y * stepY.z - hit.z * stepY.y) / ring
-  ) * (2.0 / uView.x);
+  ) * (2.0 / uSpan);
 
   vec2 gradX = vec2(jacobian[0][0], jacobian[1][0]);
   vec2 gradTheta = vec2(jacobian[0][1], jacobian[1][1]);
@@ -252,6 +253,14 @@ const TAU = Math.PI * 2;
 /** 性能封顶：DPR 上限与帧间隔（约 30fps）。 */
 const MAX_DPR = 1.25;
 const FRAME_MS = 1000 / 30;
+/**
+ * 画面按这个宽度（CSS 像素）构图，更窄的屏幕只取中间一块（v4.1.1）。
+ *
+ * 原来按实际宽度缩放：平板竖屏只有 768~834px，光流间距跟着缩到着色器的
+ * 淡出阈值附近，光点变小变暗，大片直接消失。固定构图宽度后，平板上每个
+ * 光点的大小、亮度都与电脑一致。不低于此宽度的屏幕画面不变。
+ */
+const REFERENCE_WIDTH = 1280;
 
 export interface LightfallOptions {
   colors: string[];
@@ -479,6 +488,7 @@ export function startLightfall(
 
     const r = pass(scene, streakProgram);
     gl.uniform2f(r.uView, width, height);
+    gl.uniform1f(r.uSpan, Math.max(width, (REFERENCE_WIDTH * width) / cssWidth));
     gl.uniform1f(r.uZoom, zoom);
     gl.uniform1f(r.uPhase, clock % (16 * period));
     gl.uniform1f(r.uTwinkleClock, clock % TAU);

@@ -65,18 +65,6 @@ vi.mock("@/api/siteApi", () => ({
   getMyCodes: vi.fn(),
 }));
 
-/** 爱发电入口可见的配置（激活码查询面板的显示前提）。 */
-const AFDIAN_VISIBLE_CONFIG = {
-  site_name: "Flute",
-  site_logo_url: "",
-  registration_enabled: true,
-  notice_board: { enabled: false, title: "", body: "", link_url: "", link_text: "" },
-  afdian_enabled: true,
-  afdian_home_url: "https://ifdian.net/a/example",
-  afdian_entry_visible: true,
-  manual_pay_enabled: false,
-};
-
 describe("登录页邮箱默认为空", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -87,7 +75,11 @@ describe("登录页邮箱默认为空", () => {
     localStorage.setItem("kbsite.last_email", "previous@example.com");
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: "/login", component: { template: "<div/>" } }],
+      routes: ["login", "terms", "privacy"].map((name) => ({
+        path: `/${name}`,
+        name,
+        component: { template: "<div/>" },
+      })),
     });
     await router.push("/login");
     await router.isReady();
@@ -105,50 +97,6 @@ describe("登录页邮箱默认为空", () => {
   });
 });
 
-describe("登录页激活码查询默认收起（1.1）", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    setActivePinia(createPinia());
-  });
-
-  async function mountLogin() {
-    const { getSiteConfig } = await import("@/api/siteApi");
-    vi.mocked(getSiteConfig).mockResolvedValue(AFDIAN_VISIBLE_CONFIG as never);
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [{ path: "/login", component: { template: "<div/>" } }],
-    });
-    await router.push("/login");
-    await router.isReady();
-    const LoginView = (await import("@/views/LoginView.vue")).default;
-    const wrapper = mount(LoginView, {
-      global: { plugins: [router] },
-      attachTo: document.body,
-    });
-    await new Promise((r) => setTimeout(r, 50));
-    return wrapper;
-  }
-
-  it("查询面板默认收起，只留一个展开入口", async () => {
-    const wrapper = await mountLogin();
-    const toggle = wrapper.find(".login__lookup-toggle");
-    expect(toggle.exists()).toBe(true);
-    expect(toggle.text()).toContain("查询激活码");
-    // 面板本体不渲染 —— 默认收起。
-    expect(wrapper.find(".login__lookup-panel").exists()).toBe(false);
-    wrapper.unmount();
-  });
-
-  it("点入口展开面板，再点收起", async () => {
-    const wrapper = await mountLogin();
-    await wrapper.find(".login__lookup-toggle").trigger("click");
-    expect(wrapper.find(".login__lookup-panel").exists()).toBe(true);
-    await wrapper.find(".login__lookup-toggle").trigger("click");
-    expect(wrapper.find(".login__lookup-panel").exists()).toBe(false);
-    wrapper.unmount();
-  });
-});
-
 describe("注册区邀请说明（1.5）", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -158,7 +106,11 @@ describe("注册区邀请说明（1.5）", () => {
   async function mountRegister() {
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: "/login", component: { template: "<div/>" } }],
+      routes: ["login", "terms", "privacy"].map((name) => ({
+        path: `/${name}`,
+        name,
+        component: { template: "<div/>" },
+      })),
     });
     await router.push("/login");
     await router.isReady();
@@ -168,7 +120,7 @@ describe("注册区邀请说明（1.5）", () => {
       attachTo: document.body,
     });
     await new Promise((r) => setTimeout(r, 50));
-    // 切到注册标签（v1.9 三 Tab：登录/试用/注册，末位）。
+    // 切到注册标签（两个标签：登录/注册）。
     const tabs = wrapper.findAll(".login__tab");
     await tabs[tabs.length - 1].trigger("click");
     return wrapper;
@@ -177,7 +129,11 @@ describe("注册区邀请说明（1.5）", () => {
   it("登录/注册切换有高度平滑容器，随模式开合", async () => {
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: "/login", component: { template: "<div/>" } }],
+      routes: ["login", "terms", "privacy"].map((name) => ({
+        path: `/${name}`,
+        name,
+        component: { template: "<div/>" },
+      })),
     });
     await router.push("/login");
     await router.isReady();
@@ -197,10 +153,14 @@ describe("注册区邀请说明（1.5）", () => {
     wrapper.unmount();
   });
 
-  it("注册Tab名为「注册」，试用↔注册切换有高度衔接（1.2.1 需求1/2）", async () => {
+  it("注册Tab名为「注册」，展开激活码时有高度衔接（1.2.1 需求1/2）", async () => {
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: "/login", component: { template: "<div/>" } }],
+      routes: ["login", "terms", "privacy"].map((name) => ({
+        path: `/${name}`,
+        name,
+        component: { template: "<div/>" },
+      })),
     });
     await router.push("/login");
     await router.isReady();
@@ -212,9 +172,10 @@ describe("注册区邀请说明（1.5）", () => {
     await new Promise((r) => setTimeout(r, 50));
     const tabs = wrapper.findAll(".login__tab");
     expect(tabs[tabs.length - 1].text()).toBe("注册");
-    // 试用→注册：容器保持展开，且交叉淡化与行高过渡都在。
+    // 试用→填激活码：容器保持展开，且交叉淡化与行高过渡都在。
     await tabs[1].trigger("click");
-    await tabs[2].trigger("click");
+    await wrapper.find('[data-test="toggle-code"]').trigger("click");
+    expect(wrapper.find('input[placeholder^="站长发放的激活码"]').exists()).toBe(true);
     expect(wrapper.find(".login__mode").classes()).toContain("login__mode--open");
     expect(wrapper.find(".login__mode-inner").exists()).toBe(true);
     const css = (await import("@/views/LoginView.vue?raw")).default as unknown as string;
@@ -276,7 +237,11 @@ describe("V2.0.4：产品亮点对齐官网＋窄屏不再隐藏亮点/告示板
     } as never);
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: "/login", component: { template: "<div/>" } }],
+      routes: ["login", "terms", "privacy"].map((name) => ({
+        path: `/${name}`,
+        name,
+        component: { template: "<div/>" },
+      })),
     });
     await router.push("/login");
     await router.isReady();

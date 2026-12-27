@@ -1,10 +1,7 @@
 /**
- * Activation-code floating widget + Afdian purchase mode.
+ * 激活码查询模块 + 赞助页（爱发电模式）。
  *
- * Pins the owner's requirements: the code is highlighted and copyable while the
- * buyer is unregistered, survives a refresh via localStorage, and NEVER shows
- * once a session exists; the purchase page shows the Afdian homepage link in
- * place of the email-verification-code area when the own-QR channel is disabled.
+ * v4.1.1 起查询模块不再是全站浮窗，只出现在赞助页和引导赞助的页面。
  */
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
@@ -72,7 +69,7 @@ function pinia() {
   return p;
 }
 
-async function mountWidget(routeName = "home") {
+async function mountCard(user: unknown = null) {
   const p = pinia();
   const { createRouter, createMemoryHistory } = await import("vue-router");
   const blank = { template: "<div />" };
@@ -83,84 +80,55 @@ async function mountWidget(routeName = "home") {
       { path: "/login", name: "login", component: blank },
     ],
   });
-  await router.push(routeName === "login" ? "/login" : "/");
-  await router.isReady();
-  const { useSiteStore } = await import("@/stores/site");
+  const push = vi.spyOn(router, "push");
   const { useAuthStore } = await import("@/stores/auth");
-  const site = useSiteStore();
-  site.config = { ...AFDIAN_CONFIG } as never;
   const auth = useAuthStore();
-  const Comp = (await import("@/components/common/CodeFloatingWidget.vue")).default;
+  auth.user = user as never;
+  const Comp = (await import("@/components/common/CodeLookupCard.vue")).default;
   const wrapper = mount(Comp, { global: { plugins: [p, router] }, attachTo: document.body });
-  return { wrapper, auth };
+  return { wrapper, push };
 }
 
-describe("激活码常驻浮窗", () => {
+describe("激活码查询模块（只放在赞助相关页面）", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    localStorage.clear();
     document.body.replaceChildren();
-    // happy-dom exposes clipboard as a getter-only property; redefine it.
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText: vi.fn().mockResolvedValue(undefined) },
-      configurable: true,
+    siteApi.getMyCodes.mockResolvedValue({
+      email: "buyer@example.com",
+      codes: [{ out_trade_no: "O1", code: "KB-TEST-CODE-1234", status: "issued", created_at: null }],
     });
-    siteApi.getMyCodes.mockResolvedValue({ email: "buyer@example.com", codes: [{ out_trade_no: "O1", code: "KB-TEST-CODE-1234", status: "issued", created_at: null }] });
   });
 
-  it("未注册时高亮显示激活码并自动复制", async () => {
-    localStorage.setItem("kbsite.afdian.widget", JSON.stringify({ email: "buyer@example.com", code: "KB-TEST-CODE-1234" }));
-    const { wrapper } = await mountWidget();
-    await vi.waitFor(() => expect(wrapper.find("[data-test='code-widget']").exists()).toBe(true));
-    expect(wrapper.find("[data-test='code-widget-value']").text()).toContain("KB-TEST-CODE-1234");
-    await vi.waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith("KB-TEST-CODE-1234"));
+  it("查到后带着激活码去注册，激活码不进网址", async () => {
+    const { wrapper, push } = await mountCard();
+    await wrapper.find("input").setValue("Buyer@Example.com");
+    await wrapper.find("form").trigger("submit");
+    await vi.waitFor(() =>
+      expect(wrapper.find("[data-test='code-lookup-value']").text()).toBe("KB-TEST-CODE-1234"),
+    );
+    expect(siteApi.getMyCodes).toHaveBeenCalledWith("buyer@example.com");
+    await wrapper.find("[data-test='code-lookup-use']").trigger("click");
+    const target = push.mock.calls[0]![0] as { name: string; query?: unknown; state: object };
+    expect(target.name).toBe("login");
+    expect(target.query).toBeUndefined();
+    expect(target.state).toMatchObject({ activationCode: "KB-TEST-CODE-1234" });
     wrapper.unmount();
   });
 
-  it("手动复制按钮可用", async () => {
-    localStorage.setItem("kbsite.afdian.widget", JSON.stringify({ email: "buyer@example.com", code: "KB-TEST-CODE-1234" }));
-    const { wrapper } = await mountWidget();
-    await vi.waitFor(() => expect(wrapper.find("[data-test='code-widget-copy']").exists()).toBe(true));
-    await wrapper.find("[data-test='code-widget-copy']").trigger("click");
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("KB-TEST-CODE-1234");
+  it("没查到给出下一步，不显示激活码", async () => {
+    siteApi.getMyCodes.mockResolvedValue({ email: "x@example.com", codes: [] });
+    const { wrapper } = await mountCard();
+    await wrapper.find("input").setValue("x@example.com");
+    await wrapper.find("form").trigger("submit");
+    await vi.waitFor(() =>
+      expect(wrapper.find("[data-test='code-lookup-empty']").exists()).toBe(true),
+    );
     wrapper.unmount();
   });
 
-  it("登录成功后浮窗永不再显示并清除本地存储", async () => {
-    localStorage.setItem("kbsite.afdian.widget", JSON.stringify({ email: "buyer@example.com", code: "KB-TEST-CODE-1234" }));
-    const { wrapper, auth } = await mountWidget();
-    await vi.waitFor(() => expect(wrapper.find("[data-test='code-widget']").exists()).toBe(true));
-    auth.user = { id: "u1", email: "buyer@example.com", role: "user" } as never;
-    await vi.waitFor(() => expect(wrapper.find("[data-test='code-widget']").exists()).toBe(false));
-    expect(localStorage.getItem("kbsite.afdian.widget")).toBeNull();
-    wrapper.unmount();
-  });
-
-  it("后端返回空（已兑换）时不显示死码", async () => {
-    siteApi.getMyCodes.mockResolvedValue({ email: "buyer@example.com", codes: [] });
-    localStorage.setItem("kbsite.afdian.widget", JSON.stringify({ email: "buyer@example.com", code: "KB-OLD" }));
-    const { wrapper } = await mountWidget();
-    await vi.waitFor(() => expect(siteApi.getMyCodes).toHaveBeenCalled());
-    await vi.waitFor(() => expect(wrapper.find("[data-test='code-widget']").exists()).toBe(false));
-    wrapper.unmount();
-  });
-
-  it("登录页查询浮窗默认收起为小入口，不遮挡表单；点开可展开", async () => {
-    const { wrapper } = await mountWidget("login");
-    await vi.waitFor(() => expect(wrapper.find("[data-test='code-widget-pill']").exists()).toBe(true));
-    expect(wrapper.find("[data-test='code-widget-lookup']").exists()).toBe(false);
-    await wrapper.find("[data-test='code-widget-pill']").trigger("click");
-    await vi.waitFor(() => expect(wrapper.find("[data-test='code-widget-lookup']").exists()).toBe(true));
-    // 展开后仍可收起。
-    await wrapper.find("[data-test='code-widget-lookup-tuck']").trigger("click");
-    await vi.waitFor(() => expect(wrapper.find("[data-test='code-widget-pill']").exists()).toBe(true));
-    wrapper.unmount();
-  });
-
-  it("购买页查询浮窗默认展开（常驻）", async () => {
-    const { wrapper } = await mountWidget("home");
-    await vi.waitFor(() => expect(wrapper.find("[data-test='code-widget-lookup']").exists()).toBe(true));
-    wrapper.unmount();
+  it("全站根组件不再挂激活码浮窗", async () => {
+    const { readFileSync } = await import("node:fs");
+    expect(readFileSync("src/App.vue", "utf-8")).not.toMatch(/CodeLookupCard|CodeFloatingWidget/);
   });
 });
 
@@ -193,6 +161,8 @@ describe("购买页爱发电模式", () => {
     expect(wrapper.text()).toContain("赞助作者，永久使用");
     expect(wrapper.text()).not.toContain("出于合规考虑");
     expect(wrapper.text()).not.toContain("开通会员");
+    // v4.1.1：查询模块就在赞助页里。
+    expect(wrapper.find("[data-test='code-lookup']").exists()).toBe(true);
     // 原验证码输入不再出现。
     expect(wrapper.text()).not.toContain("邮箱验证码");
     wrapper.unmount();

@@ -8,6 +8,7 @@ import { ref } from "vue";
 import { useRouter } from "vue-router";
 
 import PurchaseFlow from "@/components/auth/PurchaseFlow.vue";
+import CodeLookupCard from "@/components/common/CodeLookupCard.vue";
 import { useAccessStore } from "@/stores/access";
 import { useAuthStore } from "@/stores/auth";
 import ProjectView from "@/views/ProjectView.vue";
@@ -35,6 +36,7 @@ async function onCodeAcquired(code: string): Promise<void> {
       <n-button secondary size="large" block @click="router.push({ name: 'project' })">
         先去做微项目
       </n-button>
+      <CodeLookupCard class="code-lookup" />
     </div>
     <PurchaseFlow
       v-model:open="purchaseOpen"
@@ -77,4 +79,5 @@ async function onCodeAcquired(code: string): Promise<void> {
   font-size: var(--fs-sm);
   line-height: 1.7;
 }
+.code-lookup { margin-top: var(--sp-2); text-align: left; }
 </style>

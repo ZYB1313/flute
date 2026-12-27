@@ -340,6 +340,10 @@ export interface AdminUserRow {
 export interface AdminUserPage {
   items: AdminUserRow[];
   meta: { page: number; size: number; total: number; pages: number };
+  /** 改角色时操作者要填哪种凭据：开了两步验证填动态码，否则填登录密码。 */
+  confirm_with?: "code" | "password";
+  /** 当前登录的管理员 id：自己那一行不提供改角色。 */
+  me?: string;
 }
 
 // ---------------------------------------------------------------------------

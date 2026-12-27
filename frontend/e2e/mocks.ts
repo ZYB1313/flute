@@ -368,6 +368,8 @@ export async function installApiMocks(
   requests: Array<{ method: string; path: string }> = [],
   overrides: { highlights?: { items: unknown[]; total: number } } = {},
 ): Promise<void> {
+  // 手机上首次打开会弹「推荐用平板或电脑」，会挡住其他用例的点击；弹窗本身在 v411-ui 里测。
+  await page.addInitScript(() => localStorage.setItem("kbsite.deviceHint.v1", "1"));
   await page.route("**/api/v1/**", async (route: Route) => {
     const req = route.request();
     const url = new URL(req.url());

@@ -24,8 +24,8 @@ import {
 } from "naive-ui";
 import { computed, onMounted, ref, watch } from "vue";
 
-import CodeFloatingWidget from "@/components/common/CodeFloatingWidget.vue";
 import ChartNotifier from "@/components/ai/charts/ChartNotifier.vue";
+import DeviceHint from "@/components/common/DeviceHint.vue";
 import NewVersionNotice from "@/components/common/NewVersionNotice.vue";
 import WelcomeOverlay from "@/components/common/WelcomeOverlay.vue";
 import WelfareClaimDialog from "@/components/common/WelfareClaimDialog.vue";
@@ -135,8 +135,8 @@ watch(
       <n-dialog-provider>
         <n-message-provider :max="3" placement="top">
           <router-view />
-          <!-- 激活码常驻浮窗：未注册时高亮显示，登录成功后永不再显。 -->
-          <CodeFloatingWidget />
+          <!-- v4.1.1 手机打开时推荐用平板或电脑，可关闭。 -->
+          <DeviceHint />
           <!-- 全屏欢迎：注册成功 / 本地 demo 登录后一次性播放，淡出即卸载。 -->
           <WelcomeOverlay v-if="auth.welcomePending" @done="auth.clearWelcome" />
           <!-- v1.9 到期常驻弹窗（不可 ESC/遮罩关闭）与底部悬浮条（D8）。 -->
