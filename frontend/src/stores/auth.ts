@@ -406,6 +406,15 @@ export const useAuthStore = defineStore("auth", () => {
     }
   }
 
+  /** 重新拉取账号投影（如后台确认收款后已直接开通）。失败时保留现有投影。 */
+  async function refreshUser(): Promise<void> {
+    try {
+      adopt(await authApi.me());
+    } catch {
+      // 网络瞬时失败不影响已完成的开通，下次刷新页面会同步。
+    }
+  }
+
   /** Decrement the resend countdown; called once per second by the login view. */
   function tickResend(): void {
     if (resendAfter.value > 0) {
@@ -431,6 +440,7 @@ export const useAuthStore = defineStore("auth", () => {
     registerWithCode,
     registerTrial,
     redeemCode,
+    refreshUser,
     setNickname,
     devAutoLogin,
     signOut,

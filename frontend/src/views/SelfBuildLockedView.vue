@@ -28,6 +28,10 @@ async function onCodeAcquired(code: string): Promise<void> {
     void router.push({ name: "self-build" });
   }
 }
+function onActivated(): void {
+  access.onActivated();
+  void router.push({ name: "self-build" });
+}
 </script>
 
 <template>
@@ -55,7 +59,7 @@ async function onCodeAcquired(code: string): Promise<void> {
       <n-button secondary size="large" block @click="router.back()">返回</n-button>
       <CodeLookupCard class="code-lookup" />
     </div>
-    <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" force-afdian @acquired="onCodeAcquired" />
+    <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" force-afdian @acquired="onCodeAcquired" @activated="onActivated" />
   </div>
 </template>
 

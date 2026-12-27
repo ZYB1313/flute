@@ -514,7 +514,7 @@ def render_trial_mail(
         default_body = (
             f"你的 {cfg.site_name} 免费试用已结束。"
             f"学习数据保留至 {data_until}，期间激活即可原样恢复；超期将自动清理。"
-            f"{buy_line}已赞助的用户可在登录页或到期弹窗点「已赞助，查询激活码」，"
+            f"{buy_line}已赞助的用户可在赞助页或到期弹窗点「已赞助，查询激活码」，"
             "凭赞助时的订单号/邮箱精确查询并一键激活。"
         )
     subject = default_subject

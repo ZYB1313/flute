@@ -608,6 +608,11 @@ async def bind_code(
     )
     await session.flush()
 
+    # 试用到期后付款：保留窗口内的学习数据原样恢复，与 redeem_activation_code 一致。
+    from app.services.access_service import restore_trial_data
+
+    await restore_trial_data(session, user.id)
+
     # Audited only when this call provisioned a brand-new account, mirroring
     # redeem_activation_code (which writes REGISTER). Binding to an account that
     # already existed is not a registration. The payment event itself is audited

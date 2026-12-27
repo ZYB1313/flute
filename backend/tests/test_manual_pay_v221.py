@@ -220,6 +220,40 @@ async def test_admin_confirm_binds_licence_and_poll_returns_code(session: AsyncS
 
 
 @pytest.mark.asyncio
+async def test_admin_confirm_restores_expired_trial_data(session: AsyncSession) -> None:
+    """试用到期后扫码付款：逻辑删除的学习数据要和兑换激活码一样恢复。"""
+    from app.models.learning import LearningEntry
+    from app.models.space import Space
+
+    await _enable_manual(session)
+    await _pool(session)
+    email = "manual-restore@example.com"
+    buyer = await _user(session, email)
+    space = Space(name="t", slug="manual-restore")
+    session.add(space)
+    await session.flush()
+    entry = LearningEntry(
+        user_id=buyer.id, space_id=space.id, entry_type="quiz", deleted_at=datetime.now(UTC)
+    )
+    session.add(entry)
+    await _buyer_code(session, email)
+    admin = await _user(session, "manual-admin3@example.com")
+    out = await payment_service.create_order(session, email=email, code="123456", ip=None)
+    order = (
+        await session.execute(
+            select(PaymentOrder).where(PaymentOrder.out_trade_no == out.out_trade_no)
+        )
+    ).scalar_one()
+
+    await payment_service.admin_confirm_manual(
+        session, order_id=str(order.id), actor_id=admin.id
+    )
+
+    await session.refresh(entry)
+    assert entry.deleted_at is None
+
+
+@pytest.mark.asyncio
 async def test_admin_confirm_twice_is_duplicate(session: AsyncSession) -> None:
     await _enable_manual(session)
     await _pool(session)

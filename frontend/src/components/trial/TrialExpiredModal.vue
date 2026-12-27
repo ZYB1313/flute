@@ -90,7 +90,7 @@ onBeforeUnmount(() => {
     </div>
   </Teleport>
 
-  <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" force-afdian @acquired="onCodeAcquired" />
+  <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" force-afdian @acquired="onCodeAcquired" @activated="access.onActivated()" />
   <SponsorLookupDialog v-model:open="lookupOpen" @activated="onLookupActivated" />
 </template>
 

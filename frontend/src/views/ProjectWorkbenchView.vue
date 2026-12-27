@@ -43,6 +43,7 @@ async function onCodeAcquired(code: string): Promise<void> {
       :email="auth.user?.email ?? ''"
       force-afdian
       @acquired="onCodeAcquired"
+      @activated="access.onActivated()"
     />
   </div>
   <ProjectView v-else />

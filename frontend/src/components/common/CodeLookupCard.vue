@@ -14,9 +14,11 @@ import { toApiError } from "@/api/client";
 import { getMyCodes } from "@/api/siteApi";
 import { useAccessStore } from "@/stores/access";
 import { useAuthStore } from "@/stores/auth";
+import { useSiteStore } from "@/stores/site";
 
 const auth = useAuthStore();
 const access = useAccessStore();
+const site = useSiteStore();
 const router = useRouter();
 const message = useMessage();
 
@@ -61,14 +63,16 @@ async function use(code: string): Promise<void> {
     return;
   }
   activating.value = true;
-  const ok = await auth.redeemCode(code);
-  activating.value = false;
-  if (ok) {
+  try {
+    // 失败时 redeemCode 会抛出，不能只看返回值，否则按钮一直转圈。
+    await auth.redeemCode(code);
     access.onActivated();
     message.success("激活成功");
     void router.push({ name: "home" });
-  } else {
+  } catch {
     errText.value = auth.error ?? "激活失败，请稍后重试";
+  } finally {
+    activating.value = false;
   }
 }
 </script>
@@ -76,7 +80,10 @@ async function use(code: string): Promise<void> {
 <template>
   <section class="clc" aria-labelledby="clc-title" data-test="code-lookup">
     <h2 id="clc-title" class="clc__title">已赞助？查询激活码</h2>
-    <p class="clc__hint">填写赞助时在“自定义信息”里留的邮箱。</p>
+    <p v-if="site.config && !site.config.afdian_enabled" class="clc__hint">
+      扫码付款的不需要激活码，直接用付款时填的邮箱登录。以前赞助过的，用当时留的邮箱查询。
+    </p>
+    <p v-else class="clc__hint">填写赞助时在“自定义信息”里留的邮箱。</p>
     <form class="clc__row" @submit.prevent="lookup">
       <n-input
         v-model:value="email"

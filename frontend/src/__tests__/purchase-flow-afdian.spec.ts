@@ -5,7 +5,8 @@
  * 1. forceAfdian 入口（到期弹窗/药丸/自建库锁页）即使收款码开着也走爱发电，
  *    全程不调用 createOrder（收款码下单接口）。
  * 2. 爱发电步骤：打开主页 → 凭邮箱查码（/site/my-codes）→ 命中发 acquired。
- * 3. 未命中给统一提示，不暗示码存在；渠道未开启给配置提示而非静默换渠道。
+ * 3. 未命中给统一提示，不暗示码存在。
+ * 3b. 后台切到收款码（爱发电关闭）后，站内入口改走扫码，全程没有爱发电字句（v4.1.2）。
  * 4. 非 force 入口：收款码开时走站内扫码流程（登录页不受影响）。
  */
 import { mount } from "@vue/test-utils";
@@ -150,24 +151,52 @@ describe("试用期购买走爱发电（forceAfdian）", () => {
     wrapper.unmount();
   });
 
-  it("爱发电渠道未开启时给出配置提示，不换渠道下单", async () => {
+  async function mountForced(config: Record<string, unknown>) {
     const { getSiteConfig } = await import("@/api/siteApi");
-    vi.mocked(getSiteConfig).mockResolvedValue({
-      ...CONFIG_AFDIAN,
-      afdian_enabled: false,
-    } as never);
+    vi.mocked(getSiteConfig).mockResolvedValue({ ...CONFIG_AFDIAN, ...config } as never);
     const { useSiteStore } = await import("@/stores/site");
     await useSiteStore().load();
-    const { createOrder } = await import("@/api/paymentApi");
     const PurchaseFlow = (await import("@/components/auth/PurchaseFlow.vue")).default;
     const wrapper = mount(PurchaseFlow, {
       props: { open: false, email: "buyer@example.com", forceAfdian: true },
       attachTo: document.body,
     });
     await wrapper.setProps({ open: true });
+    return wrapper;
+  }
+
+  it("切到收款码后站内入口走扫码，付款确认直接解锁、不再兑换", async () => {
+    vi.useFakeTimers();
+    try {
+      const { createOrder, getOrderStatus } = await import("@/api/paymentApi");
+      vi.mocked(createOrder).mockResolvedValue({ out_trade_no: "M1", qrcode_url: "/qr.png" } as never);
+      vi.mocked(getOrderStatus).mockResolvedValue({ status: "paid", activation_code: "FLUTE-USED" } as never);
+      const { useAuthStore } = await import("@/stores/auth");
+      const refresh = vi.spyOn(useAuthStore(), "refreshUser").mockResolvedValue();
+      const wrapper = await mountForced({ afdian_enabled: false });
+      expect(wrapper.text()).not.toContain("爱发电");
+      await agreeAndProceed(wrapper);
+      expect(wrapper.text()).not.toContain("爱发电");
+      await wrapper.findAll("input.stub-input")[1]!.setValue("123456");
+      await wrapper.find("[data-test='purchase-create']").trigger("click");
+      await vi.advanceTimersByTimeAsync(6100);
+      expect(refresh).toHaveBeenCalled();
+      expect(wrapper.emitted("activated")).toHaveLength(1);
+      await wrapper.find("[data-test='purchase-use']").trigger("click");
+      // 码在确认到账时已用掉，再触发兑换只会报错。
+      expect(wrapper.emitted("acquired")).toBeUndefined();
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("两个渠道都没开时给中性提示，不下单", async () => {
+    const { createOrder } = await import("@/api/paymentApi");
+    const wrapper = await mountForced({ afdian_enabled: false, manual_pay_enabled: false });
     await agreeAndProceed(wrapper);
-    expect(wrapper.text()).toContain("爱发电渠道暂未开启");
-    expect(wrapper.find("[data-test='purchase-create']").exists()).toBe(false);
+    expect(wrapper.text()).toContain("购买渠道暂未开启");
+    expect(wrapper.text()).not.toContain("爱发电");
     expect(createOrder).not.toHaveBeenCalled();
     wrapper.unmount();
   });

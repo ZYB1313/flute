@@ -25,6 +25,10 @@ async function onCodeAcquired(code: string): Promise<void> {
     cardOpen.value = false;
   }
 }
+function onActivated(): void {
+  access.onActivated();
+  cardOpen.value = false;
+}
 </script>
 
 <template>
@@ -57,7 +61,7 @@ async function onCodeAcquired(code: string): Promise<void> {
         </n-button>
       </div>
     </transition>
-    <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" force-afdian @acquired="onCodeAcquired" />
+    <PurchaseFlow v-model:open="purchaseOpen" :email="auth.user?.email ?? ''" force-afdian @acquired="onCodeAcquired" @activated="onActivated" />
   </div>
 </template>
 

@@ -38,6 +38,10 @@ async function onCodeAcquired(code: string): Promise<void> {
     await store.onQuotaUnlocked();
   }
 }
+async function onActivated(): Promise<void> {
+  access.onActivated();
+  await store.onQuotaUnlocked();
+}
 </script>
 
 <template>
@@ -81,6 +85,7 @@ async function onCodeAcquired(code: string): Promise<void> {
         :email="auth.user?.email ?? ''"
         force-afdian
         @acquired="onCodeAcquired"
+        @activated="onActivated"
       />
     </div>
   </transition>

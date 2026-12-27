@@ -34,21 +34,23 @@ const props = defineProps<{
   open: boolean;
   email: string;
   /**
-   * 试用期入口强制走爱发电（1.2.1 任务一）：与登录页购买同一套赞助链路，
-   * 不走收款码下单接口。渠道未启用时给出配置提示而不是静默换渠道。
+   * 站内（已登录）入口。两个渠道同时开着时走爱发电（1.2.1 任务一）；
+   * 后台切到收款码、关掉爱发电以后，和其他入口一样走站内扫码。
    */
   forceAfdian?: boolean;
 }>();
-/** 一键渠道切换：收款码开启时默认走收款码；仅爱发电开启（或强制）时走爱发电。 */
+/** 爱发电关闭后任何入口都不再出现爱发电字句；开着时，收款码也开则只有站内入口走它。 */
 const afdianMode = computed(
   () =>
-    !!props.forceAfdian ||
-    (!!site.config?.afdian_enabled && !site.config?.manual_pay_enabled),
+    !!site.config?.afdian_enabled &&
+    (!!props.forceAfdian || !site.config?.manual_pay_enabled),
 );
 const emit = defineEmits<{
   "update:open": [value: boolean];
   /** 付款成功拿到码，交给登录页填进注册输入框。 */
   acquired: [code: string];
+  /** 站内入口扫码付款已确认：后端已直接开通，无需再兑换，刷新访问状态即可。 */
+  activated: [];
 }>();
 
 const auth = useAuthStore();
@@ -171,7 +173,11 @@ function beginPolling(): void {
         stopPolling();
         acquiredCode.value = status.activation_code ?? "";
         step.value = "done";
-        if (acquiredCode.value) {
+        if (props.forceAfdian) {
+          // 确认到账时码已绑到该邮箱并标为已用，再兑换只会报「已绑定」。
+          await auth.refreshUser();
+          emit("activated");
+        } else if (acquiredCode.value) {
           emit("acquired", acquiredCode.value);
         }
       } else if (status.status === "cancelled") {
@@ -200,9 +206,16 @@ async function copyCode(): Promise<void> {
 }
 
 function useCode(): void {
-  if (acquiredCode.value) emit("acquired", acquiredCode.value);
+  // 站内扫码付款的码已经用掉了，这里只需关窗。
+  const alreadyActive = props.forceAfdian && !afdianMode.value;
+  if (acquiredCode.value && !alreadyActive) emit("acquired", acquiredCode.value);
   close();
 }
+
+const doneText = computed(() => {
+  if (props.forceAfdian) return afdianMode.value ? "立即激活并继续" : "继续使用";
+  return acquiredCode.value ? "填入并继续注册" : "去登录";
+});
 
 function retry(): void {
   step.value = "notice";
@@ -213,11 +226,11 @@ function retry(): void {
 /** 须知读完后的下一步：爱发电模式进赞助取码步骤，否则进入收款码下单页。 */
 function proceed(): void {
   if (afdianMode.value) {
-    if (!site.config?.afdian_enabled) {
-      errText.value = "爱发电渠道暂未开启，请联系站长开启后再购买";
-      return;
-    }
     step.value = "afdian";
+    return;
+  }
+  if (!site.config?.manual_pay_enabled) {
+    errText.value = "购买渠道暂未开启，请联系站长";
     return;
   }
   step.value = "pay";
@@ -301,7 +314,7 @@ async function lookupAfdianCode(): Promise<void> {
 
             <h3>{{ afdianMode ? "三、赞助与发放" : "三、购买与发放" }}</h3>
             <p v-if="afdianMode">
-              1. 请在爱发电作者主页赞助第一个发电方案（18.80 元），并在自定义信息中准确填写你的注册邮箱。赞助成功后，激活码自动与该邮箱一对一绑定，并在本站页面底部的常驻浮窗中展示。
+              1. 请在爱发电作者主页赞助第一个发电方案（18.80 元），并在自定义信息中准确填写你的注册邮箱。赞助成功后，激活码自动与该邮箱一对一绑定，可在本站凭该邮箱查询。
             </p>
             <p v-else>1. 下单并支付成功后，激活码将通过页面直接展示的方式发放，同时权限已绑定到你的邮箱。</p>
             <p>
@@ -436,7 +449,12 @@ async function lookupAfdianCode(): Promise<void> {
             </p>
             <label class="pf__field">
               <span>邮箱</span>
-              <n-input v-model:value="email" size="large" placeholder="you@example.com" />
+              <n-input
+                v-model:value="email"
+                size="large"
+                placeholder="you@example.com"
+                :disabled="forceAfdian && !!props.email"
+              />
             </label>
             <label class="pf__field">
               <span>邮箱验证码</span>
@@ -511,7 +529,10 @@ async function lookupAfdianCode(): Promise<void> {
               </n-button>
             </div>
             <p class="pf__code-note">
-              已自动填入注册表单。权限同时绑定到 {{ email }}，也可以直接用邮箱验证码登录。
+              <template v-if="forceAfdian && !afdianMode">已为 {{ email }} 开通，无需再填激活码。</template>
+              <template v-else>
+                已自动填入注册表单。权限同时绑定到 {{ email }}，也可以直接用邮箱验证码登录。
+              </template>
             </p>
           </div>
           <div v-else class="pf__code-box">
@@ -523,7 +544,7 @@ async function lookupAfdianCode(): Promise<void> {
           <p v-if="errText" class="pf__error" role="alert">{{ errText }}</p>
 
           <n-button type="primary" size="large" block data-test="purchase-use" @click="useCode">
-            {{ acquiredCode ? (forceAfdian ? "立即激活并继续" : "填入并继续注册") : "去登录" }}
+            {{ doneText }}
           </n-button>
         </section>
 

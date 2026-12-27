@@ -50,6 +50,7 @@ import {
   confirmPaymentOrder,
 } from "@/api/adminApi";
 import { toApiError } from "@/api/client";
+import SalesChannelSwitch from "@/components/admin/SalesChannelSwitch.vue";
 import type {
   CodePoolGenerateOut,
   CodePoolStatus,
@@ -272,6 +273,7 @@ onMounted(() => {
 
 <template>
   <div class="pay">
+    <SalesChannelSwitch />
     <!-- Pool stock first: an empty pool blocks every purchase. -->
     <div class="pay__pool">
       <n-alert

@@ -67,7 +67,10 @@ async def _scan_trial_reminders_async(session: Any = None) -> dict[str, Any]:
         cfg_enabled = await get_config(db, "trial_enabled", default=True)
         if cfg_enabled is False:
             return {"skipped": "trial_disabled"}
-        afdian_url = str(await get_config(db, "afdian_home_url", default="") or "")
+        # 爱发电关闭（已切到收款码）后，提醒邮件不再引导去爱发电。
+        afdian_url = ""
+        if await get_config(db, "afdian_enabled", default=False):
+            afdian_url = str(await get_config(db, "afdian_home_url", default="") or "")
         from app.core.config import get_settings
 
         domain = get_settings().trial_mail_domain

@@ -372,7 +372,7 @@ onMounted(() => {
           <p class="sub__hint">
             待支付的<strong>扫码收款订单</strong>可以取消。每人每周最多取消
             {{ cancelQuota.limit }} 次，北京时间每周一 00:00 恢复；只统计成功取消，
-            取消后订单不可恢复。爱发电订单由平台流程处理，暂不支持自助取消。
+            取消后订单不可恢复。<template v-if="data.channels.afdian">爱发电订单由平台流程处理，暂不支持自助取消。</template>
           </p>
           <ul v-if="myOrders.length" class="sub__orders" aria-label="最近的加量包订单">
             <li

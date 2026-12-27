@@ -68,7 +68,7 @@ function goBack(): void {
           <li><strong>手写识别服务</strong>（SimpleTex）：你手写的公式图像；</li>
           <li><strong>人机验证</strong>（阿里云验证码）：开启时处理验证所需的设备与操作信息；</li>
           <li><strong>邮件服务商</strong>：你的邮箱地址和邮件内容；</li>
-          <li><strong>爱发电</strong>：你前往爱发电赞助时，适用爱发电自己的隐私政策。</li>
+          <li v-if="site.config?.afdian_enabled"><strong>爱发电</strong>：你前往爱发电赞助时，适用爱发电自己的隐私政策。</li>
         </ul>
         <p>请不要在提问或上传的文档中填写身份证号、银行卡号等敏感信息。除上述情形和法律法规要求外，我们不会向他人提供你的个人信息。</p>
 
