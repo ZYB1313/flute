@@ -24,5 +24,8 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue"]
+  "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue"],
+  // 生产构建只检查会打包进网站的代码。测试会引用仓库里前端以外的文件（例如后端课程数据），
+  // 而服务器上构建前端时只有 frontend/ 目录；测试的类型检查见 tsconfig.test.json。
+  "exclude": ["src/__tests__/**", "src/**/*.spec.ts"]
 }

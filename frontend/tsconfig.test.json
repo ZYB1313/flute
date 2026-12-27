@@ -1,0 +1,6 @@
+{
+  // 开发机上的完整类型检查（含测试）：npm run typecheck
+  "extends": "./tsconfig.app.json",
+  "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue"],
+  "exclude": []
+}

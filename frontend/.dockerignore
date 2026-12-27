@@ -30,6 +30,10 @@ blob-report
 **/test-results
 **/playwright-report
 
+# Unit tests are not part of the bundle, and some read files outside frontend/
+# (backend course data) that do not exist in this build context.
+src/__tests__
+
 # Editor and OS noise.
 .vscode
 .idea
