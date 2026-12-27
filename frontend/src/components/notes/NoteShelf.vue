@@ -9,7 +9,9 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { toApiError } from "@/api/client";
 import { createFolder, deleteFolder, moveNote, searchNotes, updateFolder, type NoteHit, type NoteListItem } from "@/api/notes";
 import FolderPicker from "@/components/notes/FolderPicker.vue";
+import NoteIcon from "@/components/notes/NoteIcon.vue";
 import { countIn, pathOf, trail, type NoteFolder } from "@/utils/noteFolders";
+import { whenText } from "@/utils/noteText";
 
 const props = defineProps<{
   folders: NoteFolder[];
@@ -138,7 +140,7 @@ watch(() => props.folderId, () => {
 </script>
 
 <template>
-  <section class="shelf" aria-label="我的笔记">
+  <section class="shelf" :class="{ 'shelf--side': activeId }" aria-label="我的笔记">
     <header class="shelf__head">
       <nav v-if="here" class="shelf__path" aria-label="所在位置">
         <button type="button" class="note-btn note-btn--small" data-test="folder-root" @click="emit('enter', null)">我的笔记</button>
@@ -148,10 +150,13 @@ watch(() => props.folderId, () => {
         </template>
         <span aria-hidden="true">/</span>
       </nav>
-      <h1>{{ here?.name ?? "我的笔记" }}</h1>
+      <div class="shelf__title">
+        <h1>{{ here?.name ?? "我的笔记" }}</h1>
+        <span v-if="!loading" class="shelf__count">{{ here ? countIn(folders, notes, here.id) : notes.length }} 篇</span>
+      </div>
       <div class="shelf__row">
-        <button type="button" class="note-btn note-btn--main" data-test="note-new" @click="emit('create')">新建笔记</button>
-        <button type="button" class="note-btn" data-test="folder-new" @click="ask({ kind: 'create', name: '' })">新建文件夹</button>
+        <button type="button" class="note-btn note-btn--main" data-test="note-new" @click="emit('create')"><NoteIcon name="plus" />新建笔记</button>
+        <button type="button" class="note-btn" data-test="folder-new" @click="ask({ kind: 'create', name: '' })"><NoteIcon name="folder" />新建文件夹</button>
         <slot name="actions" />
         <!-- 正在写的时候左栏只留新建，整理文件夹回到笔记夹再做。 -->
         <template v-if="here && !activeId">
@@ -193,10 +198,14 @@ watch(() => props.folderId, () => {
       />
       <p v-if="error" class="shelf__error" role="alert">{{ error }}</p>
       <slot />
-      <input v-if="notes.length > 5" v-model="filter" class="shelf__filter" type="search" placeholder="在全部笔记里找" aria-label="在全部笔记里找" />
+      <label v-if="notes.length > 5" class="shelf__find">
+        <NoteIcon name="search" />
+        <input v-model="filter" class="shelf__filter" type="search" placeholder="在全部笔记里找" aria-label="在全部笔记里找" />
+      </label>
     </header>
 
-    <ul v-if="subfolders.length" class="shelf__grid">
+    <div v-if="loading && !notes.length" class="shelf__grid" aria-hidden="true"><i v-for="k in 6" :key="k" class="shelf__ghost" /></div>
+    <TransitionGroup v-if="subfolders.length" tag="ul" name="shelf" class="shelf__grid shelf__grid--folders kb-stagger">
       <li v-for="f in subfolders" :key="f.id">
         <button type="button" class="shelf__card shelf__card--folder" data-test="folder-item" @click="filter = ''; emit('enter', f.id)">
           <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
@@ -208,23 +217,32 @@ watch(() => props.folderId, () => {
           </span>
         </button>
       </li>
-    </ul>
-    <ul v-if="shown.length" class="shelf__grid">
+    </TransitionGroup>
+    <TransitionGroup v-if="shown.length" tag="ul" name="shelf" class="shelf__grid kb-stagger">
       <li v-for="n in shown" :key="n.id" class="shelf__note">
         <button type="button" class="shelf__card" :aria-current="n.id === activeId ? 'page' : undefined" data-test="note-item" @click="emit('open', n.id)">
           <span class="shelf__text">
             <b>{{ n.title }}</b>
             <small>{{ caption(n) }}</small>
+            <em v-if="!activeId && n.updated_at">{{ whenText(n.updated_at) }}</em>
           </span>
         </button>
         <button v-if="!activeId" type="button" class="note-btn note-btn--small" :aria-label="`移动「${n.title}」`" data-test="note-item-move" @click="ask({ kind: 'move', note: n })">移动</button>
       </li>
-    </ul>
-    <p v-if="!loading && !subfolders.length && !shown.length" class="shelf__empty">
+    </TransitionGroup>
+    <div v-if="!loading && !subfolders.length && !shown.length" class="shelf__empty kb-rise">
+      <svg v-if="!activeId" viewBox="0 0 120 84" width="120" height="84" aria-hidden="true">
+        <rect x="30" y="14" width="58" height="62" rx="7" transform="rotate(-7 59 45)" />
+        <rect x="34" y="10" width="58" height="62" rx="7" />
+        <path d="M44 26h30M44 36h38M44 46h22" />
+        <path class="shelf__pen" d="M78 66l3-10 20-20 7 7-20 20z" />
+      </svg>
+      <p>
       <template v-if="query">没有找到。换个词试试。</template>
       <template v-else-if="here">这个文件夹还是空的。可以在这里新建笔记，或者把别处的笔记移过来。</template>
       <template v-else>还没有笔记。写下第一篇后，它会自动进入知识图谱，也能拿来问 AI、出测验题。</template>
-    </p>
+      </p>
+    </div>
   </section>
 </template>
 
@@ -247,9 +265,28 @@ watch(() => props.folderId, () => {
   padding: 0;
 }
 
+.shelf__title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+}
+
 .shelf h1 {
-  font-size: var(--fs-xl);
+  font-size: 30px;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
   overflow-wrap: anywhere;
+}
+
+.shelf--side h1 {
+  font-size: var(--fs-lg);
+}
+
+.shelf__count {
+  flex: none;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .shelf__path,
@@ -287,10 +324,35 @@ watch(() => props.folderId, () => {
   font-size: 1rem;
 }
 
+.shelf__find {
+  position: relative;
+  display: flex;
+  max-width: 460px;
+  color: var(--c-text-faint);
+}
+
+.shelf__find .note-icon {
+  position: absolute;
+  top: 50%;
+  left: 13px;
+  translate: 0 -50%;
+}
+
 .shelf__filter {
-  flex: none;
+  flex: 1;
   width: 100%;
-  max-width: 420px;
+  min-height: 42px;
+  padding-left: 38px;
+  transition:
+    border-color var(--t-fast),
+    box-shadow var(--t-base);
+}
+
+.shelf__form input:focus,
+.shelf__filter:focus {
+  border-color: var(--c-accent);
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-accent) 20%, transparent);
 }
 
 .shelf__error {
@@ -302,8 +364,39 @@ watch(() => props.folderId, () => {
 .shelf__grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
-  gap: var(--sp-2) var(--sp-3);
+  gap: var(--sp-3);
   list-style: none;
+}
+
+.shelf--side .shelf__grid {
+  gap: 6px;
+}
+
+.shelf__ghost {
+  height: 104px;
+  border-radius: 14px;
+  background: var(--c-border);
+  opacity: 0.5;
+  animation: shelf-breathe 1.2s ease-in-out infinite;
+}
+
+@keyframes shelf-breathe {
+  50% { opacity: 0.25; }
+}
+
+/* 增删、移动、筛选时，剩下的卡片滑到新位置，不是突然跳过去。 */
+.shelf-move,
+.shelf-enter-active,
+.shelf-leave-active {
+  transition:
+    opacity 200ms ease,
+    transform 320ms var(--ease-out-soft);
+}
+
+.shelf-enter-from,
+.shelf-leave-to {
+  opacity: 0;
+  transform: scale(0.96);
 }
 
 .shelf__grid li {
@@ -311,9 +404,15 @@ watch(() => props.folderId, () => {
 }
 
 .shelf__note {
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: var(--sp-2);
+}
+
+/* 「移动」放在卡片右下角，和日期同一行。 */
+.shelf__note > .note-btn {
+  position: absolute;
+  right: 12px;
+  bottom: 11px;
 }
 
 .shelf__card {
@@ -324,20 +423,52 @@ watch(() => props.folderId, () => {
   width: 100%;
   min-width: 0;
   min-height: 62px;
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
   border: 1px solid var(--c-border-strong);
-  border-radius: 12px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-1);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition:
+    border-color var(--t-fast),
+    background-color var(--t-fast),
+    box-shadow var(--t-lift),
+    translate var(--t-lift),
+    scale var(--t-press);
 }
 
-.shelf__card:hover,
+.shelf:not(.shelf--side) .shelf__note .shelf__card {
+  align-items: flex-start;
+  min-height: 138px;
+}
+
+.shelf--side .shelf__card {
+  min-height: 54px;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: 11px;
+  box-shadow: none;
+}
+
+.shelf__card:hover {
+  border-color: var(--c-accent);
+}
+
+.shelf:not(.shelf--side) .shelf__card:hover {
+  box-shadow: var(--shadow-2);
+  translate: 0 -3px;
+}
+
+.shelf__card:active {
+  scale: 0.985;
+}
+
 .shelf__card[aria-current] {
   border-color: var(--c-accent);
   background: var(--c-accent-soft);
+  box-shadow: inset 3px 0 0 var(--c-accent);
 }
 
 .shelf__card:focus-visible {
@@ -345,9 +476,18 @@ watch(() => props.folderId, () => {
   outline-offset: 2px;
 }
 
+.shelf__card--folder {
+  background: linear-gradient(135deg, var(--c-accent-soft), var(--c-bg-elev) 62%);
+}
+
 .shelf__card--folder svg {
   flex: none;
   color: var(--c-accent);
+  transition: rotate var(--t-lift);
+}
+
+.shelf__card--folder:hover svg {
+  rotate: -7deg;
 }
 
 .shelf__text {
@@ -368,5 +508,84 @@ watch(() => props.folderId, () => {
 .shelf__empty {
   color: var(--c-text-muted);
   font-size: var(--fs-sm);
+}
+
+/* 铺满时摘要给三行，像翻开的纸片；左栏里只留一行。 */
+.shelf:not(.shelf--side) .shelf__note .shelf__text {
+  align-self: stretch;
+  gap: 5px;
+  width: 100%;
+}
+
+.shelf:not(.shelf--side) .shelf__note b {
+  font-size: var(--fs-base);
+}
+
+.shelf:not(.shelf--side) .shelf__note small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.6;
+  white-space: normal;
+}
+
+.shelf__text em {
+  margin-top: auto;
+  color: var(--c-text-faint);
+  font-size: var(--fs-xs);
+  font-style: normal;
+}
+
+.shelf__empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-4);
+}
+
+.shelf:not(.shelf--side) .shelf__empty {
+  justify-items: center;
+  padding: var(--sp-7) var(--sp-4);
+  border: 1px dashed var(--c-border-strong);
+  border-radius: 18px;
+  text-align: center;
+}
+
+.shelf__empty svg {
+  fill: var(--c-bg-elev);
+  stroke: var(--c-border-strong);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.shelf__empty .shelf__pen {
+  fill: var(--c-accent-soft);
+  stroke: var(--c-accent);
+  animation: shelf-write 2.4s ease-in-out infinite;
+}
+
+@keyframes shelf-write {
+  0%, 100% { translate: -14px -8px; }
+  50% { translate: 2px -8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shelf__ghost,
+  .shelf__empty .shelf__pen {
+    animation: none;
+  }
+
+  .shelf-move,
+  .shelf-enter-active,
+  .shelf-leave-active,
+  .shelf__card {
+    transition-duration: 1ms;
+  }
+
+  .shelf:not(.shelf--side) .shelf__card:hover,
+  .shelf__card:active {
+    translate: none;
+    scale: none;
+  }
 }
 </style>

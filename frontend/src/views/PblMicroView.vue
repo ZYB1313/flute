@@ -39,6 +39,8 @@ import { ApiError, toApiError } from "@/api/client";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import CoachRail from "@/components/pbl/CoachRail.vue";
 import FloatingPanel from "@/components/pbl/FloatingPanel.vue";
+import CourseFilm from "@/components/pbl/film/CourseFilm.vue";
+import { filmFor } from "@/components/pbl/film";
 import MicroCard from "@/components/pbl/MicroCard.vue";
 import StepAnswerPanel from "@/components/pbl/StepAnswer.vue";
 import StepInput from "@/components/pbl/StepInput.vue";
@@ -57,6 +59,9 @@ const actionError = ref("");
 const root = ref<HTMLElement | null>(null);
 const scenarioOpen = ref(false);
 const coachOpen = ref(false);
+/** v4.1.0：这节课的讲解动画（有的课才有）；做题时可以随时打开回看。 */
+const film = computed(() => filmFor(props.code));
+const filmOpen = ref(false);
 
 const act = computed(() => (run.value ? run.value.act : 1));
 const done = computed(() => run.value?.status === "completed");
@@ -464,6 +469,7 @@ function resetInputs(): void {
   actionError.value = "";
   scenarioOpen.value = false;
   coachOpen.value = false;
+  filmOpen.value = false;
 }
 
 const FAMILIARITY = Object.entries(FAMILIARITY_LABELS) as [Familiarity, string][];
@@ -544,6 +550,9 @@ onBeforeUnmount(() => {
             <button type="button" data-test="pbl-open-scenario" @click="scenarioOpen = true">
               题目概况
             </button>
+            <button v-if="film" type="button" data-test="pbl-open-film" @click="filmOpen = true">
+              讲解动画
+            </button>
             <button type="button" data-test="pbl-open-coach" @click="coachOpen = true">
               问教练 · 提示
             </button>
@@ -561,6 +570,7 @@ onBeforeUnmount(() => {
             <article class="micro__paper" data-test="pbl-scenario">
               <AiMarkdown :text="micro.scenario_md" />
             </article>
+            <CourseFilm v-if="film" :film="film" />
             <form class="micro__guess" @submit.prevent="submitGuess">
               <label for="pbl-guess">先别算，凭直觉说：你觉得答案会是什么，为什么？</label>
               <p class="micro__note">
@@ -874,6 +884,15 @@ onBeforeUnmount(() => {
           <AiMarkdown :text="micro.scenario_md" />
         </FloatingPanel>
         <FloatingPanel
+          v-if="film"
+          v-model:open="filmOpen"
+          title="讲解动画"
+          :width="640"
+          test-id="pbl-floating-film"
+        >
+          <CourseFilm :film="film" :autoplay="false" />
+        </FloatingPanel>
+        <FloatingPanel
           v-model:open="coachOpen"
           title="问教练 · 提示与对话"
           :width="440"
@@ -1037,6 +1056,7 @@ onBeforeUnmount(() => {
   width: auto;
 }
 .micro__main--reading > .micro__paper,
+.micro__main--reading > .film,
 .micro__main--reading > .micro__guess,
 .micro__main--reading > .compare,
 .micro__main--reading > .gain,

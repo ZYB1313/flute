@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     dev_mode: bool = True
     debug: bool = False
     app_name: str = "kb-site"
-    app_version: str = "4.0.1"
+    app_version: str = "4.1.0"
     api_prefix: str = "/api/v1"
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000

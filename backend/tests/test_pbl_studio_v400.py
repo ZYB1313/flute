@@ -17,6 +17,7 @@ from app.models.log import AuditLog
 from app.models.pbl import PblAuthoringRevision, PblMicro
 from app.services.pbl import admin_ops, studio
 from app.services.pbl.studio import PatchError, apply_patch
+from app.services.ai_gateway.gateway import GatewayEvent, GatewayEventKind
 from tests import test_pbl_v230 as base
 from tests.test_pbl_v230 import Gateway, client_for, new_user
 
@@ -116,9 +117,64 @@ def studio_client(factory: Any, user: Any) -> Any:
 
 OUTLINE = json.dumps({
     "title": "用算的整定云台", "level": "算出", "objectives": ["会算 ζ"], "misconceptions": ["只会试"],
-    "knowledge": ["二阶系统"], "steps": [{"kind": "calc_verify", "goal": "算 Kp Kd", "output": "参数"}],
+    "knowledge": ["二阶系统"], "steps": [{"kind": s["kind"], "goal": s["title"], "output": "参数"} for s in GOOD["steps"]],
     "reply": "大纲好了",
 }, ensure_ascii=False)
+
+
+FRAME = json.dumps({"pack": {k: v for k, v in GOOD.items() if k != "steps"}, "reply": "框架好了"}, ensure_ascii=False)
+
+
+def step_replies(pack: dict[str, Any], fix: dict[int, Any] | None = None) -> list[str]:
+    """One scripted reply per step; ``fix[i]`` is the extra rewrite asked for after a failed self-check."""
+    out: list[str] = []
+    for index, step in enumerate(pack["steps"]):
+        out.append(json.dumps({"step": step}, ensure_ascii=False))
+        if fix and index in fix:
+            out.append(json.dumps({"step": fix[index]}, ensure_ascii=False))
+    return out
+
+
+class Upstream(Gateway):
+    """Scripted like the real gateway: ERROR events carry ``text``; a reply may break half-way."""
+
+    def __init__(self, *replies: Any, reject_above: int | None = None) -> None:
+        super().__init__(*replies)
+        self.reject_above = reject_above
+        self.limits: list[int | None] = []
+
+    async def stream(self, *, messages: Any, max_tokens: int | None = None, **_: Any) -> Any:
+        self.limits.append(max_tokens)
+        if self.reject_above is not None and (max_tokens or 0) > self.reject_above:
+            yield GatewayEvent(kind=GatewayEventKind.ERROR, text="AI 服务暂时不可用，请稍后再试")
+            return
+        self.calls.append(list(messages))
+        reply = self.replies.pop(0) if self.replies else None
+        if reply is None:
+            yield GatewayEvent(kind=GatewayEventKind.ERROR, text="AI 服务暂时不可用，请稍后再试")
+            return
+        broken_off = isinstance(reply, tuple)
+        yield GatewayEvent(kind=GatewayEventKind.DELTA, text=reply[0] if broken_off else reply)
+        if broken_off:
+            yield GatewayEvent(kind=GatewayEventKind.ERROR, text="回答中断，请点击重试")
+        else:
+            yield GatewayEvent(kind=GatewayEventKind.DONE)
+
+
+async def write_lesson(factory: Any, inline: dict[str, Any], client: Any) -> tuple[str, dict[str, Any]]:
+    """Brief → outline → confirm; returns the session id and its view."""
+    made = await client.post("/api/v1/admin/pbl/studio/sessions", json={"brief": "教大学生用阻尼比一次算出云台 PID 参数"})
+    sid = made.json()["data"]["id"]
+    await drain(factory, inline)
+    return sid, await confirm(factory, inline, client, sid)
+
+
+async def confirm(factory: Any, inline: dict[str, Any], client: Any, sid: str) -> dict[str, Any]:
+    url = f"/api/v1/admin/pbl/studio/sessions/{sid}"
+    outline = (await client.get(url)).json()["data"]["outline"]
+    await client.post(f"{url}/outline", json={"outline": outline})
+    await drain(factory, inline)
+    return (await client.get(url)).json()["data"]
 
 
 async def test_full_pipeline_with_repair_patch_and_save(factory: Any, inline: dict[str, Any]) -> None:
@@ -129,7 +185,8 @@ async def test_full_pipeline_with_repair_patch_and_save(factory: Any, inline: di
                          "reply": "标题改了"}, ensure_ascii=False)
     inline["gateway"] = Gateway(
         OUTLINE,
-        json.dumps({"pack": broken(), "reply": "第一版"}, ensure_ascii=False),
+        FRAME,
+        *step_replies(broken(), fix={2: broken()["steps"][2]}),
         repair,
         change,
         "第 3 步我没看懂 ζωn 是什么。",
@@ -236,21 +293,67 @@ async def test_authored_lessons_round_trip_through_the_studio(factory: Any, inli
             assert saved.status_code == 200, saved.text
 
 
-async def test_truncated_full_text_is_retried_once_and_lands(factory: Any, inline: dict[str, Any]) -> None:
-    """v4.0.1：整节课的 JSON 被截断时带纠正提示自动再问一次，而不是直接报「格式不对」。"""
+async def test_every_reply_cut_off_by_a_small_output_limit_still_lands(factory: Any, inline: dict[str, Any]) -> None:
+    """客户报的问题：模型单次输出上限小，每次都断在半路。断了就接着写，不从头再来。"""
     admin = await new_user(factory, admin=True)
-    good = json.dumps({"pack": GOOD, "reply": "写好了"}, ensure_ascii=False)
-    inline["gateway"] = Gateway(OUTLINE, good[: len(good) // 2], good)
+    replies: list[str] = []
+    for whole in [OUTLINE, FRAME, *step_replies(GOOD)]:
+        third = len(whole) // 3
+        # 三种接法都要能接上：原样接、重复几个字再接、带代码块围栏接。
+        replies += [whole[:third], whole[third - 12 : 2 * third], "```json\n" + whole[2 * third :]]
+    inline["gateway"] = Upstream(*replies)
     async with studio_client(factory, admin) as client:
-        sid = (await client.post("/api/v1/admin/pbl/studio/sessions", json={"brief": "教大学生用阻尼比一次算出云台 PID 参数"})).json()["data"]["id"]
+        _sid, view = await write_lesson(factory, inline, client)
+    assert view["status"] == "ready" and view["report"]["ok"], view["messages"]
+    assert view["pack"]["steps"] == GOOD["steps"] and view["pack"]["scenario_md"] == GOOD["scenario_md"]
+    assert inline["gateway"].calls[1][2]["role"] == "assistant"
+
+
+async def test_a_failure_half_way_keeps_finished_steps_and_resumes(factory: Any, inline: dict[str, Any]) -> None:
+    admin = await new_user(factory, admin=True)
+    steps = step_replies(GOOD)
+    # 第 3 步：写到一半断线，续写、重问全部失败。
+    inline["gateway"] = Upstream(OUTLINE, FRAME, *steps[:2], (steps[2][:80],))
+    async with studio_client(factory, admin) as client:
+        sid, view = await write_lesson(factory, inline, client)
+        assert view["status"] == "outline" and not view["busy"] and view["current_revision"] == 0
+        assert "写到第 3 步时停下了" in view["messages"][-1]["content"]
+        assert "截断" not in view["messages"][-1]["content"], "断线不能再说成格式不对"
+        assert "draft" not in view["progress"]
+
+        inline["gateway"] = Upstream(*steps[2:])
+        view = await confirm(factory, inline, client, sid)
+    assert view["status"] == "ready" and view["pack"]["steps"] == GOOD["steps"], view["messages"]
+    assert len(inline["gateway"].calls) == len(steps) - 2, "前两步不重写"
+
+
+async def test_the_output_ceiling_steps_down_once_per_job(factory: Any, inline: dict[str, Any]) -> None:
+    admin = await new_user(factory, admin=True)
+    inline["gateway"] = Upstream(OUTLINE, FRAME, *step_replies(GOOD), reject_above=8000)
+    async with studio_client(factory, admin) as client:
+        _sid, view = await write_lesson(factory, inline, client)
+    assert view["status"] == "ready", view["messages"]
+    # 大纲、全文两个任务各撞一次 16000，之后都直接用 8000。
+    assert inline["gateway"].limits.count(16000) == 2
+
+
+async def test_a_killed_worker_does_not_lock_the_session(factory: Any, inline: dict[str, Any]) -> None:
+    admin = await new_user(factory, admin=True)
+    inline["gateway"] = Upstream(OUTLINE)
+    async with studio_client(factory, admin) as client:
+        made = await client.post("/api/v1/admin/pbl/studio/sessions", json={"brief": "教大学生用阻尼比一次算出云台 PID 参数"})
+        sid = made.json()["data"]["id"]
         await drain(factory, inline)
-        view = (await client.get(f"/api/v1/admin/pbl/studio/sessions/{sid}")).json()["data"]
-        await client.post(f"/api/v1/admin/pbl/studio/sessions/{sid}/outline", json={"outline": view["outline"]})
-        await drain(factory, inline)
-        view = (await client.get(f"/api/v1/admin/pbl/studio/sessions/{sid}")).json()["data"]
-        assert view["status"] == "ready" and view["current_revision"] == 1, view["messages"]
-    retry_prompt = inline["gateway"].calls[2][1]["content"]
-    assert "无法解析成完整 JSON" in retry_prompt
+        url = f"/api/v1/admin/pbl/studio/sessions/{sid}"
+        await client.post(f"{url}/outline", json={})
+        assert (await client.get(url)).json()["data"]["busy"] is True
+        async with factory() as db:
+            row = await studio._session(db, __import__("uuid").UUID(sid))
+            row.progress = {**row.progress, "at": "2020-01-01T00:00:00+00:00"}
+            await db.commit()
+        view = (await client.get(url)).json()["data"]
+        assert view["busy"] is False and view["status"] == "outline"
+        assert (await client.post(f"{url}/outline", json={})).status_code == 200
 
 
 async def test_full_text_failure_names_the_reason_and_keeps_the_outline(factory: Any, inline: dict[str, Any]) -> None:
@@ -265,7 +368,12 @@ async def test_full_text_failure_names_the_reason_and_keeps_the_outline(factory:
         view = (await client.get(f"/api/v1/admin/pbl/studio/sessions/{sid}")).json()["data"]
         assert view["status"] == "outline" and view["outline"] and not view["busy"]
         last = view["messages"][-1]["content"]
-        assert "全文没有生成出来" in last and "截断或格式不对" in last
+        assert "全文没有生成出来" in last and "不完整或格式不对" in last
+
+
+def test_json_parse_tolerates_raw_newlines_latex_and_trailing_commas() -> None:
+    assert studio._json('{"a":"第一行\n第二行",}') == {"a": "第一行\n第二行"}
+    assert studio._json('{"a":"$\\frac{1}{2}$\n$\\zeta$"}')["a"] == "$\\frac{1}{2}$\n$\\zeta$"
 
 
 def test_json_parse_survives_code_fences_inside_values() -> None:

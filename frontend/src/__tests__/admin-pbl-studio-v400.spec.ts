@@ -141,6 +141,29 @@ describe("AI course studio", () => {
     expect(m.confirmStudioOutline).toHaveBeenCalledWith("sess-1", { steps: [{ kind: "explain" }] });
   });
 
+  it("loads the student preview by itself and shows how many parts are written", async () => {
+    const wrapper = await openSession();
+    expect(m.previewPblSteps).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('[data-test="pbl-step-preview"]').exists()).toBe(true);
+    m.getStudioSession.mockResolvedValue(
+      session({ status: "drafting", busy: true, pack: null, report: null, current_revision: 0, revisions: [], progress: { text: "AI 正在写第 3 步，共 5 步…", done: 3, total: 6 } }),
+    );
+    const writing = await openSession();
+    expect(writing.findAll(".studio__bar i")).toHaveLength(6);
+    expect(writing.findAll(".studio__bar .is-done")).toHaveLength(3);
+    expect(writing.text()).toContain("全文写好后");
+  });
+
+  it("explains a broken outline in plain words", async () => {
+    m.getStudioSession.mockResolvedValue(session({ status: "outline", pack: null, current_revision: 0, revisions: [], outline: { steps: [] } }));
+    const wrapper = await openSession();
+    await wrapper.find('[data-test="pbl-studio-outline"]').setValue('{"steps":[}');
+    await wrapper.find('[data-test="pbl-studio-confirm"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[role="alert"]').text()).toContain("大纲的 JSON 格式不对");
+    expect(m.confirmStudioOutline).not.toHaveBeenCalled();
+  });
+
   it("saves only a clean revision and reports the micro", async () => {
     m.saveStudio.mockResolvedValue({ micro_id: "micro-9", session: session({ status: "saved" }) });
     const wrapper = await openSession();

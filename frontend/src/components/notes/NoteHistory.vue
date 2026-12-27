@@ -77,10 +77,32 @@ onMounted(load);
   gap: var(--sp-3);
 }
 
+/* 时间线：左边一条线，每一版一个点。 */
 .history ul {
   margin: 0;
-  padding: 0;
+  padding: 0 0 0 18px;
+  border-left: 2px solid var(--c-border);
   list-style: none;
+}
+
+.history ul:empty {
+  display: none;
+}
+
+.history li {
+  position: relative;
+}
+
+.history li::before {
+  position: absolute;
+  top: 14px;
+  left: -24px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--c-accent);
+  border-radius: 50%;
+  background: var(--c-bg-elev);
+  content: "";
 }
 
 .history__body {
@@ -89,7 +111,8 @@ onMounted(load);
   padding: var(--sp-3);
   border: 1px solid var(--c-border);
   border-radius: 12px;
-  background: var(--c-bg-elev);
+  background: var(--c-bg);
+  animation: kb-rise-in 260ms var(--ease-out-soft) both;
 }
 
 .history__body > :last-child {

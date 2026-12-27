@@ -5,7 +5,7 @@
  * 笔记在后端是读者自己的一本私有书，所以写好的内容自动出现在图谱、搜索、问答和命题里；
  * 这里只负责写。窄屏一次只显示一栏。
  */
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 
 import { toApiError } from "@/api/client";
@@ -24,6 +24,7 @@ import {
 import FolderPicker from "@/components/notes/FolderPicker.vue";
 import NoteAiPanel from "@/components/notes/NoteAiPanel.vue";
 import NoteFormula from "@/components/notes/NoteFormula.vue";
+import NoteIcon from "@/components/notes/NoteIcon.vue";
 import NoteHistory from "@/components/notes/NoteHistory.vue";
 import NoteLinkPanel from "@/components/notes/NoteLinkPanel.vue";
 import NoteModulePanel from "@/components/notes/NoteModulePanel.vue";
@@ -36,7 +37,7 @@ import { useReaderStore } from "@/stores/reader";
 import type { NoteFolder } from "@/utils/noteFolders";
 import { formulaAt, formulaMarkdown } from "@/utils/noteFormula";
 import { imageMarkdown, imagesIn, shrinkImage } from "@/utils/noteImage";
-import { addLink, insertAfter, selectedText } from "@/utils/noteText";
+import { addLink, insertAfter, nextListPrefix, selectedText } from "@/utils/noteText";
 
 const props = defineProps<{ noteId?: string }>();
 const router = useRouter();
@@ -54,6 +55,26 @@ const tab = ref<"ai" | "links" | "modules" | "history">("ai");
 /** 与下方样式的断点一致：这个宽度以内，右侧面板是盖在正文上的。 */
 const panelCovers = (): boolean => window.matchMedia?.("(max-width: 1180px)").matches ?? false;
 const panelOpen = ref(!panelCovers());
+/** 打开过一次就留着：收起侧栏时，正在生成的 AI 结果不能中断。 */
+const panelSeen = ref(panelOpen.value);
+watch(panelOpen, (open) => {
+  if (open) panelSeen.value = true;
+});
+/** 专注：两边都收起来，只剩纸面。 */
+const focus = ref(false);
+const TABS = [
+  { id: "ai", label: "AI" },
+  { id: "links", label: "关联" },
+  { id: "modules", label: "互动模块" },
+  { id: "history", label: "历史" },
+] as const;
+const MODES = computed(() =>
+  [
+    { id: "write", label: "写" },
+    { id: "both", label: "对照" },
+    { id: "read", label: "看" },
+  ].filter((m) => m.id !== "both" || !isCompact.value) as { id: "write" | "both" | "read"; label: string }[],
+);
 const selection = ref("");
 /** 正在看回收站（只在没打开笔记时）。 */
 const trash = ref(false);
@@ -283,6 +304,56 @@ function onDrop(event: DragEvent): void {
   void addImages(files);
 }
 
+/** 回车时接着写列表；空的一项再回车就结束列表。 */
+function onEnter(event: KeyboardEvent): void {
+  const el = area.value;
+  if (!el || event.isComposing || event.shiftKey || el.selectionStart !== el.selectionEnd) return;
+  const at = el.selectionStart;
+  const from = el.value.lastIndexOf("\n", at - 1) + 1;
+  const next = nextListPrefix(el.value.slice(from, at));
+  if (next === null) return;
+  event.preventDefault();
+  if (next) type(at, at, `\n${next}`);
+  else {
+    el.setRangeText("", from, at, "end");
+    el.dispatchEvent(new Event("input"));
+  }
+}
+
+function onKey(event: KeyboardEvent): void {
+  if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) return onEnter(event);
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+  const run = { b: bold, e: () => openFormula(false), s: () => void editor.flush() }[event.key.toLowerCase()];
+  if (!run) return;
+  event.preventDefault();
+  run();
+}
+
+function toggleFocus(): void {
+  focus.value = !focus.value;
+  if (focus.value) panelOpen.value = false;
+}
+function onEscape(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  if (panelOpen.value && panelCovers()) panelOpen.value = false;
+  else if (focus.value && !formula.value) focus.value = false;
+}
+
+/** 对照时两边一起滚：谁在动听谁的，另一边按比例跟上。 */
+const reading = ref<HTMLElement | null>(null);
+let leader: HTMLElement | null = null;
+let release = 0;
+function syncScroll(event: Event): void {
+  const from = event.currentTarget as HTMLElement;
+  const to = from === area.value ? reading.value : area.value;
+  if (mode.value !== "both" || !to || (leader && leader !== from)) return;
+  leader = from;
+  window.clearTimeout(release);
+  release = window.setTimeout(() => (leader = null), 120);
+  const room = from.scrollHeight - from.clientHeight;
+  if (room > 0) to.scrollTop = (from.scrollTop / room) * (to.scrollHeight - to.clientHeight);
+}
+
 async function restoreTo(version: string): Promise<void> {
   if (!note.value || restoring.value) return;
   restoring.value = true;
@@ -366,11 +437,16 @@ watch(() => props.noteId, (id) => void load(id));
 onMounted(() => {
   void refresh();
   void load(props.noteId);
+  window.addEventListener("keydown", onEscape, true);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onEscape, true);
+  window.clearTimeout(release);
 });
 </script>
 
 <template>
-  <div class="notes" :class="{ 'notes--open': note || (noteId && !error), 'notes--panel': note && panelOpen }">
+  <div class="notes" :class="{ 'notes--open': note || (noteId && !error), 'notes--panel': note && panelOpen, 'notes--focus': note && focus }">
     <aside class="notes__list">
       <NoteTrash v-if="trash && !noteId" @back="trash = false" @changed="refresh" />
       <NoteShelf
@@ -385,14 +461,16 @@ onMounted(() => {
         @create="add()"
         @changed="refresh"
       >
-        <p v-if="removed" class="notes__undo" role="status">
-          已删除「{{ removed.title }}」
-          <button type="button" class="note-btn note-btn--small" data-test="note-undo" @click="undoRemove">撤销</button>
-        </p>
+        <Transition name="note-fold">
+          <p v-if="removed" class="notes__undo" role="status">
+            <span>已删除「{{ removed.title }}」</span>
+            <button type="button" class="note-btn note-btn--small" data-test="note-undo" @click="undoRemove">撤销</button>
+          </p>
+        </Transition>
         <p v-if="error && !note" class="notes__error" role="alert">{{ error }}</p>
         <template v-if="slug && !noteId" #actions>
-          <button v-if="notes.length" type="button" class="note-btn" @click="router.push({ name: 'space', params: { slug } })">当成一本书来读</button>
-          <button type="button" class="note-btn" data-test="note-trash" @click="trash = true">回收站</button>
+          <button v-if="notes.length" type="button" class="note-btn" @click="router.push({ name: 'space', params: { slug } })"><NoteIcon name="book" />当成一本书来读</button>
+          <button type="button" class="note-btn" data-test="note-trash" @click="trash = true"><NoteIcon name="trash" />回收站</button>
         </template>
       </NoteShelf>
     </aside>
@@ -400,56 +478,65 @@ onMounted(() => {
     <section v-if="note" class="notes__main">
       <header class="notes__head">
         <div class="notes__name">
-          <button type="button" class="note-btn notes__back" data-test="note-back" @click="back">← 笔记夹</button>
+          <button type="button" class="note-btn notes__back" data-test="note-back" @click="back"><NoteIcon name="back" />笔记夹</button>
           <input
             ref="titleBox"
             v-model="title"
             class="notes__title"
             type="text"
             maxlength="120"
+            placeholder="给这篇起个名字"
             aria-label="笔记标题"
             data-test="note-title"
           />
+          <span class="notes__status" :data-status="status" role="status" data-test="note-status"><i aria-hidden="true" />{{ STATUS[status] }} · {{ count }} 字</span>
+          <button v-if="status === 'failed'" type="button" class="note-btn note-btn--small" @click="editor.flush()">重试</button>
         </div>
         <div class="notes__tools">
-          <span class="notes__status" :data-status="status" role="status" data-test="note-status">{{ STATUS[status] }} · {{ count }} 字</span>
-          <button v-if="status === 'failed'" type="button" class="note-btn" @click="editor.flush()">重试</button>
-          <div class="notes__modes" role="group" aria-label="显示方式">
-            <button type="button" class="note-btn" :aria-pressed="mode === 'write'" @click="mode = 'write'">写</button>
-            <button v-if="!isCompact" type="button" class="note-btn" :aria-pressed="mode === 'both'" @click="mode = 'both'">对照</button>
-            <button type="button" class="note-btn" :aria-pressed="mode === 'read'" data-test="note-read" @click="mode = 'read'">看</button>
+          <!-- 按下时不抢走正文的焦点，选区才留得住。 -->
+          <div v-if="mode !== 'read'" class="notes__write" role="toolbar" aria-label="输入工具" @mousedown.prevent>
+            <div class="notes__group">
+              <button type="button" class="note-btn note-btn--main" title="公式（Ctrl+E）" data-test="note-formula-open" @click="openFormula(false)"><NoteIcon name="formula" />公式</button>
+              <button type="button" class="note-btn note-btn--soft" data-test="note-ink-open" @click="openFormula(true)"><NoteIcon name="ink" />手写公式</button>
+            </div>
+            <div class="notes__group">
+              <button type="button" class="note-btn note-btn--tool" title="标题" data-test="note-heading" @click="mark('## ')"><NoteIcon name="heading" /><span>标题</span></button>
+              <button type="button" class="note-btn note-btn--tool" title="加粗（Ctrl+B）" data-test="note-bold" @click="bold"><NoteIcon name="bold" /><span>加粗</span></button>
+              <button type="button" class="note-btn note-btn--tool" title="列表" data-test="note-list" @click="mark('- ')"><NoteIcon name="list" /><span>列表</span></button>
+              <button type="button" class="note-btn note-btn--tool" title="待办" data-test="note-todo" @click="mark('- [ ] ')"><NoteIcon name="todo" /><span>待办</span></button>
+              <button type="button" class="note-btn note-btn--tool" title="引用" data-test="note-quote" @click="mark('> ')"><NoteIcon name="quote" /><span>引用</span></button>
+              <button type="button" class="note-btn note-btn--tool" title="图片（也可以直接粘贴或拖进来）" :disabled="uploading > 0" data-test="note-image" @click="picker?.click()">
+                <NoteIcon name="image" /><span>{{ uploading ? `上传中（${uploading}）` : "图片" }}</span>
+              </button>
+            </div>
+            <input ref="picker" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden data-test="note-image-file" @change="onPick" />
           </div>
-          <button type="button" class="note-btn" :aria-pressed="panelOpen" data-test="note-panel" @click="panelOpen = !panelOpen">
-            AI、关联与历史
-          </button>
-          <button type="button" class="note-btn" @click="router.push({ name: 'doc', params: { slug: note.slug, nodeId: note.id } })">
-            提问 / 测验
-          </button>
-          <button type="button" class="note-btn" :aria-pressed="moving" data-test="note-move" @click="moving = !moving">移动</button>
-          <button type="button" class="note-btn note-btn--danger" data-test="note-delete" @click="remove">删除</button>
+          <div class="note-seg notes__modes" role="group" aria-label="显示方式" :style="{ '--n': MODES.length, '--i': MODES.findIndex((m) => m.id === mode) }">
+            <button v-for="m in MODES" :key="m.id" type="button" :aria-pressed="mode === m.id" :data-test="`note-${m.id}`" @click="mode = m.id">{{ m.label }}</button>
+          </div>
+          <div class="notes__group">
+            <button v-if="!isCompact" type="button" class="note-btn notes__focus" :aria-pressed="focus" title="只留纸面，按 Esc 退出" data-test="note-focus" @click="toggleFocus"><NoteIcon name="focus" />{{ focus ? "退出专注" : "专注" }}</button>
+            <button type="button" class="note-btn" :aria-pressed="panelOpen" data-test="note-panel" @click="panelOpen = !panelOpen"><NoteIcon name="panel" />AI、关联与历史</button>
+          </div>
+          <div class="notes__group">
+            <button type="button" class="note-btn" @click="router.push({ name: 'doc', params: { slug: note.slug, nodeId: note.id } })"><NoteIcon name="ask" />提问 / 测验</button>
+            <button type="button" class="note-btn" :aria-pressed="moving" data-test="note-move" @click="moving = !moving"><NoteIcon name="move" />移动</button>
+            <button type="button" class="note-btn note-btn--danger" data-test="note-delete" @click="remove"><NoteIcon name="trash" />删除</button>
+          </div>
         </div>
         <p v-if="error" class="notes__error" role="alert">{{ error }}</p>
-        <FolderPicker
-          v-if="moving"
-          :folders="folders"
-          :name="note.title"
-          :current="homeFolder"
-          @pick="moveOpen"
-          @close="moving = false"
-        />
-        <!-- 按下时不抢走正文的焦点，选区才留得住。 -->
-        <div v-if="mode !== 'read'" class="notes__write" role="toolbar" aria-label="输入工具" @mousedown.prevent>
-          <button type="button" class="note-btn note-btn--main" data-test="note-formula-open" @click="openFormula(false)">公式</button>
-          <button type="button" class="note-btn note-btn--main" data-test="note-ink-open" @click="openFormula(true)">手写公式</button>
-          <button type="button" class="note-btn" data-test="note-heading" @click="mark('## ')">标题</button>
-          <button type="button" class="note-btn" data-test="note-bold" @click="bold">加粗</button>
-          <button type="button" class="note-btn" data-test="note-list" @click="mark('- ')">列表</button>
-          <button type="button" class="note-btn" :disabled="uploading > 0" data-test="note-image" @click="picker?.click()">
-            {{ uploading ? `上传中（${uploading}）` : "图片" }}
-          </button>
-          <input ref="picker" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden data-test="note-image-file" @change="onPick" />
-        </div>
+        <Transition name="note-fold">
+          <FolderPicker
+            v-if="moving"
+            :folders="folders"
+            :name="note.title"
+            :current="homeFolder"
+            @pick="moveOpen"
+            @close="moving = false"
+          />
+        </Transition>
       </header>
+      <Transition name="note-fold">
       <NoteFormula
         v-if="formula && mode !== 'read'"
         ref="formulaBox"
@@ -460,12 +547,13 @@ onMounted(() => {
         @insert="putFormula"
         @close="formula = null"
       />
+      </Transition>
       <div v-if="status === 'conflict'" class="notes__conflict" role="alert">
         <span>这篇笔记在别的页面或设备上改过。</span>
         <button type="button" class="note-btn" @click="resolveConflict(true)">用我现在写的</button>
         <button type="button" class="note-btn" @click="resolveConflict(false)">用那边的，我的另存一篇</button>
       </div>
-      <div class="notes__panes" :data-mode="mode">
+      <div :key="note.id" class="notes__panes" :data-mode="mode">
         <textarea
           v-if="mode !== 'read'"
           ref="area"
@@ -478,23 +566,32 @@ onMounted(() => {
           @paste="onPaste"
           @dragover.prevent
           @drop="onDrop"
+          @keydown="onKey"
+          @scroll.passive="syncScroll"
           @keyup="onAreaSelect"
           @mouseup="onAreaSelect"
         />
-        <div v-if="mode !== 'write'" class="notes__preview" @mouseup="onPreviewSelect" @touchend="onPreviewSelect" @keyup="onPreviewSelect">
+        <div v-if="mode !== 'write'" ref="reading" class="notes__preview" @scroll.passive="syncScroll" @mouseup="onPreviewSelect" @touchend="onPreviewSelect" @keyup="onPreviewSelect">
           <NotePreview ref="preview" :body="body" :titles="titles" :images="images" @open="go" @create="add($event)" />
         </div>
       </div>
     </section>
-    <p v-else-if="noteId && !error" class="notes__blank">正在打开…</p>
+    <div v-else-if="noteId && !error" class="notes__blank" role="status">
+      <span class="notes__ghost" aria-hidden="true"><i /><i /><i /><i /></span>
+      正在打开…
+    </div>
 
-    <aside v-if="note && panelOpen" class="notes__panel">
-      <div class="notes__tabs" role="tablist">
-        <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'ai'" @click="tab = 'ai'">AI</button>
-        <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'links'" data-test="note-tab-links" @click="tab = 'links'">关联</button>
-        <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'modules'" data-test="note-tab-modules" @click="tab = 'modules'">互动模块</button>
-        <button type="button" class="note-btn" role="tab" :aria-selected="tab === 'history'" data-test="note-tab-history" @click="tab = 'history'">历史</button>
-        <button type="button" class="note-btn notes__tabs-close" @click="panelOpen = false">收起</button>
+    <Transition name="notes-veil">
+      <div v-if="note && panelOpen" class="notes__veil" aria-hidden="true" @click="panelOpen = false" />
+    </Transition>
+    <Transition name="notes-panel">
+    <aside v-if="note && panelSeen" v-show="panelOpen" class="notes__panel" aria-label="AI、关联与历史">
+     <div class="notes__drawer">
+      <div class="notes__tabs">
+        <div class="note-seg" role="tablist" :style="{ '--n': TABS.length, '--i': TABS.findIndex((t) => t.id === tab) }">
+          <button v-for="t in TABS" :key="t.id" type="button" role="tab" :aria-selected="tab === t.id" :data-test="`note-tab-${t.id}`" @click="tab = t.id">{{ t.label }}</button>
+        </div>
+        <button type="button" class="note-btn note-btn--small notes__tabs-close" @click="panelOpen = false">收起</button>
       </div>
       <!-- v-show：切到别的页签时，正在生成的结果不能中断。 -->
       <NoteAiPanel
@@ -519,12 +616,17 @@ onMounted(() => {
         :busy="restoring"
         @restore="restoreTo"
       />
+     </div>
     </aside>
+    </Transition>
   </div>
 </template>
 
 <style scoped>
+/* 桌面上放三张纸：笔记夹、正文、侧栏。列宽变化带过渡，收起和展开看得出去了哪里。 */
 .notes {
+  --list-w: 264px;
+  --panel-w: clamp(320px, 25vw, 400px);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   height: 100%;
@@ -533,41 +635,59 @@ onMounted(() => {
 }
 
 .notes--open {
-  grid-template-columns: 270px minmax(0, 1fr);
+  grid-template-columns: var(--list-w) minmax(0, 1fr) 0px;
+  padding: var(--sp-3);
+  background: var(--c-bg-sunken);
+  transition: grid-template-columns 320ms var(--ease-out-soft);
 }
 
 .notes--open.notes--panel {
-  grid-template-columns: 250px minmax(0, 1fr) minmax(310px, 25vw);
+  grid-template-columns: var(--list-w) minmax(0, 1fr) var(--panel-w);
 }
 
-.notes__list,
-.notes__panel {
+.notes--open.notes--focus {
+  grid-template-columns: 0px minmax(0, 1fr) 0px;
+}
+
+.notes--open.notes--focus.notes--panel {
+  grid-template-columns: 0px minmax(0, 1fr) var(--panel-w);
+}
+
+.notes__list {
   min-height: 0;
-  padding: var(--sp-4);
   overflow-y: auto;
 }
 
 /* 没打开笔记：笔记夹铺满，内容居中。 */
 .notes:not(.notes--open) .notes__list {
-  padding: var(--sp-6) max(var(--sp-4), calc((100% - 1080px) / 2));
+  padding: var(--sp-6) max(var(--sp-4), calc((100% - 1080px) / 2)) var(--sp-7);
 }
 
 .notes--open .notes__list {
-  border-right: 1px solid var(--c-border);
+  padding: var(--sp-2) var(--sp-4) var(--sp-4) var(--sp-1);
+  transition:
+    opacity 200ms ease,
+    translate 320ms var(--ease-out-soft);
 }
 
-.notes__panel {
-  border-left: 1px solid var(--c-border);
+.notes--focus .notes__list {
+  overflow: hidden;
+  opacity: 0;
+  translate: -24px 0;
+  visibility: hidden;
 }
 
 .notes p {
   margin: 0;
 }
 
+.notes__main,
 .notes__blank,
-.notes__status {
-  color: var(--c-text-muted);
-  font-size: var(--fs-sm);
+.notes__drawer {
+  border: 1px solid var(--c-border);
+  border-radius: 16px;
+  background: var(--c-bg-elev);
+  box-shadow: var(--shadow-1);
 }
 
 .notes__main {
@@ -575,17 +695,45 @@ onMounted(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  animation: kb-rise-in 320ms var(--ease-out-soft) both;
 }
 
 .notes__blank {
   display: grid;
-  place-items: center;
+  align-content: center;
+  justify-items: center;
+  gap: var(--sp-4);
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.notes__ghost {
+  display: grid;
+  gap: 10px;
+  width: min(320px, 60%);
+}
+
+.notes__ghost i {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--c-border);
+  animation: notes-breathe 1.2s ease-in-out infinite;
+}
+
+.notes__ghost i:nth-child(1) { width: 46%; height: 16px; }
+.notes__ghost i:nth-child(3) { width: 88%; animation-delay: 120ms; }
+.notes__ghost i:nth-child(4) { width: 64%; animation-delay: 240ms; }
+
+@keyframes notes-breathe {
+  50% { opacity: 0.4; }
 }
 
 .notes__head {
   display: flex;
+  flex: none;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
   padding: var(--sp-4) var(--sp-5) var(--sp-3);
   border-bottom: 1px solid var(--c-border);
 }
@@ -596,39 +744,71 @@ onMounted(() => {
   gap: var(--sp-3);
 }
 
-.notes__write {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-}
-
 .notes__title {
   flex: 1;
   min-width: 0;
-  padding: 0;
+  padding: 2px 0;
   border: 0;
-  background: none;
+  background: linear-gradient(var(--c-accent), var(--c-accent)) left bottom / 0 2px no-repeat;
   color: var(--c-text);
   font: inherit;
-  font-size: var(--fs-xl);
-  font-weight: 680;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  transition: background-size 320ms var(--ease-out-soft);
 }
 
 .notes__title:focus {
   outline: none;
-  box-shadow: 0 2px 0 var(--c-accent);
+  background-size: 100% 2px;
 }
 
-.notes__tools {
+.notes__tools,
+.notes__write,
+.notes__group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-2);
+  gap: 6px;
+}
+
+.notes__tools {
+  gap: var(--sp-2) var(--sp-3);
+}
+
+.notes__write {
+  gap: var(--sp-2) var(--sp-3);
+  margin-right: auto;
 }
 
 .notes__status {
-  margin-right: auto;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--c-bg-sunken);
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
 }
+
+.notes__status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c-success);
+  transition: background 200ms ease;
+}
+
+.notes__status[data-status="dirty"] i { background: var(--c-warning); }
+.notes__status[data-status="saving"] i {
+  background: var(--c-accent);
+  animation: notes-breathe 0.8s ease-in-out infinite;
+}
+.notes__status[data-status="failed"] i,
+.notes__status[data-status="conflict"] i { background: var(--c-danger); }
 
 .notes__status[data-status="failed"],
 .notes__status[data-status="conflict"],
@@ -636,46 +816,25 @@ onMounted(() => {
   color: var(--c-danger);
 }
 
-.notes__error,
-.notes__undo {
+.notes__error {
   font-size: var(--fs-sm);
 }
 
-.notes__modes {
+.notes__undo {
   display: flex;
-}
-
-/* 三个连成一组，表示只能选一个。 */
-.notes__modes .note-btn {
-  margin-left: -1px;
-  border-radius: 0;
-}
-
-.notes__modes .note-btn:first-child {
-  border-radius: 10px 0 0 10px;
-}
-
-.notes__modes .note-btn:last-child {
-  border-radius: 0 10px 10px 0;
-}
-
-.notes__modes .note-btn[aria-pressed="true"] {
-  z-index: 1;
-}
-
-.notes__tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-4);
-}
-
-.notes__tabs-close {
-  margin-left: auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: 12px;
+  background: var(--co-notice-bg);
+  color: var(--co-notice-title);
+  font-size: var(--fs-sm);
 }
 
 .notes__conflict {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-3);
@@ -688,28 +847,37 @@ onMounted(() => {
   display: grid;
   flex: 1;
   min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  animation: notes-page 300ms var(--ease-out-soft) both;
+}
+
+@keyframes notes-page {
+  from { opacity: 0; }
 }
 
 .notes__panes[data-mode="both"] {
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
 .notes__area,
 .notes__preview {
   min-width: 0;
   min-height: 0;
-  padding: var(--sp-4) var(--sp-5);
+  padding: var(--sp-5) var(--sp-6) 18vh;
   overflow-y: auto;
+  animation: notes-page 260ms ease both;
 }
 
+/* 写的那半边是点阵纸，看的那半边是干净的白页，一眼分得清。 */
 .notes__area {
   border: 0;
-  background: var(--c-bg-elev);
+  background: radial-gradient(var(--c-border) 1px, transparent 1.2px) 0 0 / 22px 22px local var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   /* 小于 16px 时 iOS 聚焦会整页放大。 */
   font-size: 1rem;
-  line-height: 1.8;
+  line-height: 1.85;
+  caret-color: var(--c-accent);
   resize: none;
 }
 
@@ -721,38 +889,137 @@ onMounted(() => {
   border-left: 1px solid var(--c-border);
 }
 
-.notes__panes[data-mode="read"] .notes__preview {
-  width: 100%;
-  max-width: calc(var(--prose-max) + 2 * var(--sp-5));
-  margin: 0 auto;
+/* 只写或只看时，一行不要太长。 */
+.notes__panes:not([data-mode="both"]) > * {
+  padding-inline: max(var(--sp-5), calc((100% - var(--prose-max)) / 2));
 }
 
-/* 平板与手机：一次一栏。面板从下方盖上来，正文仍露出一截。 */
+.notes__panel {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 抽屉自己定宽：列宽在动的时候，里面的文字不跟着换行。 */
+.notes__drawer {
+  width: calc(var(--panel-w) - var(--sp-3));
+  height: 100%;
+  margin-left: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4) var(--sp-5);
+  overflow-y: auto;
+}
+
+.notes__tabs {
+  position: sticky;
+  top: calc(-1 * var(--sp-3));
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 calc(-1 * var(--sp-4)) var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--c-bg-elev);
+}
+
+.notes__tabs .note-seg {
+  flex: 1;
+}
+
+.notes__drawer > :not(.notes__tabs) {
+  animation: kb-rise-in 280ms var(--ease-out-soft) both;
+}
+
+.notes-panel-enter-active,
+.notes-panel-leave-active {
+  transition:
+    opacity 220ms ease,
+    translate 320ms var(--ease-out-soft);
+}
+
+.notes-panel-enter-from,
+.notes-panel-leave-to {
+  opacity: 0;
+  translate: 32px 0;
+}
+
+.notes__veil {
+  display: none;
+}
+
+/* 平板与手机：一次一栏。侧栏从下方升上来，点外面就收起。 */
 @media (max-width: 1180px) {
   .notes--open,
-  .notes--open.notes--panel {
+  .notes--open.notes--panel,
+  .notes--open.notes--focus {
     grid-template-columns: minmax(0, 1fr);
+    padding: 0;
   }
 
   .notes--open .notes__list {
     display: none;
   }
 
+  .notes__main,
+  .notes__blank {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .notes__focus {
+    display: none;
+  }
+
   /* 一行放不下就横着滑，不挤掉写字的地方。 */
-  .notes__tools,
-  .notes__write {
+  .notes__tools {
     flex-wrap: nowrap;
+    margin-inline: calc(-1 * var(--sp-4));
+    padding: 2px var(--sp-4);
     overflow-x: auto;
-    padding: 2px 0;
     scrollbar-width: none;
   }
 
-  .notes__status {
+  /* 「写 / 看」最常用，放最前面，不用滑就点得到。 */
+  .notes__modes {
+    order: -1;
+  }
+
+  .notes__write,
+  .notes__group {
     flex: none;
+    flex-wrap: nowrap;
   }
 
   .notes__head {
+    gap: var(--sp-2);
     padding: var(--sp-3) var(--sp-4);
+  }
+
+  .notes__title {
+    font-size: 19px;
+  }
+
+  .notes__area,
+  .notes__preview {
+    padding: var(--sp-4) var(--sp-4) 18vh;
+  }
+
+  .notes__veil {
+    position: fixed;
+    inset: 0;
+    z-index: 59;
+    display: block;
+    background: rgb(10 14 20 / 38%);
+  }
+
+  .notes-veil-enter-active,
+  .notes-veil-leave-active {
+    transition: opacity 220ms ease;
+  }
+
+  .notes-veil-enter-from,
+  .notes-veil-leave-to {
+    opacity: 0;
   }
 
   .notes__panel {
@@ -761,11 +1028,58 @@ onMounted(() => {
     bottom: 0;
     left: 0;
     z-index: 60;
-    max-height: 62vh;
-    border-top: 1px solid var(--c-border);
-    border-left: 0;
-    background: var(--c-bg);
+    height: 66vh;
+    border-radius: 18px 18px 0 0;
+    background: var(--c-bg-elev);
     box-shadow: var(--shadow-3);
+  }
+
+  .notes__drawer {
+    width: 100%;
+    margin: 0;
+    border-width: 1px 0 0;
+    border-radius: 18px 18px 0 0;
+    box-shadow: none;
+  }
+
+  .notes-panel-enter-from,
+  .notes-panel-leave-to {
+    opacity: 1;
+    translate: 0 100%;
+  }
+}
+
+/* 手机上标题要留够地方，状态换到下一行。 */
+@media (max-width: 620px) {
+  .notes__name {
+    flex-wrap: wrap;
+    gap: 6px var(--sp-3);
+  }
+
+  .notes__title {
+    flex: 1 1 55%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notes--open,
+  .notes--open .notes__list,
+  .notes__title,
+  .notes-panel-enter-active,
+  .notes-panel-leave-active,
+  .notes-veil-enter-active,
+  .notes-veil-leave-active {
+    transition-duration: 1ms;
+  }
+
+  .notes__main,
+  .notes__panes,
+  .notes__area,
+  .notes__preview,
+  .notes__ghost i,
+  .notes__status i,
+  .notes__drawer > :not(.notes__tabs) {
+    animation: none;
   }
 }
 </style>

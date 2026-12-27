@@ -7,7 +7,7 @@
  *   右：学生视图预览（每种题型都能点）+ 自检报告 + 模拟学生报告。
  * 模型调用在后台队列里跑，本页每 2 秒轮询进度。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import {
   branchStudio,
@@ -51,9 +51,12 @@ const notice = ref("");
 const busyLocal = ref(false);
 const compareN = ref<number | null>(null);
 const comparePack = ref<PblMicroPack | null>(null);
-const preview = ref<InstanceType<typeof PblStepPreview> | null>(null);
 let timer = 0;
 
+const progress = computed(() => {
+  const { done, total } = current.value?.progress ?? {};
+  return total ? { done: done ?? 0, total, percent: Math.round(((done ?? 0) / total) * 100) } : null;
+});
 const busy = computed(() => busyLocal.value || !!current.value?.busy);
 const pack = computed(() => current.value?.pack ?? null);
 const studentReport = computed(
@@ -167,7 +170,12 @@ function importPack(): Promise<void> {
 
 function confirmOutline(): Promise<void> {
   return run(async () => {
-    const outline = outlineText.value.trim() ? (JSON.parse(outlineText.value) as Record<string, unknown>) : null;
+    let outline: Record<string, unknown> | null = null;
+    try {
+      if (outlineText.value.trim()) outline = JSON.parse(outlineText.value) as Record<string, unknown>;
+    } catch {
+      throw new Error("大纲的 JSON 格式不对：检查一下是不是少了引号、逗号或括号");
+    }
     return confirmStudioOutline(current.value!.id, outline);
   });
 }
@@ -225,11 +233,6 @@ function remove(): Promise<void> {
   });
 }
 
-watch(
-  () => current.value?.current_revision,
-  () => preview.value?.refresh(),
-);
-
 onMounted(refreshList);
 onBeforeUnmount(() => {
   if (timer) window.clearTimeout(timer);
@@ -286,9 +289,14 @@ onBeforeUnmount(() => {
             <AiMarkdown :text="m.content" />
           </li>
         </ol>
-        <p v-if="current.busy" class="studio__progress" role="status" data-test="pbl-studio-progress">
-          ⏳ {{ current.progress.text || "AI 正在处理…" }}
-        </p>
+        <div v-if="current.busy" class="studio__progress" role="status" data-test="pbl-studio-progress">
+          <span class="studio__pulse" aria-hidden="true" />
+          <span>{{ current.progress.text || "AI 正在处理…" }}</span>
+          <div v-if="progress" class="studio__bar" aria-hidden="true">
+            <i v-for="k in progress.total" :key="k" :class="{ 'is-done': k <= progress.done, 'is-now': k === progress.done + 1 }" />
+          </div>
+          <small v-if="progress">写好一部分就保存一部分，可以离开这个页面，稍后再回来看。</small>
+        </div>
         <div v-if="current.status !== 'outline'" class="studio__chips">
           <button v-for="c in CHIPS" :key="c" type="button" class="pblx-btn pblx-btn--ghost" :disabled="busy" @click="send(c)">
             {{ c }}
@@ -394,7 +402,8 @@ onBeforeUnmount(() => {
           <AiMarkdown :text="studentReport" />
         </details>
         <h3>学生视图</h3>
-        <PblStepPreview v-if="pack" ref="preview" :key="current.current_revision" :build="() => pack!" />
+        <PblStepPreview v-if="pack" :key="`${current.id}-${current.current_revision}`" auto :build="() => pack!" />
+        <p v-else class="pblx-muted">全文写好后，这里会自动显示学生看到的每一步。</p>
       </aside>
     </div>
   </section>
@@ -483,8 +492,58 @@ onBeforeUnmount(() => {
   border-left: 3px solid var(--c-project);
 }
 .studio__progress {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--c-accent-soft);
   color: var(--c-accent);
   font-size: var(--fs-sm);
+}
+.studio__progress small,
+.studio__bar {
+  grid-column: 1 / -1;
+}
+.studio__progress small {
+  color: var(--c-text-muted);
+}
+.studio__pulse {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentcolor;
+  animation: studio-pulse 1.2s ease-in-out infinite;
+}
+.studio__bar {
+  display: flex;
+  gap: 4px;
+}
+.studio__bar i {
+  flex: 1;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--c-border-strong);
+  transition: background 300ms ease;
+}
+.studio__bar .is-done {
+  background: var(--c-accent);
+}
+.studio__bar .is-now {
+  background: var(--c-accent);
+  animation: studio-pulse 1.2s ease-in-out infinite;
+}
+@keyframes studio-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio__pulse,
+  .studio__bar .is-now {
+    animation: none;
+  }
 }
 .studio__chips {
   display: flex;

@@ -58,7 +58,7 @@ onMounted(load);
     </div>
     <p v-if="error" class="trash__error" role="alert">{{ error }}</p>
     <p v-if="!loading && !items.length && !error" class="trash__tip">回收站是空的。删除的笔记会先放到这里。</p>
-    <ul>
+    <ul class="kb-stagger">
       <li v-for="n in items" :key="n.id" data-test="trash-item">
         <span class="trash__text">
           <b>{{ n.title }}</b>
@@ -94,7 +94,7 @@ onMounted(load);
 }
 
 .trash h1 {
-  font-size: var(--fs-xl);
+  font-size: 30px;
 }
 
 .trash__row,

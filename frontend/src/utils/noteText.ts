@@ -82,3 +82,12 @@ export function whenText(iso: string | null, now = new Date()): string {
   const year = at.getFullYear() === now.getFullYear() ? "" : `${at.getFullYear()}年`;
   return `${year}${at.getMonth() + 1}月${at.getDate()}日 ${time}`;
 }
+
+/** 回车后下一行该接什么：列表符号；空串表示这一项是空的、该结束列表；null 表示不在列表里。 */
+export function nextListPrefix(line: string): string | null {
+  const hit = /^(\s*)(?:([-*+]|>)|(\d{1,3})\.) (\[[ xX]\] )?(.*)$/.exec(line);
+  if (!hit) return null;
+  const [, indent, bullet, number, box, rest] = hit;
+  if (!rest!.trim()) return "";
+  return `${indent}${bullet ?? `${Number(number) + 1}.`} ${box ? "[ ] " : ""}`;
+}

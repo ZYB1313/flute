@@ -3,7 +3,7 @@
  * 按学生视图预览每一步（v4.0.0）。题面由服务器投影生成（与学生端一致），这里用学生端同一套
  * 输入组件渲染，可以直接点、拖、填；每步附参考答案。微项目编辑器与 AI 课程工作室共用。
  */
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 
 import type { StepAnswer } from "@/api/pbl";
 import { previewPblSteps, type PblMicroPack, type PblStepPreview } from "@/api/adminPbl";
@@ -16,6 +16,8 @@ const props = defineProps<{
   build?: () => PblMicroPack;
   /** 已经拿到的预览结果（工作室直接传入时不再请求）。 */
   preset?: PblStepPreview | null;
+  /** 一出现就自动生成预览（工作室每换一版都会重新挂载）。 */
+  auto?: boolean;
 }>();
 
 const KIND: Record<string, string> = {
@@ -44,6 +46,9 @@ async function refresh(): Promise<void> {
 }
 
 defineExpose({ refresh });
+onMounted(() => {
+  if (props.auto) void refresh();
+});
 </script>
 
 <template>

@@ -410,7 +410,7 @@ export interface StudioSession {
   domain: string;
   status: "outline" | "drafting" | "ready" | "saved";
   busy: boolean;
-  progress: { stage?: string; text?: string; at?: string };
+  progress: { stage?: string; text?: string; at?: string; done?: number; total?: number };
   outline: Record<string, unknown>;
   current_revision: number;
   saved_micro_id: string | null;

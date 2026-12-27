@@ -1,0 +1,304 @@
+/* 讲解动画（v4.1.0）。画面里的颜色都走设计令牌，深浅主题自动跟随。 */
+.film {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  width: 100%;
+  max-width: 860px;
+  padding: var(--sp-4);
+  border: 1px solid var(--c-border);
+  border-radius: 16px;
+  background: var(--c-bg-elev);
+  box-shadow: var(--shadow-1);
+}
+.film__head,
+.film__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.film__head small {
+  margin-left: auto;
+  color: var(--c-text-muted);
+}
+.film__badge {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--c-project-soft);
+  color: var(--c-project);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+}
+.film__stage {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  background: radial-gradient(var(--c-border) 1px, transparent 1.3px) 0 0 / 24px 24px var(--c-bg-sunken);
+  cursor: pointer;
+}
+.film__stage {
+  container-type: inline-size;
+}
+@container (max-width: 520px) {
+  .film__stage > svg {
+    --fs-k: 1.45;
+  }
+}
+.film__stage > svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.film__big {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 62px;
+  border: 1px solid var(--c-border);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--c-bg-elev) 90%, transparent);
+  color: var(--c-project);
+  box-shadow: var(--shadow-2);
+  translate: -50% -50%;
+  cursor: pointer;
+  transition: scale 160ms ease;
+}
+.film__big:hover {
+  scale: 1.08;
+}
+.film__big svg {
+  width: 30px;
+  fill: currentcolor;
+}
+.film__say {
+  display: grid;
+  min-height: 5.1em;
+  line-height: 1.7;
+}
+.film__say p {
+  margin: 0;
+}
+.film__say b {
+  display: block;
+  color: var(--c-project);
+}
+.film-say-enter-active,
+.film-say-leave-active {
+  transition:
+    opacity 180ms ease,
+    translate 220ms ease;
+}
+.film-say-enter-from {
+  opacity: 0;
+  translate: 0 6px;
+}
+.film-say-leave-to {
+  opacity: 0;
+}
+.film__bar {
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: none;
+  appearance: none;
+  cursor: pointer;
+}
+.film__bar::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 3px;
+  background: linear-gradient(var(--c-project), var(--c-project)) 0 0 / calc(var(--t) * 100%) 100% no-repeat var(--c-border-strong);
+}
+.film__bar::-moz-range-track {
+  height: 5px;
+  border-radius: 3px;
+  background: linear-gradient(var(--c-project), var(--c-project)) 0 0 / calc(var(--t) * 100%) 100% no-repeat var(--c-border-strong);
+}
+.film__bar::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  margin-top: -5.5px;
+  border: 3px solid var(--c-bg-elev);
+  border-radius: 50%;
+  background: var(--c-project);
+  box-shadow: var(--shadow-1);
+  appearance: none;
+}
+.film__btn,
+.film__list button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: 10px;
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    scale 140ms ease;
+}
+.film__btn:hover:not(:disabled),
+.film__list button:hover,
+.film__btn[aria-pressed="true"] {
+  border-color: var(--c-project);
+  color: var(--c-project);
+}
+.film__btn:active:not(:disabled) {
+  scale: 0.96;
+}
+.film__btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.film__btn--main,
+.film__btn--main:hover:not(:disabled) {
+  border-color: var(--c-project);
+  background: var(--c-project);
+  color: var(--c-text-inverse);
+}
+.film__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.film__list button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px 0 7px;
+}
+.film__list i {
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: var(--c-bg-sunken);
+  font-size: 12px;
+  font-style: normal;
+}
+.film__list .is-done i {
+  background: var(--c-project-soft);
+  color: var(--c-project);
+}
+.film__list .is-now {
+  border-color: var(--c-project);
+  background: var(--c-project-soft);
+  color: var(--c-project);
+  font-weight: 650;
+}
+.film__list .is-now i {
+  background: var(--c-project);
+  color: var(--c-text-inverse);
+}
+@media (pointer: coarse) {
+  .film__btn,
+  .film__list button {
+    min-height: 44px;
+  }
+}
+@media (max-width: 560px) {
+  .film {
+    padding: var(--sp-3);
+  }
+  .film__head small {
+    width: 100%;
+    margin: 0;
+  }
+}
+
+/* ---------------- 画面 ---------------- */
+.film :deep(.f-text) {
+  fill: var(--c-text);
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke;
+  stroke: var(--c-bg-sunken);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.film :deep(.f-line) {
+  fill: none;
+  stroke: var(--c-text-muted);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.film :deep(.f-curve) {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.film :deep(.f-axis) { stroke: var(--c-border-strong); stroke-width: 1.6; }
+.film :deep(.f-ink) { stroke: var(--c-text); }
+.film :deep(.f-dash) { stroke-dasharray: 7 5; stroke-width: 2; }
+.film :deep(.f-ghost) { stroke: var(--c-text-faint); stroke-dasharray: 5 5; stroke-width: 2; }
+.film :deep(.f-plot) { fill: var(--c-bg-elev); stroke: var(--c-border); }
+.film :deep(.f-frame) { fill: none; stroke: var(--c-border-strong); stroke-width: 1.6; }
+.film :deep(.f-body) { fill: var(--c-bg-elev); stroke: var(--c-text-muted); stroke-width: 1.8; }
+.film :deep(.f-body-2) { fill: var(--c-bg-hover); stroke: var(--c-text-muted); stroke-width: 1.8; }
+.film :deep(.f-hub) { fill: var(--c-text-muted); }
+.film :deep(.f-chip) { fill: var(--c-bg-elev); stroke: var(--c-border-strong); stroke-width: 1.4; }
+.film :deep(.f-band) { fill: var(--c-success); fill-opacity: 0.16; }
+.film :deep(.f-over) { fill: var(--c-danger); fill-opacity: 0.2; }
+.film :deep(.f-acc-fill) { fill: var(--c-accent); }
+.film :deep(.f-proj-fill) { fill: var(--c-project); }
+.film :deep(.f-ok-fill) { fill: var(--c-success); }
+.film :deep(.f-bad-fill) { fill: var(--c-danger); }
+.film :deep(.f-warn-fill) { fill: var(--c-warning); }
+.film :deep(.f-mute-fill) { fill: var(--c-text-faint); }
+
+.film :deep(.f-line.f-acc),
+.film :deep(.f-curve.f-acc) { stroke: var(--c-accent); }
+.film :deep(.f-line.f-ok),
+.film :deep(.f-curve.f-ok) { stroke: var(--c-success); }
+.film :deep(.f-line.f-bad),
+.film :deep(.f-curve.f-bad) { stroke: var(--c-danger); }
+.film :deep(.f-line.f-warn),
+.film :deep(.f-curve.f-warn) { stroke: var(--c-warning); }
+.film :deep(.f-line.f-goal),
+.film :deep(.f-line.f-proj),
+.film :deep(.f-curve.f-proj) { stroke: var(--c-project); }
+
+.film :deep(.f-fill.f-acc),
+.film :deep(.f-text.f-acc) { fill: var(--c-accent); }
+.film :deep(.f-fill.f-ok),
+.film :deep(.f-text.f-ok) { fill: var(--c-success); }
+.film :deep(.f-fill.f-bad),
+.film :deep(.f-text.f-bad) { fill: var(--c-danger); }
+.film :deep(.f-fill.f-warn),
+.film :deep(.f-text.f-warn) { fill: var(--c-warning); }
+.film :deep(.f-fill.f-proj),
+.film :deep(.f-text.f-proj),
+.film :deep(.f-text.f-goal) { fill: var(--c-project); }
+.film :deep(.f-text.f-mute) { fill: var(--c-text-muted); }
+.film :deep(.f-soft) { fill-opacity: 0.6; }
+
+.film :deep(.f-arrow line) { stroke: var(--c-text-muted); stroke-width: 3.4; stroke-linecap: round; }
+.film :deep(.f-arrow polygon) { fill: var(--c-text-muted); }
+.film :deep(.f-arrow.f-acc line) { stroke: var(--c-accent); }
+.film :deep(.f-arrow.f-acc polygon) { fill: var(--c-accent); }
+.film :deep(.f-arrow.f-ok line) { stroke: var(--c-success); }
+.film :deep(.f-arrow.f-ok polygon) { fill: var(--c-success); }
+.film :deep(.f-arrow.f-bad line) { stroke: var(--c-danger); }
+.film :deep(.f-arrow.f-bad polygon) { fill: var(--c-danger); }
+.film :deep(.f-arrow.f-warn line) { stroke: var(--c-warning); }
+.film :deep(.f-arrow.f-warn polygon) { fill: var(--c-warning); }
+.film :deep(.f-arrow.f-proj line) { stroke: var(--c-project); }
+.film :deep(.f-arrow.f-proj polygon) { fill: var(--c-project); }
+@media (prefers-reduced-motion: reduce) {
+  .film-say-enter-active,
+  .film-say-leave-active {
+    transition-duration: 1ms;
+  }
+}

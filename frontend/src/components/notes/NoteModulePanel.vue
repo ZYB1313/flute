@@ -101,7 +101,16 @@ onMounted(async () => {
   justify-content: space-between;
   gap: var(--sp-3);
   min-height: 54px;
-  border-bottom: 1px solid var(--c-border);
+  margin-bottom: 6px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 11px;
+  background: var(--c-bg);
+  transition: border-color var(--t-fast);
+}
+
+.nmp li:hover {
+  border-color: var(--c-accent);
 }
 
 .nmp small {
@@ -141,8 +150,6 @@ onMounted(async () => {
   display: flex;
   gap: var(--sp-2);
 }
-
-
 
 .nmp__error {
   color: var(--c-danger);

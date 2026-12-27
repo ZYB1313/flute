@@ -58,7 +58,7 @@ onBeforeUnmount(() => {
     <p v-if="error" class="nlp__error" role="alert">{{ error }}</p>
     <div>
       <h3>{{ said.trim() ? "找到这些" : "可能相关，还没关联" }}</h3>
-      <ul v-if="items.length">
+      <ul v-if="items.length" class="kb-stagger">
         <li v-for="item in items" :key="item.node_id" data-test="note-link-item">
           <span class="nlp__name">
             <b>{{ item.title }}</b>
@@ -123,7 +123,23 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--sp-3);
   min-height: 54px;
-  border-bottom: 1px solid var(--c-border);
+  margin-bottom: 6px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 11px;
+  background: var(--c-bg);
+  transition: border-color var(--t-fast);
+}
+
+.nlp li:has(> .note-btn--row) {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.nlp li:hover {
+  border-color: var(--c-accent);
 }
 
 .nlp__ask {
@@ -161,8 +177,6 @@ onBeforeUnmount(() => {
 .nlp__none {
   margin: 0;
 }
-
-
 
 .nlp__error {
   margin: 0;

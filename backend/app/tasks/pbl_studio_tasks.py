@@ -60,7 +60,7 @@ async def _run(session_id: str, job: str, payload: dict[str, Any] | None) -> Non
         await studio.run_job(db, _gateway(), uuid.UUID(session_id), job, payload)
 
 
-@app.task(name="app.tasks.pbl_studio_tasks.run_studio_job", soft_time_limit=900, time_limit=960)
+@app.task(name="app.tasks.pbl_studio_tasks.run_studio_job", soft_time_limit=2400, time_limit=2460)
 def run_studio_job(session_id: str, job: str, payload: dict[str, Any] | None = None) -> None:
     """Run one studio job (outline / author / message / student)."""
     run_async(_run(session_id, job, payload))

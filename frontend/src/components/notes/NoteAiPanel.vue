@@ -13,6 +13,7 @@ import { deleteNoteResult, streamNoteAi, type NoteAction, type NoteAiResult } fr
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import AnswerSources from "@/components/ai/AnswerSources.vue";
 import HtmlModule from "@/components/notes/HtmlModule.vue";
+import NoteIcon from "@/components/notes/NoteIcon.vue";
 import { useChartStore } from "@/stores/charts";
 import { moduleBlock, selectedText } from "@/utils/noteText";
 
@@ -164,7 +165,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="nai" aria-label="AI 辅助">
-    <div class="nai__target" data-test="note-ai-target">
+    <div class="nai__target" :class="{ 'nai__target--on': target }" data-test="note-ai-target">
       <template v-if="target">
         <b>已选中 {{ target.length }} 字</b>
         <span class="nai__quote">{{ target.slice(0, 60) }}{{ target.length > 60 ? "…" : "" }}</span>
@@ -185,16 +186,17 @@ onBeforeUnmount(() => {
         :aria-valuetext="LEVELS[level - 1]"
         data-test="note-ai-level"
       />
+      <span class="nai__ticks" aria-hidden="true"><i v-for="(l, k) in LEVELS" :key="l" :class="{ 'is-on': k + 1 === level }">{{ l }}</i></span>
     </label>
-    <div class="nai__row">
+    <div class="nai__acts">
       <button type="button" class="note-btn" :disabled="!ready" data-test="note-ai-organize" @click="run('organize')">
-        整理
+        <NoteIcon name="tidy" />整理
       </button>
       <button type="button" class="note-btn" :disabled="!ready" data-test="note-ai-detail" @click="run('detail')">
-        按这个详略重写
+        <NoteIcon name="rewrite" />按这个详略重写
       </button>
       <button type="button" class="note-btn" :disabled="!ready || !target" data-test="note-ai-explain" @click="run('explain')">
-        解释选中的
+        <NoteIcon name="explain" />解释选中的
       </button>
     </div>
     <input
@@ -210,13 +212,14 @@ onBeforeUnmount(() => {
     <p v-if="error" class="nai__error" role="alert">{{ error }}</p>
 
     <div ref="list" class="nai__list">
-      <article v-if="running" class="nai__card" aria-live="polite">
+      <article v-if="running" class="nai__card nai__card--live" aria-live="polite">
         <header class="nai__head">
           <b>正在{{ running.label }}…</b>
           <button type="button" class="note-btn note-btn--small" @click="stop">停止</button>
         </header>
         <p v-if="running.wait">{{ running.wait }}</p>
         <AiMarkdown v-if="running.text" :text="running.text" />
+        <span v-else class="nai__ghost" aria-hidden="true"><i /><i /><i /></span>
       </article>
 
       <article v-for="row in results" :key="row.id" class="nai__card" data-test="note-ai-result">
@@ -293,9 +296,89 @@ onBeforeUnmount(() => {
 .nai__target {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-left: 3px solid var(--c-border-strong);
+  border-radius: 4px 10px 10px 4px;
+  background: var(--c-bg-sunken);
   color: var(--c-text-muted);
+  line-height: 1.65;
+  transition:
+    border-color var(--t-base),
+    background-color var(--t-base);
+}
+
+.nai__target--on {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.nai__ticks {
+  display: flex;
+  justify-content: space-between;
+  color: var(--c-text-faint);
+  font-size: 11px;
+}
+
+.nai__ticks i {
+  font-style: normal;
+  transition: color var(--t-base);
+}
+
+.nai__ticks .is-on {
+  color: var(--c-accent);
+  font-weight: 650;
+}
+
+/* 三个动作一样宽，图标在上：窄栏里也不会挤成两行半。 */
+.nai__acts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.nai__acts .note-btn {
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 4px;
+  font-size: var(--fs-xs);
+  white-space: normal;
+}
+
+.nai__card {
+  animation: kb-rise-in 320ms var(--ease-out-soft) both;
+}
+
+.nai__card--live {
+  box-shadow: 0 0 0 1px var(--c-accent);
+}
+
+.nai__ghost {
+  display: grid;
+  gap: 9px;
+}
+
+.nai__ghost i {
+  height: 9px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--c-border) 30%, var(--c-bg-hover) 50%, var(--c-border) 70%) 100% 0 / 220% 100%;
+  animation: nai-shimmer 1.3s linear infinite;
+}
+
+.nai__ghost i:last-child {
+  width: 60%;
+}
+
+@keyframes nai-shimmer {
+  to { background-position: -120% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nai__card,
+  .nai__ghost i {
+    animation: none;
+  }
 }
 
 .nai__target b {
@@ -334,11 +417,6 @@ onBeforeUnmount(() => {
   border-radius: var(--r-md);
   background: var(--c-accent-soft);
 }
-
-
-
-
-
 
 .nai__ask {
   min-height: 40px;
