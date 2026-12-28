@@ -531,16 +531,51 @@ describe("solve store：V2.0.1 大题陪写（生成→关键步→AI 补写）"
     expect(store.steps[1]!.complex).toBe(false);
   });
 
-  it("V2.2.1（需求④）：assistKeyStep 代写复杂关键步——include_anchor=true，只读面板不覆盖学生框", async () => {
+  it("V4.3.0：assistKeyStep 填进点的那一步自己的框，常规步照旧作为只读行", async () => {
+    mockedReveal.mockResolvedValue({
+      steps: [
+        { ordinal: 1, kind: "key", step_md: "$f'(\\xi)=1$" },
+        { ordinal: 2, kind: "routine", step_md: "$2x$" },
+      ],
+    });
     const store = useSolveStore();
     await store.loadProblems("book-a");
     await store.generateSolving();
     store.setStepLatex(1, "半角公式");
     await store.assistKeyStep(1);
     expect(mockedReveal).toHaveBeenCalledWith("a1", 1, true);
-    // 学生草稿原样保留（代写进只读面板，不是覆盖输入）。
-    expect(store.solvingSteps[0]!.latex).toBe("半角公式");
-    expect(store.revealedSteps.length).toBeGreaterThan(0);
+    expect(store.solvingSteps[0]!.latex).toBe("$f'(\\xi)=1$");
+    expect(store.revealedSteps.map((s) => s.ordinal)).toEqual([2]);
+  });
+
+  it("V4.3.0：列表题点第 1 步的「AI 帮我写」只填第 1 格，第 2 格不动", async () => {
+    mockedProblems.mockResolvedValue({
+      problems: [
+        {
+          id: "plist",
+          ordinal: 1,
+          title: "列表题",
+          statement_md: "求导",
+          ref_steps: [
+            { ordinal: 1, step_md: "$\\lim_{n \\to \\infty} a_n$", kind: "key" },
+            { ordinal: 2, step_md: "$2x$", kind: "routine" },
+          ],
+        },
+      ] as never,
+    });
+    mockedReveal.mockResolvedValue({
+      steps: [
+        { ordinal: 1, kind: "key", step_md: "第一步答案" },
+        { ordinal: 2, kind: "routine", step_md: "第二步答案" },
+      ],
+    });
+    const store = useSolveStore();
+    await store.loadProblems("book-a");
+    await store.startProblem("plist");
+    store.setStepLatex(2, "我自己写的");
+    await store.assistKeyStep(1);
+    expect(store.steps[0]!.latex).toBe("第一步答案");
+    expect(store.steps[1]!.latex).toBe("我自己写的");
   });
 
   it("V2.2.1（需求④）：assistKeyStep 防连点；失败给人话提示不挡作答", async () => {

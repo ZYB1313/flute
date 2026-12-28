@@ -28,6 +28,7 @@ import MarkdownRenderer from "@/components/doc/MarkdownRenderer.vue";
 import { applyHighlights, flashHighlight } from "@/composables/useHighlightLayer";
 import { flashQuote, pendingQuote } from "@/composables/useSourceJump";
 import { useViewport } from "@/composables/useViewport";
+import { useAiStore } from "@/stores/ai";
 import { useHighlightStore } from "@/stores/highlight";
 import { useReaderStore } from "@/stores/reader";
 import { starPop } from "@/utils/playfulMotion";
@@ -36,6 +37,7 @@ import { useUiStore } from "@/stores/ui";
 const props = defineProps<{ slug: string; nodeId: string }>();
 
 const store = useReaderStore();
+const ai = useAiStore();
 const router = useRouter();
 const message = useMessage();
 const { isCompact } = useViewport();
@@ -259,6 +261,14 @@ function onCapsuleExpand(event: Event): void {
   const detail = (event as CustomEvent<{ tab?: string }>).detail;
   const tab = detail?.tab === "feynman" ? "feynman" : "chat";
   aiDockRef.value?.openTab(tab);
+}
+
+/** V4.3.0：划词「问 AI」——打开问答面板，带着选中的内容直接发问。 */
+function onAskAi(payload: { text: string; question: string }): void {
+  aiDockRef.value?.openTab("chat");
+  const quote = payload.text.trim().slice(0, 1500).replace(/\n/g, "\n> ");
+  ai.setInput(`> ${quote}\n\n${payload.question || "请结合上下文讲讲这段话是什么意思。"}`);
+  void ai.send();
 }
 
 onMounted(() => {
@@ -620,6 +630,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
               @failed="onHighlightFailed"
               @focus="onFocusHighlight"
               @annotate="onAnnotate"
+              @ask="onAskAi"
             />
 
             <!-- v1.7 需求3：平板/电脑点击高亮弹批注药丸（手机窄屏不弹）。 -->

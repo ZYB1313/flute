@@ -61,6 +61,8 @@ const emit = defineEmits<{
   (e: "focus", id: string): void;
   /** v1.7 需求3：平板/电脑点击高亮本体，请父组件弹批注药丸。 */
   (e: "annotate", payload: { id: string; rect: DOMRect }): void;
+  /** V4.3.0：就选中的内容问 AI；question 为空时请 AI 直接解释。 */
+  (e: "ask", payload: { text: string; question: string }): void;
 }>();
 
 const store = useHighlightStore();
@@ -70,6 +72,9 @@ const visible = ref(false);
 /** 批注输入模式。 */
 const annotating = ref(false);
 const annotationText = ref("");
+/** V4.3.0：问 AI 输入模式。 */
+const asking = ref(false);
+const askText = ref("");
 /** 当前选区算出的锚点。 */
 const pending = ref<AnchorParts | null>(null);
 /** v1.6 需求6：当前荧光笔颜色（调色盘点选）。 */
@@ -125,6 +130,8 @@ function evaluateSelection(): void {
   pending.value = anchor;
   annotating.value = false;
   annotationText.value = "";
+  asking.value = false;
+  askText.value = "";
 
   const selection = window.getSelection();
   const rect = selection?.rangeCount ? selection.getRangeAt(0).getBoundingClientRect() : null;
@@ -133,7 +140,7 @@ function evaluateSelection(): void {
     const above = rect.top - 44;
     pos.value = {
       top: above > 8 ? above : rect.bottom + 8,
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - 240)),
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - 330)),
     };
   }
   visible.value = true;
@@ -176,6 +183,23 @@ function onAnnotate(): void {
 
 function onSaveAnnotation(): void {
   void submit(annotationText.value.trim() || null);
+}
+
+function onAsk(): void {
+  asking.value = true;
+}
+
+/** 把选中的内容和问题交给父组件打开 AI 问答；不建画线。 */
+function onSendAsk(): void {
+  const anchor = pending.value ?? lastAnchor;
+  if (!anchor) return;
+  emit("ask", { text: anchor.highlightedText, question: askText.value.trim() });
+  visible.value = false;
+  asking.value = false;
+  askText.value = "";
+  pending.value = null;
+  lastAnchor = null;
+  window.getSelection()?.removeAllRanges();
 }
 
 function onCancelAnnotation(): void {
@@ -332,7 +356,7 @@ function paragraphText(block: HTMLElement): string | null {
 function onDocumentMouseDown(event: MouseEvent): void {
   const target = event.target as HTMLElement | null;
   if (target?.closest?.("[data-test='hl-toolbar']")) return;
-  if (visible.value && !annotating.value) visible.value = false;
+  if (visible.value && !annotating.value && !asking.value) visible.value = false;
 }
 
 /** 红点点击：交给父组件滚动定位（它持有正文容器与滚动区）。 */
@@ -421,7 +445,7 @@ defineExpose({ evaluateSelection });
     :style="{ top: `${pos.top}px`, left: `${pos.left}px` }"
     @mousedown.stop
   >
-    <template v-if="!annotating">
+    <template v-if="!annotating && !asking">
       <!-- v1.6 需求6：圆形调色盘，点选即换荧光笔色。 -->
       <div class="hl-toolbar__palette" role="radiogroup" aria-label="荧光笔颜色">
         <button
@@ -444,7 +468,27 @@ defineExpose({ evaluateSelection });
       <button type="button" data-test="hl-annotate" class="hl-toolbar__btn" @click="onAnnotate">
         加批注
       </button>
+      <button type="button" data-test="hl-ask" class="hl-toolbar__btn hl-toolbar__btn--ask" @click="onAsk">
+        问 AI
+      </button>
     </template>
+    <div v-else-if="asking" class="hl-toolbar__editor">
+      <input
+        v-model="askText"
+        data-test="hl-ask-input"
+        class="hl-toolbar__input hl-toolbar__input--line"
+        type="text"
+        maxlength="300"
+        placeholder="想问什么？不填就请 AI 讲讲这段"
+        @keydown.enter.prevent="onSendAsk"
+      />
+      <div class="hl-toolbar__actions">
+        <button type="button" class="hl-toolbar__btn" @click="asking = false">取消</button>
+        <button type="button" data-test="hl-ask-send" class="hl-toolbar__btn hl-toolbar__btn--primary" @click="onSendAsk">
+          问 AI
+        </button>
+      </div>
+    </div>
     <div v-else class="hl-toolbar__editor">
       <textarea
         v-model="annotationText"
@@ -561,6 +605,25 @@ defineExpose({ evaluateSelection });
 
 .hl-toolbar__btn--primary:hover {
   background: var(--c-accent-hover);
+}
+
+/* V4.3.0：问 AI 用强调色，和画线类按钮分开。 */
+.hl-toolbar__btn--ask {
+  color: var(--c-accent);
+  font-weight: 600;
+  border-left: 1px solid var(--c-border);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+@media (pointer: coarse) {
+  .hl-toolbar__btn {
+    min-height: 40px;
+  }
+}
+
+.hl-toolbar__input--line {
+  min-height: 38px;
+  font-size: 1rem;
 }
 
 .hl-toolbar__swatch {

@@ -808,7 +808,16 @@ export const useSolveStore = defineStore("solve", () => {
     attemptError.value = null;
     try {
       const out = await revealSolveSteps(attemptId.value, ordinal, true);
-      applyRevealedSteps(Array.isArray(out.steps) ? out.steps : []);
+      // V4.3.0：点哪一步的「AI 帮我写」就填哪一步的框。之前锚步解答进了只读面板，
+      // 后面的常规步却覆盖了下一格（点第 1 步，填进了第 2 步）。
+      const fresh = Array.isArray(out.steps) ? out.steps : [];
+      const own = fresh.find((s) => s.ordinal === ordinal);
+      // 大题陪写里常规步本来就没有框，照旧作为只读行插在两关键步之间；列表题的后面几格留给学生。
+      if (solvingProblem.value) applyRevealedSteps(fresh.filter((s) => s.ordinal !== ordinal));
+      if (own && step.verdict !== "correct") {
+        step.latex = own.step_md;
+        step.partVerdicts = [];
+      }
     } catch (err) {
       attemptError.value = `AI 代写失败：${toApiError(err).message}（不影响继续作答，可重试）`;
     } finally {

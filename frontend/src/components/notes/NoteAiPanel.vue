@@ -28,6 +28,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   insert: [text: string, after: string];
   saveAs: [title: string, text: string];
+  /** V4.3.0：进入插入位置模式，自己挑笔记和位置。 */
+  place: [text: string];
 }>();
 
 const MAX = 6000;
@@ -42,6 +44,7 @@ const error = ref<string | null>(null);
 /** 在结果里选中的内容，优先于正文选区（它是最近一次选择）。 */
 const picked = ref("");
 const list = ref<HTMLElement | null>(null);
+const askBox = ref<HTMLInputElement | null>(null);
 let controller: AbortController | null = null;
 
 const making = ref<string | null>(null);
@@ -153,6 +156,13 @@ async function makeModule(row: NoteAiResult): Promise<void> {
   }
 }
 
+/** V4.3.0：从正文旁的「问 AI」过来，直接把光标放进提问框。 */
+function focusAsk(): void {
+  window.setTimeout(() => askBox.value?.focus(), 60);
+}
+
+defineExpose({ focusAsk });
+
 onMounted(() => {
   document.addEventListener("selectionchange", onSelect);
   void charts.loadMeta(true);
@@ -201,6 +211,7 @@ onBeforeUnmount(() => {
     </div>
     <input
       v-if="target"
+      ref="askBox"
       v-model="question"
       class="nai__ask"
       type="text"
@@ -247,7 +258,10 @@ onBeforeUnmount(() => {
 
         <div class="nai__row">
           <button type="button" class="note-btn" data-test="note-ai-insert" @click="emit('insert', row.content, row.source_text)">
-            插入笔记
+            插在原文后
+          </button>
+          <button type="button" class="note-btn note-btn--soft" data-test="note-ai-place" @click="emit('place', row.content)">
+            <NoteIcon name="place" />选位置插入
           </button>
           <button type="button" class="note-btn" @click="emit('saveAs', row.source_text.slice(0, 20), row.content)">
             另存为新笔记

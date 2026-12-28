@@ -28,6 +28,8 @@ const PATHS = {
   tidy: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16v4M17 18h4",
   rewrite: "M4 7h16M4 12h10M4 17h7M17 13v7M14 17l3 3 3-3",
   explain: "M9 18h6M10 21h4M8.5 15a6 6 0 117 0c-.6.5-.9 1-.9 1.5h-5.2c0-.5-.3-1-.9-1.5z",
+  place: "M4 6h16M4 18h16M4 12h5M15 12h5M12 9v6M10 13l2 2 2-2",
+  history: "M4 12a8 8 0 102.3-5.6M4 4v4h4M12 8v4l3 2",
 } as const;
 </script>
 

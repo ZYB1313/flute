@@ -22,16 +22,21 @@
  * `queuePosition` 为数字时显示「前面约 N 个请求」；为 null 时只显示「正在排队」。
  * 绝不把 null 兜底成 0 或 1——那会让用户以为排在最前面，而 A5 明令算不出就不编。
  */
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { NButton, NInput } from "naive-ui";
 
 import AnswerSources from "@/components/ai/AnswerSources.vue";
+import NoteIcon from "@/components/notes/NoteIcon.vue";
+import NoteInsertPicker from "@/components/notes/NoteInsertPicker.vue";
 import SaveToNote from "@/components/notes/SaveToNote.vue";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import AiChartLauncher from "@/components/ai/charts/AiChartLauncher.vue";
 import { AI_INPUT_MAX_CHARS, useAiStore } from "@/stores/ai";
 
 const store = useAiStore();
+
+/** V4.3.0 插入位置模式：正在往笔记里放的那条回答。 */
+const placing = ref<string | null>(null);
 
 /** 是否正在等（排队或出字）——决定输入框禁用与取消按钮显隐。 */
 const busy = computed(() => store.status === "streaming" || store.status === "queued");
@@ -103,13 +108,17 @@ function questionFor(index: number): string {
             :slug="store.spaceSlug"
             :sources="message.sources"
           />
-          <SaveToNote
-            v-if="message.content.trim() && !(busy && index === store.messages.length - 1)"
-            :slug="store.spaceSlug ?? ''"
-            :question="questionFor(index)"
-            :answer="message.content"
-            :sources="message.sources ?? []"
-          />
+          <div v-if="message.content.trim() && !(busy && index === store.messages.length - 1)" class="ai-panel__keep">
+            <SaveToNote
+              :slug="store.spaceSlug ?? ''"
+              :question="questionFor(index)"
+              :answer="message.content"
+              :sources="message.sources ?? []"
+            />
+            <button type="button" class="note-btn note-btn--small" data-test="ai-insert-place" @click="placing = message.content">
+              <NoteIcon name="place" />插到笔记里…
+            </button>
+          </div>
           <AiChartLauncher
             v-if="message.content.trim()"
             :question="questionFor(index)"
@@ -152,6 +161,8 @@ function questionFor(index: number): string {
         </NButton>
       </div>
     </div>
+
+    <NoteInsertPicker v-if="placing" :content="placing" @close="placing = null" />
 
     <div class="ai-panel__composer">
       <NInput
@@ -218,6 +229,19 @@ function questionFor(index: number): string {
   line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ai-panel__keep {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+  white-space: normal;
+}
+
+.ai-panel__keep :deep(.save-note) {
+  margin-top: 0;
 }
 
 .ai-panel__bubble--user {

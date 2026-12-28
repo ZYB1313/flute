@@ -19,12 +19,14 @@ import {
   restoreNoteVersion,
   uploadNoteImage,
   type LinkTarget,
+  type NoteDetail,
   type NoteListItem,
 } from "@/api/notes";
 import FolderPicker from "@/components/notes/FolderPicker.vue";
 import NoteAiPanel from "@/components/notes/NoteAiPanel.vue";
 import NoteFormula from "@/components/notes/NoteFormula.vue";
 import NoteIcon from "@/components/notes/NoteIcon.vue";
+import NoteInsertPicker from "@/components/notes/NoteInsertPicker.vue";
 import NoteHistory from "@/components/notes/NoteHistory.vue";
 import NoteLinkPanel from "@/components/notes/NoteLinkPanel.vue";
 import NoteModulePanel from "@/components/notes/NoteModulePanel.vue";
@@ -87,6 +89,9 @@ const removed = ref<{ id: string; title: string } | null>(null);
 const area = ref<HTMLTextAreaElement | null>(null);
 const preview = ref<InstanceType<typeof NotePreview> | null>(null);
 const titleBox = ref<HTMLInputElement | null>(null);
+const aiPanel = ref<InstanceType<typeof NoteAiPanel> | null>(null);
+/** V4.3.0 插入位置模式：正在放进笔记的 AI 内容。 */
+const placing = ref<string | null>(null);
 
 const reader = useReaderStore();
 const editor = useNoteEditor((saved) => {
@@ -216,6 +221,30 @@ async function undoRemove(): Promise<void> {
 
 function insert(text: string, after = ""): void {
   body.value = insertAfter(body.value, after || selection.value, text);
+}
+
+/** 进入插入位置模式：先把正在写的存好，选位置看到的才是最新的正文。 */
+async function startPlace(text: string): Promise<void> {
+  if (note.value && !(await editor.flush())) return;
+  if (panelCovers()) panelOpen.value = false;
+  placing.value = text;
+}
+
+/** 插好了：插进的是正在写的这篇，就地换成新正文，不用再跳一次。 */
+function onPlaced(next: NoteDetail): void {
+  const current = note.value;
+  if (current && next.id === current.id) {
+    editor.show({ ...next, ai_results: current.ai_results });
+    placing.value = null;
+  }
+  void refresh();
+}
+
+/** 选中正文后旁边的「问 AI」：打开侧栏 AI 页，光标进提问框。 */
+function askAi(): void {
+  tab.value = "ai";
+  panelOpen.value = true;
+  void nextTick(() => aiPanel.value?.focusAsk());
 }
 
 async function link(target: LinkTarget): Promise<void> {
@@ -515,13 +544,12 @@ onBeforeUnmount(() => {
             <button v-for="m in MODES" :key="m.id" type="button" :aria-pressed="mode === m.id" :data-test="`note-${m.id}`" @click="mode = m.id">{{ m.label }}</button>
           </div>
           <div class="notes__group">
-            <button v-if="!isCompact" type="button" class="note-btn notes__focus" :aria-pressed="focus" title="只留纸面，按 Esc 退出" data-test="note-focus" @click="toggleFocus"><NoteIcon name="focus" />{{ focus ? "退出专注" : "专注" }}</button>
-            <button type="button" class="note-btn" :aria-pressed="panelOpen" data-test="note-panel" @click="panelOpen = !panelOpen"><NoteIcon name="panel" />AI、关联与历史</button>
+            <button type="button" class="note-btn note-btn--tool notes__focus" :aria-pressed="focus" title="只留纸面，按 Esc 退出" data-test="note-focus" @click="toggleFocus"><NoteIcon name="focus" /><span>{{ focus ? "退出专注" : "专注" }}</span></button>
           </div>
           <div class="notes__group">
-            <button type="button" class="note-btn" @click="router.push({ name: 'doc', params: { slug: note.slug, nodeId: note.id } })"><NoteIcon name="ask" />提问 / 测验</button>
-            <button type="button" class="note-btn" :aria-pressed="moving" data-test="note-move" @click="moving = !moving"><NoteIcon name="move" />移动</button>
-            <button type="button" class="note-btn note-btn--danger" data-test="note-delete" @click="remove"><NoteIcon name="trash" />删除</button>
+            <button type="button" class="note-btn note-btn--tool" title="提问 / 测验" @click="router.push({ name: 'doc', params: { slug: note.slug, nodeId: note.id } })"><NoteIcon name="ask" /><span>提问 / 测验</span></button>
+            <button type="button" class="note-btn note-btn--tool" title="移动" :aria-pressed="moving" data-test="note-move" @click="moving = !moving"><NoteIcon name="move" /><span>移动</span></button>
+            <button type="button" class="note-btn note-btn--tool note-btn--danger" title="删除" data-test="note-delete" @click="remove"><NoteIcon name="trash" /><span>删除</span></button>
           </div>
         </div>
         <p v-if="error" class="notes__error" role="alert">{{ error }}</p>
@@ -575,12 +603,36 @@ onBeforeUnmount(() => {
           <NotePreview ref="preview" :body="body" :titles="titles" :images="images" @open="go" @create="add($event)" />
         </div>
       </div>
+      <Transition name="note-fold">
+        <button
+          v-if="selection && !(panelOpen && tab === 'ai')"
+          type="button"
+          class="note-btn note-btn--main notes__ask"
+          data-test="note-ask-ai"
+          @mousedown.prevent
+          @click="askAi"
+        >
+          <NoteIcon name="explain" />问 AI 选中的 {{ selection.length }} 字
+        </button>
+      </Transition>
     </section>
     <div v-else-if="noteId && !error" class="notes__blank" role="status">
       <span class="notes__ghost" aria-hidden="true"><i /><i /><i /><i /></span>
       正在打开…
     </div>
 
+    <!-- 侧栏收起后贴在右边的把手：点开从右侧拉出抽屉。 -->
+    <button
+      v-if="note && !panelOpen"
+      type="button"
+      class="notes__handle"
+      aria-label="展开 AI、关联与历史"
+      :aria-expanded="false"
+      data-test="note-panel"
+      @click="panelOpen = true"
+    >
+      <NoteIcon name="panel" /><span>AI · 关联 · 历史</span>
+    </button>
     <Transition name="notes-veil">
       <div v-if="note && panelOpen" class="notes__veil" aria-hidden="true" @click="panelOpen = false" />
     </Transition>
@@ -591,11 +643,12 @@ onBeforeUnmount(() => {
         <div class="note-seg" role="tablist" :style="{ '--n': TABS.length, '--i': TABS.findIndex((t) => t.id === tab) }">
           <button v-for="t in TABS" :key="t.id" type="button" role="tab" :aria-selected="tab === t.id" :data-test="`note-tab-${t.id}`" @click="tab = t.id">{{ t.label }}</button>
         </div>
-        <button type="button" class="note-btn note-btn--small notes__tabs-close" @click="panelOpen = false">收起</button>
+        <button type="button" class="note-btn note-btn--small notes__tabs-close" data-test="note-panel-close" @click="panelOpen = false">收起</button>
       </div>
       <!-- v-show：切到别的页签时，正在生成的结果不能中断。 -->
       <NoteAiPanel
         v-show="tab === 'ai'"
+        ref="aiPanel"
         :key="note.id"
         :note-id="note.id"
         :slug="note.slug"
@@ -604,6 +657,7 @@ onBeforeUnmount(() => {
         :initial="note.ai_results ?? []"
         @insert="insert"
         @save-as="add"
+        @place="startPlace"
       />
       <NoteLinkPanel v-if="tab === 'links'" :note="note" @link="link" @open="go" @create="add($event)" />
       <NoteModulePanel v-if="tab === 'modules'" @insert="insert($event)" />
@@ -619,6 +673,13 @@ onBeforeUnmount(() => {
      </div>
     </aside>
     </Transition>
+    <NoteInsertPicker
+      v-if="placing"
+      :content="placing"
+      :preset-id="note?.id ?? null"
+      @done="onPlaced"
+      @close="placing = null"
+    />
   </div>
 </template>
 
@@ -946,11 +1007,189 @@ onBeforeUnmount(() => {
   display: none;
 }
 
-/* 平板与手机：一次一栏。侧栏从下方升上来，点外面就收起。 */
+/* 收起时贴在右边缘的把手（各种屏幕都一样）。 */
+.notes {
+  position: relative;
+}
+
+.notes__handle {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 7px;
+  border: 1px solid var(--c-border-strong);
+  border-right: 0;
+  border-radius: 12px 0 0 12px;
+  background: var(--c-bg-elev);
+  box-shadow: var(--shadow-2, var(--shadow-1));
+  color: var(--c-accent);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  translate: 0 -50%;
+  animation: notes-handle 280ms var(--ease-out-soft) both;
+  transition: padding var(--t-fast), background-color var(--t-fast);
+}
+
+.notes__handle span {
+  writing-mode: vertical-rl;
+  letter-spacing: 0.12em;
+}
+
+.notes__handle:hover {
+  padding-right: 11px;
+  background: var(--c-accent-soft);
+}
+
+@keyframes notes-handle {
+  from { translate: 100% -50%; }
+}
+
+/* 选中正文后的「问 AI」：浮在纸面右下角，不挡正在写的那一行。 */
+.notes__main {
+  position: relative;
+}
+
+.notes__ask {
+  position: absolute;
+  right: var(--sp-5);
+  bottom: calc(var(--sp-4) + env(safe-area-inset-bottom));
+  z-index: 4;
+  box-shadow: var(--shadow-3);
+}
+
+/* 平板与窄窗口：和电脑一样左边笔记夹、中间正文；侧栏改成从右侧拉出的抽屉。 */
 @media (max-width: 1180px) {
+  .notes {
+    --list-w: clamp(196px, 21vw, 240px);
+  }
+
+  .notes--open,
+  .notes--open.notes--panel {
+    grid-template-columns: var(--list-w) minmax(0, 1fr);
+    padding: var(--sp-2);
+  }
+
+  .notes--open.notes--focus,
+  .notes--open.notes--focus.notes--panel {
+    grid-template-columns: 0px minmax(0, 1fr);
+  }
+
+  .notes--open .notes__list {
+    padding: var(--sp-1) var(--sp-2) var(--sp-2) 0;
+  }
+
+  /* 工具只留图标（悬停或长按有文字提示），一行就放得下。 */
+  .note-btn--tool > span {
+    display: none;
+  }
+
+  .note-btn--tool {
+    width: 38px;
+    padding: 0;
+  }
+
+  .notes__write .note-btn--main,
+  .notes__write .note-btn--soft {
+    padding: 0 10px;
+  }
+
+  .notes__tools {
+    flex-wrap: nowrap;
+    gap: var(--sp-2);
+    margin-inline: calc(-1 * var(--sp-4));
+    padding: 2px var(--sp-4);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .notes__write,
+  .notes__group {
+    flex: none;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .notes__write {
+    gap: var(--sp-2);
+  }
+
+  /* 「写 / 看」最常用，放最前面，不用滑就点得到。 */
+  .notes__modes {
+    order: -1;
+  }
+
+  .notes__head {
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-4);
+  }
+
+  .notes__title {
+    font-size: 19px;
+  }
+
+  .notes__area,
+  .notes__preview {
+    padding: var(--sp-4) var(--sp-5) 18vh;
+  }
+
+  .notes__veil {
+    position: fixed;
+    inset: 0;
+    z-index: 59;
+    display: block;
+    background: rgb(10 14 20 / 32%);
+  }
+
+  .notes-veil-enter-active,
+  .notes-veil-leave-active {
+    transition: opacity 220ms ease;
+  }
+
+  .notes-veil-enter-from,
+  .notes-veil-leave-to {
+    opacity: 0;
+  }
+
+  .notes__panel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    width: min(420px, 92vw);
+    background: var(--c-bg-elev);
+    box-shadow: var(--shadow-3);
+  }
+
+  .notes__drawer {
+    width: 100%;
+    margin: 0;
+    padding-bottom: calc(var(--sp-5) + env(safe-area-inset-bottom));
+    border-width: 0 0 0 1px;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .notes-panel-enter-from,
+  .notes-panel-leave-to {
+    opacity: 1;
+    translate: 100% 0;
+  }
+}
+
+/* 竖着拿的小平板和手机：一次一栏，笔记夹从「笔记夹」按钮回去。 */
+@media (max-width: 767px) {
   .notes--open,
   .notes--open.notes--panel,
-  .notes--open.notes--focus {
+  .notes--open.notes--focus,
+  .notes--open.notes--focus.notes--panel {
     grid-template-columns: minmax(0, 1fr);
     padding: 0;
   }
@@ -970,82 +1209,13 @@ onBeforeUnmount(() => {
     display: none;
   }
 
-  /* 一行放不下就横着滑，不挤掉写字的地方。 */
-  .notes__tools {
-    flex-wrap: nowrap;
-    margin-inline: calc(-1 * var(--sp-4));
-    padding: 2px var(--sp-4);
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  /* 「写 / 看」最常用，放最前面，不用滑就点得到。 */
-  .notes__modes {
-    order: -1;
-  }
-
-  .notes__write,
-  .notes__group {
-    flex: none;
-    flex-wrap: nowrap;
-  }
-
-  .notes__head {
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-4);
-  }
-
-  .notes__title {
-    font-size: 19px;
-  }
-
   .notes__area,
   .notes__preview {
     padding: var(--sp-4) var(--sp-4) 18vh;
   }
 
-  .notes__veil {
-    position: fixed;
-    inset: 0;
-    z-index: 59;
-    display: block;
-    background: rgb(10 14 20 / 38%);
-  }
-
-  .notes-veil-enter-active,
-  .notes-veil-leave-active {
-    transition: opacity 220ms ease;
-  }
-
-  .notes-veil-enter-from,
-  .notes-veil-leave-to {
-    opacity: 0;
-  }
-
-  .notes__panel {
-    position: fixed;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 60;
-    height: 66vh;
-    border-radius: 18px 18px 0 0;
-    background: var(--c-bg-elev);
-    box-shadow: var(--shadow-3);
-  }
-
-  .notes__drawer {
-    width: 100%;
-    margin: 0;
-    border-width: 1px 0 0;
-    border-radius: 18px 18px 0 0;
-    box-shadow: none;
-  }
-
-  .notes-panel-enter-from,
-  .notes-panel-leave-to {
-    opacity: 1;
-    translate: 0 100%;
+  .notes__ask {
+    right: var(--sp-4);
   }
 }
 
@@ -1078,6 +1248,7 @@ onBeforeUnmount(() => {
   .notes__preview,
   .notes__ghost i,
   .notes__status i,
+  .notes__handle,
   .notes__drawer > :not(.notes__tabs) {
     animation: none;
   }

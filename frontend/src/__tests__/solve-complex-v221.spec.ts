@@ -116,6 +116,7 @@ import {
   submitSolveStep,
 } from "@/api/solve";
 import { useReaderStore } from "@/stores/reader";
+import { useSolveStore } from "@/stores/solve";
 import SolveView from "@/views/SolveView.vue";
 
 const mockedProblems = vi.mocked(fetchSolveProblems);
@@ -235,13 +236,12 @@ describe("SolveView：V2.2.1 复杂关键步气泡（需求④）", () => {
     wrapper.unmount();
   });
 
-  it("点「AI 帮我写」：reveal 带 include_anchor=true，代写进只读面板、学生框不被覆盖", async () => {
+  it("点「AI 帮我写」：reveal 带 include_anchor=true，代写填进本步自己的框", async () => {
     const wrapper = await mountAndGenerate();
     await wrapper.find('[data-test="solve-complex-assist-1"]').trigger("click");
     await flushPromises();
     expect(mockedReveal).toHaveBeenCalledWith("a1", 1, true);
-    expect(wrapper.find('[data-test="solve-routine-1"]').exists()).toBe(true);
-    expect(wrapper.text()).toContain("代写出的完整极限推导");
+    expect(useSolveStore().solvingSteps[0]!.latex).toContain("代写出的完整极限推导");
     wrapper.unmount();
   });
 
