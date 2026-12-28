@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flute — 把知识放回真实问题里</title>
-<meta name="description" content="Flute 是面向大学生的真实问题驱动知识学习（PBL）平台：把课程知识点放进数学建模、RoboMaster、大厂开源工程与科技前沿的真实场景，先遇到问题再学会知识。教材/论文/PDF 一键入库，费曼对话树、AI 大题陪写与改错训练，让知识因一个真实问题而被学会。">
-<meta property="og:title" content="Flute — 把知识放回真实问题里">
-<meta property="og:description" content="Flute 是面向大学生的真实问题驱动知识学习（PBL）平台：把课程知识点放进数学建模、RoboMaster、大厂开源工程与科技前沿的真实场景，先遇到问题再学会知识。教材/论文/PDF 一键入库，费曼对话树、AI 大题陪写与改错训练，让知识因一个真实问题而被学会。">
+<title>Flute — 用真实问题学会知识</title>
+<meta name="description" content="Flute 是面向大学生的 PBL 学习平台：数学建模、RoboMaster、开源工程里的真实大问题，拆成小问题逐个解决，用到哪个知识点学哪个。配有费曼对话树、AI 大题陪写、改错训练和自建知识库。">
+<meta property="og:title" content="Flute — 用真实问题学会知识">
+<meta property="og:description" content="Flute 是面向大学生的 PBL 学习平台：数学建模、RoboMaster、开源工程里的真实大问题，拆成小问题逐个解决，用到哪个知识点学哪个。配有费曼对话树、AI 大题陪写、改错训练和自建知识库。">
 <meta property="og:url" content="https://www.flutekb.cn/">
 <meta property="og:type" content="website">
 <!-- og:image 占位：暂无对外图床，不引用外部资产 -->
@@ -64,9 +64,6 @@ main{position:relative;z-index:1;background:#000}
 .sec-label{font-size:12px;letter-spacing:.3em;text-transform:uppercase;opacity:.45;margin:0 0 18px}
 .sec h2{font-size:clamp(26px,3.4vw,44px);font-weight:700;line-height:1.3;margin:0 0 clamp(28px,5vh,52px)}
 #why p{font-size:clamp(17px,1.5vw,22px);line-height:2;opacity:.85;margin:0}
-#why .lead{opacity:1;font-weight:700;font-size:clamp(22px,2.4vw,34px);margin-top:1.6em}
-#why .url{font-size:12px;opacity:.45;letter-spacing:.18em;margin-top:10px}
-#why .tail{opacity:.55;font-size:clamp(15px,1.3vw,19px);margin-top:1.4em}
 .grid{display:grid;gap:18px}
 #features .grid{grid-template-columns:repeat(3,1fr)}
 .card{border:1px solid rgba(255,255,255,.16);border-radius:10px;padding:26px 24px;transition:background .25s,color .25s,border-color .25s}
@@ -144,6 +141,17 @@ main{position:relative;z-index:1;background:#000}
 .dvh-card label{display:inline-flex;align-items:center;gap:6px;min-height:44px;font-size:13px;color:#b9bec9}
 @keyframes dvh-in{from{opacity:0;transform:translateY(28px) scale(.92)}}
 @media (prefers-reduced-motion:reduce){.dvh-card{animation:none}}
+#why .sec-label{font-size:12px;line-height:normal;opacity:.45;margin:0 0 18px}
+#why .steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:18px;counter-reset:none}
+#why .steps li{border-top:1.5px solid rgba(255,255,255,.85);padding-top:18px}
+#why .steps .idx{display:block;font-size:clamp(28px,3vw,44px);line-height:1;margin-bottom:14px;color:transparent;-webkit-text-stroke:1px rgba(255,255,255,.7)}
+#why .steps h3{font-size:clamp(18px,1.5vw,22px);font-weight:600;margin:0 0 8px}
+#why .steps p{font-size:14px;line-height:1.8;opacity:.72}
+#features .sub-h{font-size:clamp(20px,2vw,28px);margin:clamp(40px,7vh,72px) 0 clamp(20px,3vh,32px)}
+#features .grid+.sub-h+.grid{grid-template-columns:repeat(3,1fr)}
+#features .grid:first-of-type{grid-template-columns:repeat(4,1fr)}
+@media (max-width:900px),(max-aspect-ratio:1/1){#why .steps{grid-template-columns:repeat(2,1fr)}#features .grid:first-of-type,#features .grid+.sub-h+.grid{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:560px){#why .steps,#features .grid:first-of-type,#features .grid+.sub-h+.grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -153,8 +161,8 @@ main{position:relative;z-index:1;background:#000}
     <b>Flute</b>
   </a>
   <ul class="nav-links">
+    <li><a href="#why">怎么学</a></li>
     <li><a href="#features">功能</a></li>
-    <li><a href="#compare">对比</a></li>
     <li><a href="#products" data-test="nav-products">系列产品</a></li>
     <li><a href="#contact">联系</a></li>
     <li><a class="nav-cta" href="https://www.flutekb.cn/login">开始体验</a></li>
@@ -165,8 +173,8 @@ main{position:relative;z-index:1;background:#000}
   <canvas id="scene" aria-label="可旋转的玻璃立方体，拖动可旋转"></canvas>
   <div class="hero-fallback" id="hero-fallback" hidden aria-hidden="true">Flute</div>
   <div class="ui" id="hero-ui">
-    <h1 class="sr-only">Flute — 面向大学生的真实问题驱动知识学习平台</h1>
-    <p class="tagline">把知识放回真实问题里<strong>面向大学生的 PBL 学习平台</strong></p>
+    <h1 class="sr-only">Flute — 面向大学生的 PBL 学习平台</h1>
+    <p class="tagline">用真实问题学会知识<strong>面向大学生的 PBL 学习平台</strong></p>
     <div class="cta-row">
       <a class="cta" href="https://www.flutekb.cn/login">开始体验</a>
       <span class="cta-line"></span>
@@ -181,26 +189,33 @@ main{position:relative;z-index:1;background:#000}
 
 <main>
   <section class="sec" id="why">
-    <p class="sec-label">WHY FLUTE</p>
-    <h2>知识随手可得，为什么还是学不会？</h2>
-    <p>获取在暴跌：教材、论文、答案，一键即得。</p>
-    <p>内化却停滞：读不完、记不住，读完讲不出。</p>
-    <p>更不知道学了有什么用——知识与真实问题，始终隔着一层。</p>
-    <p class="lead">为此，Flute 出现了。</p>
-    <p class="url">www.flutekb.cn</p>
-    <p class="tail">把课程知识点放进数学建模、RoboMaster 竞赛、大厂开源工程与科技前沿的真实场景：<br>先遇到现有知识解决不了的问题，再顺着问题学会知识、解决问题、复盘沉淀。</p>
+    <p class="sec-label">HOW IT WORKS</p>
+    <h2>一个大问题，拆成几步解决</h2>
+    <ol class="steps">
+      <li><span class="idx">01</span><h3>遇到问题</h3><p>数学建模、RoboMaster、开源工程里的真实场景</p></li>
+      <li><span class="idx">02</span><h3>拆成小问题</h3><p>每个小问题约 20 分钟，做完一个点亮一个</p></li>
+      <li><span class="idx">03</span><h3>边做边学</h3><p>用到哪个知识点，就学哪个，直接链到教材章节</p></li>
+      <li><span class="idx">04</span><h3>复盘</h3><p>结项评审，到点提醒复习</p></li>
+    </ol>
   </section>
 
   <section class="sec" id="features">
     <p class="sec-label">FEATURES</p>
-    <h2>核心功能</h2>
+    <h2>做项目</h2>
     <div class="grid">
-      <article class="card"><span class="idx">01</span><h3>资料一键入库</h3><p>教材、讲义、论文、PDF、技术文档导入即成知识库，可对话、可考核，数据沉淀闭环</p></article>
-      <article class="card"><span class="idx">02</span><h3>费曼对话树 · 首创</h3><p>答错的地方长出可点击的追问分叉，上下文随时回溯，讲不清就是漏洞</p></article>
-      <article class="card"><span class="idx">03</span><h3>AI 大题陪写 · 首创</h3><p>关键步骤自己写，繁琐演算 AI 代写；分档提示，公式用自然语言输入</p></article>
-      <article class="card"><span class="idx">04</span><h3>改错题训练</h3><p>在错误解法里找茬改错，把薄弱点真正补上</p></article>
-      <article class="card card--soon"><span class="idx">COMING SOON</span><h3>AI 动画讲解</h3><p>选定知识点，直出教学动画</p></article>
-      <article class="card card--soon"><span class="idx">COMING SOON</span><h3>PBL 场景库</h3><p>20–30 分钟的真实问题单元，跨学科融合</p></article>
+      <article class="card"><span class="idx">01</span><h3>大问题与学习路径</h3><p>几个小问题连成一条路，进度一目了然</p></article>
+      <article class="card"><span class="idx">02</span><h3>微项目问题库</h3><p>按知识点、学科、难度和用时筛选</p></article>
+      <article class="card"><span class="idx">03</span><h3>讲解动画</h3><p>控制类工程课，参数可拖动</p></article>
+      <article class="card"><span class="idx">04</span><h3>我的项目本</h3><p>自己的课题：资料、卡点、下一步放在一处</p></article>
+    </div>
+    <h2 class="sub-h">学与练</h2>
+    <div class="grid">
+      <article class="card"><span class="idx">05</span><h3>费曼对话树 · 首创</h3><p>答错的地方长出追问分叉，可随时回溯</p></article>
+      <article class="card"><span class="idx">06</span><h3>AI 大题陪写 · 首创</h3><p>关键步自己写，繁琐演算 AI 补写</p></article>
+      <article class="card"><span class="idx">07</span><h3>改错题训练</h3><p>找错 → 看错因 → 重写，猜错不扣分</p></article>
+      <article class="card"><span class="idx">08</span><h3>自建知识库</h3><p>PDF · Word · Excel · Markdown · PPT</p></article>
+      <article class="card"><span class="idx">09</span><h3>笔记与手写公式</h3><p>文件夹整理，平板手写直接转公式</p></article>
+      <article class="card"><span class="idx">10</span><h3>图谱 · 标签 · 互动图解</h3><p>笔记之间的引用关系，AI 回答可生成可交互的图</p></article>
     </div>
   </section>
 
@@ -211,13 +226,13 @@ main{position:relative;z-index:1;background:#000}
       <article class="pcard" data-test="card-flute">
         <span class="badge">Web 平台</span>
         <h3>Flute</h3>
-        <p>面向大学生的真实问题驱动知识学习（PBL）平台：先在真实场景里遇到问题，再顺着问题学会知识、解决问题、复盘沉淀。</p>
+        <p>大问题、陪写、改错、自建库，浏览器打开即用</p>
         <a class="btn btn--solid" href="https://www.flutekb.cn/login" data-test="flute-cta">开始体验</a>
       </article>
       <article class="pcard" data-test="card-flard">
         <span class="badge">手机 App · Android</span>
         <h3>Flard</h3>
-        <p>导入自己的资料，AI 解析生成背诵卡片，每日设定时间督促背诵和复习。</p>
+        <p>资料生成背诵卡片，按时提醒复习</p>
         <p class="meta" id="flard-meta" aria-live="polite">正在获取最新版本…</p>
         <a class="btn is-loading" id="flard-download" data-test="flard-download"
            href="/api/v1/site/apk-download"
@@ -233,8 +248,8 @@ main{position:relative;z-index:1;background:#000}
     <table>
       <thead><tr><th>通用 AI 工具</th><th>应试刷题工具</th><th>Flute PBL</th></tr></thead>
       <tbody>
-        <tr><td>有问必答，答完即散</td><td>会解题，不问为什么</td><td>先遇真实问题，再学会知识</td></tr>
-        <tr><td>泛泛而谈，会编造</td><td>面向考试，学完即忘</td><td>库内讲解＋陪写＋改错，复盘沉淀</td></tr>
+        <tr><td>有问必答，答完即散</td><td>会解题，不问为什么</td><td>先遇到问题，再学知识</td></tr>
+        <tr><td>泛泛而谈，会编造</td><td>面向考试，学完即忘</td><td>讲解出自教材，做完有复盘</td></tr>
       </tbody>
     </table>
   </section>
@@ -245,9 +260,8 @@ main{position:relative;z-index:1;background:#000}
     <img class="qr" src="data:image/jpeg;base64,__QQ_QRCODE_BASE64__" alt="Flute社区QQ群二维码">
     <div>
       <h2>联系我们</h2>
-      <p class="lead">产品迭代与技术交流，都在这儿</p>
       <div class="foot-list">
-        <div><strong>Flute 社区</strong>（专注 Flute 产品迭代与技术交流）<span>QQ 群：1135980031</span></div>
+        <div><strong>Flute 社区</strong> <span>QQ 群：1135980031</span></div>
         <div><strong>邮箱：</strong><span>flute1266@qq.com</span></div>
         <div><strong>创作者爱发电：</strong><a href="https://afdian.com/a/karlin_0623" target="_blank" rel="noopener">https://afdian.com/a/karlin_0623</a></div>
         <div><strong>B站：</strong><span>KarlinKerman</span></div>
