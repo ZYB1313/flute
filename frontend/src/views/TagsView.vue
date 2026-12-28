@@ -169,9 +169,6 @@ onMounted(async () => {
     <div class="tags-view__inner">
       <header class="tags-view__head">
         <h1 class="tags-view__title">标签</h1>
-        <p class="tags-view__subtitle">
-          按主题浏览文档。
-        </p>
         <!-- v2.0.6 需求9：分书籍选择。默认全部书籍；选书后计数与详情页同书。 -->
         <div class="tags-view__controls">
           <NSelect

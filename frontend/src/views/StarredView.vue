@@ -144,9 +144,8 @@ onMounted(() => void load());
         </h1>
         <p class="starred-view__subtitle">
           <template v-if="!loading && !errorMsg">
-            共 {{ nodes.length }} 篇 · 覆盖全部知识库，按收藏时间倒序
+            共 {{ nodes.length }} 篇
           </template>
-          <template v-else>你收藏的笔记，覆盖全部知识库</template>
         </p>
       </header>
 

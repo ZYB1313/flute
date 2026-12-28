@@ -158,7 +158,6 @@ onMounted(() => {
   <div class="library">
     <header class="library__head">
       <h1>今天想弄明白哪个问题？</h1>
-      <p>每个问题都来自真实的竞赛或工程场景。选一个感兴趣的，边解决它，边把用到的知识学透。</p>
       <div class="library__search">
         <input
           v-model="word"
@@ -187,7 +186,6 @@ onMounted(() => {
     <section class="library__own" aria-label="我的项目本">
       <div class="library__own-copy">
         <p class="library__own-title">有自己的课题要推进？</p>
-        <p class="library__own-note">把资料、笔记和阶段产出收进同一个项目本，按自己的节奏推进。</p>
       </div>
       <router-link
         class="library__own-action"
@@ -220,7 +218,6 @@ onMounted(() => {
       >
         <small>到了该回想的时候</small>
         <strong>{{ reviewCount }} 项等你复习</strong>
-        <span>几分钟就好，趁还没忘</span>
       </router-link>
     </section>
 

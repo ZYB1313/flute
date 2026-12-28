@@ -176,6 +176,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  ui.clearLoginTheme();
   if (resendTimer) clearInterval(resendTimer);
   if (toastTimer) clearTimeout(toastTimer);
 });
@@ -350,16 +351,15 @@ async function submit(): Promise<void> {
       <div class="login__brand">
         <img class="login__logo" src="/flute-icon-dark.png" alt="Flute" />
         <h1 class="login__title">{{ siteName }}</h1>
-        <p class="login__positioning">面向大学生的学习知识库</p>
-        <p class="login__slogan">让知识被看见</p>
+        <p class="login__slogan">用真实问题学会知识</p>
       </div>
 
       <!-- V2.0.4：产品亮点与官网「核心功能」对齐（四条卖点）。 -->
       <ul class="login__features">
-        <li>资料一键入库 · 教材讲义导入即成知识库</li>
-        <li>费曼对话树 · 答错处长出可点击的追问分叉</li>
-        <li>AI 大题陪写 · 关键步自己写，演算 AI 代写</li>
-        <li>改错题训练 · 在错误解法里找茬，补上薄弱点</li>
+        <li>竞赛与工程里的大问题，拆成小问题逐个解决</li>
+        <li>费曼对话树</li>
+        <li>AI 大题陪写</li>
+        <li>改错题训练</li>
       </ul>
 
       <!-- Notice board (E8): operator-authored, rendered as ESCAPED text. The

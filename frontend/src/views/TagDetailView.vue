@@ -171,7 +171,6 @@ watch(
           <template v-if="!loading && !errorMsg">
             共 {{ nodes.length }} 篇笔记
           </template>
-          <template v-else>该标签下的笔记</template>
         </p>
       </header>
 

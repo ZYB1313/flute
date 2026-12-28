@@ -26,7 +26,7 @@ const state = computed(() => {
   >
     <span v-if="state" class="micro-card__state">{{ state }}</span>
     <strong class="micro-card__question">{{ card.question }}</strong>
-    <span class="micro-card__hook">{{ card.reason || card.hook }}</span>
+    <span v-if="card.reason" class="micro-card__hook">{{ card.reason }}</span>
     <span class="micro-card__knowledge">
       <span v-for="k in card.knowledge" :key="k">{{ k }}</span>
     </span>

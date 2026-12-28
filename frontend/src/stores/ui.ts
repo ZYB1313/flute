@@ -15,7 +15,9 @@ type FontScale = "small" | "medium" | "large";
 /** V2.1.1（契约14）：正文字体族四档（设置弹窗）。 */
 export type FontFamily = "system" | "serif" | "hei" | "kai";
 
-const THEME_KEY = "kbsite.ui.theme";
+// v4.2.0：换新键。旧键里的 "dark" 多半是登录页强制深色时顺手存下的（见
+// setThemeForLogin 旧实现），并非用户选择；换键让所有人重新从浅色开始。
+const THEME_KEY = "kbsite.ui.theme.v2";
 const FONT_KEY = "kbsite.ui.font";
 const FONT_FAMILY_KEY = "kbsite.ui.fontfamily";
 const SIDEBAR_KEY = "kbsite.ui.sidebar";
@@ -82,7 +84,9 @@ function readSidebarInitial(): boolean {
 
 export const useUiStore = defineStore("ui", () => {
   const themeMode = ref<ThemeMode>(
-    readStored<ThemeMode>(THEME_KEY, ["light", "dark", "system"], "system"),
+    // v4.2.0：进入页面默认浅色。不再跟随系统——旧版存下的 "system" 也按浅色处理，
+    // 只有用户亲手切到深色（存为 "dark"）才保持深色。
+    readStored<ThemeMode>(THEME_KEY, ["light", "dark"], "light"),
   );
   const fontScale = ref<FontScale>(
     readStored<FontScale>(FONT_KEY, ["small", "medium", "large"], "medium"),
@@ -170,7 +174,11 @@ export const useUiStore = defineStore("ui", () => {
    * Resolved here, in one place, so the DOM attribute below and the Naive UI
    * theme provider can never disagree about which palette is active.
    */
+  /** 登录页的临时深色：只影响呈现，不写进偏好，离开登录页即撤销。 */
+  const loginDark = ref(false);
+
   const resolvedTheme = computed<"light" | "dark">(() => {
+    if (loginDark.value) return "dark";
     if (themeMode.value !== "system") {
       return themeMode.value;
     }
@@ -269,6 +277,7 @@ export const useUiStore = defineStore("ui", () => {
    * 仍然保留（首次进入按系统决定），只是点击后转为显式选择。
    */
   function cycleTheme(): void {
+    loginDark.value = false;
     applyThemeWithReveal(resolvedTheme.value === "dark" ? "light" : "dark");
   }
 
@@ -279,9 +288,13 @@ export const useUiStore = defineStore("ui", () => {
    * 播一次全屏色块扫过会和页面自身的入场动画打架，观感是"闪一下"。
    */
   function setThemeForLogin(): void {
-    if (resolvedTheme.value !== "dark") {
-      themeMode.value = "dark";
-    }
+    // v4.2.0：旧实现把 themeMode 改成 dark 并持久化，登录后整站都成了深色。
+    loginDark.value = true;
+  }
+
+  /** 离开登录页：撤销临时深色，回到用户自己的偏好（默认浅色）。 */
+  function clearLoginTheme(): void {
+    loginDark.value = false;
   }
 
   function cycleFont(): void {
@@ -329,6 +342,7 @@ export const useUiStore = defineStore("ui", () => {
     fontSize,
     cycleTheme,
     setThemeForLogin,
+    clearLoginTheme,
     cycleFont,
     toggleSidebar,
   };

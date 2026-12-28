@@ -71,9 +71,6 @@ onMounted(() => void load());
         <div>
           <p class="mycharts__eyebrow">学习 · 我的图表</p>
           <h1 class="mycharts__title">我的图表</h1>
-          <p class="mycharts__sub">
-            每次生图都会把交互图解与当时的 AI 回答一起存进当前账号，只有你能看到。
-          </p>
         </div>
         <div v-if="!loading && !error" class="mycharts__count" aria-label="已保存图表数量">
           <strong>{{ charts.length }}</strong>

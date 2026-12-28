@@ -16,6 +16,7 @@ import { fetchMyPbl, type MyPbl } from "@/api/pbl";
 import { toApiError } from "@/api/client";
 import EmptyState from "@/components/common/EmptyState.vue";
 import NicknameDialog from "@/components/NicknameDialog.vue";
+import BigProblemStage from "@/components/pbl/BigProblemStage.vue";
 import { spacePaletteByIndex } from "@/composables/useSpacePalette";
 import { useAccessStore } from "@/stores/access";
 import { isNotesSlug } from "@/utils/noteText";
@@ -351,57 +352,8 @@ function openSelfBuild(): void {
 <template>
   <div class="home">
     <div class="home__inner">
-      <!-- V2.1.1（契约14）＋V2.1.2（需求1/4）：首屏米色点纸大卡
-           「今天做些什么，{昵称}？」。称呼带虚线下划线，点击弹昵称浮窗；
-           未设昵称退回邮箱。有进行中 attempt → 「继续这道题」；有待订正 →
-           次按钮「去订正」；都无 → 「开始一道新题」。书架网格保留其下。 -->
-      <section
-        class="home__hero"
-        aria-label="今天做些什么"
-        data-test="home-hero"
-        @pointermove="onHeroMove"
-      >
-        <span v-if="heroMeta" class="home__hero-meta" data-test="home-hero-meta">
-          {{ heroMeta }}
-        </span>
-        <h2 class="home__hero-title">
-          今天做些什么<template v-if="heroName">，<button
-            type="button"
-            class="home__hero-name"
-            title="点击修改昵称"
-            data-test="home-hero-nickname"
-            @click="nicknameOpen = true"
-          >{{ heroName }}</button></template>？
-        </h2>
-        <p class="home__hero-lead">
-          {{
-            inProgressAttempt
-              ? `上次的「${inProgressAttempt.title}」还没写完，接着动手。`
-              : pendingCorrection
-                ? "有一道错题等着订正：找错 → 说清 → 重写，猜错不扣分。"
-                : "选一道大题动手写，AI 陪你分步演算；写错的步骤自动进订正队列。"
-          }}
-        </p>
-        <div class="home__hero-actions">
-          <button
-            v-if="pendingCorrection"
-            class="home__hero-btn home__hero-btn--ghost"
-            type="button"
-            data-test="home-hero-correct"
-            @click="onHeroCorrect"
-          >
-            去订正
-          </button>
-          <button
-            class="home__hero-btn home__hero-btn--primary"
-            type="button"
-            data-test="home-hero-primary"
-            @click="onHeroPrimary"
-          >
-            {{ inProgressAttempt ? "继续这道题" : "开始一道新题" }}
-          </button>
-        </div>
-      </section>
+      <!-- v4.2.0：首屏改为大问题舞台（PBL 优先）。 -->
+      <BigProblemStage :name="heroName" @rename="nicknameOpen = true" />
 
       <!-- V2.1.2（需求6）：第三屏进行中项目条。青绿强调（--c-project），
            显示当前卡点与下一步；无项目时是轻量入口。数据在本机。 -->
@@ -456,31 +408,54 @@ function openSelfBuild(): void {
           继续推进
         </button>
       </section>
+
+      <!-- 练：大题陪写压成一条。一个主张、一条证据、一个动作。 -->
       <section
-        v-else
-        class="home__project-strip home__project-strip--empty"
-        aria-label="项目式学习"
-        data-test="home-project-strip"
+        class="home__hero"
+        aria-label="大题练习"
+        data-test="home-hero"
+        @pointermove="onHeroMove"
       >
-        <span class="home__project-tag">做 · 项目</span>
-        <span class="home__project-empty-text">
-          挑一个真实世界的问题，二十来分钟解决它，顺便把用到的知识学透。
-        </span>
+        <span class="home__hero-tag">练</span>
+        <div class="home__hero-body">
+          <h2 class="home__hero-title">
+            {{
+              inProgressAttempt
+                ? `「${inProgressAttempt.title}」`
+                : pendingCorrection
+                  ? "一道错题待订正"
+                  : "大题陪写"
+            }}
+          </h2>
+          <span v-if="heroMeta" class="home__hero-meta" data-test="home-hero-meta">
+            {{ heroMeta }}
+          </span>
+        </div>
         <button
-          class="home__project-open"
+          v-if="!inProgressAttempt && pendingCorrection"
+          class="home__hero-btn home__hero-btn--ghost"
           type="button"
-          data-test="home-project-entry"
-          @click="openHomeProject"
+          data-test="home-hero-correct"
+          @click="onHeroCorrect"
         >
-          挑一个问题
+          去订正
+        </button>
+        <button
+          v-else
+          class="home__hero-btn home__hero-btn--primary"
+          type="button"
+          data-test="home-hero-primary"
+          @click="onHeroPrimary"
+        >
+          {{ inProgressAttempt ? "继续这道题" : "开始一道新题" }}
         </button>
       </section>
 
       <header class="home__head">
         <div class="home__head-text">
           <h1 class="home__title">知识库</h1>
-          <p class="home__subtitle" role="status" data-test="home-manage-hint">
-            {{ manageMode ? manageHint || defaultHint : "选择一个知识库开始阅读" }}
+          <p v-if="manageMode" class="home__subtitle" role="status" data-test="home-manage-hint">
+            {{ manageHint || defaultHint }}
           </p>
         </div>
         <button
@@ -527,7 +502,6 @@ function openSelfBuild(): void {
             </span>
             <span class="space-card__body">
               <span class="space-card__name">自建库</span>
-              <span class="space-card__desc">上传文档，一键建成专属知识库</span>
               <span class="space-card__meta">
                 <span class="space-card__count">{{ access.isTrial ? "激活后可用" : "仅自己可见" }}</span>
               </span>
@@ -562,7 +536,6 @@ function openSelfBuild(): void {
             </span>
             <span class="space-card__body">
               <span class="space-card__name">我的笔记</span>
-              <span class="space-card__desc">写笔记、手写公式，用文件夹整理</span>
               <span class="space-card__meta">
                 <span class="notes-card__tag">仅自己可见</span>
               </span>
@@ -604,8 +577,8 @@ function openSelfBuild(): void {
           >
             <span class="space-card__body">
               <span class="space-card__name">{{ space.name }}</span>
-              <span class="space-card__desc">
-                {{ space.description || "暂无简介" }}
+              <span v-if="space.description" class="space-card__desc">
+                {{ space.description }}
               </span>
               <span class="space-card__meta">
                 <span class="space-card__count">{{ space.node_count }} 个条目</span>
@@ -718,22 +691,22 @@ function openSelfBuild(): void {
   padding: var(--sp-7) var(--sp-5) var(--sp-6);
 }
 
-/* ---- V2.1.1（契约14）：首屏米色点纸大卡（表面 B，与陪写/订正面板同配方） ---- */
+/* ---- v4.2.0：练习条（仍走米色点纸令牌，压成一行） ---- */
 .home__hero {
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-5);
-  padding: var(--sp-5);
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-6);
+  padding: var(--sp-3) var(--sp-4);
   border: 1px solid var(--c-paper-rule, var(--c-border));
-  border-radius: 18px;
+  border-radius: var(--r-md);
   background-color: var(--c-paper-bg, var(--c-bg-elev));
   background-image: radial-gradient(
     var(--c-paper-dot, var(--c-border)) 1px,
     transparent 1.4px
   );
   background-size: var(--paper-dot-gap, 22px) var(--paper-dot-gap, 22px);
-  box-shadow: var(--shadow-2);
   position: relative;
   isolation: isolate;
 }
@@ -758,6 +731,25 @@ function openSelfBuild(): void {
   opacity: 0.75;
 }
 
+.home__hero-tag {
+  flex: none;
+  padding: 2px var(--sp-2);
+  border-radius: var(--r-sm);
+  background: var(--c-accent);
+  color: var(--c-text-inverse);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+}
+
+.home__hero-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
 .home__hero-meta {
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
@@ -765,49 +757,9 @@ function openSelfBuild(): void {
 
 .home__hero-title {
   margin: 0;
-  font-size: var(--fs-2xl);
-  font-weight: 680;
-  letter-spacing: -0.015em;
+  font-size: var(--fs-base);
+  font-weight: 650;
   color: var(--c-text);
-}
-
-.home__hero-lead {
-  margin: 0;
-  font-size: var(--fs-sm);
-  color: var(--c-text-muted);
-  line-height: var(--lh-prose);
-}
-
-/* V2.1.2（需求4）：大字里的称呼——邮箱与昵称同等待遇，虚线下划线示意可点，
-   点击弹昵称浮窗。内联在 h2 里，字号继承标题。 */
-.home__hero-name {
-  padding: 0;
-  border: none;
-  border-bottom: 2px dashed var(--c-text-muted);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  transition: border-color 200ms ease, color 200ms ease;
-}
-
-.home__hero-name:hover {
-  border-bottom-color: var(--c-accent);
-  color: var(--c-accent);
-}
-
-.home__hero-name:focus-visible {
-  outline: 2px solid var(--c-accent);
-  outline-offset: 2px;
-}
-
-/* 按钮都在卡片右下角：主按钮实心蓝，次按钮描边。 */
-.home__hero-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-3);
-  margin-top: var(--sp-3);
-  flex-wrap: wrap;
 }
 
 .home__hero-btn {

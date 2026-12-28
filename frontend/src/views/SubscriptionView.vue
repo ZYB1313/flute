@@ -239,9 +239,6 @@ onMounted(() => {
       <header class="sub__head">
         <div>
           <h1 class="sub__title">订阅</h1>
-          <p class="sub__subtitle">
-            Credits 是平台通用货币：购买加 Credits，各功能按下方费率消耗
-          </p>
         </div>
         <NButton size="small" secondary @click="goSelfBuild">去自建库</NButton>
       </header>

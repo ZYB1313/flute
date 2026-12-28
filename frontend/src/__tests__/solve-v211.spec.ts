@@ -54,6 +54,12 @@ vi.mock("@/api/solve", () => ({
   fetchSolveCorrectAssist: vi.fn(),
 }));
 
+vi.mock("@/api/pbl", () => ({
+  fetchMyPbl: vi.fn().mockRejectedValue(new Error("off")),
+  fetchPaths: vi.fn().mockRejectedValue(new Error("off")),
+  fetchFacets: vi.fn().mockRejectedValue(new Error("off")),
+}));
+
 vi.mock("@/api/content", () => ({
   listSpaces: vi.fn().mockResolvedValue([]),
   deleteManagedSpaces: vi.fn(),
@@ -519,7 +525,8 @@ describe("HomeView：V2.1.1 首屏「今天动手做什么」大卡（契约14�
     await flushPromises();
     const hero = wrapper.find('[data-test="home-hero"]');
     expect(hero.exists()).toBe(true);
-    expect(hero.text()).toContain("今天做些什么");
+    // v4.2.0：练习条压成一行，标题即进行中的题名。
+    expect(hero.text()).toContain("求极限");
     const primary = wrapper.find('[data-test="home-hero-primary"]');
     expect(primary.text()).toBe("继续这道题");
     expect(wrapper.find('[data-test="home-hero-correct"]').exists()).toBe(false);
@@ -530,7 +537,8 @@ describe("HomeView：V2.1.1 首屏「今天动手做什么」大卡（契约14�
     wrapper.unmount();
   });
 
-  it("有待订正：次按钮「去订正」带 space/item 跳订正；主按钮仍是继续/新题", async () => {
+  // v4.2.0：一块只给一个动作——有进行中的题时只给「继续这道题」，订正让位。
+  it("有进行中又有待订正：只给「继续这道题」一个动作", async () => {
     mockedRecent.mockResolvedValue(
       recentPayload({
         attempts: [structuredClone(RECENT_ATTEMPT)] as never,
@@ -540,28 +548,24 @@ describe("HomeView：V2.1.1 首屏「今天动手做什么」大卡（契约14�
     const { wrapper, router } = mountHome();
     await flushPromises();
     expect(wrapper.find('[data-test="home-hero-primary"]').text()).toBe("继续这道题");
-    const ghost = wrapper.find('[data-test="home-hero-correct"]');
-    expect(ghost.exists()).toBe(true);
-    expect(ghost.text()).toBe("去订正");
-    await ghost.trigger("click");
-    await flushPromises();
-    expect(router.currentRoute.value.name).toBe("correct");
-    expect(router.currentRoute.value.query).toEqual({ space: "book-a", item: "e1" });
+    expect(wrapper.find('[data-test="home-hero-correct"]').exists()).toBe(false);
+    expect(router.currentRoute.value.name).not.toBe("correct");
     wrapper.unmount();
   });
 
-  it("只有待订正（无进行中）：主按钮「开始一道新题」＋次按钮「去订正」", async () => {
+  it("只有待订正（无进行中）：唯一动作「去订正」带 space/item 跳订正", async () => {
     mockedRecent.mockResolvedValue(
       recentPayload({ error_items: [structuredClone(RECENT_ERROR)] as never }),
     );
     const { wrapper, router } = mountHome();
     await flushPromises();
-    expect(wrapper.find('[data-test="home-hero-primary"]').text()).toBe("开始一道新题");
-    expect(wrapper.find('[data-test="home-hero-correct"]').exists()).toBe(true);
-    await wrapper.find('[data-test="home-hero-primary"]').trigger("click");
+    expect(wrapper.find('[data-test="home-hero-primary"]').exists()).toBe(false);
+    const ghost = wrapper.find('[data-test="home-hero-correct"]');
+    expect(ghost.text()).toBe("去订正");
+    await ghost.trigger("click");
     await flushPromises();
-    expect(router.currentRoute.value.name).toBe("solve");
-    expect(router.currentRoute.value.query).toEqual({});
+    expect(router.currentRoute.value.name).toBe("correct");
+    expect(router.currentRoute.value.query).toEqual({ space: "book-a", item: "e1" });
     wrapper.unmount();
   });
 
@@ -778,8 +782,9 @@ describe("AppHeader / UserSettingsDialog：V2.1.1 设置入口与分组（契约
     const wrapper = mount(AppHeader, { global: { plugins: [pinia, router] } });
     await flushPromises();
     const groups = wrapper.findAll(".app-header__nav-group-label").map((n) => n.text());
-    expect(groups).toEqual(["学", "练", "做"]);
-    const doGroup = wrapper.findAll(".app-header__nav-group")[2]!;
+    // v4.2.0：「做」（PBL）排到最前。
+    expect(groups).toEqual(["做", "练", "学"]);
+    const doGroup = wrapper.findAll(".app-header__nav-group")[0]!;
     expect(doGroup.find(".app-header__nav-item").text()).toContain("项目");
     expect(wrapper.find('[data-test="header-more"]').exists()).toBe(true);
     const iconBtns = wrapper.findAll(".app-header__icon-btn").map((n) => n.text());
@@ -973,14 +978,12 @@ describe("HomeView：V2.1.2 第三屏进行中项目条（需求6）", () => {
     return { wrapper: mount(HomeView, { global: { plugins: [router] } }), router };
   }
 
-  // V2.3.0 需求变更：入口改成「挑一个问题」，去微项目问题库。
-  it("无项目：轻量入口「挑一个问题」，点击去问题库", async () => {
+  // v4.2.0：首屏大问题舞台取代空项目条；取不到大问题时退回「挑一个问题」。
+  it("无项目也无大问题：舞台给「挑一个问题」，点击去问题库", async () => {
     const { wrapper, router } = mountHomeWithProjects();
     await flushPromises();
-    const strip = wrapper.find('[data-test="home-project-strip"]');
-    expect(strip.exists()).toBe(true);
-    expect(strip.text()).toContain("挑一个真实世界的问题");
-    const entry = wrapper.find('[data-test="home-project-entry"]');
+    expect(wrapper.find('[data-test="home-project-strip"]').exists()).toBe(false);
+    const entry = wrapper.find('[data-test="home-big-go"]');
     expect(entry.text()).toContain("挑一个问题");
     await entry.trigger("click");
     await flushPromises();

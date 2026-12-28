@@ -557,9 +557,7 @@ onMounted(async () => {
       <SolveModeTabs />
 
       <p class="solve__intro">
-        点「生成一道大题」，在弹窗里选一本书：<strong>你只写关键步骤</strong>（1-3 步），
-        常规计算由 AI 补写。写错会指出提示，卡住可点「提示」。<strong>「待确认」不是错误</strong>：
-        判不了的步骤不扣分，可以申诉复核。
+        <strong>你只写关键步骤</strong>，常规计算由 AI 补写。
       </p>
 
       <!-- 陪写入口：AI 生成一道知识应用大题（独立于下方互斥链，列表照常显示） -->

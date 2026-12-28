@@ -254,12 +254,12 @@ describe("V2.0.4：产品亮点对齐官网＋窄屏不再隐藏亮点/告示板
     return wrapper;
   }
 
-  it("亮点为官网核心功能四条，替换旧三条", async () => {
+  it("亮点四条，真实问题（PBL）排第一", async () => {
     const wrapper = await mountWithBoard();
     const items = wrapper.findAll(".login__features li");
     expect(items.length).toBe(4);
     const text = items.map((li) => li.text()).join("|");
-    expect(text).toContain("资料一键入库");
+    expect(items[0]!.text()).toContain("大问题");
     expect(text).toContain("费曼对话树");
     expect(text).toContain("AI 大题陪写");
     expect(text).toContain("改错题训练");

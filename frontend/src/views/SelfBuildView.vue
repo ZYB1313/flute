@@ -403,7 +403,7 @@ onBeforeUnmount(stopPolling);
       <header class="sb__head">
         <div>
           <h1 class="sb__title">自建库</h1>
-          <p class="sb__subtitle">上传 PDF、Word（.docx / .doc）、Excel（.xlsx / .xls / .csv）、Markdown（.md）或 PPT（.pptx / .ppt），可混合多选按序合并，平台自动解析成你的专属知识库（仅自己可见）</p>
+          <p class="sb__subtitle">PDF · Word · Excel · Markdown · PPT</p>
         </div>
         <div class="sb__head-actions">
           <!-- 醒目积分余额：点击进余额/订阅页（明细/订阅/须知）。 -->

@@ -1035,9 +1035,6 @@ onBeforeUnmount(() => {
     <header class="graph-view__head">
       <div class="graph-view__head-text">
         <h1 class="graph-view__title">知识图谱</h1>
-        <p class="graph-view__subtitle">
-          箭头由被引用的笔记指向引用它的笔记。单击打开笔记，双击进入其关联子图，拖拽节点可重新布局。
-        </p>
       </div>
 
       <!-- 1.2: book picker. 图谱恒为单书——下拉只列可见书目，切换即换书并刷新

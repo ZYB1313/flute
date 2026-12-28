@@ -146,11 +146,11 @@ function navActive(routeName: string): boolean {
 
 /** 方向计算使用的路由顺序（学组折叠/展开都覆盖）。 */
 const allNavItems = computed(() => [
+  { route: "project", label: "项目" },
+  ...solveNavItems.value,
   { route: "home", label: "首页" },
   ...expandedLearnItems,
   ...expandedGraphItems,
-  ...solveNavItems.value,
-  { route: "project", label: "项目" },
 ]);
 
 /**
@@ -556,6 +556,36 @@ watch(
         :style="{ transform: `translateX(${indicator.x}px)`, width: `${indicator.width}px` }"
         aria-hidden="true"
       />
+      <!-- v4.2.0：「做」（PBL）组排到最前，网站以真实问题为主线。 -->
+      <span class="app-header__nav-group app-header__nav-group--do">
+        <span class="app-header__nav-group-label app-header__nav-group-label--do" aria-hidden="true">做</span>
+        <button
+          class="app-header__nav-item"
+          :class="{ 'app-header__nav-item--active': navActive('project') }"
+          :data-active="navActive('project') ? 'true' : 'false'"
+          :aria-current="navActive('project') ? 'page' : undefined"
+          type="button"
+          data-test="header-nav-project"
+          @click="goRoute('project')"
+        >
+          <span class="app-header__nav-label">项目</span>
+        </button>
+      </span>
+      <span v-if="solveNavItems.length" class="app-header__nav-group">
+        <span class="app-header__nav-group-label" aria-hidden="true">练</span>
+        <button
+          v-for="item in solveNavItems"
+          :key="item.route"
+          class="app-header__nav-item"
+          :class="{ 'app-header__nav-item--active': navActive(item.route) }"
+          :data-active="navActive(item.route) ? 'true' : 'false'"
+          :aria-current="navActive(item.route) ? 'page' : undefined"
+          type="button"
+          @click="goRoute(item.route)"
+        >
+          <span class="app-header__nav-label">{{ item.label }}</span>
+        </button>
+      </span>
       <!-- 「学」组：三套内容叠在同一个网格里，组宽恒为最宽的一套；
            只淡入当前套，避免宽度裁切、文字重叠和底块反复回弹。 -->
       <span class="app-header__nav-group app-header__nav-group--learn">
@@ -637,37 +667,6 @@ watch(
             </span>
           </span>
         </span>
-      </span>
-      <span v-if="solveNavItems.length" class="app-header__nav-group">
-        <span class="app-header__nav-group-label" aria-hidden="true">练</span>
-        <button
-          v-for="item in solveNavItems"
-          :key="item.route"
-          class="app-header__nav-item"
-          :class="{ 'app-header__nav-item--active': navActive(item.route) }"
-          :data-active="navActive(item.route) ? 'true' : 'false'"
-          :aria-current="navActive(item.route) ? 'page' : undefined"
-          type="button"
-          @click="goRoute(item.route)"
-        >
-          <span class="app-header__nav-label">{{ item.label }}</span>
-        </button>
-      </span>
-      <!-- v2.1.2 需求6b：「做」（PBL 项目式学习）组入口。路由在任务6接入；
-           组容器同为静态 flex，滑动高亮块测量不受影响。 -->
-      <span class="app-header__nav-group">
-        <span class="app-header__nav-group-label app-header__nav-group-label--do" aria-hidden="true">做</span>
-        <button
-          class="app-header__nav-item"
-          :class="{ 'app-header__nav-item--active': navActive('project') }"
-          :data-active="navActive('project') ? 'true' : 'false'"
-          :aria-current="navActive('project') ? 'page' : undefined"
-          type="button"
-          data-test="header-nav-project"
-          @click="goRoute('project')"
-        >
-          <span class="app-header__nav-label">项目</span>
-        </button>
       </span>
     </nav>
 

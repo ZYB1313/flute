@@ -201,7 +201,6 @@ onBeforeUnmount(() => {
       <span class="coach__mark" aria-hidden="true">AI</span>
       <div>
         <h2 class="coach__title">AI 教练</h2>
-        <p>围绕你当前的演算和下一步，一次推进一个缺口。</p>
       </div>
     </div>
 

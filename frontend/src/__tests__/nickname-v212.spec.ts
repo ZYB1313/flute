@@ -22,6 +22,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory, createRouter } from "vue-router";
 
+import { greetingFor } from "@/utils/greeting";
+
 function src(rel: string): string {
   return readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf-8");
 }
@@ -270,14 +272,14 @@ describe("HomeView：大字称呼与快捷修改（需求1/4）", () => {
     return { wrapper: mount(HomeView, { global: { plugins: [router] } }), router };
   }
 
-  it("有昵称：大字「今天做些什么，小明？」；虚线按钮点击开浮窗；不自动弹", async () => {
+  it("有昵称：大字「{按时问候}，小明」；虚线按钮点击开浮窗；不自动弹", async () => {
     seedUser("小明");
     const { wrapper } = mountHome();
     await flushPromises();
 
-    const hero = wrapper.find('[data-test="home-hero"]');
-    expect(hero.text()).toContain("今天做些什么，");
-    expect(hero.text()).toContain("？");
+    // v4.2.0：称呼搬到首屏大问题舞台。
+    const hero = wrapper.find('[data-test="home-big"]');
+    expect(hero.text()).toContain(`${greetingFor()}，`);
     const name = wrapper.find('[data-test="home-hero-nickname"]');
     expect(name.exists()).toBe(true);
     expect(name.text()).toBe("小明");
@@ -323,20 +325,20 @@ describe("HomeView：大字称呼与快捷修改（需求1/4）", () => {
     second.wrapper.unmount();
   });
 
-  it("未登录：大字退化为「今天做些什么？」，无昵称按钮不弹浮窗", async () => {
+  it("未登录：大字只剩问候语，无昵称按钮不弹浮窗", async () => {
     const { wrapper } = mountHome();
     await flushPromises();
-    const hero = wrapper.find('[data-test="home-hero"]');
-    expect(hero.text()).toContain("今天做些什么？");
+    const hero = wrapper.find('[data-test="home-big"]');
+    expect(hero.find("h1").text()).toBe(greetingFor());
     expect(wrapper.find('[data-test="home-hero-nickname"]').exists()).toBe(false);
     expect(document.body.querySelector('[data-test="nickname-dialog"]')).toBeNull();
     wrapper.unmount();
   });
 
   it("源码契约：昵称按钮虚线下划线（邮箱与昵称同等待遇）", () => {
-    const home = src("../views/HomeView.vue");
-    expect(home).toContain("home__hero-name");
-    expect(home).toContain("dashed");
+    const stage = src("../components/pbl/BigProblemStage.vue");
+    expect(stage).toContain("stage__name");
+    expect(stage).toContain("dashed");
   });
 });
 

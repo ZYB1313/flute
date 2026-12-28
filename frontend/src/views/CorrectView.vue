@@ -304,8 +304,7 @@ onMounted(async () => {
       <SolveModeTabs />
 
       <p class="correct__intro">
-        三步订正：先自己找出第一个错步，再看错因解释，最后写出正确步骤。
-        猜错不扣分，判不了的步骤不扣分。
+        找错 → 看错因 → 重写，猜错不扣分。
       </p>
 
       <EmptyState
