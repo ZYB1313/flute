@@ -41,6 +41,10 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "robots_noindex",
         "icp_number",
         "footer_links",
+        # v4.2.0：官网宣传页页脚（联系方式条目）与上传的二维码元数据。
+        # landing_qr 只由 landing_service 写入；公开读取一律经其清洗。
+        "landing_footer",
+        "landing_qr",
         "smtp_host",
         "smtp_port",
         "smtp_user",

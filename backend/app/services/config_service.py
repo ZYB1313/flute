@@ -144,6 +144,7 @@ _JSON_VALUE_KEYS: Final[frozenset[str]] = frozenset(
         "shop_products",
         "login_notice",
         "footer_links",
+        "landing_footer",
         "pbl_credit_prices",
         "pbl_access_rules",
         "pbl_prompt_active",

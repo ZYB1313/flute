@@ -257,10 +257,10 @@ main{position:relative;z-index:1;background:#000}
 
 <footer class="foot" id="contact">
   <div class="foot-inner">
-    <img class="qr" src="data:image/jpeg;base64,__QQ_QRCODE_BASE64__" alt="Flute社区QQ群二维码">
+    <img class="qr" id="foot-qr" src="data:image/jpeg;base64,__QQ_QRCODE_BASE64__" alt="Flute社区QQ群二维码">
     <div>
-      <h2>联系我们</h2>
-      <div class="foot-list">
+      <h2 id="foot-title">联系我们</h2>
+      <div class="foot-list" id="foot-list">
         <div><strong>Flute 社区</strong> <span>QQ 群：1135980031</span></div>
         <div><strong>邮箱：</strong><span>flute1266@qq.com</span></div>
         <div><strong>B站：</strong><span>KarlinKerman</span></div>
@@ -685,11 +685,46 @@ void main(){
       if (timer) clearTimeout(timer);
     });
   }
-  timedFetch('/api/v1/site/config', 8000)
+  var cfg = timedFetch('/api/v1/site/config', 8000)
     .then(function (res) {
       if (!res.ok) throw new Error('HTTP ' + res.status);
       return res.json();
-    })
+    });
+  // v4.2.0：页脚联系方式与二维码由后台设置；取不到时保留页面自带的内容。
+  cfg.then(function (env) {
+    var f = env && env.data && env.data.landing_footer;
+    if (!f || !Array.isArray(f.items)) return;
+    var list = document.getElementById('foot-list');
+    var title = document.getElementById('foot-title');
+    var qr = document.getElementById('foot-qr');
+    if (title && f.title) title.textContent = f.title;
+    if (qr && typeof f.qr_url === 'string' && /^\/api\/v1\/site\/landing-qr/.test(f.qr_url)) qr.src = f.qr_url;
+    if (!list) return;
+    list.textContent = '';
+    f.items.forEach(function (it) {
+      var row = document.createElement('div');
+      var label = String(it.label || '');
+      if (label) {
+        var b = document.createElement('strong');
+        b.textContent = label;
+        row.appendChild(b);
+        if (!/[：:]$/.test(label)) row.appendChild(document.createTextNode(' '));
+      }
+      var url = String(it.url || '');
+      var v;
+      if (/^(https?:\/\/|mailto:)/i.test(url)) {
+        v = document.createElement('a');
+        v.href = url;
+        if (!/^mailto:/i.test(url)) { v.target = '_blank'; v.rel = 'noopener'; }
+      } else {
+        v = document.createElement('span');
+      }
+      v.textContent = String(it.value || url);
+      row.appendChild(v);
+      list.appendChild(row);
+    });
+  }).catch(function () {});
+  cfg
     .then(function (env) {
       var d = (env && env.data) || {};
       var version = String(d.apk_current_version || '').trim();

@@ -45,6 +45,7 @@ import {
 import { toApiError } from "@/api/client";
 import { checkSolveApkUpdate } from "@/api/adminConsole";
 import type { ConfigEntry, NoticeBoard, PublicSiteConfig } from "@/api/adminTypes";
+import LandingFooterCard from "@/components/admin/LandingFooterCard.vue";
 
 const message = useMessage();
 
@@ -537,6 +538,7 @@ interface CfgSection {
 
 const sections = computed<CfgSection[]>(() => [
   { id: "cfg-board", title: "登录页告示板" },
+  { id: "cfg-landing", title: "官网宣传页页脚" },
   ...GROUPS.map((group, i) => ({ id: `cfg-g${i}`, title: group.title })),
   ...(preview.value ? [{ id: "cfg-preview", title: "公开页面预览" }] : []),
 ]);
@@ -637,6 +639,9 @@ onBeforeUnmount(() => observer?.disconnect());
             <n-input v-model:value="board.link_text" placeholder="例如：前往爱发电" :disabled="!board.enabled" />
           </n-form-item>
         </n-card>
+
+        <!-- v4.2.0：官网宣传页页脚，独立保存。 -->
+        <LandingFooterCard />
 
         <!-- Schema-driven groups. -->
         <n-card

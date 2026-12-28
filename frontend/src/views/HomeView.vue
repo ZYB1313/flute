@@ -957,6 +957,8 @@ function openSelfBuild(): void {
   /* min(300px,100%)：窄容器里列宽不超出容器，所有卡片（含自建库）严格等宽。
      v2.1.2 需求6：间距降一档，书架不再松散。 */
   grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  /* v4.2.0：每行同高（取最高的一张），上下两行卡片不再错位。 */
+  grid-auto-rows: 1fr;
   gap: var(--sp-3);
 }
 
@@ -1155,9 +1157,10 @@ function openSelfBuild(): void {
 .space-card {
   position: relative;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--sp-3);
   width: 100%;
+  height: 100%;
   /* v2.1.2 需求6：内边距降档收紧；专属色边框常驻（不再等 hover）。 */
   padding: var(--sp-4);
   border: 1px solid color-mix(in srgb, var(--space-hue) 38%, var(--c-border));
@@ -1263,7 +1266,7 @@ function openSelfBuild(): void {
 /* 我的笔记：尺寸与书卡片一致，用主色填底，进首页第一眼就能看到。 */
 .notes-card {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--sp-3);
   width: 100%;
   height: 100%;

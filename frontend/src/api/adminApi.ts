@@ -11,7 +11,7 @@
  * audience token and sign out to the console, not the reading site.
  */
 
-import { adminGet, adminPost, adminPut, adminUpload } from "./adminClient";
+import { adminDelete, adminGet, adminPost, adminPut, adminUpload } from "./adminClient";
 import type {
   AdminConfigOut,
   AdminSpaceOut,
@@ -527,4 +527,40 @@ export function confirmTotp(code: string): Promise<{ recovery_codes: string[] }>
  */
 export function disableTotp(password: string): Promise<{ disabled: boolean }> {
   return adminPost<{ disabled: boolean }>("/admin/security/totp/disable", { password });
+}
+
+// ---------------------------------------------------------------------------
+// v4.2.0 官网宣传页页脚（联系方式与二维码）
+// ---------------------------------------------------------------------------
+
+export interface LandingContact {
+  label: string;
+  value: string;
+  /** 只有 http(s) 与 mailto 会生效，其它值服务端置空。 */
+  url: string;
+}
+
+export interface LandingFooter {
+  title: string;
+  items: LandingContact[];
+  /** 已上传二维码的公开地址；空串表示宣传页用自带的默认图。 */
+  qr_url: string;
+}
+
+export function getLandingFooter(): Promise<LandingFooter> {
+  return adminGet<LandingFooter>("/admin/config/landing-footer");
+}
+
+export function saveLandingFooter(footer: Pick<LandingFooter, "title" | "items">): Promise<unknown> {
+  return adminPut("/admin/config", { values: { landing_footer: footer } });
+}
+
+export function uploadLandingQr(file: File): Promise<LandingFooter> {
+  const form = new FormData();
+  form.append("file", file);
+  return adminUpload<LandingFooter>("/admin/config/landing-qr", form);
+}
+
+export function resetLandingQr(): Promise<LandingFooter> {
+  return adminDelete<LandingFooter>("/admin/config/landing-qr");
 }

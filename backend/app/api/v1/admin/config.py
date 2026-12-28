@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import CurrentAdmin
@@ -36,7 +36,7 @@ from app.core.deps import DbSession
 from app.models.enums import AuditAction
 from app.schemas.admin import ConfigBatchIn
 from app.schemas.common import ok
-from app.services import config_service
+from app.services import config_service, landing_service
 from app.services.audit import write_audit
 
 __all__ = ["router"]
@@ -100,6 +100,43 @@ async def put_all(
     )
 
     return ok({"written": written, "public": await config_service.public_payload(session)})
+
+
+@router.post("/landing-qr", summary="上传官网宣传页二维码")
+async def upload_landing_qr(
+    file: UploadFile, session: DbSession, current: CurrentAdmin
+) -> dict[str, Any]:
+    """替换宣传页页脚的二维码。按内容判定格式，只收 PNG/JPG/WebP，不超过 2 MB。"""
+    data = await file.read(landing_service.MAX_QR_BYTES + 1)
+    footer = await landing_service.save_qr(session, data, actor_id=current.user.id)
+    await write_audit(
+        session,
+        action=AuditAction.CONFIG_UPDATE,
+        actor_user_id=current.user.id,
+        target_type="site_config",
+        detail={"keys": ["landing_qr"]},
+    )
+    return ok(footer)
+
+
+@router.delete("/landing-qr", summary="恢复宣传页默认二维码")
+async def reset_landing_qr(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """删除上传的二维码，宣传页回到自带的默认图。"""
+    footer = await landing_service.clear_qr(session, actor_id=current.user.id)
+    await write_audit(
+        session,
+        action=AuditAction.CONFIG_UPDATE,
+        actor_user_id=current.user.id,
+        target_type="site_config",
+        detail={"keys": ["landing_qr"]},
+    )
+    return ok(footer)
+
+
+@router.get("/landing-footer", summary="读取宣传页页脚")
+async def get_landing_footer(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """后台表单用：与宣传页拿到的同一份清洗后的内容（含默认值）。"""
+    return ok(await landing_service.public_footer(session))
 
 
 @router.get("/public-preview", summary="预览公开配置")

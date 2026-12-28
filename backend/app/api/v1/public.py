@@ -43,7 +43,7 @@ from app.core.errors import NotFound
 from app.core.ratelimit import check_rate
 from app.schemas.admin import BuyerCodesIn
 from app.schemas.common import ok
-from app.services import config_service
+from app.services import config_service, landing_service
 from app.services.afdian_service import find_codes_by_email
 
 __all__ = ["router"]
@@ -83,7 +83,22 @@ async def site_config(session: DbSession) -> dict[str, Any]:
     """
     payload = await config_service.public_payload(session)
     payload["notice_board"] = await config_service.notice_board(session)
+    # v4.2.0：官网宣传页页脚，经 landing_service 清洗（链接只认 http(s)/mailto）。
+    payload["landing_footer"] = await landing_service.public_footer(session)
     return ok(payload)
+
+
+@router.get("/landing-qr", summary="官网宣传页页脚二维码")
+async def landing_qr(session: DbSession) -> FileResponse:
+    """后台上传的二维码图片；没上传过返回 404，页面继续用自带的默认图。
+
+    URL 带版本号（?v=），换图即换地址，所以可以放心长缓存。
+    """
+    found = await landing_service.qr_file(session)
+    if found is None:
+        raise NotFound("未设置二维码")
+    path, mime, _ = found
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
 
 
 @router.get("/apk-download", summary="本站镜像的 Android 安装包直链")
