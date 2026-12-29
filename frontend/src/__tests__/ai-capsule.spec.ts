@@ -341,13 +341,14 @@ describe("V2.0.1 需求10：费曼边栏开合与胶囊收放", () => {
       capsule.indexOf(".ai-capsule__resume {"),
       capsule.indexOf(".ai-capsule__resume:hover"),
     );
-    expect(block).toContain("background: var(--c-accent-soft)");
-    expect(block).toContain("border: 1px solid var(--c-accent)");
+    // v4.4.0 新拟态：与「答题窗口」同为凸起胶囊（同底色 + 两束投影）。
+    expect(block).toContain("background: var(--c-bg-elev)");
+    expect(block).toContain("box-shadow: var(--nm-raised-sm)");
     expect(block).toContain("flex: none");
     expect(block).toContain("white-space: nowrap");
-    // 不再自带玻璃底/阴影/独立居中（原 bar 外浮按钮样式已移除）。
+    // 不再自带玻璃底/独立居中（原 bar 外浮按钮样式已移除）；投影只有新拟态这一档。
     expect(block).not.toContain("backdrop-filter");
-    expect(block).not.toContain("box-shadow");
+    expect(block).not.toContain("var(--shadow-");
     expect(block).not.toContain("align-self");
     // 模板中按钮位于 bar 内（quiz-window 之后、send 之前）。
     const tpl = capsule.slice(capsule.indexOf("<template>"), capsule.indexOf("<style"));
@@ -418,10 +419,9 @@ describe("气泡渐隐与笔记可读性", () => {
     expect(capsule).toContain("overflow-y: auto");
     expect(capsule).toContain("pointer-events: auto");
     expect(capsule).toContain("max-height: 40vh");
-    // 气泡底色加深提高可读性（58% → 82%）。
-    expect(capsule).toContain("var(--c-bg-elev) 82%, transparent");
-    // 液态玻璃配方与项目既有一致。
-    expect(capsule).toContain("backdrop-filter: blur(28px) saturate(1.6)");
+    // v4.4.0 新拟态：气泡改实底凸起（不再半透明玻璃），正文不会透出来干扰阅读。
+    expect(capsule).toContain("box-shadow: var(--nm-raised-sm)");
+    expect(capsule).not.toContain("backdrop-filter");
   });
 
   it("点气泡广播展开事件并写右栏旗标（宽屏）", async () => {
@@ -531,7 +531,7 @@ describe("悬浮模式抽屉与气泡滚轮断链修复", () => {
     expect(rule).toMatch(/z-index:\s*3/);
     // 圆角卡片 + 阴影 + tokens 配色（深浅色随主题变量）。
     expect(rule).toContain("border-radius: var(--r-lg)");
-    expect(rule).toContain("box-shadow: var(--shadow-3)");
+    expect(rule).toContain("box-shadow: var(--nm-raised-lg)");
     expect(rule).toContain("var(--c-bg-elev)");
   });
 

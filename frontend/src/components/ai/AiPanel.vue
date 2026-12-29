@@ -254,6 +254,7 @@ function questionFor(index: number): string {
   align-self: flex-start;
   background: var(--c-bg-sunken);
   color: var(--c-text);
+  box-shadow: var(--nm-inset-sm);
 }
 
 /* v1.8：气泡进入/离开动效。 */

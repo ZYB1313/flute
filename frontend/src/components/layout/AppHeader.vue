@@ -811,9 +811,9 @@ watch(
   justify-content: center;
   gap: 4px;
   min-height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--c-border-strong);
-  border-radius: var(--r-md);
+  padding: 0 12px;
+  border: 1px solid var(--nm-edge);
+  border-radius: 999px;
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   font: inherit;
@@ -824,19 +824,21 @@ watch(
   transition:
     color 180ms ease,
     border-color 180ms ease,
-    background 180ms ease;
+    background 180ms ease,
+    box-shadow 160ms ease;
+  box-shadow: var(--nm-raised-sm);
 }
 
 .app-header__fullscreen:hover:not(:disabled) {
   color: var(--c-accent);
-  border-color: var(--c-accent);
-  background: var(--c-accent-soft);
 }
 
+.app-header__fullscreen:active:not(:disabled),
 .app-header__fullscreen[aria-pressed="true"] {
   color: var(--c-accent);
-  border-color: var(--c-accent);
-  background: var(--c-accent-soft);
+  border-color: transparent;
+  background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .app-header__fullscreen:disabled {
@@ -850,9 +852,10 @@ watch(
   align-items: center;
   gap: 5px;
   padding: 3px 10px;
-  border: 1px solid color-mix(in srgb, var(--c-accent) 45%, transparent);
+  border: 1px solid var(--nm-edge);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--c-accent) 14%, transparent);
+  background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
   color: var(--c-accent);
   font: inherit;
   font-size: var(--fs-xs);
@@ -860,8 +863,12 @@ watch(
   transition: background 200ms ease, transform 200ms ease;
 }
 
+.app-header__credits:active {
+  box-shadow: var(--nm-inset-sm);
+}
+
 .app-header__credits:hover {
-  background: color-mix(in srgb, var(--c-accent) 24%, transparent);
+  background: var(--c-bg-elev);
   transform: translateY(-1px);
 }
 
@@ -916,7 +923,7 @@ watch(
   padding: 6px;
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   box-shadow: var(--shadow-2);
 }
 
@@ -949,7 +956,8 @@ watch(
 }
 
 .app-header__menu-item:hover {
-  background: color-mix(in srgb, var(--c-accent) 12%, transparent);
+  background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .app-header {
@@ -958,8 +966,9 @@ watch(
   gap: var(--sp-3);
   height: var(--h-header);
   padding: 0 var(--sp-4);
-  background: var(--c-bg-elev);
-  border-bottom: 1px solid var(--c-border);
+  background: var(--c-bg);
+  border-bottom: 1px solid var(--nm-edge);
+  box-shadow: 0 6px 14px -10px var(--nm-dark);
   position: sticky;
   top: 0;
   z-index: var(--z-header);
@@ -1003,23 +1012,29 @@ watch(
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   margin-right: var(--sp-1);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-  background: var(--c-bg-sunken);
+  border: 1px solid var(--nm-edge);
+  border-radius: 50%;
+  background: var(--c-bg-elev);
   color: var(--c-text);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
+  transition: box-shadow 160ms ease, color 160ms ease;
 }
 
 .app-header__back:hover:not(:disabled) {
-  border-color: var(--c-accent);
   color: var(--c-accent);
+}
+
+.app-header__back:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .app-header__back:disabled {
   opacity: 0.4;
+  box-shadow: none;
   cursor: default;
 }
 
@@ -1039,8 +1054,10 @@ watch(
   align-items: center;
   gap: var(--sp-1);
   padding: 3px var(--sp-1);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
   flex: none;
 }
 
@@ -1124,9 +1141,10 @@ watch(
   top: 50%;
   height: 30px;
   margin-top: -15px;
-  border-radius: var(--r-md);
-  background: var(--c-accent-soft);
-  border: 1px solid color-mix(in srgb, var(--c-accent) 28%, transparent);
+  border-radius: 999px;
+  background: var(--c-bg-elev);
+  border: 1px solid var(--nm-edge);
+  box-shadow: var(--nm-raised-sm);
   opacity: 0;
   pointer-events: none;
   transition:
@@ -1148,7 +1166,7 @@ watch(
   height: 30px;
   padding: 0 var(--sp-3);
   border: 1px solid transparent;
-  border-radius: var(--r-md);
+  border-radius: 999px;
   background: none;
   color: var(--c-text-muted);
   cursor: pointer;
@@ -1172,6 +1190,7 @@ watch(
 
 .app-header__nav-item--active {
   color: var(--c-accent);
+  font-weight: 700;
 }
 
 .app-header__nav-label {
@@ -1197,17 +1216,17 @@ watch(
   gap: var(--sp-2);
   height: 32px;
   padding: 0 var(--sp-2);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   color: var(--c-text-faint);
   cursor: pointer;
   font-family: inherit;
   font-size: var(--fs-sm);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .app-header__search:hover {
-  border-color: var(--c-border-strong);
   color: var(--c-text-muted);
 }
 
@@ -1221,13 +1240,13 @@ watch(
 
 .app-header__kbd {
   flex: none;
-  border: 1px solid var(--c-border-strong);
-  border-bottom-width: 2px;
-  border-radius: var(--r-sm);
+  border: 1px solid var(--nm-edge);
+  border-radius: 6px;
   background: var(--c-bg-elev);
   padding: 0 5px;
   font-size: 10px;
   color: var(--c-text-faint);
+  box-shadow: 1px 1px 3px var(--nm-dark), -1px -1px 3px var(--nm-light);
 }
 
 .app-header__actions {
@@ -1239,14 +1258,15 @@ watch(
 
 /* 官网入口：描边胶囊，与实心反色的主题/字号开关区分层级。 */
 .app-header__more {
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 12px;
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
-  border: 1px solid var(--c-border-strong);
-  border-radius: var(--r-md);
-  background: transparent;
+  border: 1px solid var(--nm-edge);
+  border-radius: 999px;
+  background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
   color: var(--c-text-muted);
   font-size: var(--fs-xs);
   font-weight: 560;
@@ -1254,44 +1274,51 @@ watch(
   text-decoration: none;
   transition:
     color 200ms ease,
-    border-color 200ms ease,
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    box-shadow 160ms ease;
 }
 
 .app-header__more:hover {
   color: var(--c-accent);
-  border-color: var(--c-accent);
-  transform: translateY(-1px);
+  box-shadow: var(--nm-raised);
+}
+
+.app-header__more:active {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .app-header__icon-btn {
   /* 单行不换行：之前「浅色/字号」两个字被 30px 宽的方框挤成竖排两行，
      看着像溢出。文本标签需要按内容撑开宽度。 */
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 12px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   white-space: nowrap;
-  border: 1px solid transparent;
-  border-radius: var(--r-md);
+  border: 1px solid var(--nm-edge);
+  border-radius: 999px;
   cursor: pointer;
   font-size: var(--fs-xs);
   font-weight: 560;
   letter-spacing: 0.04em;
   font-family: inherit;
-  /* 与当前主题相反的底色：深色模式下按钮是浅色的、浅色模式下是深色的，
-     一眼可辨「这是能切的开关」，也避免与背景同色而看不见。 */
-  background: var(--c-text);
-  color: var(--c-bg);
+  /* v4.4.0：原先用反色实心块区分「开关」；新拟态下改由两束投影把它顶出来，
+     与底色同材质也一眼可辨，按下时整颗键压进去。 */
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  box-shadow: var(--nm-raised-sm);
   transition:
-    opacity 200ms ease,
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    color 200ms ease,
+    box-shadow 160ms ease;
 }
 
 .app-header__icon-btn:hover {
-  opacity: 0.85;
-  transform: translateY(-1px);
+  color: var(--c-accent);
+  box-shadow: var(--nm-raised);
+}
+
+.app-header__icon-btn:active {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .app-header__expire {
@@ -1302,11 +1329,17 @@ watch(
 
 .app-header__avatar-btn {
   border: 0;
-  background: none;
-  padding: 0;
+  background: var(--c-bg-elev);
+  padding: 3px;
   cursor: pointer;
   border-radius: 50%;
   line-height: 0;
+  box-shadow: var(--nm-raised-sm);
+  transition: box-shadow 160ms ease;
+}
+
+.app-header__avatar-btn:active {
+  box-shadow: var(--nm-inset-sm);
 }
 
 /* 1366–1440 单行顶栏加入两端全屏按钮后，搜索提前收成图标留出宽度。 */

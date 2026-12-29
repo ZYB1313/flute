@@ -978,6 +978,7 @@ onMounted(() => {
   background: var(--c-bg-sunken);
   color: var(--c-text-muted);
   font-size: var(--fs-sm);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .project__head-spacer {
@@ -992,10 +993,11 @@ onMounted(() => {
   gap: 8px;
   flex-wrap: wrap;
   padding: 6px 8px 6px 10px;
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   font-size: var(--fs-xs);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .project__sync-state {
@@ -1249,6 +1251,7 @@ onMounted(() => {
   background: var(--c-bg-sunken);
   color: var(--c-text-muted);
   font-size: var(--fs-xs);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .project-card__title {

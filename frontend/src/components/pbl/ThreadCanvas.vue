@@ -851,7 +851,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-1);

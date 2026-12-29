@@ -493,7 +493,7 @@ onBeforeUnmount(() => {
 .ink__canvas {
   width: 100%;
   height: clamp(180px, 30vh, 280px);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
@@ -503,6 +503,7 @@ onBeforeUnmount(() => {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+  box-shadow: var(--nm-raised);
 }
 
 .ink__canvas--grouping {
@@ -550,17 +551,19 @@ onBeforeUnmount(() => {
   background: var(--c-bg-sunken);
   color: var(--c-text);
   text-align: center;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .ink__source {
   width: 100%;
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font-family: var(--font-mono, monospace);
   font-size: 1rem;
+  box-shadow: var(--nm-raised);
 }
 
 .ink__result {
@@ -645,13 +648,18 @@ onBeforeUnmount(() => {
 .ink__btn {
   min-height: 44px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.ink__btn:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .ink__btn--small {

@@ -801,6 +801,7 @@ async function submit(): Promise<void> {
   padding: var(--sp-1);
   background: var(--c-bg-sunken);
   border-radius: var(--r-md);
+  box-shadow: var(--nm-inset-sm);
 }
 
 /* 滑动指示条：宽度占一半减去内边距，靠 translateX 在两个位置间平移。
@@ -1056,6 +1057,7 @@ async function submit(): Promise<void> {
   background: var(--c-bg-sunken);
   border: 1px dashed var(--c-border-strong);
   border-radius: var(--r-md);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .login__dev code {

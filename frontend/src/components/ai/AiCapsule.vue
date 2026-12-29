@@ -129,6 +129,18 @@ const placeholder = computed(() => {
   return "向 AI 提问，回车发送";
 });
 
+/**
+ * v4.4.0 呼吸光环的「回答中」档：问答流式/排队、费曼在出题、命题在生成时，
+ * 光环转得快、呼吸得急；其余时间慢转慢呼吸（待机）。
+ */
+const thinking = computed(
+  () =>
+    ai.status === "streaming" ||
+    ai.status === "queued" ||
+    feynman.status === "streaming" ||
+    quiz.status === "generating",
+);
+
 /** 气泡浮层可见：只有问答在胶囊里冒气泡。 */
 const bubblesVisible = computed(() => mode.value === "chat" && chatActive.value);
 
@@ -424,10 +436,21 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
         <div
           v-if="!barHidden"
           class="ai-capsule__bar"
-          :class="{ 'ai-capsule__bar--pick': mode === null }"
+          :class="{
+            'ai-capsule__bar--pick': mode === null,
+            'ai-capsule__bar--thinking': thinking,
+          }"
           data-test="capsule-bar"
+          :data-glow="thinking ? 'busy' : 'idle'"
           @click="onCapsuleClick"
         >
+          <!-- v4.4.0 Gemini 式呼吸光环：两层同色环交叉淡入淡出——
+               待机层慢转慢呼吸，回答层快转急呼吸。分两层而不是改同一层的
+               animation-duration，是因为中途改时长会让转角瞬间跳位。 -->
+          <span class="ai-capsule__halo" aria-hidden="true">
+            <span class="ai-capsule__halo-ring ai-capsule__halo-ring--idle" />
+            <span class="ai-capsule__halo-ring ai-capsule__halo-ring--busy" />
+          </span>
           <button
             v-if="mode"
             type="button"
@@ -564,26 +587,136 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   position: relative;
 }
 
-/* ---- 胶囊本体：液态玻璃（项目既有配方 blur(28px) saturate(1.6)） ---- */
+/* ---- 胶囊本体（v4.4.0）：新拟态凸起 + Gemini 式呼吸光环 ----
+   层次（isolation 建立独立层叠上下文）：
+     z -2  光环（彩色锥形渐变环 + 同色模糊光晕）
+     z -1  ::before 实底，把光环中间盖住，只露出 2px 彩边与外圈光晕
+     z  0  输入框与按钮
+   新拟态的两束投影画在 bar 自身上，位于以上所有层之下。 */
 .ai-capsule__bar {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  min-height: 52px;
-  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+  min-height: 54px;
+  padding: var(--sp-1) 6px var(--sp-1) var(--sp-3);
   border-radius: 999px;
-  border: 1px solid var(--c-border);
-  background: color-mix(in srgb, var(--c-bg-elev) 62%, transparent);
-  backdrop-filter: blur(28px) saturate(1.6);
-  -webkit-backdrop-filter: blur(28px) saturate(1.6);
-  box-shadow: var(--shadow-2);
+  border: none;
+  background: transparent;
+  box-shadow: var(--nm-raised);
   cursor: text;
-  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+  transition: box-shadow 240ms ease;
+}
+
+.ai-capsule__bar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--c-bg-elev);
+  box-shadow:
+    inset 1px 1px 0 var(--nm-edge),
+    inset -1px -1px 2px color-mix(in srgb, var(--nm-dark) 35%, transparent);
 }
 
 .ai-capsule__bar:focus-within {
-  border-color: var(--c-accent);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--nm-raised-lg);
+}
+
+/* ---- 呼吸光环 ---- */
+@property --ai-glow-angle {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 0deg;
+}
+
+.ai-capsule__halo {
+  position: absolute;
+  inset: -2px;
+  z-index: -2;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.ai-capsule__halo-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--ai-glow-angle),
+    #4f86f7,
+    #8f6cf0,
+    #d86aa8,
+    #f3a35b,
+    #4cc3c7,
+    #4f86f7
+  );
+  animation: ai-glow-spin var(--ai-spin) linear infinite;
+  transition: opacity 700ms ease;
+}
+
+/* 外圈光晕：同一张渐变放大模糊，按呼吸节奏明暗起伏。 */
+.ai-capsule__halo-ring::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  background: inherit;
+  filter: blur(var(--ai-blur));
+  animation: ai-glow-breathe var(--ai-breathe) ease-in-out infinite;
+}
+
+/* 待机：慢转（9s 一圈）、慢呼吸（4.8s 一次）、光晕柔弱。 */
+.ai-capsule__halo-ring--idle {
+  --ai-spin: 9s;
+  --ai-breathe: 4.8s;
+  --ai-blur: 10px;
+  --ai-glow-lo: 0.12;
+  --ai-glow-hi: 0.42;
+  opacity: 0.75;
+}
+
+/* 回答中：快转（1.6s 一圈）、急呼吸（1.1s 一次）、光晕更亮更散。 */
+.ai-capsule__halo-ring--busy {
+  --ai-spin: 1.6s;
+  --ai-breathe: 1.1s;
+  --ai-blur: 16px;
+  --ai-glow-lo: 0.4;
+  --ai-glow-hi: 0.95;
+  opacity: 0;
+}
+
+.ai-capsule__bar--thinking .ai-capsule__halo-ring--idle {
+  opacity: 0;
+}
+
+.ai-capsule__bar--thinking .ai-capsule__halo-ring--busy {
+  opacity: 1;
+}
+
+/* 聚焦输入时待机环稍微提亮，告诉读者「AI 在听」。 */
+.ai-capsule__bar:focus-within .ai-capsule__halo-ring--idle {
+  opacity: 1;
+}
+
+@keyframes ai-glow-spin {
+  to {
+    --ai-glow-angle: 360deg;
+  }
+}
+
+@keyframes ai-glow-breathe {
+  0%,
+  100% {
+    opacity: var(--ai-glow-lo);
+    transform: scale(0.985);
+  }
+  50% {
+    opacity: var(--ai-glow-hi);
+    transform: scale(1.015);
+  }
 }
 
 /* v2.1.2 需求5：未选模式整条是「选模式」入口，手型提示可点。 */
@@ -599,9 +732,10 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   flex: none;
   min-height: 32px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-accent);
+  border: none;
   border-radius: 999px;
-  background: var(--c-accent-soft);
+  background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
   color: var(--c-accent);
   font-size: var(--fs-sm);
   font-weight: 600;
@@ -647,22 +781,33 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   display: grid;
   place-items: center;
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: 42px;
+  height: 42px;
   border: none;
   border-radius: 50%;
   background: var(--c-accent);
   color: var(--c-text-inverse);
+  box-shadow: var(--nm-accent-raised);
   cursor: pointer;
-  transition: background var(--t-fast), opacity var(--t-fast);
+  transition:
+    background var(--t-fast),
+    opacity var(--t-fast),
+    box-shadow 160ms ease;
 }
 
 .ai-capsule__send:hover:not(:disabled) {
   background: var(--c-accent-hover);
 }
 
+.ai-capsule__send:active:not(:disabled) {
+  box-shadow: var(--nm-accent-pressed);
+}
+
+/* 禁用：不是变淡的蓝球，而是压进去的空槽。 */
 .ai-capsule__send:disabled {
-  opacity: 0.4;
+  background: var(--c-bg-sunken);
+  color: var(--c-text-faint);
+  box-shadow: var(--nm-inset-sm);
   /* 与输入框同理：禁用态点击穿透到 bar，未选模式点发送区也能拉抽屉。 */
   pointer-events: none;
 }
@@ -672,11 +817,12 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   display: inline-flex;
   align-items: center;
   flex: none;
-  min-height: 44px;
+  min-height: 40px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-accent);
+  border: none;
   border-radius: 999px;
-  background: var(--c-accent-soft);
+  background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
   color: var(--c-accent);
   font-size: var(--fs-sm);
   font-weight: 600;
@@ -691,17 +837,22 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   color: var(--c-text-inverse);
 }
 
+.ai-capsule__quiz-window:active {
+  box-shadow: var(--nm-inset-sm);
+}
+
 /* 需求10＋v2.0.5 需求2：回到费曼模式按钮——入条后与「答题窗口」同构
    （accent 边＋accent-soft 底胶囊，不再独立浮层/自带玻璃底与阴影）。 */
 .ai-capsule__resume {
   display: inline-flex;
   align-items: center;
   flex: none;
-  min-height: 44px;
+  min-height: 40px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-accent);
+  border: none;
   border-radius: 999px;
-  background: var(--c-accent-soft);
+  background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
   color: var(--c-accent);
   font-size: var(--fs-sm);
   font-weight: 600;
@@ -716,6 +867,10 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   color: var(--c-text-inverse);
 }
 
+.ai-capsule__resume:active {
+  box-shadow: var(--nm-inset-sm);
+}
+
 .ai-capsule__bubbles-toggle {
   display: inline-flex;
   align-items: center;
@@ -723,10 +878,11 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   flex: none;
   gap: 3px;
   min-height: 32px;
-  padding: 0 9px;
-  border: 1px solid var(--c-border);
+  padding: 0 10px;
+  border: none;
   border-radius: 999px;
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
   color: var(--c-text-muted);
   font: inherit;
   font-size: var(--fs-xs);
@@ -741,8 +897,10 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
 
 .ai-capsule__bubbles-toggle:hover {
   color: var(--c-accent);
-  border-color: var(--c-accent);
-  background: var(--c-accent-soft);
+}
+
+.ai-capsule__bubbles-toggle:active {
+  box-shadow: var(--nm-inset-sm);
 }
 
 /* ---- 模式抽屉 ----
@@ -758,12 +916,10 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   bottom: calc(100% + var(--sp-2));
   z-index: 3;
   border-radius: var(--r-lg);
-  border: 1px solid var(--c-border);
-  background: color-mix(in srgb, var(--c-bg-elev) 78%, transparent);
-  backdrop-filter: blur(28px) saturate(1.6);
-  -webkit-backdrop-filter: blur(28px) saturate(1.6);
-  box-shadow: var(--shadow-3);
-  padding: var(--sp-3);
+  border: 1px solid var(--nm-edge);
+  background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-lg);
+  padding: var(--sp-4);
 }
 
 .ai-capsule__drawer-title {
@@ -786,27 +942,36 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   gap: var(--sp-1);
   min-height: 44px;
   padding: var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
   color: var(--c-text);
   cursor: pointer;
   text-align: left;
-  transition: border-color var(--t-fast), background var(--t-fast);
+  transition: box-shadow 160ms ease, color var(--t-fast);
 }
 
 .ai-capsule__mode:hover {
-  border-color: var(--c-accent);
-  background: var(--c-accent-soft);
+  box-shadow: var(--nm-raised);
+}
+
+.ai-capsule__mode:hover .ai-capsule__mode-name {
+  color: var(--c-accent);
+}
+
+.ai-capsule__mode:active {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .ai-capsule__mode-mark {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  background: var(--c-accent-soft);
+  background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
   color: var(--c-accent);
   font-size: var(--fs-sm);
   font-weight: 700;
@@ -863,7 +1028,7 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   overflow-y: auto;
   overscroll-behavior: contain;
   pointer-events: auto;
-  padding: 0 var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   mask-image: linear-gradient(to bottom, transparent 0%, #000 12%);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 12%);
 }
@@ -876,10 +1041,9 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   max-width: 82%;
   padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-lg);
-  border: 1px solid var(--c-border);
-  background: color-mix(in srgb, var(--c-bg-elev) 82%, transparent);
-  backdrop-filter: blur(18px) saturate(1.4);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid var(--nm-edge);
+  background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
   color: var(--c-text);
   font-size: var(--fs-sm);
   line-height: var(--lh-tight);
@@ -888,9 +1052,12 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   transition: opacity var(--t-base);
 }
 
+/* 用户气泡是「压进去」的，AI 回答是「鼓出来」的——不靠颜色也分得清谁说的。 */
 .ai-capsule__bubble--user {
   align-self: flex-start;
-  background: color-mix(in srgb, var(--c-accent-soft) 82%, transparent);
+  border-color: transparent;
+  background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .ai-capsule__bubble-role {
@@ -979,6 +1146,12 @@ defineExpose({ mode, drawerOpen, selectMode, submit, expandPanel, openQuizWindow
   .ai-capsule__bubbles-toggle,
   .ai-capsule__bubble {
     transition: none;
+  }
+
+  /* 减少动态：光环停转、不呼吸，只保留静态彩边，回答中靠更亮的一层区分。 */
+  .ai-capsule__halo-ring,
+  .ai-capsule__halo-ring::after {
+    animation: none;
   }
 }
 </style>

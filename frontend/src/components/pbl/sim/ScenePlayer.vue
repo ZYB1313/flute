@@ -134,12 +134,17 @@ onBeforeUnmount(stop);
 }
 .player__btn {
   padding: 4px 12px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font-size: var(--fs-sm);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.player__btn:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 .player__btn:hover {
   border-color: var(--c-accent);

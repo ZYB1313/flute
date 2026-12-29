@@ -152,13 +152,14 @@ onBeforeUnmount(() => {
 .nlp__ask input {
   min-height: 44px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: 1rem;
   font-weight: 400;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .nlp__name {

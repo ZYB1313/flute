@@ -145,6 +145,7 @@ onBeforeUnmount(() => {
   background: var(--c-bg-sunken);
   overflow-wrap: anywhere;
   user-select: all;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .dc__items {

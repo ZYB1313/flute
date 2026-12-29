@@ -182,7 +182,7 @@ onBeforeUnmount(() => {
   max-height: min(80vh, 560px);
   overflow-y: auto;
   padding: var(--sp-5);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-3);
@@ -208,7 +208,7 @@ onBeforeUnmount(() => {
 .uset-close {
   width: 44px;
   height: 44px;
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: 50%;
   background: var(--c-bg-sunken);
   color: var(--c-text);
@@ -216,6 +216,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
   display: grid;
   place-items: center;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .uset-close:hover {
@@ -242,9 +243,10 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .uset-nickname-value {
@@ -291,7 +293,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 2px;
   padding: var(--sp-2);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   color: var(--c-text);
@@ -300,6 +302,7 @@ onBeforeUnmount(() => {
   transition:
     border-color 160ms ease,
     background-color 160ms ease;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .uset-option:hover {

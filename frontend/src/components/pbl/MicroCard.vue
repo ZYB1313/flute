@@ -44,7 +44,7 @@ const state = computed(() => {
   flex-direction: column;
   gap: var(--sp-2);
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
@@ -53,6 +53,7 @@ const state = computed(() => {
     border-color var(--t-fast),
     box-shadow 260ms var(--ease-out-soft),
     translate 260ms var(--ease-out-soft);
+  box-shadow: var(--nm-raised);
 }
 .micro-card:hover {
   border-color: var(--c-project);

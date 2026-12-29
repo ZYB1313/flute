@@ -152,13 +152,20 @@ async function confirm(): Promise<void> {
 .step-answer__confirm-btn {
   min-height: 40px;
   padding: 0 var(--sp-4);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.step-answer__toggle:active:not(:disabled),
+.step-answer__cancel:active:not(:disabled),
+.step-answer__confirm-btn:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 .step-answer__toggle:hover,
 .step-answer__cancel:hover {
@@ -204,11 +211,12 @@ async function confirm(): Promise<void> {
 .step-answer__content {
   width: 100%;
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-left: 3px solid var(--c-project);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   line-height: var(--lh-prose);
+  box-shadow: var(--nm-raised);
 }
 @media (pointer: coarse) {
   .step-answer__toggle,

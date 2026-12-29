@@ -593,7 +593,7 @@ async function lookupAfdianCode(): Promise<void> {
   gap: var(--sp-3);
   padding: var(--sp-5);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 18px;
   box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.6);
 }
@@ -635,11 +635,12 @@ async function lookupAfdianCode(): Promise<void> {
   overscroll-behavior: contain;
   padding: var(--sp-3) var(--sp-4);
   background: var(--c-bg-sunken);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   font-size: var(--fs-sm);
   line-height: 1.85;
   color: var(--c-text-muted);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .pf__scroll h3 {

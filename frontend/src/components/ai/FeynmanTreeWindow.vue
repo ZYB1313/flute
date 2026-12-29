@@ -84,7 +84,7 @@ function onUp(): void {
   max-height: 72vh;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   color: var(--c-text);

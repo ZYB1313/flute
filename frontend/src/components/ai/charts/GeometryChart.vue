@@ -921,7 +921,7 @@ const svgDesc = computed(() => {
   min-width: 0;
   min-height: 32px;
   padding: 3px 10px 3px 5px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 999px;
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
@@ -935,6 +935,7 @@ const svgDesc = computed(() => {
     border-color var(--t-fast),
     background-color var(--t-fast),
     color var(--t-fast);
+  box-shadow: var(--nm-raised);
 }
 
 .geo__step:hover {
@@ -962,6 +963,7 @@ const svgDesc = computed(() => {
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .geo__step.is-active .geo__step-num {
@@ -977,9 +979,10 @@ const svgDesc = computed(() => {
 .geo__panel {
   min-height: 76px;
   padding: var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 12px;
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .geo__panel-head {
@@ -1052,7 +1055,7 @@ const svgDesc = computed(() => {
   min-width: 0;
   min-height: 36px;
   padding: 5px 10px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 10px;
   background: var(--c-bg-elev);
   color: var(--c-text);
@@ -1066,6 +1069,7 @@ const svgDesc = computed(() => {
     border-color var(--t-fast),
     background-color var(--t-fast),
     color var(--t-fast);
+  box-shadow: var(--nm-raised);
 }
 
 .geo__nav:hover:not(:disabled) {

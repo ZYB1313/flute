@@ -378,6 +378,7 @@ onBeforeUnmount(() => {
   border: 1px dashed var(--c-border);
   border-radius: 10px;
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .coach__msg {
@@ -395,13 +396,14 @@ onBeforeUnmount(() => {
 
 .coach__msg-content {
   padding: 8px 10px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 4px 12px 12px 12px;
   background: var(--c-bg-elev);
   color: var(--c-text);
   font-size: var(--fs-xs);
   line-height: 1.7;
   overflow-wrap: anywhere;
+  box-shadow: var(--nm-raised);
 }
 
 .coach__msg-content :deep(.ai-md) {
@@ -460,6 +462,7 @@ onBeforeUnmount(() => {
   background: var(--c-bg-sunken);
   color: var(--c-text-faint);
   cursor: default;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .coach__error {
@@ -485,7 +488,7 @@ onBeforeUnmount(() => {
   max-height: 140px;
   resize: vertical;
   padding: 8px 9px;
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: 9px;
   outline: none;
   background: var(--c-bg-sunken);
@@ -493,6 +496,7 @@ onBeforeUnmount(() => {
   font: inherit;
   font-size: var(--fs-xs);
   line-height: 1.55;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .coach__composer textarea:focus {

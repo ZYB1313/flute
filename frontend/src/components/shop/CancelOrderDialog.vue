@@ -192,10 +192,11 @@ watch(
   align-items: baseline;
   gap: 5px 9px;
   padding: 12px 13px;
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: 12px;
   background: var(--c-bg-sunken);
   font-size: var(--fs-sm);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .cancel-order__summary-label {

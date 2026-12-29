@@ -1048,6 +1048,7 @@ const svgDesc = computed(() => {
   color: var(--c-text-muted);
   font-size: var(--fs-sm);
   line-height: 1.6;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .fp__controls {
@@ -1087,9 +1088,10 @@ const svgDesc = computed(() => {
   gap: 6px var(--sp-3);
   margin-top: 10px;
   padding: 8px 11px;
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: 12px;
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .fp__probe-title {
@@ -1171,7 +1173,7 @@ const svgDesc = computed(() => {
   flex: 0 0 auto;
   min-height: 32px;
   padding: 4px 11px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 9px;
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
@@ -1184,6 +1186,7 @@ const svgDesc = computed(() => {
     color var(--t-fast),
     background-color var(--t-fast),
     border-color var(--t-fast);
+  box-shadow: var(--nm-raised);
 }
 
 .fp__reset:hover:not(:disabled) {

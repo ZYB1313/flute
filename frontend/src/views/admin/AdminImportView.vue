@@ -521,6 +521,7 @@ onMounted(() => {
   background: var(--c-bg-sunken);
   cursor: pointer;
   text-align: center;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .import__drop--has {

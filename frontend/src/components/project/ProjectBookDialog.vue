@@ -246,7 +246,7 @@ onBeforeUnmount(() => {
   width: min(34rem, 100%);
   max-height: min(76dvh, 640px);
   overflow: hidden;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 20px;
   background: var(--c-bg-elev);
   box-shadow: 0 28px 80px rgb(10 18 32 / 28%);
@@ -296,6 +296,7 @@ onBeforeUnmount(() => {
   font: inherit;
   font-size: 21px;
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .book-modal__close:hover {
@@ -321,9 +322,10 @@ onBeforeUnmount(() => {
 
 .book-modal__item {
   padding: 11px 11px 11px 13px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 14px;
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .book-modal__item.is-current {
@@ -379,13 +381,14 @@ onBeforeUnmount(() => {
 .book-modal__btn {
   min-height: 34px;
   padding: 0 10px;
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: 9px;
   background: var(--c-bg-sunken);
   color: var(--c-text-muted);
   font: inherit;
   font-size: var(--fs-xs);
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .book-modal__btn:hover:not(:disabled) {
@@ -456,6 +459,7 @@ onBeforeUnmount(() => {
   padding: 12px 18px;
   border-top: 1px solid var(--c-border);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .book-modal__foot span {

@@ -302,6 +302,7 @@ onBeforeUnmount(() => controller?.abort());
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   white-space: pre-wrap;
+  box-shadow: var(--nm-inset-sm);
 }
 .coach__form {
   display: flex;

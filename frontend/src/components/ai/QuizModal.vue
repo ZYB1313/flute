@@ -596,11 +596,12 @@ function onAddReview(index: number): void {
 .quiz-modal__close {
   min-height: 32px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--sp-2);
   background: var(--c-bg-sunken);
   color: var(--c-text);
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .quiz-modal__body {
@@ -631,12 +632,13 @@ function onAddReview(index: number): void {
 .quiz-modal__choice {
   min-height: 44px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--sp-2);
   background: var(--c-bg-sunken);
   color: var(--c-text);
   text-align: left;
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .quiz-modal__choice small {
@@ -663,12 +665,13 @@ function onAddReview(index: number): void {
   min-width: 44px;
   min-height: 44px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--sp-2);
   background: var(--c-bg-sunken);
   color: var(--c-text);
   font: inherit;
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .quiz-modal__step:disabled {
@@ -789,7 +792,7 @@ function onAddReview(index: number): void {
 .quiz-modal__dot--nav {
   width: 34px;
   height: 34px;
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   background: var(--c-bg-sunken);
   color: var(--c-text-muted);
@@ -797,6 +800,7 @@ function onAddReview(index: number): void {
   font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .quiz-modal__dot--nav.quiz-modal__dot--answered {
@@ -839,7 +843,7 @@ function onAddReview(index: number): void {
 .quiz-modal__option {
   min-height: 44px;
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--sp-2);
   background: var(--c-bg-sunken);
   color: var(--c-text);
@@ -847,6 +851,7 @@ function onAddReview(index: number): void {
   line-height: 1.6;
   cursor: pointer;
   word-break: break-word;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .quiz-modal__option--selected {
@@ -863,11 +868,12 @@ function onAddReview(index: number): void {
 .quiz-modal__navbtn {
   min-height: 44px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--sp-2);
   background: var(--c-bg-sunken);
   color: var(--c-text);
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .quiz-modal__navbtn:disabled {
@@ -926,12 +932,13 @@ function onAddReview(index: number): void {
 .quiz-modal__mode-btn {
   flex: 1;
   min-height: 40px;
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: 8px;
   background: var(--c-bg-sunken);
   color: var(--c-text);
   cursor: pointer;
   font-size: 14px;
+  box-shadow: var(--nm-inset-sm);
 }
 .quiz-modal__mode-btn--active {
   background: var(--c-accent);
@@ -966,11 +973,12 @@ function onAddReview(index: number): void {
   align-self: flex-start;
   min-height: 44px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--sp-2);
   background: var(--c-bg-sunken);
   color: var(--c-text);
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .quiz-modal__review:disabled {

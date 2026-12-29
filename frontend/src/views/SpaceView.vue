@@ -223,10 +223,11 @@ function open(nodeId: string): void {
   list-style: none;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   overflow: hidden;
+  box-shadow: var(--nm-raised);
 }
 
 .doc-row {

@@ -497,8 +497,9 @@ onMounted(() => {
   font-size: var(--fs-xs);
   line-height: 1.6;
   background: var(--c-bg-sunken);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .orders__modal-hint {
@@ -518,6 +519,7 @@ onMounted(() => {
   background: var(--c-bg-sunken);
   border: 1px dashed var(--c-border-strong);
   border-radius: var(--r-md);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .orders__issued-code code {

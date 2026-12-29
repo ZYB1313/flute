@@ -805,9 +805,10 @@ onBeforeUnmount(() => observer?.disconnect());
   max-height: calc(100vh - 140px);
   overflow-y: auto;
   padding: var(--sp-2);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .cfg__nav-item {
@@ -914,8 +915,9 @@ onBeforeUnmount(() => observer?.disconnect());
   font-size: var(--fs-xs);
   line-height: 1.6;
   background: var(--c-bg-sunken);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
+  box-shadow: var(--nm-inset-sm);
 }
 
 /* v4.0.1：保存栏粘在底部，任何位置都能直接保存。 */

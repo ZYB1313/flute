@@ -395,8 +395,9 @@ function formatTime(iso: string | null): string {
   font-size: var(--fs-sm);
   color: var(--c-text);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .hl-view__search {
@@ -489,13 +490,15 @@ function formatTime(iso: string | null): string {
   padding: var(--sp-3);
   margin-bottom: var(--sp-2);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
+  box-shadow: var(--nm-raised);
 }
 
 .hl-row--mismatch {
   background: var(--c-bg-sunken);
   border-style: dashed;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .hl-row--mismatch .hl-row__quote {

@@ -241,6 +241,7 @@ const headingDeg = computed(() => (-pose.value[2] * 180) / Math.PI);
   padding: 6px 8px;
   border-radius: var(--r-sm);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 .mec__speeds span {
   color: var(--c-text-muted);

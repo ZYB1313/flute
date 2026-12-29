@@ -32,6 +32,7 @@
 .scene__view {
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 .scene__ring {
   fill: none;

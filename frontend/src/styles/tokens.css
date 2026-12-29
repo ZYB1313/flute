@@ -11,12 +11,15 @@
 
 :root {
   /* --- surfaces (light) --- */
-  --c-bg: #f7f8fa;
-  --c-bg-elev: #ffffff;
-  --c-bg-sunken: #eef0f3;
-  --c-bg-hover: #f0f2f5;
-  --c-border: #e2e5ea;
-  --c-border-strong: #cdd2da;
+  /* v4.4.0 新拟态：整站同一块「软塑料」底色，卡片与底色几乎同色，
+     靠一亮一暗两道投影把形状「顶」出来（凸起）或「压」进去（凹陷）。
+     elev 只比 bg 亮一丝，没加投影的旧面板也不至于和底色糊成一片。 */
+  --c-bg: #e6e9ee;
+  --c-bg-elev: #e9ecf1;
+  --c-bg-sunken: #dfe3e9;
+  --c-bg-hover: #dde1e8;
+  --c-border: #d3d8e0;
+  --c-border-strong: #c0c7d1;
 
   /* --- text (light) --- */
   --c-text: #1f2328;
@@ -25,15 +28,15 @@
   --c-text-inverse: #ffffff;
 
   /* --- 做题面板点状纸背景（V2.0.1 陪写面板）：浅色米色纸 + 暖灰点。 --- */
-  --c-paper-bg: #f6f1e7;
-  --c-paper-dot: #d8cdb8;
+  --c-paper-bg: #e9e6df;
+  --c-paper-dot: #cbc2b1;
 
   /* --- V2.1.1 视觉 P1（契约14）：只增不改的新令牌 ---
      装订线：--c-paper-dot 加深一档（不引入新色相），串起步骤序号。 */
   --c-paper-rule: #bfb094;
   /* 项目语义（PBL 预留）：青绿强调，绝不与 callout 五档混用。 */
   --c-project: #0f7b6c;
-  --c-project-soft: #e2f4f0;
+  --c-project-soft: #d5e9e4;
   /* 卡点标记刻意复用琥珀（warning），不引入第六种语义色。 */
   --c-blocker: var(--c-warning);
   /* 点阵密度：面板 22px；PBL 画布 30px（工程坐标纸，预留）。 */
@@ -45,7 +48,7 @@
   /* --- accent --- */
   --c-accent: #2f6feb;
   --c-accent-hover: #2459c9;
-  --c-accent-soft: #e8f0fe;
+  --c-accent-soft: #d8e2f5;
   --c-mark: #ffe9a8;
 
   /* --- semantic --- */
@@ -59,28 +62,28 @@
      每档三个值：左边线 / 底色 / 标题色。底色一律低饱和，保证 --c-text 压在上面
      仍有足够对比度；标题色比边线更深，用于小字号的 summary。 */
   --co-answer-edge: #1f9d55;
-  --co-answer-bg: #eaf7f0;
+  --co-answer-bg: #dbeae2;
   --co-answer-title: #14713d;
 
   --co-hint-edge: #2f6feb;
-  --co-hint-bg: #eaf1fe;
+  --co-hint-bg: #dce5f4;
   --co-hint-title: #1f4fa8;
 
   --co-summary-edge: #7c5cd6;
-  --co-summary-bg: #f1edfc;
+  --co-summary-bg: #e3dff2;
   --co-summary-title: #55399e;
 
   --co-notice-edge: #b7791f;
-  --co-notice-bg: #fdf4e3;
+  --co-notice-bg: #ede5d4;
   --co-notice-title: #8a5a12;
 
   --co-danger-edge: #c62f2f;
-  --co-danger-bg: #fdedec;
+  --co-danger-bg: #eedddd;
   --co-danger-title: #9c2020;
 
   /* 未知类型走中性灰，不借用任何语义色 —— 借了会让读者误以为它有特殊含义。 */
   --co-neutral-edge: #8b939e;
-  --co-neutral-bg: #f0f2f5;
+  --co-neutral-bg: #dfe3e9;
   --co-neutral-title: #4a525c;
 
   /* --- type scale --- */
@@ -103,14 +106,33 @@
   --sp-7: 48px;
 
   /* --- shape --- */
-  --r-sm: 4px;
-  --r-md: 7px;
-  --r-lg: 11px;
+  /* 新拟态需要更圆的角：投影绕着圆角走才像一整块软材料。 */
+  --r-sm: 8px;
+  --r-md: 14px;
+  --r-lg: 20px;
 
   /* --- elevation --- */
-  --shadow-1: 0 1px 2px rgb(16 22 26 / 7%);
-  --shadow-2: 0 3px 10px rgb(16 22 26 / 10%);
-  --shadow-3: 0 12px 32px rgb(16 22 26 / 14%);
+  /* --- 新拟态（v4.4.0）---
+     仿 react-native-neomorph-shadows 的参数：一束暗影（darkShadowColor）落在右下，
+     一束高光（lightShadowColor）打在左上；inner = 同样两束收进内部（凹陷），
+     swapShadows = 高光/暗影对调（按下去的瞬间）。所有组件只引用下面这几档。 */
+  --nm-dark: rgb(163 174 192 / 62%);
+  --nm-light: rgb(255 255 255 / 92%);
+  --nm-edge: rgb(255 255 255 / 55%);
+  --nm-raised-sm: 3px 3px 7px var(--nm-dark), -3px -3px 7px var(--nm-light);
+  --nm-raised: 6px 6px 14px var(--nm-dark), -6px -6px 14px var(--nm-light);
+  --nm-raised-lg: 12px 12px 28px var(--nm-dark), -10px -10px 26px var(--nm-light);
+  --nm-inset-sm: inset 2px 2px 5px var(--nm-dark), inset -2px -2px 5px var(--nm-light);
+  --nm-inset: inset 4px 4px 9px var(--nm-dark), inset -4px -4px 9px var(--nm-light);
+  /* 强调色按钮：自身是实色，外投影仍用中性两束，避免发出「AI 霓虹」的彩色光晕。 */
+  --nm-accent-raised: 4px 4px 10px var(--nm-dark), -4px -4px 10px var(--nm-light),
+    inset 1px 1px 0 rgb(255 255 255 / 22%);
+  --nm-accent-pressed: inset 3px 3px 7px rgb(0 0 0 / 28%), inset -2px -2px 6px rgb(255 255 255 / 18%);
+
+  /* 旧的三档阴影改指向新拟态凸起，引用它们的 80 多处自动换装。 */
+  --shadow-1: var(--nm-raised-sm);
+  --shadow-2: var(--nm-raised);
+  --shadow-3: var(--nm-raised-lg);
 
   /* --- layout --- */
   --w-sidebar: 288px;
@@ -140,29 +162,29 @@
 
 html[data-theme="dark"] {
   /* 深色纸感：深底 + 略亮的暗点，保持点状纸纹理而不是纯平色。 */
-  --c-paper-bg: #17191d;
-  --c-paper-dot: #2b2f36;
+  --c-paper-bg: #1f2125;
+  --c-paper-dot: #31353c;
 
   /* V2.1.1 视觉 P1：暗色对应值（装订线比暗点再亮一档）。 */
   --c-paper-rule: #3d434d;
   --c-project: #3ec9b0;
   --c-project-soft: #12312b;
 
-  --c-bg: #16181c;
-  --c-bg-elev: #1d2025;
-  --c-bg-sunken: #121417;
-  --c-bg-hover: #24272d;
-  --c-border: #2c3037;
-  --c-border-strong: #3d424b;
+  --c-bg: #202328;
+  --c-bg-elev: #23262c;
+  --c-bg-sunken: #1c1e22;
+  --c-bg-hover: #2a2d34;
+  --c-border: #30343b;
+  --c-border-strong: #3e434c;
 
   --c-text: #e6e8eb;
   --c-text-muted: #a2a9b4;
   --c-text-faint: #7b838e;
   --c-text-inverse: #16181c;
+  --c-accent-soft: #24314a;
 
   --c-accent: #6ea1ff;
   --c-accent-hover: #8ab4ff;
-  --c-accent-soft: #1e2a41;
   --c-mark: #6b5a12;
 
   --c-success: #4cc38a;
@@ -195,9 +217,14 @@ html[data-theme="dark"] {
   --co-neutral-bg: #22252b;
   --co-neutral-title: #b3bac4;
 
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 40%);
-  --shadow-2: 0 3px 10px rgb(0 0 0 / 45%);
-  --shadow-3: 0 12px 32px rgb(0 0 0 / 55%);
+  /* 深色新拟态：暗影更沉、高光极弱（太亮会像描了白边）。 */
+  --nm-dark: rgb(0 0 0 / 52%);
+  --nm-light: rgb(255 255 255 / 5.5%);
+  --nm-edge: rgb(255 255 255 / 5%);
+  --nm-accent-pressed: inset 3px 3px 7px rgb(0 0 0 / 40%), inset -2px -2px 6px rgb(255 255 255 / 10%);
+  --nm-accent-raised: 4px 4px 10px var(--nm-dark), -4px -4px 10px var(--nm-light),
+    inset 1px 1px 0 rgb(255 255 255 / 14%);
+  /* 各档阴影串在 :root 里已写成引用 --nm-dark / --nm-light，暗色块只换这两束即可。 */
 }
 
 /* Dark mode is driven by a `data-theme` attribute that the UI store writes

@@ -546,6 +546,7 @@ function isExpired(iso: string | null): boolean {
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   font-size: var(--fs-xs); color: var(--c-text-muted);
+  box-shadow: var(--nm-inset-sm);
 }
 .us-funnel-num { font-size: var(--fs-lg); font-weight: 700; color: var(--c-text); }
 .us-activity-note {

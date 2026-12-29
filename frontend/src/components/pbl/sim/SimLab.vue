@@ -402,10 +402,11 @@ onBeforeUnmount(stop);
   flex-direction: column;
   gap: var(--sp-3);
   padding: var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   container-type: inline-size;
+  box-shadow: var(--nm-raised);
 }
 .sim__stage {
   display: flex;

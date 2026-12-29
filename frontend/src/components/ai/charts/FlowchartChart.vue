@@ -454,7 +454,7 @@ function go(index: number): void {
   min-height: 34px;
   margin: 0;
   padding: 6px var(--sp-3);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
@@ -469,6 +469,7 @@ function go(index: number): void {
     border-color var(--t-fast),
     color var(--t-fast),
     opacity var(--t-fast);
+  box-shadow: var(--nm-raised);
 }
 
 .fc__nav:hover:not(:disabled) {
@@ -610,12 +611,13 @@ function go(index: number): void {
   min-width: 0;
   padding: 2px 6px 2px 3px;
   overflow: hidden;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 999px;
   background: var(--c-bg-elev);
   color: var(--c-text);
   font-size: var(--fs-xs);
   line-height: 1.35;
+  box-shadow: var(--nm-raised);
 }
 
 .fc-overview__num {

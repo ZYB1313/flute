@@ -514,6 +514,7 @@ defineExpose({ editable: computed(() => html.value !== null) });
   background: var(--c-bg-sunken);
   /* 放大到手指点得准的尺寸；长公式横向滚动，不缩小。 */
   font-size: clamp(1.5rem, 5vw, 2.1rem);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .tap__stage :deep(.katex-display) {
@@ -575,12 +576,13 @@ defineExpose({ editable: computed(() => html.value !== null) });
   width: 100%;
   min-height: 44px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   /* 小于 16px 时 iOS 聚焦会整页放大。 */
   font-size: 1rem;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .tap__input:focus-visible {
@@ -595,13 +597,18 @@ defineExpose({ editable: computed(() => html.value !== null) });
 .tap__btn {
   min-height: 36px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.tap__btn:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .tap__btn:hover:not(:disabled) {

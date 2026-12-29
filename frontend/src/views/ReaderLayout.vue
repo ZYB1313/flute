@@ -407,13 +407,17 @@ watch(
     /* 门禁二：44×44 是硬下限，42 会被真机判不合格。 */
     width: 44px;
     height: 44px;
-    border: 1px solid var(--c-border);
+    border: 1px solid var(--nm-edge);
     border-radius: 50%;
     background: var(--c-bg-elev);
     color: var(--c-text);
     box-shadow: var(--shadow-2);
     cursor: pointer;
     font-size: var(--fs-lg);
+  }
+
+  .reader-layout__drawer-toggle:active:not(:disabled) {
+    box-shadow: var(--nm-inset-sm);
   }
 
   .reader-layout__backdrop {

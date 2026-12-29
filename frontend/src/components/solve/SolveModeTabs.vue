@@ -80,9 +80,10 @@ function usedOf(mode: "solve" | "correct"): number {
   display: inline-flex;
   gap: var(--sp-1);
   padding: 3px;
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: 999px;
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .smt__tab {

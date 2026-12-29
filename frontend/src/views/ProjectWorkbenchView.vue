@@ -61,7 +61,7 @@ async function onCodeAcquired(code: string): Promise<void> {
   display: flex;
   width: min(480px, 100%);
   padding: var(--sp-6);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 22px;
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-1);

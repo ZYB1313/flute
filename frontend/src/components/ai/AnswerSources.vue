@@ -45,7 +45,7 @@ const router = useRouter();
   min-height: 30px;
   padding: 2px var(--sp-3);
   overflow: hidden;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-accent);
@@ -54,6 +54,7 @@ const router = useRouter();
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
+  box-shadow: var(--nm-raised);
 }
 
 .sources__item:hover {

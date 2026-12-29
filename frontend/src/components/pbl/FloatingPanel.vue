@@ -247,7 +247,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   max-height: min(78dvh, calc(100dvh - 24px));
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-3);
@@ -273,6 +273,7 @@ onBeforeUnmount(() => {
   cursor: grab;
   touch-action: none;
   user-select: none;
+  box-shadow: var(--nm-inset-sm);
 }
 .pbl-float__head:active {
   cursor: grabbing;
@@ -295,13 +296,18 @@ onBeforeUnmount(() => {
   min-width: 44px;
   min-height: 38px;
   padding: 0 10px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.pbl-float__btn:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 .pbl-float__btn:hover {
   border-color: var(--c-project);

@@ -270,13 +270,14 @@ function resumeUnfinished(): void {
   flex: 1;
   min-height: 44px;
   padding: 0 var(--sp-2);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
+  box-shadow: var(--nm-raised);
 }
 .feynman__choice[aria-checked="true"] {
   border-color: var(--c-accent);
@@ -298,6 +299,7 @@ function resumeUnfinished(): void {
   padding: var(--sp-3);
   border-radius: var(--r-lg);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 .feynman__plan-count {
   margin: 0 0 var(--sp-1);

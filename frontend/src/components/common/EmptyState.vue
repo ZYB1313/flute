@@ -100,13 +100,14 @@ const body = computed(() => props.description ?? copy.value.description);
   width: 46px;
   height: 46px;
   border-radius: 14px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   background: var(--c-bg-sunken);
   color: var(--c-text-faint);
   font-size: var(--fs-lg);
   font-weight: 640;
   line-height: 1;
   margin-bottom: var(--sp-2);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .empty-state__title {

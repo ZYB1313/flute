@@ -910,6 +910,7 @@ function onKeydown(event: KeyboardEvent): void {
   border-radius: var(--r-lg);
   background: var(--c-bg-sunken);
   transition: border-color 160ms ease;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .solve-editor--tidy:focus-within {
@@ -1024,7 +1025,7 @@ function onKeydown(event: KeyboardEvent): void {
   width: 100%;
   min-height: 44px;
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
@@ -1032,6 +1033,7 @@ function onKeydown(event: KeyboardEvent): void {
   font-size: var(--fs-sm);
   line-height: var(--lh-tight);
   resize: vertical;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .solve-editor__input:focus {
@@ -1086,13 +1088,14 @@ function onKeydown(event: KeyboardEvent): void {
 .solve-editor__panel-toggle {
   min-height: 32px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   color: var(--c-text-muted);
   font: inherit;
   font-size: var(--fs-xs);
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .solve-editor__panel-toggle:hover:not(:disabled) {
@@ -1110,22 +1113,24 @@ function onKeydown(event: KeyboardEvent): void {
   flex-wrap: wrap;
   gap: var(--sp-1);
   padding: var(--sp-2);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .solve-editor__symbol {
   min-width: 44px;
   min-height: 44px;
   padding: 0 var(--sp-2);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: var(--fs-xs);
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .solve-editor__symbol:hover:not(:disabled) {
@@ -1157,6 +1162,7 @@ function onKeydown(event: KeyboardEvent): void {
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   overflow-x: auto;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .solve-editor__preview-placeholder {

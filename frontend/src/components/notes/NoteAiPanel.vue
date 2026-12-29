@@ -321,6 +321,7 @@ onBeforeUnmount(() => {
   transition:
     border-color var(--t-base),
     background-color var(--t-base);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .nai__target--on {
@@ -435,11 +436,12 @@ onBeforeUnmount(() => {
 .nai__ask {
   min-height: 40px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
+  box-shadow: var(--nm-raised);
 }
 
 .nai__error {
@@ -455,9 +457,10 @@ onBeforeUnmount(() => {
 
 .nai__card {
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .nai__head {

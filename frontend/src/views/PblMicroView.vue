@@ -1066,10 +1066,11 @@ onBeforeUnmount(() => {
 }
 .micro__paper {
   padding: var(--sp-5);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   line-height: var(--lh-prose);
+  box-shadow: var(--nm-raised);
 }
 .micro__lead {
   margin: 0;
@@ -1096,7 +1097,7 @@ onBeforeUnmount(() => {
   width: 100%;
   min-height: 44px;
   padding: var(--sp-3);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
@@ -1104,6 +1105,7 @@ onBeforeUnmount(() => {
   font-size: 16px;
   line-height: 1.7;
   resize: vertical;
+  box-shadow: var(--nm-inset-sm);
 }
 .micro__guess textarea:focus-visible,
 .micro__guess > input:focus-visible {
@@ -1135,9 +1137,10 @@ onBeforeUnmount(() => {
   align-items: center;
   min-height: 44px;
   padding: 0 var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 .micro__rate input:checked + span {
   border-color: var(--c-project);
@@ -1245,12 +1248,13 @@ onBeforeUnmount(() => {
   left: 0;
   width: 28px;
   height: 28px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: 50%;
   background: var(--c-bg-elev);
   font-size: var(--fs-sm);
   line-height: 26px;
   text-align: center;
+  box-shadow: var(--nm-raised);
 }
 .steps__item--now .steps__no {
   border-color: var(--c-project);

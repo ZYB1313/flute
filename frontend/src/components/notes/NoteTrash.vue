@@ -108,10 +108,11 @@ onMounted(load);
 
 .trash li {
   padding: var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 12px;
   background: var(--c-bg-elev);
   list-style: none;
+  box-shadow: var(--nm-raised);
 }
 
 .trash__ask {
@@ -119,6 +120,7 @@ onMounted(load);
   border-radius: var(--r-lg);
   background: var(--c-bg-sunken);
   font-size: var(--fs-sm);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .trash__text {

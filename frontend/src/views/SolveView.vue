@@ -1540,7 +1540,7 @@ onMounted(async () => {
 
 .solve__problem {
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-1);
@@ -1612,12 +1612,13 @@ onMounted(async () => {
 
 .solve__step {
   padding: var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
+  box-shadow: var(--nm-raised);
 }
 
 .solve__step-head {
@@ -1756,7 +1757,7 @@ onMounted(async () => {
   justify-content: space-between;
   gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
@@ -1764,6 +1765,7 @@ onMounted(async () => {
   text-align: left;
   cursor: pointer;
   transition: border-color 160ms ease;
+  box-shadow: var(--nm-raised);
 }
 
 .solve__recent-item:hover:not(:disabled) {
@@ -1869,10 +1871,11 @@ onMounted(async () => {
 }
 
 .solve__refs {
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   padding: var(--sp-3);
+  box-shadow: var(--nm-raised);
 }
 
 .solve__refs-summary {
@@ -2403,7 +2406,7 @@ onMounted(async () => {
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   background: var(--c-bg-elev);
   color: var(--c-text);
   display: grid;
@@ -2430,7 +2433,7 @@ onMounted(async () => {
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   display: grid;
@@ -2452,7 +2455,7 @@ onMounted(async () => {
   min-height: 44px;
   padding: 0 var(--sp-3);
   border-radius: var(--r-pill, 999px);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   font-size: var(--fs-sm);
@@ -2588,10 +2591,15 @@ onMounted(async () => {
 .solve-panel .solve__statement,
 .solve-panel .solve__mode-card {
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-1);
+}
+
+.solve-panel .solve__statement:active:not(:disabled),
+.solve-panel .solve__mode-card:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .solve-panel .solve__mode-card {
@@ -2607,6 +2615,7 @@ onMounted(async () => {
 
 .solve-panel .solve__step :deep(.solve-editor__input) {
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .solve-panel .solve__routine {
@@ -2650,7 +2659,7 @@ onMounted(async () => {
   position: relative;
   width: min(420px, 100%);
   padding: var(--sp-5);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-3);
@@ -2706,7 +2715,7 @@ onMounted(async () => {
   max-height: min(70vh, 560px);
   overflow-y: auto;
   padding: var(--sp-5);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-3);
@@ -2755,13 +2764,14 @@ onMounted(async () => {
   justify-content: space-between;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   color: var(--c-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .solve-pick__item:hover {

@@ -426,11 +426,12 @@ onBeforeUnmount(() => {
 .studio__code {
   width: 100%;
   padding: 8px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font-size: var(--fs-sm);
+  box-shadow: var(--nm-inset-sm);
 }
 .studio__code {
   font-family: var(--font-mono, monospace);
@@ -444,11 +445,12 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   padding: 8px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
   text-align: left;
   cursor: pointer;
+  box-shadow: var(--nm-raised);
 }
 .studio__grid {
   display: grid;
@@ -483,10 +485,12 @@ onBeforeUnmount(() => {
   border-radius: var(--r-sm);
   background: var(--c-bg-sunken);
   font-size: var(--fs-sm);
+  box-shadow: var(--nm-inset-sm);
 }
 .studio__msg--user {
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
+  box-shadow: var(--nm-raised);
 }
 .studio__msg--student {
   border-left: 3px solid var(--c-project);
@@ -563,6 +567,7 @@ onBeforeUnmount(() => {
 .studio__block--changed {
   border-color: var(--c-accent);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 .studio__mini {
   padding: 2px 8px;

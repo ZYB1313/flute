@@ -269,8 +269,9 @@ watch(
   padding: 0 4px;
   border-radius: var(--r-sm);
   background: var(--c-bg-sunken);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   color: var(--c-text-faint);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .file-tree :deep(.tree-row__badge--draft) {

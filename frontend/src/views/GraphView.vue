@@ -1314,7 +1314,7 @@ onBeforeUnmount(() => {
 }
 
 .graph-view__list-toggle {
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   border-radius: var(--r-sm);
@@ -1323,6 +1323,11 @@ onBeforeUnmount(() => {
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.graph-view__list-toggle:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .graph-view__list-toggle:hover {
@@ -1338,10 +1343,11 @@ onBeforeUnmount(() => {
   max-height: 220px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   padding: var(--sp-2);
+  box-shadow: var(--nm-raised);
 }
 
 .graph-view__booklist-loading {
@@ -1492,7 +1498,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   max-height: min(78vh, 720px);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   overflow: hidden;
@@ -1500,6 +1506,7 @@ onBeforeUnmount(() => {
   /* The pointer handlers call preventDefault on wheel; this stops the browser from
      also treating a touch drag as a page scroll or a pinch-zoom of the document. */
   touch-action: none;
+  box-shadow: var(--nm-raised);
 }
 
 .graph-view__canvas--panning {
@@ -1626,7 +1633,7 @@ onBeforeUnmount(() => {
   height: 30px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);

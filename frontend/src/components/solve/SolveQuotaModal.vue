@@ -114,7 +114,7 @@ async function onActivated(): Promise<void> {
   padding: var(--sp-6);
   border-radius: 22px;
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   box-shadow: var(--shadow-2);
   display: flex;
   flex-direction: column;

@@ -1,0 +1,246 @@
+/**
+ * v4.4.0 新拟态（neumorphism）全局层。
+ *
+ * 设计语言参照 react-native-neomorph-shadows：
+ *   - 形状和底色同色，只靠两束投影成形：暗影落右下、高光打左上；
+ *   - 凸起（Neomorph）= 两束外投影，用于卡片、按钮、浮层；
+ *   - 凹陷（inner）= 两束内投影，用于输入框、轨道、被选中的分段；
+ *   - 按下（swapShadows）= 凸起瞬间换成凹陷，给手指一个「按进去」的反馈。
+ *
+ * 颜色与投影全部来自 tokens.css 的 --nm-* 令牌，深浅色跟着 data-theme 走。
+ * naive-ui 用行内 CSS 变量给组件上色，这里用 !important 覆盖那几项变量——
+ * 作者样式表里的 !important 高于行内普通声明，这是改它而不 fork 组件的唯一入口。
+ */
+
+/* ---------------------------------------------- 正文区域：不用新拟态
+   客户要求：笔记/文档正文、AI 回答正文里的按钮与折叠框保持原来的扁平样式。
+   做法是在正文容器上把新拟态令牌就地复位成旧值——正文里不管是手写按钮、
+   naive 按钮还是引用 --shadow-* 的元素，都自动退回扁平，不必逐个排除。 */
+.prose,
+.ai-md {
+  --nm-raised-sm: 0 1px 2px rgb(16 22 26 / 7%);
+  --nm-raised: 0 3px 10px rgb(16 22 26 / 10%);
+  --nm-raised-lg: 0 12px 32px rgb(16 22 26 / 14%);
+  --nm-inset-sm: none;
+  --nm-inset: none;
+  --nm-accent-raised: none;
+  --nm-accent-pressed: none;
+  --nm-edge: var(--c-border);
+  --shadow-1: 0 1px 2px rgb(16 22 26 / 7%);
+  --shadow-2: 0 3px 10px rgb(16 22 26 / 10%);
+  --shadow-3: 0 12px 32px rgb(16 22 26 / 14%);
+  --r-sm: 4px;
+  --r-md: 7px;
+  --r-lg: 11px;
+}
+
+html[data-theme="dark"] .prose,
+html[data-theme="dark"] .ai-md {
+  --nm-raised-sm: 0 1px 2px rgb(0 0 0 / 40%);
+  --nm-raised: 0 3px 10px rgb(0 0 0 / 45%);
+  --nm-raised-lg: 0 12px 32px rgb(0 0 0 / 55%);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-2: 0 3px 10px rgb(0 0 0 / 45%);
+  --shadow-3: 0 12px 32px rgb(0 0 0 / 55%);
+}
+
+.prose .n-button,
+.ai-md .n-button {
+  box-shadow: none !important;
+  transform: none !important;
+}
+
+/* ----------------------------------------------------------- 工具类 */
+
+.nm-raised {
+  background: var(--c-bg-elev);
+  border: 1px solid var(--nm-edge);
+  box-shadow: var(--nm-raised);
+}
+
+.nm-raised-sm {
+  background: var(--c-bg-elev);
+  border: 1px solid var(--nm-edge);
+  box-shadow: var(--nm-raised-sm);
+}
+
+.nm-inset {
+  background: var(--c-bg-sunken);
+  border: 1px solid transparent;
+  box-shadow: var(--nm-inset);
+}
+
+/* ------------------------------------------------------------ 按钮 */
+
+/* 实底按钮（默认 / primary 等彩色 / secondary / tertiary）：凸起。
+   文字按钮、quaternary、ghost、dashed 的底色恒为 #0000，保持扁平——
+   工具栏里的小图标按钮全都鼓起来会很吵。 */
+.n-button:not(.n-button--disabled):not([style*="--n-color: #0000"]) {
+  box-shadow: var(--nm-raised-sm);
+  transition:
+    box-shadow 160ms ease,
+    transform 160ms ease,
+    background-color 160ms ease,
+    color 160ms ease;
+}
+
+.n-button:not(.n-button--disabled):not([style*="--n-color: #0000"]):hover {
+  box-shadow: var(--nm-raised);
+}
+
+.n-button:not(.n-button--disabled):not([style*="--n-color: #0000"]):active,
+.n-button--pressed:not([style*="--n-color: #0000"]) {
+  box-shadow: var(--nm-inset-sm);
+  transform: translateY(0.5px);
+}
+
+/* 彩色实底（primary/info/success/warning/error）：自身是实色，按下用更深的内凹。 */
+.n-button:not(.n-button--default-type):not(.n-button--disabled):not([style*="--n-color: #0000"]):not(.n-button--secondary) {
+  box-shadow: var(--nm-accent-raised);
+}
+
+.n-button:not(.n-button--default-type):not(.n-button--disabled):not([style*="--n-color: #0000"]):not(.n-button--secondary):active {
+  box-shadow: var(--nm-accent-pressed);
+}
+
+/* 默认按钮：去掉 1px 灰描边，换成高光边（在 App.vue 的 themeOverrides 里设了底色）。 */
+.n-button.n-button--default-type:not([style*="--n-color: #0000"]) {
+  --n-border: 1px solid var(--nm-edge) !important;
+  --n-border-hover: 1px solid var(--nm-edge) !important;
+  --n-border-pressed: 1px solid transparent !important;
+  --n-border-focus: 1px solid var(--nm-edge) !important;
+}
+
+/* 水波纹在凹凸材质上像一圈脏印，关掉。 */
+.n-button .n-base-wave {
+  display: none;
+}
+
+/* ------------------------------------------------------- 输入类：凹陷 */
+
+.n-input:not(.n-input--disabled),
+.n-base-selection:not(.n-base-selection--disabled) {
+  box-shadow: var(--nm-inset-sm);
+  --n-border: 1px solid transparent !important;
+  --n-border-hover: 1px solid transparent !important;
+}
+
+/* 聚焦：保留 accent 描边作为键盘可见性的一部分，但外发光换成柔和的同色晕。 */
+.n-input,
+.n-base-selection {
+  --n-box-shadow-focus: 0 0 0 3px color-mix(in srgb, var(--c-accent) 18%, transparent) !important;
+  --n-box-shadow-active: 0 0 0 3px color-mix(in srgb, var(--c-accent) 18%, transparent) !important;
+}
+
+.n-input .n-input__border,
+.n-base-selection .n-base-selection__border {
+  border-color: transparent;
+}
+
+/* --------------------------------------------------- 卡片与浮层：凸起 */
+
+.n-card {
+  --n-border-color: var(--nm-edge) !important;
+  box-shadow: var(--nm-raised);
+}
+
+.n-modal .n-card,
+.n-dialog,
+.n-drawer,
+.n-message,
+.n-notification {
+  box-shadow: var(--nm-raised-lg) !important;
+}
+
+.n-dialog {
+  border: 1px solid var(--nm-edge);
+}
+
+.n-popover:not(.n-popover--raw),
+.n-base-select-menu,
+.n-dropdown-menu {
+  --n-box-shadow: var(--nm-raised-lg) !important;
+  border: 1px solid var(--nm-edge);
+}
+
+/* 下拉选项被选中/悬停：浅浅压进去，而不是一块平涂色。 */
+.n-base-select-option--pending::before,
+.n-dropdown-option-body--pending::before {
+  box-shadow: var(--nm-inset-sm);
+}
+
+/* ------------------------------------------------- 分段、开关、复选、轨道 */
+
+.n-tabs .n-tabs-rail {
+  box-shadow: var(--nm-inset-sm);
+  background: var(--c-bg-sunken) !important;
+  border-radius: 999px;
+  padding: 4px;
+}
+
+.n-tabs .n-tabs-rail .n-tabs-capsule {
+  box-shadow: var(--nm-raised-sm);
+  background: var(--c-bg-elev) !important;
+  border-radius: 999px;
+}
+
+.n-tabs .n-tabs-rail .n-tabs-tab-wrapper,
+.n-tabs .n-tabs-rail .n-tabs-tab {
+  border-radius: 999px;
+}
+
+.n-radio-group .n-radio-button {
+  border-color: transparent !important;
+  background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
+  margin-right: 6px;
+  border-radius: var(--r-sm) !important;
+}
+
+.n-radio-group .n-radio-button .n-radio-button__state-border,
+.n-radio-group .n-radio-group__splitor {
+  display: none;
+}
+
+.n-radio-group .n-radio-button--checked {
+  box-shadow: var(--nm-inset-sm);
+  background: var(--c-bg-sunken);
+}
+
+.n-switch .n-switch__rail {
+  box-shadow: var(--nm-inset-sm);
+}
+
+.n-switch .n-switch__button {
+  box-shadow: var(--nm-raised-sm) !important;
+}
+
+.n-checkbox:not(.n-checkbox--checked) .n-checkbox-box,
+.n-radio:not(.n-radio--checked) .n-radio__dot {
+  box-shadow: var(--nm-inset-sm) !important;
+}
+
+.n-checkbox .n-checkbox-box__border,
+.n-radio .n-radio__dot {
+  border-color: transparent !important;
+}
+
+.n-slider .n-slider-rail,
+.n-progress .n-progress-graph-line-rail {
+  box-shadow: var(--nm-inset-sm);
+}
+
+.n-slider .n-slider-handle {
+  box-shadow: var(--nm-raised-sm) !important;
+}
+
+.n-tag:not(.n-tag--checkable) {
+  --n-border: 1px solid var(--nm-edge) !important;
+  box-shadow: var(--nm-raised-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .n-button {
+    transition: none !important;
+  }
+}

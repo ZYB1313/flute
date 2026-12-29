@@ -10,6 +10,7 @@
   border-radius: var(--r-sm);
   background: var(--c-bg-sunken);
   font-size: var(--fs-sm);
+  box-shadow: var(--nm-inset-sm);
 }
 .vstep__bar {
   display: flex;
@@ -19,12 +20,17 @@
 }
 .vstep__btn {
   padding: 4px 12px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font-size: var(--fs-sm);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.vstep__btn:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 .vstep__btn:disabled {
   opacity: 0.5;
@@ -85,6 +91,7 @@
 .vstep__opt--on {
   border-color: var(--c-accent);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 .vstep__opt--wrong {
   border-color: var(--c-danger);
@@ -103,11 +110,12 @@
 .vstep__field input,
 .vstep__field textarea {
   padding: 6px 8px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font-size: var(--fs-md);
+  box-shadow: var(--nm-inset-sm);
 }
 .vstep__field small {
   color: var(--c-text-muted);

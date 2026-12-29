@@ -485,10 +485,11 @@ function reload(): void {
 
 .upd__card {
   padding: var(--sp-4) var(--sp-5);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   animation: kb-rise-in 320ms var(--ease-out-soft) both;
+  box-shadow: var(--nm-raised);
 }
 
 .upd__card--warn {
@@ -596,6 +597,7 @@ code {
   border-radius: var(--r-sm);
   background: var(--c-bg-sunken);
   font-size: 0.9em;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .upd__guide {
@@ -630,6 +632,7 @@ code {
   border-radius: 3px;
   background: var(--c-bg-sunken);
   overflow: hidden;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .upd__bar span {
@@ -815,6 +818,7 @@ code {
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-all;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .upd__full-log {

@@ -248,9 +248,10 @@ onMounted(() => void load());
 .chart-detail__answer {
   margin-top: 16px;
   padding: clamp(14px, 2.4vw, 20px);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .chart-detail__answer-head {
@@ -307,6 +308,7 @@ onMounted(() => void load());
   background: var(--c-bg-sunken);
   line-height: 1.7;
   white-space: pre-wrap;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .chart-detail__answer-body {

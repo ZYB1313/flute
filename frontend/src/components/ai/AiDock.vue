@@ -475,7 +475,7 @@ defineExpose({ openTab, openQuiz, open });
   font-size: var(--fs-sm);
   color: var(--c-text);
   cursor: pointer;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-2);

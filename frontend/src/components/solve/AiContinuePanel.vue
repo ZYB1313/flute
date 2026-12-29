@@ -99,7 +99,7 @@ function toggleTheme(): void {
   /* 默认跟随全局令牌；局部主题在下方按 data-solve-theme 覆盖。 */
   background: var(--c-bg-elev);
   color: var(--c-text);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-left: 3px solid var(--c-accent);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-1);
@@ -226,12 +226,13 @@ function toggleTheme(): void {
   justify-content: center;
   width: 44px;
   height: 44px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   cursor: pointer;
   transition: background var(--t-fast), color var(--t-fast);
+  box-shadow: var(--nm-raised);
 }
 
 .ai-continue__tool:hover {
@@ -269,12 +270,13 @@ function toggleTheme(): void {
 
 .ai-continue__retry {
   margin-left: var(--sp-2);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font-size: var(--fs-xs);
   padding: 2px var(--sp-2);
   cursor: pointer;
+  box-shadow: var(--nm-raised);
 }
 </style>

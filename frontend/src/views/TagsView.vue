@@ -292,12 +292,13 @@ onMounted(async () => {
   width: min(320px, 100%);
   height: 34px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font-family: inherit;
   font-size: var(--fs-sm);
+  box-shadow: var(--nm-raised-sm);
 }
 
 @media (max-width: 640px) {
@@ -332,9 +333,10 @@ onMounted(async () => {
   align-items: baseline;
   gap: var(--sp-4) var(--sp-5);
   padding: var(--sp-6) var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
 }
 
 /* Reset what a <button> brings by default. This element used to be a span, so
@@ -402,5 +404,6 @@ onMounted(async () => {
   background: var(--c-bg-sunken);
   border-radius: 999px;
   padding: 0 6px;
+  box-shadow: var(--nm-inset-sm);
 }
 </style>

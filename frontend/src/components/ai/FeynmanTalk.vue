@@ -329,6 +329,7 @@ watch(
   padding: var(--sp-3);
   border-radius: var(--r-lg);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 .talk__mine {
   align-self: flex-end;

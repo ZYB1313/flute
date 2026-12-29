@@ -43,11 +43,12 @@ const options = computed(() => places(props.folders, props.moving));
   min-height: 38px;
   max-width: 100%;
   padding: 0 var(--sp-2);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: 10px;
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: 1rem;
+  box-shadow: var(--nm-raised);
 }
 </style>

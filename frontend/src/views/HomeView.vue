@@ -699,8 +699,9 @@ function openSelfBuild(): void {
   flex-wrap: wrap;
   margin-bottom: var(--sp-6);
   padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--c-paper-rule, var(--c-border));
-  border-radius: var(--r-md);
+  border: 1px solid var(--nm-edge);
+  border-radius: var(--r-lg);
+  box-shadow: var(--nm-raised);
   background-color: var(--c-paper-bg, var(--c-bg-elev));
   background-image: radial-gradient(
     var(--c-paper-dot, var(--c-border)) 1px,
@@ -779,6 +780,7 @@ function openSelfBuild(): void {
 .home__hero-btn--primary {
   border: 1px solid var(--c-accent);
   background: var(--c-accent);
+  box-shadow: var(--nm-accent-raised);
   color: var(--c-text-inverse);
 }
 
@@ -788,8 +790,9 @@ function openSelfBuild(): void {
 }
 
 .home__hero-btn--ghost {
-  border: 1px solid var(--c-accent);
-  background: transparent;
+  border: 1px solid var(--nm-edge);
+  background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
   color: var(--c-accent);
 }
 
@@ -810,10 +813,11 @@ function openSelfBuild(): void {
   flex-wrap: wrap;
   margin-bottom: var(--sp-5);
   padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--c-project);
-  border-left-width: 4px;
-  border-radius: var(--r-md);
+  border: 1px solid var(--nm-edge);
+  border-left: 4px solid var(--c-project);
+  border-radius: var(--r-lg);
   background: var(--c-project-soft);
+  box-shadow: var(--nm-raised);
 }
 
 .home__project-tag {
@@ -901,7 +905,7 @@ function openSelfBuild(): void {
   flex: none;
   min-height: 44px;
   padding: 0 var(--sp-4);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: 999px;
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
@@ -912,6 +916,11 @@ function openSelfBuild(): void {
     color 200ms ease,
     border-color 200ms ease,
     background-color 200ms ease;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.home__manage-btn:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .home__manage-btn:hover {
@@ -1119,6 +1128,7 @@ function openSelfBuild(): void {
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .del-alert__actions .del-alert__danger {
@@ -1163,9 +1173,10 @@ function openSelfBuild(): void {
   height: 100%;
   /* v2.1.2 需求6：内边距降档收紧；专属色边框常驻（不再等 hover）。 */
   padding: var(--sp-4);
-  border: 1px solid color-mix(in srgb, var(--space-hue) 38%, var(--c-border));
-  border-radius: 18px;
+  border: 1px solid var(--nm-edge);
+  border-radius: var(--r-lg);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
   cursor: pointer;
   text-align: left;
   font-family: inherit;
@@ -1193,10 +1204,7 @@ function openSelfBuild(): void {
 }
 
 .space-card:hover {
-  border-color: color-mix(in srgb, var(--space-hue) 55%, transparent);
-  box-shadow:
-    0 10px 30px -12px color-mix(in srgb, var(--space-hue) 45%, transparent),
-    var(--shadow-2);
+  box-shadow: var(--nm-raised-lg);
   transform: perspective(700px) translateY(-3px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
 }
 
@@ -1222,7 +1230,14 @@ function openSelfBuild(): void {
 .space-card--create {
   --space-hue: var(--c-text-muted);
   --space-soft: color-mix(in srgb, var(--c-text-muted) 8%, transparent);
-  border-style: dashed;
+  border-color: transparent;
+  background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset);
+}
+
+.space-card--create:hover {
+  box-shadow: var(--nm-inset-sm);
+  transform: none;
 }
 
 .space-card__plus {
@@ -1232,12 +1247,13 @@ function openSelfBuild(): void {
   width: 56px;
   height: 56px;
   border-radius: 14px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   background: var(--c-bg-sunken);
   color: var(--c-text-muted);
   transition:
     color 220ms ease,
     border-color 220ms ease;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .space-card__plus svg {
@@ -1271,9 +1287,10 @@ function openSelfBuild(): void {
   width: 100%;
   height: 100%;
   padding: var(--sp-4);
-  border: 1px solid var(--c-accent);
-  border-radius: 18px;
+  border: 1px solid var(--nm-edge);
+  border-radius: var(--r-lg);
   background: var(--c-accent-soft);
+  box-shadow: var(--nm-raised);
   font-family: inherit;
   text-align: left;
   cursor: pointer;
@@ -1283,7 +1300,7 @@ function openSelfBuild(): void {
 }
 
 .notes-card:hover {
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--nm-raised-lg);
   transform: translateY(-3px);
 }
 

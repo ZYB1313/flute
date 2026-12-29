@@ -526,7 +526,7 @@ defineExpose({ evaluateSelection });
   gap: var(--sp-1);
   padding: var(--sp-1);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
 }

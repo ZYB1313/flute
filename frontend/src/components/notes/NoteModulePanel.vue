@@ -130,12 +130,13 @@ onMounted(async () => {
   width: 100%;
   min-height: 40px;
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-weight: 400;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .nmp textarea {

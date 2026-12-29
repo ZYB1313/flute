@@ -217,6 +217,7 @@ const totals = computed(() => {
   font-weight: 500;
   text-transform: none;
   letter-spacing: 0;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .sidebar__scroll {

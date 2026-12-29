@@ -891,13 +891,14 @@ onBeforeUnmount(stopPolling);
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   cursor: pointer;
   transition:
     color 200ms ease,
     border-color 200ms ease;
+  box-shadow: var(--nm-raised);
 }
 
 .sb__help:hover {
@@ -929,9 +930,10 @@ onBeforeUnmount(stopPolling);
   flex-wrap: wrap;
   gap: var(--sp-5);
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .sb__quota-item {
@@ -964,9 +966,10 @@ onBeforeUnmount(stopPolling);
   flex-direction: column;
   gap: var(--sp-3);
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .sb__head-actions {
@@ -1022,9 +1025,10 @@ onBeforeUnmount(stopPolling);
   flex-wrap: wrap;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 /* v2.1.1（契约7）：教材/题库二选一。 */
 .sb__file-roles {
@@ -1072,13 +1076,18 @@ onBeforeUnmount(stopPolling);
 .sb__file-btn {
   min-height: 32px;
   padding: 2px 8px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: var(--fs-xs);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.sb__file-btn:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 .sb__file-btn:disabled {
   opacity: 0.4;
@@ -1174,6 +1183,7 @@ onBeforeUnmount(stopPolling);
   font-size: var(--fs-xs);
   color: var(--c-text-muted);
   line-height: 1.8;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .sb__parts {

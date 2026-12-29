@@ -355,11 +355,12 @@ function onOrderCancelled(): void {
 .tp__channel {
   flex: 1;
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
   cursor: pointer;
   font-size: var(--fs-sm);
+  box-shadow: var(--nm-raised);
 }
 
 .tp__channel.is-active {
@@ -384,9 +385,10 @@ function onOrderCancelled(): void {
   flex-direction: column;
   gap: var(--sp-2);
   padding: var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .tp__match-row {

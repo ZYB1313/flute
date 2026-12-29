@@ -268,7 +268,7 @@ onMounted(() => void load());
 }
 
 .starred-view__retry {
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   border-radius: var(--r-md);
@@ -276,6 +276,7 @@ onMounted(() => void load());
   font-size: var(--fs-sm);
   font-family: inherit;
   cursor: pointer;
+  box-shadow: var(--nm-raised);
 }
 
 .starred-view__retry:hover {
@@ -287,10 +288,11 @@ onMounted(() => void load());
   list-style: none;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   overflow: hidden;
+  box-shadow: var(--nm-raised);
 }
 
 /* Flex row rather than one big button: the unstar control has to sit beside the

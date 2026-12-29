@@ -326,12 +326,13 @@ onMounted(() => {
   width: min(100%, 640px);
   min-height: 52px;
   padding: 0 var(--sp-4);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: 17px;
+  box-shadow: var(--nm-inset-sm);
 }
 .library__search input:focus-visible {
   border-color: var(--c-project);
@@ -349,13 +350,18 @@ onMounted(() => {
   gap: var(--sp-2);
   min-height: 34px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 999px;
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.library__chips button:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 .library__chips .is-on {
   border-color: var(--c-project);
@@ -456,13 +462,22 @@ onMounted(() => {
 .library__error button {
   min-height: 40px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.library__filters select:active:not(:disabled),
+.library__filters button:active:not(:disabled),
+.library__more:active:not(:disabled),
+.library__empty button:active:not(:disabled),
+.library__error button:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 .library__filters .is-on {
   border-color: var(--c-project);

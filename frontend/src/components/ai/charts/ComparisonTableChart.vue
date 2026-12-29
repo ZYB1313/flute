@@ -156,9 +156,10 @@ const tableLabel = computed(() => {
 .ct__frame {
   width: 100%;
   overflow: hidden;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .ct__table {

@@ -477,7 +477,7 @@ onBeforeUnmount(unbindKeyboard);
   width: 44px;
   min-height: 92px;
   padding: 6px 0;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-right: 0;
   border-radius: 14px 0 0 14px;
   background: var(--c-bg-elev);
@@ -527,6 +527,7 @@ onBeforeUnmount(unbindKeyboard);
   padding: 4px;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 .calc__mode button {
   min-height: 40px;
@@ -553,10 +554,11 @@ onBeforeUnmount(unbindKeyboard);
   gap: 4px;
   min-height: 86px;
   padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   overflow: hidden;
+  box-shadow: var(--nm-inset-sm);
 }
 .calc__expression {
   width: 100%;
@@ -624,13 +626,14 @@ onBeforeUnmount(unbindKeyboard);
   min-width: 0;
   min-height: 44px;
   padding: 0 4px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: var(--fs-base);
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
 }
 .calc__key:hover {
   border-color: var(--c-project);
@@ -643,6 +646,7 @@ onBeforeUnmount(unbindKeyboard);
   background: var(--c-bg-sunken);
   color: var(--c-text-muted);
   font-size: var(--fs-sm);
+  box-shadow: var(--nm-inset-sm);
 }
 .calc__key--angle {
   color: var(--c-project);

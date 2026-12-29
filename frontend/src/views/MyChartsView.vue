@@ -207,11 +207,12 @@ onMounted(() => void load());
   gap: 5px;
   flex: none;
   padding: 7px 11px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 10px;
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   font-size: var(--fs-xs);
+  box-shadow: var(--nm-raised);
 }
 
 .mycharts__count strong {
@@ -283,7 +284,7 @@ onMounted(() => void load());
 .chart-card {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   background: var(--c-bg-elev);
   box-shadow: 0 5px 18px rgb(20 31 52 / 5%);
@@ -392,6 +393,7 @@ onMounted(() => void load());
   border-left: 2px solid color-mix(in srgb, var(--c-accent) 40%, var(--c-border));
   border-radius: 0 9px 9px 0;
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .chart-card__reply-label {

@@ -107,13 +107,14 @@ function pick(n: { title: string; path: string }): void {
   justify-content: space-between;
   gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--sp-2);
   background: var(--c-bg-sunken);
   color: var(--c-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 .note-picker__name {
   min-width: 0;

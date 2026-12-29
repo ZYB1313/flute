@@ -81,8 +81,9 @@ async function copyEmail(): Promise<void> {
 .fb__box {
   padding: var(--sp-4);
   border-radius: var(--radius-lg);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .fb__label {

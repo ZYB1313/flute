@@ -700,6 +700,7 @@ onBeforeUnmount(() => {
   padding: var(--sp-3);
   background: var(--c-bg-sunken);
   transition: grid-template-columns 320ms var(--ease-out-soft);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .notes--open.notes--panel {
@@ -745,7 +746,7 @@ onBeforeUnmount(() => {
 .notes__main,
 .notes__blank,
 .notes__drawer {
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-1);
@@ -853,6 +854,7 @@ onBeforeUnmount(() => {
   color: var(--c-text-muted);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .notes__status i {
@@ -1022,7 +1024,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   padding: 14px 7px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-right: 0;
   border-radius: 12px 0 0 12px;
   background: var(--c-bg-elev);

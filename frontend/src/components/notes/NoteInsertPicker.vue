@@ -314,7 +314,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey, true));
   display: grid;
   gap: 2px;
   padding: var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 12px;
   background: var(--c-bg-elev);
   color: var(--c-text);
@@ -322,6 +322,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey, true));
   text-align: left;
   cursor: pointer;
   transition: border-color var(--t-fast), background-color var(--t-fast);
+  box-shadow: var(--nm-raised);
 }
 
 .nip__note:hover,
@@ -344,9 +345,10 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey, true));
 
 .nip__doc {
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: 12px;
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 /* 位置条：整条都能点，高 36px，手指不用对准。 */

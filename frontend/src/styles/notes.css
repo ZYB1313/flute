@@ -7,7 +7,7 @@
   gap: 6px;
   min-height: 38px;
   padding: 0 14px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--nm-edge);
   border-radius: 10px;
   background: var(--c-bg-elev);
   color: var(--c-text);
@@ -23,6 +23,10 @@
     border-color var(--t-fast),
     box-shadow var(--t-fast),
     scale var(--t-press);
+}
+
+.note-btn:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .note-btn:hover:not(:disabled),
@@ -117,9 +121,10 @@
   flex: none;
   grid-template-columns: repeat(var(--n), minmax(0, 1fr));
   padding: 3px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   border-radius: 11px;
   background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .note-seg::before {

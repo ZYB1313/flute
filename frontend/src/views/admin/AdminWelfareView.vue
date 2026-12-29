@@ -272,9 +272,10 @@ onMounted(() => {
 
 .awf__block {
   padding: 18px 20px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg, 14px);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .awf__block-title {

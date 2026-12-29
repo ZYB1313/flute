@@ -799,9 +799,10 @@ onMounted(async () => {
   flex-direction: column;
   gap: var(--sp-3);
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--sp-3);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .learning__history-head {
@@ -939,13 +940,14 @@ onMounted(async () => {
   flex-direction: column;
   gap: 2px;
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  box-shadow: var(--nm-raised-sm);
 }
 .learning__tree-tab:hover,
 .learning__tree-tab[aria-selected="true"] {
@@ -971,9 +973,10 @@ onMounted(async () => {
   grid-template-columns: minmax(260px, 2fr) 3fr;
   height: min(560px, 66vh);
   overflow: hidden;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 .learning__tree-map {
   overflow-y: auto;

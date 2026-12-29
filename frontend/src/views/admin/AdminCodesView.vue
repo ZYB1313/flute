@@ -420,8 +420,9 @@ async function onSaveRestock(): Promise<void> {
   margin-top: var(--sp-4);
   padding: var(--sp-4);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
+  box-shadow: var(--nm-raised);
 }
 
 .cd-plaintext { border-color: var(--c-warning); }
@@ -440,6 +441,7 @@ async function onSaveRestock(): Promise<void> {
   background: var(--c-bg-sunken);
   border-radius: var(--r-sm);
   user-select: all;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .cd-table { width: 100%; font-size: var(--fs-sm); border-collapse: collapse; }

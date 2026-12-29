@@ -105,6 +105,26 @@ function syncOverrides(): void {
         '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
       fontFamilyMono:
         'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+      // v4.4.0 新拟态：库内弹层、卡片悬停、消息条统一用两束投影的凸起。
+      boxShadow1: cssVar("--nm-raised-sm", "none"),
+      boxShadow2: cssVar("--nm-raised", "none"),
+      boxShadow3: cssVar("--nm-raised-lg", "none"),
+    },
+    // 默认按钮原本是透明底 + 灰描边，新拟态需要实底才能「鼓」起来。
+    // neumorph.css 以「底色是否为 #0000」区分实底按钮与文字/幽灵按钮，
+    // 所以这里只改默认按钮的底色，文字按钮仍保持透明、保持扁平。
+    Button: {
+      color: cssVar("--c-bg-elev", "#e9ecf1"),
+      colorHover: cssVar("--c-bg-elev", "#e9ecf1"),
+      colorFocus: cssVar("--c-bg-elev", "#e9ecf1"),
+      colorPressed: cssVar("--c-bg-sunken", "#dfe3e9"),
+      borderRadiusMedium: "12px",
+      borderRadiusSmall: "10px",
+      borderRadiusLarge: "14px",
+      borderRadiusTiny: "8px",
+    },
+    Card: {
+      borderRadius: cssVar("--r-lg", "20px"),
     },
   };
 }

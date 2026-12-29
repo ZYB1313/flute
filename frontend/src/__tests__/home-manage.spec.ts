@@ -233,8 +233,9 @@ describe("v2.1.2 首页知识库视觉收紧（需求6）", () => {
     const home = src("../views/HomeView.vue");
     const cardRule = home.slice(home.indexOf(".space-card {"));
     const cardBody = cardRule.slice(0, cardRule.indexOf("}"));
-    // 常驻彩边：基础边框就用专属色，不再等 hover。
-    expect(cardBody).toMatch(/border:\s*1px solid color-mix\(in srgb, var\(--space-hue\)/);
+    // v4.4.0 新拟态：彩边换成高光边 + 两束投影，专属色由左上色晕与箭头表达。
+    expect(cardBody).toContain("border: 1px solid var(--nm-edge)");
+    expect(cardBody).toContain("box-shadow: var(--nm-raised)");
     // 收紧：卡片内边距与网格间距降档。
     expect(cardBody).toContain("padding: var(--sp-4)");
     const gridRule = home.slice(home.indexOf(".home__grid {"));

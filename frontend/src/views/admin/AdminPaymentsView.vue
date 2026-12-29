@@ -460,8 +460,9 @@ onMounted(() => {
   gap: var(--sp-5);
   padding: var(--sp-3) var(--sp-4);
   background: var(--c-bg-sunken);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .pay__toolbar {
@@ -512,10 +513,11 @@ onMounted(() => {
   font-size: var(--fs-xs);
   line-height: 1.6;
   background: var(--c-bg-sunken);
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   white-space: pre-wrap;
   word-break: break-all;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .pay__callbacks {
@@ -564,6 +566,7 @@ onMounted(() => {
   border-radius: var(--r-sm);
   white-space: pre-wrap;
   word-break: break-all;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .pay__modal-hint {
@@ -589,6 +592,7 @@ onMounted(() => {
   font-size: var(--fs-sm);
   line-height: 1.8;
   letter-spacing: 0.04em;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .pay__generated-warn {

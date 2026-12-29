@@ -210,10 +210,11 @@ function typed(event: Event): number {
   display: block;
   width: 100%;
   height: auto;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   user-select: none;
+  box-shadow: var(--nm-raised);
 }
 .plot__grid line {
   stroke: var(--c-border);

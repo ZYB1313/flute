@@ -272,9 +272,10 @@ watch(() => props.code, load, { immediate: true });
 .path__written {
   margin-top: var(--sp-4);
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 .path__error {
   color: var(--c-danger);

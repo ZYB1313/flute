@@ -124,6 +124,7 @@ function onKey(i: number, event: KeyboardEvent): void {
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   touch-action: none;
+  box-shadow: var(--nm-inset-sm);
 }
 .sketch__axis {
   stroke: var(--c-border-strong);

@@ -656,9 +656,10 @@ onMounted(() => {
   align-items: flex-end;
   gap: var(--sp-3);
   padding: var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .asv__field {
@@ -688,9 +689,10 @@ onMounted(() => {
   align-items: flex-end;
   gap: var(--sp-2);
   padding: var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .asv__pool-row :deep(.n-input) {

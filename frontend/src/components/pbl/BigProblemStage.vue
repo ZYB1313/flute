@@ -268,7 +268,7 @@ function onKey(event: KeyboardEvent): void {
   flex: none;
   min-height: 36px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 999px;
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
@@ -276,15 +276,18 @@ function onKey(event: KeyboardEvent): void {
   font-size: var(--fs-sm);
   cursor: pointer;
   transition: color 200ms ease, border-color 200ms ease, background-color 200ms ease;
+  box-shadow: var(--nm-raised-sm);
 }
 .stage__tab:hover {
   color: var(--c-text);
   border-color: var(--c-project);
 }
+/* 选中的大问题 = 按下去的键：凹陷，文字换项目色。 */
 .stage__tab.is-on {
-  border-color: var(--c-project);
-  background: var(--c-project);
-  color: var(--c-text-inverse);
+  border-color: transparent;
+  background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
+  color: var(--c-project);
   font-weight: 650;
 }
 .stage__tab.is-done:not(.is-on) {
@@ -296,12 +299,10 @@ function onKey(event: KeyboardEvent): void {
   display: grid;
   gap: var(--sp-4);
   padding: clamp(var(--sp-4), 3vw, var(--sp-6));
-  border: 1px solid color-mix(in srgb, var(--c-project) 40%, var(--c-border));
-  border-radius: 20px;
-  background:
-    radial-gradient(120% 140% at 100% 0%, var(--c-project-soft), transparent 60%),
-    var(--c-bg-elev);
-  box-shadow: var(--shadow-2);
+  border: 1px solid var(--nm-edge);
+  border-radius: 24px;
+  background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-lg);
 }
 
 .stage__problem {
@@ -330,12 +331,13 @@ function onKey(event: KeyboardEvent): void {
 .stage__chain::after {
   content: "";
   position: absolute;
-  top: calc(var(--node) / 2 - 1.5px);
+  top: calc(var(--node) / 2 - 3px);
   left: calc(var(--node) / 2);
   right: calc(var(--node) / 2);
-  height: 3px;
-  border-radius: 3px;
-  background: var(--c-border);
+  height: 6px;
+  border-radius: 6px;
+  background: var(--c-bg-sunken);
+  box-shadow: var(--nm-inset-sm);
 }
 .stage__chain::after {
   background: var(--c-project);
@@ -358,9 +360,10 @@ function onKey(event: KeyboardEvent): void {
   place-items: center;
   width: var(--node);
   height: var(--node);
-  border: 2px solid var(--c-border-strong);
+  border: 2px solid transparent;
   border-radius: 50%;
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised-sm);
   color: var(--c-text-muted);
   font: inherit;
   font-size: var(--fs-sm);
@@ -455,11 +458,17 @@ function onKey(event: KeyboardEvent): void {
   border-radius: 999px;
   background: var(--c-project);
   color: var(--c-text-inverse);
+  box-shadow: var(--nm-accent-raised);
   font: inherit;
   font-size: var(--fs-base);
   font-weight: 700;
   cursor: pointer;
-  transition: filter 200ms ease, transform 200ms ease;
+  transition: filter 200ms ease, transform 200ms ease, box-shadow 160ms ease;
+}
+
+.stage__go:active {
+  box-shadow: var(--nm-accent-pressed);
+  transform: none;
 }
 .stage__go:hover {
   filter: brightness(1.08);

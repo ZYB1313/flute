@@ -284,9 +284,10 @@ function isLit(id: string): boolean {
   margin-top: 12px;
   padding: 12px 14px;
   min-height: 58px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 12px;
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .cm__detail p {

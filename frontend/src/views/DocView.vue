@@ -890,7 +890,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
   display: flex;
   flex-direction: column;
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-2);
   overflow: hidden;
@@ -996,7 +996,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
 
 .doc-view__star {
   /* v2.0.6 需求1：与标签同行（行容器负责外边距），按钮自身不再另起一行。 */
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   border-radius: var(--r-md);
@@ -1004,6 +1004,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
   font-size: var(--fs-sm);
   cursor: pointer;
   font-family: inherit;
+  box-shadow: var(--nm-raised);
 }
 
 .doc-view__star:hover {
@@ -1021,7 +1022,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
 .doc-view__feynman {
   margin-top: var(--sp-4);
   margin-left: var(--sp-2);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
   border-radius: var(--r-md);
@@ -1029,6 +1030,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
   font-size: var(--fs-sm);
   cursor: pointer;
   font-family: inherit;
+  box-shadow: var(--nm-raised);
 }
 
 .doc-view__feynman:hover {
@@ -1085,7 +1087,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
   height: 34px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   color: var(--c-text-muted);
@@ -1119,13 +1121,18 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
   flex-direction: column;
   gap: 2px;
   padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   cursor: pointer;
   text-align: left;
   font-family: inherit;
   min-width: 0;
+  box-shadow: var(--nm-raised-sm);
+}
+
+.doc-view__nav-btn:active:not(:disabled) {
+  box-shadow: var(--nm-inset-sm);
 }
 
 .doc-view__nav-btn:hover:not(:disabled) {
@@ -1178,6 +1185,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
   border-radius: 999px;
   padding: 0 7px;
   color: var(--c-text-faint);
+  box-shadow: var(--nm-inset-sm);
 }
 
 .doc-view__bl-list {
@@ -1247,7 +1255,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
   flex-direction: column;
   padding: var(--sp-4) var(--sp-3) var(--sp-4) var(--sp-4);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-2);
   font-size: var(--fs-xs);
@@ -1350,7 +1358,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
   color: var(--c-text);
   cursor: pointer;
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 22px;
   box-shadow: var(--shadow-2);
 }
@@ -1414,7 +1422,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
     color: var(--c-text);
     cursor: pointer;
     background: var(--c-bg-elev);
-    border: 1px solid var(--c-border);
+    border: 1px solid var(--nm-edge);
     border-right: none;
     border-radius: 12px 0 0 12px;
     box-shadow: var(--shadow-2);
@@ -1439,7 +1447,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
     color: var(--c-text);
     cursor: pointer;
     background: var(--c-bg-elev);
-    border: 1px solid var(--c-border);
+    border: 1px solid var(--nm-edge);
     border-radius: 12px;
     box-shadow: var(--shadow-2);
   }
@@ -1476,7 +1484,7 @@ function onStar(event: MouseEvent, id: string, starred: boolean): void {
   flex-direction: column;
   width: min(320px, 84vw);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   box-shadow: var(--shadow-2);
   overflow: hidden;

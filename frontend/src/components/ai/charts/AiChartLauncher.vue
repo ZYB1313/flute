@@ -234,7 +234,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   width: min(340px, calc(100vw - 54px));
   padding: 14px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-2);
@@ -283,6 +283,7 @@ onBeforeUnmount(() => {
   color: var(--c-text-muted);
   font-size: 11.5px;
   font-weight: 600;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .chart-open__trial {

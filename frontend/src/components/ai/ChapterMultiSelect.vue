@@ -246,7 +246,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   gap: var(--sp-3);
   padding: var(--sp-4);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-lg);
   box-shadow: 0 18px 48px rgb(0 0 0 / 22%);
   animation: chapter-dialog-pop 260ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -270,11 +270,12 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   margin-left: auto;
   width: 36px;
   height: 36px;
-  border: 1px solid var(--c-border);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   background: var(--c-bg-sunken);
   color: var(--c-text-muted);
   cursor: pointer;
+  box-shadow: var(--nm-inset-sm);
 }
 .chapter-dialog__tools {
   display: flex;

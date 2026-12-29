@@ -587,9 +587,10 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: var(--sp-6);
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .sub__stat {
@@ -679,9 +680,10 @@ onMounted(() => {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 5px var(--sp-3);
   padding: 11px 13px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .sub__order-main {
@@ -709,6 +711,7 @@ onMounted(() => {
   color: var(--c-text-muted);
   font-size: 11px;
   font-weight: 650;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .sub__order-status.is-paid {
@@ -805,9 +808,10 @@ onMounted(() => {
   flex-direction: column;
   gap: var(--sp-1);
   padding: var(--sp-4);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
+  box-shadow: var(--nm-raised);
 }
 
 .sub__product.is-highlight {

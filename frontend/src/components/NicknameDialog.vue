@@ -139,7 +139,7 @@ function skip(): void {
 .nick-card {
   width: min(400px, 100%);
   padding: var(--sp-5);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: 16px;
   background: var(--c-bg-elev);
   box-shadow: var(--shadow-3);
@@ -165,12 +165,13 @@ function skip(): void {
 .nick-input {
   min-height: 44px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--c-bg-sunken);
   color: var(--c-text);
   font-size: var(--fs-base);
   font-family: inherit;
+  box-shadow: var(--nm-inset-sm);
 }
 
 .nick-input:focus-visible {

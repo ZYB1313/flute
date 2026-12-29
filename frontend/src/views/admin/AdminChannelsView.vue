@@ -499,8 +499,9 @@ function fmtDate(iso: string | null): string {
   margin-top: var(--sp-4);
   padding: var(--sp-4);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
+  box-shadow: var(--nm-raised);
 }
 
 .ch-form__grid {
@@ -539,8 +540,9 @@ function fmtDate(iso: string | null): string {
   font-size: var(--fs-sm);
   color: var(--c-text);
   background: var(--c-bg-elev);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-sm);
+  box-shadow: var(--nm-raised);
 }
 
 .ch-balance-cell {

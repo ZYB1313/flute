@@ -302,10 +302,11 @@ function isWrong(id: string): boolean {
   gap: var(--sp-3);
   min-height: 44px;
   padding: var(--sp-3);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--nm-edge);
   border-radius: var(--r-md);
   background: var(--c-bg-elev);
   cursor: pointer;
+  box-shadow: var(--nm-raised);
 }
 .choice__item input {
   flex: none;
@@ -343,12 +344,13 @@ function isWrong(id: string): boolean {
 .step-input__text {
   min-height: 44px;
   padding: 0 var(--sp-3);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   background: var(--c-bg-elev);
   color: var(--c-text);
   font: inherit;
   font-size: 16px;
+  box-shadow: var(--nm-inset-sm);
 }
 .numeric input {
   width: 150px;
@@ -414,6 +416,7 @@ function isWrong(id: string): boolean {
 .table-wrap th {
   background: var(--c-bg-sunken);
   font-weight: 600;
+  box-shadow: var(--nm-inset-sm);
 }
 .table-wrap input {
   width: 96px;
