@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
 
 from sqlalchemy import cast as sql_cast
@@ -35,6 +37,7 @@ from app.models.node import Node
 from app.models.solve import (
     SolveAttempt,
     SolveErrorItem,
+    SolveEvent,
     SolveProblem,
     SolveRefStep,
     SolveStep,
@@ -43,6 +46,7 @@ from app.services.config_service import get_config
 from app.services.isolation import UserScopedRepository
 from app.services.scope import ContentScope, apply_node_scope, node_visible_to_user
 from app.services.solve.earned import EarnState
+from app.services.solve.review import review_projection
 
 __all__ = [
     "SOLVE_TRIAL_LIMIT",
@@ -416,19 +420,39 @@ async def create_error_items_for_attempt(
         .scalars()
         .all()
     )
-    wrong = [step for step in steps if step.verdict.value == "incorrect"]
-    if not wrong:
-        return 0
-    first_idx = next(
-        (index for index, step in enumerate(steps) if step.verdict.value == "incorrect"),
-        None,
-    )
+    from app.services.solve.concept_perturb import classify_own_error
+
     repo = UserScopedRepository(session, SolveErrorItem, user_id=user_id)
     # Idempotency: one error item per (attempt, problem) -- a retried complete
     # must not duplicate the correction queue.
     existing = await repo.list(space_id=attempt.space_id, attempt_id=attempt.id)
     if existing:
         return 0
+    refs = {
+        ref.ordinal: ref
+        for ref in (
+            await session.execute(
+                select(SolveRefStep).where(SolveRefStep.problem_id == attempt.problem_id)
+            )
+        )
+        .scalars()
+        .all()
+    }
+
+    def rule_for(ordinal: int, latex: str) -> str | None:
+        ref = refs.get(ordinal)
+        return classify_own_error(latex, ref.step_md) if ref is not None and latex else None
+
+    created = await _create_self_fixed_item(
+        session, repo, attempt=attempt, steps=steps, rule_for=rule_for
+    )
+    wrong = [step for step in steps if step.verdict.value == "incorrect"]
+    if not wrong:
+        return created
+    first_idx = next(
+        (index for index, step in enumerate(steps) if step.verdict.value == "incorrect"),
+        None,
+    )
     wrong_snapshot = [
         {
             "ordinal": step.ordinal,
@@ -448,6 +472,74 @@ async def create_error_items_for_attempt(
         first_error_idx=first_idx,
         standard_reason="",
         stage=SolveErrorStage.NONE,
+        error_rule=rule_for(wrong[0].ordinal, wrong[0].latex),
+    )
+    return created + 1
+
+
+async def _create_self_fixed_item(
+    session: AsyncSession,
+    repo: UserScopedRepository,
+    *,
+    attempt: SolveAttempt,
+    steps: Sequence[SolveStep],
+    rule_for: Any,
+) -> int:
+    """v4.5.0：写错后又当场改对的第一步，也进错题本，一天后再来重做.
+
+    判定会被原地覆盖，所以从 ``step_submitted`` 事件里找：同一步先判错、最后判对。
+    v4.5.0 起事件带 ``latex``（写错的原式）；更早的事件没有原式，跳过。
+    """
+    final = {step.ordinal: step for step in steps}
+    events = (
+        (
+            await session.execute(
+                select(SolveEvent)
+                .where(SolveEvent.attempt_id == attempt.id, SolveEvent.kind == "step_submitted")
+                .order_by(SolveEvent.created_at, SolveEvent.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    wrong_latex: dict[int, str] = {}
+    for event in events:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        ordinal = payload.get("ordinal")
+        latex = payload.get("latex")
+        wrong = payload.get("verdict") == "incorrect"
+        if wrong and isinstance(ordinal, int) and isinstance(latex, str):
+            wrong_latex.setdefault(ordinal, latex)
+    fixed = [
+        ordinal
+        for ordinal in sorted(wrong_latex)
+        if ordinal in final and final[ordinal].verdict == SolveVerdict.CORRECT
+    ]
+    if not fixed:
+        return 0
+    ordinal = fixed[0]
+    ordered = sorted(steps, key=lambda step: step.ordinal)
+    snapshot = [
+        {
+            "ordinal": step.ordinal,
+            "latex": wrong_latex[ordinal] if step.ordinal == ordinal else step.latex,
+            "verdict": "incorrect" if step.ordinal == ordinal else step.verdict.value,
+            "lead_md": "",
+        }
+        for step in ordered
+    ]
+    await repo.insert(
+        space_id=attempt.space_id,
+        problem_id=attempt.problem_id,
+        attempt_id=attempt.id,
+        source=SolveErrorSource.ATTEMPT,
+        wrong_steps=snapshot,
+        first_error_idx=[step.ordinal for step in ordered].index(ordinal),
+        standard_reason="",
+        stage=SolveErrorStage.NONE,
+        error_rule=rule_for(ordinal, wrong_latex[ordinal]),
+        self_fixed=True,
+        review_due_at=datetime.now(UTC) + timedelta(days=1),
     )
     return 1
 
@@ -600,8 +692,11 @@ async def create_auto_correction(
     space_id: uuid.UUID,
     problem: SolveProblem,
     ref_steps: list[SolveRefStep],
+    prefer: str | None = None,
 ) -> SolveErrorItem | None:
     """Compose one conceptual-error correction item from a published problem.
+
+    v4.5.0：``prefer`` 是学生自己常犯的那类错，能造就优先造这一类。
 
     A KEY reference step is deterministically perturbed (inequality flip,
     fraction inversion, exponent sign, root removal, trig swap, sign-less
@@ -618,6 +713,7 @@ async def create_auto_correction(
         space_id: the book.
         problem: a published problem of this book.
         ref_steps: its reference steps in ordinal order.
+        prefer: v4.5.0 想练的那类错（规则名）。
 
     Returns:
         SolveErrorItem | None: the created (or existing) item, or None when
@@ -634,7 +730,15 @@ async def create_auto_correction(
     # V2.2.1：只注入第一个可解释的概念性错步（按步骤顺序取首处命中），
     # 其余步骤保持原样，绝不乱改。
     mutations: list[tuple[int, Perturbation]] = []
+    if prefer:
+        for index, step in enumerate(ref_steps):
+            mutation = perturb_step(step.step_md, kind=step.kind, prefer=prefer)
+            if mutation is not None and mutation.rule == prefer:
+                mutations.append((index, mutation))
+                break
     for index, step in enumerate(ref_steps):
+        if len(mutations) >= _MAX_ERROR_STEPS:
+            break
         mutation = perturb_step(step.step_md, kind=step.kind)
         if mutation is None:
             continue
@@ -674,6 +778,7 @@ async def create_auto_correction(
         first_error_idx=mutations[0][0],
         standard_reason="\n".join(mutation.reason for _, mutation in mutations),
         stage=SolveErrorStage.NONE,
+        error_rule=mutations[0][1].rule,
     )
     return cast(SolveErrorItem, await repo.get(item_id))
 
@@ -710,4 +815,6 @@ def error_item_student_projection(
         # V2.1.1（契约5）：已生成的解释层数（0=未解释，封顶 3 与前端
         # explainMaxed 同口径）。只出层数，explain_history 原文不出学生端。
         "explanation_level": min(len(item.explain_history or []), 3),
+        # v4.5.0：错因类别与按时重做（两种改错串联、遗忘规律复习）。
+        **review_projection(item),
     }

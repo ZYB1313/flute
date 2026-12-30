@@ -589,16 +589,17 @@ def test_correct_assist_endpoint_is_mounted() -> None:
     assert f"{prefix}/solve/error-items/{{item_id}}/correct-assist" in paths
 
 
-def test_problem_role_steers_hard_input_away_from_key_steps() -> None:
-    """V2.2.1（需求④）：出题拆分须避开难手输内容——极限式/半角倍角变形/
-    多层嵌套分式放 routine 由 AI 补写，key 步只留学生能口述或简单写出的
-    公式应用。措辞不得撞测试替身分支关键词（阅卷助教/学习助教+提示）。"""
+def test_problem_role_no_longer_avoids_core_content() -> None:
+    """v4.5.0（客户决策：出题不全面要改掉）：不再为了好输入回避极限、希腊字母等
+    核心内容；冗长纯计算仍放 routine 由 AI 补写。旧版 V2.2.1 的「key 步避开极限 /
+    半角 / 嵌套分式」「尽量不使用希腊字母」有意删除。措辞不得撞测试替身分支关键词。"""
     from app.services.solve import ai_problem
 
     role = ai_problem._AI_PROBLEM_ROLE
-    assert "极限" in role
-    assert "半角" in role
-    assert "嵌套分式" in role
+    assert "不要为了好算或好输入而回避极限" in role
+    assert "希腊字母" in role and "尽量不使用希腊字母" not in role
+    assert "半角" not in role
+    assert "【本次命题要求】" in role and "【题源】" in role
     assert "routine" in role
     # 正对照：既有学科纪律仍在，不是整段重写。
     assert "命题助教" in role

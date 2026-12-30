@@ -31,12 +31,16 @@ import SealStamp from "@/components/solve/fx/SealStamp.vue";
 import AiContinuePanel from "@/components/solve/AiContinuePanel.vue";
 import { formulaLines } from "@/composables/formulaLines";
 import StepComposer from "@/components/solve/StepComposer.vue";
+import GeneratePicker from "@/components/solve/GeneratePicker.vue";
+import MasteryCard from "@/components/solve/MasteryCard.vue";
+import PageInkSheet from "@/components/solve/PageInkSheet.vue";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
 import SolveQuotaModal from "@/components/solve/SolveQuotaModal.vue";
 import { useReaderStore } from "@/stores/reader";
 import { useSolveStore } from "@/stores/solve";
 import { useUiStore } from "@/stores/ui";
-import type { SolvePractice, SolveVerdict } from "@/api/solve";
+import type { SolveGenerateOptions, SolvePractice, SolveVerdict } from "@/api/solve";
+import type { StepTrace } from "@/composables/writingTrace";
 
 const store = useSolveStore();
 const reader = useReaderStore();
@@ -154,10 +158,11 @@ function onPickCancel(): void {
 }
 
 /** 弹窗里点一本书：关窗 → 同步顶部选书 → 按该书生成并开答。 */
-async function onPickGenerate(target: string): Promise<void> {
+async function onPickGenerate(target: string, options?: SolveGenerateOptions): Promise<void> {
   pickOpen.value = false;
   slug.value = target;
-  await store.generateSolving(target);
+  if (options) await store.generateSolving(target, options);
+  else await store.generateSolving(target);
 }
 
 async function onHint(ordinal: number): Promise<void> {
@@ -353,9 +358,19 @@ function routineHtml(md: string): string {
   return renderMarkdown(md);
 }
 
-async function onSubmitStep(ordinal: number): Promise<void> {
-  await store.submitStep(ordinal);
+async function onSubmitStep(ordinal: number, trace?: StepTrace): Promise<void> {
+  if (trace) await store.submitStep(ordinal, trace);
+  else await store.submitStep(ordinal);
 }
+
+/** v4.5.0 整页手写的弹层。 */
+const pageOpen = ref(false);
+
+/** v4.5.0：轮到的那一步（第一个还没写对 / 跳过的），「动笔前想了多久」从这时算起。 */
+const currentOrdinal = computed(() => {
+  const list = store.solvingProblem ? store.solvingSteps : store.steps;
+  return list.find((s) => s.verdict !== "correct" && s.verdict !== "skipped" && !s.revealed)?.ordinal ?? null;
+});
 
 async function onComplete(): Promise<void> {
   await store.completeAttempt();
@@ -456,7 +471,10 @@ watch(
 function bubbleBody(ordinal: number): string {
   const step = solvingStep(ordinal) ?? store.steps.find((s) => s.ordinal === ordinal) ?? null;
   if (!step?.verdict) return "";
-  if (step.verdict === "correct") return step.cheer || store.cheerText || "写对了，漂亮！继续保持这个节奏。";
+  if (step.verdict === "correct") {
+    const cheer = step.cheer || store.cheerText || "写对了，漂亮！继续保持这个节奏。";
+    return step.traceNote ? `${cheer}\n\n${step.traceNote}` : cheer;
+  }
   if (step.verdict === "uncertain") {
     return "这一步暂时判不了，记为「待确认」，不扣分。觉得写法等价可以点「申诉复核」。";
   }
@@ -612,6 +630,8 @@ onMounted(async () => {
 
       <!-- 题列表（列表题保留全步骤作答通路；AI 题自动 published 出现在这里） -->
       <template v-else-if="!store.attemptId">
+        <!-- v4.5.0：掌握度（对错 + 提示 + 书写时的停顿与擦改）。没有数据时不显示。 -->
+        <MasteryCard :space="slug" />
         <!-- V2.1.1（契约1）：未选书默认展示「最近新出 / 最近做过」，点题进入。 -->
         <template v-if="!slug">
           <p class="solve__recent-guide">
@@ -804,6 +824,14 @@ onMounted(async () => {
           <AiMarkdown :text="store.openingMd" />
         </div>
 
+        <!-- v4.5.0 整页手写：平板上像在纸上一样写完整道题，一次批改。 -->
+        <div v-if="store.attemptId && !store.summary" class="solve__page-cta" data-test="solve-page-cta">
+          <span>想像在纸上一样从头写到尾？</span>
+          <NButton size="small" secondary type="primary" data-test="solve-page-open" @click="pageOpen = true">
+            整页手写，一次批改
+          </NButton>
+        </div>
+
         <p v-if="store.attemptError" class="solve__error" role="alert">
           {{ store.attemptError }}
         </p>
@@ -894,8 +922,9 @@ onMounted(async () => {
                 :hint-label="hintOrbLabel(row.ordinal)"
                 :hint-busy="store.hints[row.ordinal]?.busy"
                 :hint-maxed="hintMaxed(row.ordinal)"
+                :active="currentOrdinal === row.ordinal"
                 @update:model-value="store.setStepLatex(row.ordinal, $event)"
-                @submit="onSubmitStep(row.ordinal)"
+                @submit="onSubmitStep(row.ordinal, $event)"
                 @hint="onHint(row.ordinal)"
               />
 
@@ -1116,8 +1145,9 @@ onMounted(async () => {
               :hint-label="hintOrbLabel(step.ordinal)"
               :hint-busy="store.hints[step.ordinal]?.busy"
               :hint-maxed="hintMaxed(step.ordinal)"
+              :active="currentOrdinal === step.ordinal"
               @update:model-value="store.setStepLatex(step.ordinal, $event)"
-              @submit="onSubmitStep(step.ordinal)"
+              @submit="onSubmitStep(step.ordinal, $event)"
               @hint="onHint(step.ordinal)"
             />
             <!-- V2.2.1（需求④）：复杂步输入提示气泡（列表题同款）。 -->
@@ -1429,26 +1459,14 @@ onMounted(async () => {
       >
         <div class="solve-pick__backdrop" data-test="solve-pick-backdrop" @click="onPickCancel" />
         <div class="solve-pick__card">
-          <h3 class="solve-pick__title">选一本书，生成一道大题</h3>
-          <p class="solve-pick__desc">AI 将结合所选书籍的知识出计算/证明应用题。</p>
-          <NSpin v-if="reader.spacesLoading" class="solve-pick__spin" />
-          <p v-else-if="reader.spaces.length === 0" class="solve-pick__empty">
-            还没有可用的书籍，先去首页创建或导入知识库。
-          </p>
-          <ul v-else class="solve-pick__list">
-            <li v-for="space in reader.spaces" :key="space.slug">
-              <button
-                type="button"
-                class="solve-pick__item"
-                :class="{ 'solve-pick__item--picked': pickedSlug === space.slug }"
-                :data-test="`solve-pick-${space.slug}`"
-                @click="onPickGenerate(space.slug)"
-              >
-                <span class="solve-pick__name">{{ space.name }}</span>
-                <span class="solve-pick__count">{{ space.node_count }} 个节点</span>
-              </button>
-            </li>
-          </ul>
+          <h3 class="solve-pick__title">生成一道大题</h3>
+          <GeneratePicker
+            :spaces="reader.spaces"
+            :loading="reader.spacesLoading"
+            :picked-slug="pickedSlug"
+            test-prefix="solve-pick"
+            @generate="onPickGenerate"
+          />
           <div class="solve-pick__actions">
             <NButton size="small" secondary data-test="solve-pick-cancel" @click="onPickCancel">
               取消
@@ -1457,6 +1475,13 @@ onMounted(async () => {
         </div>
       </div>
     </Transition>
+
+    <PageInkSheet
+      v-if="pageOpen && store.solvingProblem"
+      :title="store.solvingProblem.title"
+      :statement-md="store.solvingProblem.statement_md"
+      @close="pageOpen = false"
+    />
 
     <SolveQuotaModal />
   </section>
@@ -2759,6 +2784,19 @@ onMounted(async () => {
 }
 
 /* V2.0.4 出题选书弹窗（沿用退出确认的遮罩/卡片配方）。 */
+.solve__page-cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px dashed var(--c-border);
+  border-radius: 12px;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
 .solve-pick {
   position: fixed;
   inset: 0;

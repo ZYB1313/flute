@@ -10,11 +10,16 @@
  */
 import { NButton } from "naive-ui";
 import { renderTex } from "@/composables/tex";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { toApiError } from "@/api/client";
 import { writeSolveMove, type SolveMoveResult, type SolveVerdict } from "@/api/solve";
 import LatexStepEditor from "@/components/solve/LatexStepEditor.vue";
+import {
+  createWritingTracer,
+  type StepTrace,
+  type TraceEventDetail,
+} from "@/composables/writingTrace";
 
 const props = defineProps<{
   modelValue: string;
@@ -32,8 +37,43 @@ const props = defineProps<{
   hintMaxed?: boolean;
   /** 一步写了多个式子时，每个式子的判定。 */
   lineVerdicts?: SolveVerdict[];
+  /** v4.5.0：轮到这一步了（「动笔前想了多久」从这时算起）。缺省视为轮到。 */
+  active?: boolean;
 }>();
-const emit = defineEmits<{ "update:modelValue": [value: string]; submit: []; hint: [] }>();
+const emit = defineEmits<{
+  "update:modelValue": [value: string];
+  /** v4.5.0：带上这一步的书写过程（没有输入时为 undefined）。 */
+  submit: [trace?: StepTrace];
+  hint: [];
+}>();
+
+// v4.5.0：记这一步怎么写出来的（停顿、擦改），交给后端看掌握程度，不影响对错。
+const tracer = createWritingTracer(undefined, { armed: false });
+onBeforeUnmount(() => tracer.dispose());
+watch(
+  () => props.active !== false && !props.settled,
+  (current) => {
+    if (current) tracer.start();
+  },
+  { immediate: true },
+);
+
+function onTrace(event: Event): void {
+  if (props.settled) return;
+  const detail = (event as CustomEvent<TraceEventDetail>).detail;
+  if (detail?.type === "stroke") tracer.input("stroke");
+  else if (detail?.type === "erase") tracer.erase(detail.count ?? 1);
+}
+
+function onKey(event: KeyboardEvent): void {
+  if (props.settled || event.isComposing) return;
+  if (event.key === "Backspace" || event.key === "Delete") tracer.delete();
+  else if (event.key.length === 1 || event.key === "Enter") tracer.input("key");
+}
+
+function submit(): void {
+  emit("submit", tracer.snapshot());
+}
 
 const editor = ref<InstanceType<typeof LatexStepEditor> | null>(null);
 const writing = ref(false);
@@ -62,9 +102,21 @@ const CHECK_LABEL: Record<SolveMoveResult["check"], string> = {
 
 watch(
   () => props.modelValue,
-  () => {
+  (next, prev) => {
     error.value = null;
     question.value = null;
+    // 写了一截又整个清空：算一次整步重写。
+    if (!next.trim() && (prev ?? "").trim().length >= 4) tracer.rewrite();
+  },
+);
+
+watch(
+  () => props.settled,
+  (settled) => {
+    if (!settled) {
+      tracer.reset();
+      if (props.active !== false) tracer.start();
+    }
   },
 );
 
@@ -88,6 +140,7 @@ async function write(words = props.modelValue): Promise<void> {
     const out = await writeSolveMove(props.attemptId, props.ordinal, said, base.value);
     // 等待期间学生又改了内容：不覆盖他正在写的东西。
     if (props.modelValue !== before) return;
+    tracer.input("voice");
     if (out.kind === "ask") question.value = { text: out.question, options: out.options };
     else if (out.kind === "unavailable") {
       error.value = "这句话暂时没能写成式子。可以换个说法，或者直接提交，AI 会理解并判定。";
@@ -105,7 +158,12 @@ async function write(words = props.modelValue): Promise<void> {
 </script>
 
 <template>
-  <div class="composer" :data-test="`solve-composer-${ordinal}`">
+  <div
+    class="composer"
+    :data-test="`solve-composer-${ordinal}`"
+    @writing-trace="onTrace"
+    @keydown.capture="onKey"
+  >
     <LatexStepEditor
       ref="editor"
       tidy
@@ -177,7 +235,7 @@ async function write(words = props.modelValue): Promise<void> {
           type="primary"
           :disabled="busy || writing || !modelValue.trim()"
           :data-test="`solve-submit-${ordinal}`"
-          @click="emit('submit')"
+          @click="submit"
         >
           {{ busy ? "判定中…" : submitLabel }}
         </NButton>

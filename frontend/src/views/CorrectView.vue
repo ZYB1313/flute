@@ -15,13 +15,14 @@ import { NButton, NSelect, NSpin } from "naive-ui";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 
-import type { SolveErrorItem } from "@/api/solve";
+import type { SolveErrorItem, SolveGenerateOptions } from "@/api/solve";
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import DrawnCheck from "@/components/solve/fx/DrawnCheck.vue";
 import ErrorSlip from "@/components/solve/fx/ErrorSlip.vue";
 import { canAnimate } from "@/components/solve/fx/paperPhysics";
 import ErrorLineFix from "@/components/solve/ErrorLineFix.vue";
+import GeneratePicker from "@/components/solve/GeneratePicker.vue";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
 import SolveQuotaModal from "@/components/solve/SolveQuotaModal.vue";
 import { renderMarkdown } from "@/composables/useMarkdown";
@@ -91,6 +92,30 @@ async function onSpaceChange(next: string): Promise<void> {
 
 function onOpen(itemId: string): void {
   store.openErrorItem(itemId);
+}
+
+// ---- v4.5.0 错题本：按时重做 + 同类找茬 ---------------------------------------
+
+/** 到了该重做的时间：先归零再打开，从找错步开始重来一遍。 */
+async function onRedo(itemId: string): Promise<void> {
+  await store.restartErrorItem(itemId);
+  store.openErrorItem(itemId);
+}
+
+/** 照这一类错出一道找茬题：自己栽过的坑，换一道题再认一次。 */
+async function onTargeted(rule: string): Promise<void> {
+  if (!slug.value) return;
+  store.closeErrorItem();
+  await store.generateCorrection(slug.value, { target_rule: rule });
+}
+
+function dueText(item: SolveErrorItem): string {
+  if (item.mastered) return "已掌握";
+  if (item.review_due) return "今天该重做";
+  if (!item.review_due_at) return "";
+  const when = new Date(item.review_due_at);
+  const round = `${(item.review_round ?? 0) + 1}/${item.review_rounds ?? 3}`;
+  return `第 ${round} 轮 · ${when.getMonth() + 1}月${when.getDate()}日再来`;
 }
 
 function onClose(): void {
@@ -212,10 +237,11 @@ function onPickCancel(): void {
 }
 
 /** 弹窗里点一本书：关窗 → 同步顶部选书 → 按该书命制并打开新条目。 */
-async function onPickGenerate(target: string): Promise<void> {
+async function onPickGenerate(target: string, options?: SolveGenerateOptions): Promise<void> {
   pickOpen.value = false;
   slug.value = target;
-  await store.generateCorrection(target);
+  if (options) await store.generateCorrection(target, options);
+  else await store.generateCorrection(target);
 }
 
 /** 当前条目的本地进度（不存在时给空态，模板不写空指针）。 */
@@ -344,7 +370,7 @@ onMounted(async () => {
             {{ correctPriceText }}
           </span>
           <span class="correct__queue-hint">
-            点击后在弹窗里选一本书，系统把关键步骤改成概念性错误，等你来指出。
+            找茬题会优先造你自己常犯的那类错；你自己做错的题按 1 天、3 天、7 天提醒重做。
           </span>
         </div>
         <p v-if="store.generateError" class="correct__generate-error" role="alert">
@@ -396,8 +422,39 @@ onMounted(async () => {
           title="暂无待订正的错题"
           description="点击上方按钮自动命制一道；大题陪写中答错的步骤也会自动进入这里。"
         />
-        <ul v-else class="correct__list" data-test="correct-list">
-          <li v-for="item in store.errorItems" :key="item.id" class="correct__item">
+        <section
+          v-if="slug && store.reviewSummary && store.reviewSummary.own_total > 0"
+          class="correct__review"
+          data-test="correct-review"
+        >
+          <p class="correct__review-line">
+            <strong v-if="store.reviewSummary.due">今天该重做 {{ store.reviewSummary.due }} 道</strong>
+            <span v-else>今天没有要重做的</span>
+            · 我的错题 {{ store.reviewSummary.own_total }} 道，已掌握 {{ store.reviewSummary.mastered }} 道
+          </p>
+          <div v-if="store.reviewSummary.weak.length" class="correct__weak">
+            <span class="correct__weak-label">常犯的错：</span>
+            <button
+              v-for="weak in store.reviewSummary.weak"
+              :key="weak.rule"
+              type="button"
+              class="correct__weak-chip"
+              :disabled="store.generating"
+              :title="`照「${weak.label}」出一道找茬题`"
+              :data-test="`correct-weak-${weak.rule}`"
+              @click="onTargeted(weak.rule)"
+            >
+              {{ weak.label }} ×{{ weak.count }} · 来道同类找茬
+            </button>
+          </div>
+        </section>
+        <ul v-if="slug && store.errorItems.length" class="correct__list" data-test="correct-list">
+          <li
+            v-for="item in store.errorItems"
+            :key="item.id"
+            class="correct__item"
+            :class="{ 'correct__item--due': item.review_due }"
+          >
             <div class="correct__item-head">
               <h2 class="correct__item-title">{{ item.problem_title }}</h2>
               <span
@@ -407,10 +464,26 @@ onMounted(async () => {
               >
                 自动命制
               </span>
+              <span v-else class="correct__source correct__source--own">我的错</span>
+              <span v-if="item.self_fixed" class="correct__tag">当场改对过</span>
+              <span v-if="item.error_label" class="correct__tag">{{ item.error_label }}</span>
               <span class="correct__stage" :data-test="`correct-stage-${item.id}`">
                 {{ STAGE_LABEL[item.stage] ?? item.stage }}
               </span>
+              <span v-if="dueText(item)" class="correct__due" :data-test="`correct-due-${item.id}`">
+                {{ dueText(item) }}
+              </span>
               <NButton
+                v-if="item.review_due"
+                size="small"
+                type="primary"
+                :data-test="`correct-redo-${item.id}`"
+                @click="onRedo(item.id)"
+              >
+                今天重做
+              </NButton>
+              <NButton
+                v-else
                 size="small"
                 type="primary"
                 :data-test="`correct-open-${item.id}`"
@@ -481,6 +554,35 @@ onMounted(async () => {
 
             <h2 class="correct__detail-title">{{ store.currentItem.problem_title }}</h2>
             <div class="correct__statement" v-html="statementHtml(store.currentItem.statement_md)" />
+
+            <!-- v4.5.0：订正完了，告诉学生下一次什么时候再来，并可以照这类错再练一道找茬。 -->
+            <section
+              v-if="store.currentItem.stage === 'corrected'"
+              class="correct__after"
+              data-test="correct-after"
+            >
+              <p v-if="store.currentItem.source !== 'auto'">
+                {{
+                  store.currentItem.mastered
+                    ? "这道错题已经按时重做了三轮，算掌握了。"
+                    : store.currentItem.review_due_at
+                      ? `订正完成。${dueText(store.currentItem)}——隔几天再做一遍，记得更牢。`
+                      : "订正完成。"
+                }}
+              </p>
+              <p v-else>找到了！这类错在你自己的作答里出现时，也要能一眼认出来。</p>
+              <NButton
+                v-if="store.currentItem.error_rule"
+                size="small"
+                secondary
+                type="primary"
+                :loading="store.generating"
+                data-test="correct-targeted"
+                @click="onTargeted(store.currentItem.error_rule)"
+              >
+                照「{{ store.currentItem.error_label ?? "这类错" }}」再来一道找茬
+              </NButton>
+            </section>
 
             <!-- 台阶一：定位错步。只展示学生自己的作答快照（V-F3）。 -->
             <section class="correct__stage-block" aria-label="第一步：定位错步">
@@ -694,26 +796,15 @@ onMounted(async () => {
       >
         <div class="correct-pick__backdrop" data-test="correct-pick-backdrop" @click="onPickCancel" />
         <div class="correct-pick__card">
-          <h3 class="correct-pick__title">选一本书，命制一道改错题</h3>
-          <p class="correct-pick__desc">系统会把所选书籍题目的关键步骤改成概念性错误，等你来指出。</p>
-          <NSpin v-if="reader.spacesLoading" class="correct-pick__spin" />
-          <p v-else-if="reader.spaces.length === 0" class="correct-pick__empty">
-            还没有可用的书籍，先去首页创建或导入知识库。
-          </p>
-          <ul v-else class="correct-pick__list">
-            <li v-for="space in reader.spaces" :key="space.slug">
-              <button
-                type="button"
-                class="correct-pick__item"
-                :class="{ 'correct-pick__item--picked': pickedSlug === space.slug }"
-                :data-test="`correct-pick-${space.slug}`"
-                @click="onPickGenerate(space.slug)"
-              >
-                <span class="correct-pick__name">{{ space.name }}</span>
-                <span class="correct-pick__count">{{ space.node_count }} 个节点</span>
-              </button>
-            </li>
-          </ul>
+          <h3 class="correct-pick__title">命制一道找茬题</h3>
+          <p class="correct-pick__desc">AI 会在解答里藏一处概念性错误，等你来指出。</p>
+          <GeneratePicker
+            :spaces="reader.spaces"
+            :loading="reader.spacesLoading"
+            :picked-slug="pickedSlug"
+            test-prefix="correct-pick"
+            @generate="onPickGenerate"
+          />
           <div class="correct-pick__actions">
             <NButton size="small" secondary data-test="correct-pick-cancel" @click="onPickCancel">
               取消
@@ -821,6 +912,78 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+}
+
+.correct__review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: 12px;
+  background: var(--c-bg-sunken);
+  font-size: var(--fs-sm);
+}
+
+.correct__review-line {
+  margin: 0;
+}
+
+.correct__weak {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.correct__weak-label {
+  color: var(--c-text-muted);
+}
+
+.correct__weak-chip {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--c-accent);
+  border-radius: 999px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.correct__item--due {
+  border-color: var(--c-accent) !important;
+}
+
+.correct__tag,
+.correct__due {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--c-bg-sunken);
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.correct__item--due .correct__due {
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font-weight: 650;
+}
+
+.correct__after {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: 12px;
+  background: var(--c-accent-soft);
+  font-size: var(--fs-sm);
+}
+
+.correct__after p {
+  margin: 0;
+  flex: 1 1 16em;
 }
 
 .correct__item {

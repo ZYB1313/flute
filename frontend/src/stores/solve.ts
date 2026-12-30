@@ -17,6 +17,7 @@
  */
 
 import { formulaLines } from "@/composables/formulaLines";
+import type { StepTrace } from "@/composables/writingTrace";
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
@@ -44,9 +45,14 @@ import {
   streamSolveExplanation,
   submitSolveIdea,
   submitSolveStep,
+  submitSolvePage,
+  type SolvePageResult,
   type SolveCompleteSummary,
   type SolveErrorItem,
   type SolveErrorStage,
+  type SolveFluency,
+  type SolveReviewSummary,
+  type SolveGenerateOptions,
   type SolveGenerateResult,
   type SolvePractice,
   type SolveProblem,
@@ -101,6 +107,9 @@ export interface SolveStepState {
   practice?: SolvePractice;
   /** 判对时说的那句话，一步一份，不随后面的步骤变。 */
   cheer?: string;
+  /** v4.5.0：书写过程看出的犹豫（如「动笔前想了 40 秒、擦改了 6 处」）。 */
+  traceNote?: string;
+  fluency?: SolveFluency | null;
 }
 
 /** 某个关键步的多层次提示状态（level 递增到 max_level）。 */
@@ -169,6 +178,8 @@ export interface ErrorItemProgress {
   correcting: boolean;
   /** V2.2.1（需求③）：AI 填写参考式进行中（防连点）。 */
   assisting: boolean;
+  /** v4.5.0：订正框里的式子是 AI 填写的（这一轮复习不算数）。 */
+  assisted?: boolean;
 }
 
 /** 功能未开放（后端 solve_enabled 关闭时端点 404）的降级标记。 */
@@ -483,7 +494,10 @@ export const useSolveStore = defineStore("solve", () => {
    * 只铺 key 步输入槽；routine 步等学生写对关键步后由 reveal 补写。
    * 40313 走既有购买弹窗；其余失败给人话降级，不白屏。
    */
-  async function generateSolving(targetSlug?: string): Promise<void> {
+  async function generateSolving(
+    targetSlug?: string,
+    options?: SolveGenerateOptions,
+  ): Promise<void> {
     // V2.0.4：出题选书弹窗传入目标书籍；未传时沿用当前已选书。
     if (targetSlug) slug.value = targetSlug;
     if (!slug.value || solvingGenerating.value) return;
@@ -491,7 +505,10 @@ export const useSolveStore = defineStore("solve", () => {
     solvingGenerateError.value = null;
     attemptError.value = null;
     try {
-      const out = await generateSolveProblem(slug.value, "solve");
+      // 不带选项时保持旧调用形状。
+      const out = options
+        ? await generateSolveProblem(slug.value, "solve", options)
+        : await generateSolveProblem(slug.value, "solve");
       const attempt = await createSolveAttempt(slug.value, out.problem_id);
       currentProblemId.value = out.problem_id;
       attemptId.value = attempt.attempt_id;
@@ -575,7 +592,7 @@ export const useSolveStore = defineStore("solve", () => {
    * 陪写模式下写对 key 步：弹鼓励胶囊 → reveal 补 routine → 推进下一 key 槽；
    * 写错：展示后端指出/提示文案（缺省时自动取第一层 hint），停留本槽直到写对。
    */
-  async function submitStep(ordinal: number): Promise<void> {
+  async function submitStep(ordinal: number, trace?: StepTrace): Promise<void> {
     if (!attemptId.value) return;
     const solving = solvingProblem.value !== null;
     const step = (solving ? solvingSteps.value : steps.value).find(
@@ -587,10 +604,15 @@ export const useSolveStore = defineStore("solve", () => {
     try {
       const lines = formulaLines(step.latex);
       const latex = step.latex.trim();
-      const raw = await (lines.length > 1
-        ? submitSolveStep(attemptId.value, ordinal, latex, lines)
-        : submitSolveStep(attemptId.value, ordinal, latex));
+      // 没有书写过程时保持旧调用形状。
+      const raw = await (trace
+        ? submitSolveStep(attemptId.value, ordinal, latex, lines.length > 1 ? lines : [], trace)
+        : lines.length > 1
+          ? submitSolveStep(attemptId.value, ordinal, latex, lines)
+          : submitSolveStep(attemptId.value, ordinal, latex));
       step.verdict = raw.verdict;
+      step.fluency = raw.fluency ?? null;
+      step.traceNote = raw.trace_note || undefined;
       step.partVerdicts = raw.part_verdicts ?? [];
       // 契约主体只有 verdict/reason；后端增强后可能带指出文案，防御性读取。
       const feedback = (raw as { feedback_md?: unknown }).feedback_md;
@@ -924,6 +946,42 @@ export const useSolveStore = defineStore("solve", () => {
   }
 
   /** 收尾：一条学习汇总；错题由后端入队，前端随后刷新队列。 */
+  // ---- v4.5.0 整页手写批改 ---------------------------------------------------
+  const pageBusy = ref(false);
+  const pageResult = ref<SolvePageResult | null>(null);
+  const pageError = ref<string | null>(null);
+
+  /** 整页交上去批改；批出来的关键步结论写回各步（写对过的不改）。 */
+  async function submitPage(lines: string[], trace?: StepTrace): Promise<void> {
+    if (!attemptId.value || pageBusy.value || !lines.length) return;
+    pageBusy.value = true;
+    pageError.value = null;
+    try {
+      const out = await submitSolvePage(attemptId.value, lines, trace);
+      pageResult.value = out;
+      const list = solvingProblem.value ? solvingSteps.value : steps.value;
+      for (const key of out.keys) {
+        if (key.verdict === "missing" || key.line === null) continue;
+        const step = list.find((s) => s.ordinal === key.ordinal);
+        if (!step || step.verdict === "correct") continue;
+        step.latex = out.lines[key.line - 1]?.latex ?? step.latex;
+        step.verdict = key.verdict;
+        step.partVerdicts = [];
+        step.feedbackMd = key.verdict === "incorrect" ? out.comment_md || null : null;
+        if (key.verdict === "correct") step.cheer = "整页批改：这一步写对了。";
+      }
+    } catch (err) {
+      pageError.value = toApiError(err).message;
+    } finally {
+      pageBusy.value = false;
+    }
+  }
+
+  function clearPageResult(): void {
+    pageResult.value = null;
+    pageError.value = null;
+  }
+
   async function completeAttempt(): Promise<void> {
     if (!attemptId.value || completing.value) return;
     completing.value = true;
@@ -979,6 +1037,29 @@ export const useSolveStore = defineStore("solve", () => {
 
   // ---- 改错三台阶 ---------------------------------------------------------
 
+  /** v4.5.0 错题本：今天该重做几道、已掌握几道、常犯的错。 */
+  const reviewSummary = ref<SolveReviewSummary | null>(null);
+
+  /** 只刷新复习信息（订正之后），不打乱当前列表和进度。 */
+  async function refreshReview(): Promise<void> {
+    if (!slug.value) return;
+    try {
+      const out = await fetchSolveErrorItems(slug.value);
+      reviewSummary.value = out.review ?? null;
+      const fresh = new Map((out.items ?? []).map((i) => [i.id, i]));
+      for (const item of errorItems.value) {
+        const next = fresh.get(item.id);
+        if (!next) continue;
+        item.review_due_at = next.review_due_at;
+        item.review_due = next.review_due;
+        item.review_round = next.review_round;
+        item.mastered = next.mastered;
+      }
+    } catch {
+      // 复习信息只是提醒，拿不到不影响订正。
+    }
+  }
+
   async function loadErrorItems(targetSlug: string): Promise<void> {
     // 改错页切书也同步 slug：自动命制按钮据此知道给哪本书出题。
     slug.value = targetSlug;
@@ -987,6 +1068,7 @@ export const useSolveStore = defineStore("solve", () => {
     try {
       const out = await fetchSolveErrorItems(targetSlug);
       errorItems.value = Array.isArray(out.items) ? out.items : [];
+      reviewSummary.value = out.review ?? null;
       for (const item of errorItems.value) syncStage(item);
     } catch (err) {
       const api = toApiError(err);
@@ -1013,14 +1095,19 @@ export const useSolveStore = defineStore("solve", () => {
    * 成功后刷新队列并直接打开新条目；额度用完（40313）置 quotaBlocked，
    * 视图弹与自建库一致的购买弹窗；无可命制题目（404）给人话降级。
    */
-  async function generateCorrection(targetSlug?: string): Promise<void> {
+  async function generateCorrection(
+    targetSlug?: string,
+    options?: SolveGenerateOptions,
+  ): Promise<void> {
     // V2.0.4：出题选书弹窗传入目标书籍；未传时沿用当前已选书。
     if (targetSlug) slug.value = targetSlug;
     if (!slug.value || generating.value) return;
     generating.value = true;
     generateError.value = null;
     try {
-      const out = await generateSolveCorrection(slug.value);
+      const out = options
+        ? await generateSolveCorrection(slug.value, options)
+        : await generateSolveCorrection(slug.value);
       await loadErrorItems(slug.value);
       void loadQuota();
       if ((out.credits_charged ?? 0) > 0) notifyCreditsChanged();
@@ -1153,12 +1240,16 @@ export const useSolveStore = defineStore("solve", () => {
     if (entry.correcting || !entry.correctedLatex.trim()) return;
     entry.correcting = true;
     try {
-      const out = await solveErrorStep3(itemId, entry.correctedLatex.trim());
+      const out = entry.assisted
+        ? await solveErrorStep3(itemId, entry.correctedLatex.trim(), true)
+        : await solveErrorStep3(itemId, entry.correctedLatex.trim());
       entry.correctedVerdict = out.verdict;
       if (out.verdict === "correct") {
         const item = errorItems.value.find((i) => i.id === itemId);
         if (item) item.stage = "corrected";
         step1Feedback.value = null;
+        // v4.5.0：订正后排了下一次复习，拉一次最新的复习信息。
+        void refreshReview();
       }
     } catch (err) {
       entry.correctedVerdict = null;
@@ -1180,6 +1271,7 @@ export const useSolveStore = defineStore("solve", () => {
     try {
       const out = await fetchSolveCorrectAssist(itemId);
       entry.correctedLatex = out.corrected_latex;
+      entry.assisted = true;
     } catch (err) {
       step1Feedback.value = toApiError(err).message;
     } finally {
@@ -1281,6 +1373,8 @@ export const useSolveStore = defineStore("solve", () => {
     generateError,
     loadQuota,
     generateCorrection,
+    reviewSummary,
+    refreshReview,
     dismissQuotaModal,
     onQuotaUnlocked,
     loadProblems,
@@ -1313,6 +1407,11 @@ export const useSolveStore = defineStore("solve", () => {
     keyOrdinals,
     activeKeyStep,
     generateSolving,
+    pageBusy,
+    pageResult,
+    pageError,
+    submitPage,
+    clearPageResult,
     requestHint,
     ideas,
     ideaFor,

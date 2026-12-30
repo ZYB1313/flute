@@ -23,6 +23,7 @@ import asyncio
 import inspect
 import json
 import logging
+import random
 import re
 import uuid
 from collections.abc import Sequence
@@ -59,11 +60,15 @@ from app.services.solve.concept_perturb import perturb_step
 from app.services.solve_service import step_latex_from_md, step_prose_from_md
 
 __all__ = [
+    "DIFFICULTIES",
     "FEEDBACK_CORRECT",
     "FEEDBACK_UNCERTAIN",
     "FEEDBACK_WRONG",
+    "PROBLEM_TYPES",
     "AiGenerateFailure",
     "AiProblemPayload",
+    "MaterialPlan",
+    "SourceMaterial",
     "alternative_accepts",
     "assemble_ai_problem_messages",
     "compose_error_steps",
@@ -71,6 +76,9 @@ __all__ = [
     "generate_ai_problem",
     "judge_step_lines",
     "judge_step_verdict",
+    "load_source_page",
+    "pick_type_and_difficulty",
+    "plan_book_material",
     "request_feedback_text",
     "request_fill_text",
     "request_hint_text",
@@ -139,28 +147,25 @@ class AiProblemPayload:
 
 #: 出题 system 的角色与学科纪律段（V2.0.3 起可被后台 solve_system_prompt 覆盖）。
 _AI_PROBLEM_ROLE: Final[str] = (
-    "你是这本书的命题助教。请依据【书内资料】命制一道知识应用大题："
-    "计算题、证明应用题或建模应用题，必须把书中知识用到具体情境里；"
+    "你是这本书的命题助教。请依据【书内资料】命制一道知识应用大题，"
+    "题型与难度按用户消息里的【本次命题要求】执行；必须把书中知识用到具体情境或具体对象上，"
     "严禁直接要求证明书内已有的公理、定理或公式本身。"
+    "若用户消息给出【题源】（学生自己的作业或试卷），以【题源】为准，按要求转写原题或命制同类题。"
     "一道题只设一个最终问：优先命制单一问题的题目；确需多个中间环节时，"
     "必须把它们真正合并成一条求解链——前面的环节服务于最终一问，"
     "题面不得出现（1）（2）这类并列小问号，也不得把几个互不相关的小问"
     "简单拼在一起。"
-    "你先完整自解这道题，再给出分步参考：把重要的公式应用或变形"
-    "（如柯西中值定理、拉格朗日中值定理、能斯特方程等）标为 key 步，"
-    "key 步必须恰好 1 到 3 个；其余推导为 routine 步，步骤完整、前后衔接。"
+    "题目要像正式考试（期末、考研）的大题：条件完整、数据自洽、答案唯一且可验算，"
+    "考查书中真正的重点与难点；不要为了好算或好输入而回避极限、级数、积分、"
+    "中值定理、矩阵、分类讨论等核心内容，需要时照常使用希腊字母（如 ξ、θ、λ）等标准记号。"
+    "你先完整自解这道题，再给出分步参考：把最能体现考点的一步"
+    "（公式或定理的选用、关键变形、关键结论，如柯西中值定理、拉格朗日中值定理、能斯特方程）"
+    "标为 key 步，key 步必须恰好 1 到 3 个；其余推导为 routine 步，步骤完整、前后衔接，"
+    "验证定理条件、分类讨论、写出结论这类考试必写的环节也要成步写出。"
     "每一步用可渲染的 LaTeX（数学一律 $...$ 或 $$...$$）与 markdown 书写，"
     "化学式必须正确（如 \\mathrm{Cu}、\\mathrm{Zn}^{2+}）。"
-    "题面与步骤尽量不使用希腊字母（α、β、γ、ξ、θ 等）——学生难以输入；"
-    "请改用拉丁字母（如 a、b、c、t、u）或中文名称表述，"
-    "确需希腊字母的定理陈述请用文字转述。"
-    "key 步是学生要亲手输入的一步，必须避开难以手输的内容："
-    "极限式（\\lim 及其上下标）、半角/倍角公式的变形、多层嵌套分式等，"
-    "一律放进 routine 步由 AI 补写；key 步只留学生能用口述或简单式子"
-    "写出的公式应用与定理引用（如写出公式名称或一步简单变形）。"
     "拆分时保证每一个 key 步只是一个式子或一句话（至多一个句末标点、"
-    "不得换行或塞入整段推导）；需要多步才能讲完的推导，拆成多个步骤，"
-    "常规变形放进 routine 步。"
+    "不得换行或塞入整段推导）；冗长的纯计算放进 routine 步由 AI 补写。"
     "同时给出标准解答全文，并考虑多解法：若有其他等价解法，"
     "在 alternative_hints 里逐条写清思路要点与关键公式。"
 )
@@ -394,6 +399,233 @@ def _clip(text: str, max_tokens: int) -> str:
     return _SAMPLE_GAP.join(s for s in samples if s)
 
 
+#: v4.5.0：题型轮换。证明题对不适合证明的书由模型改为推导题。
+PROBLEM_TYPES: Final[dict[str, str]] = {
+    "calc": "计算题",
+    "proof": "证明题（本书内容不适合证明时改为推导题）",
+    "synthesis": "综合题（把两处资料的知识串成一条求解链）",
+    "application": "应用建模题（真实情境，先建立数学关系再求解）",
+}
+#: v4.5.0：难度轮换，中档最多。
+DIFFICULTIES: Final[dict[str, str]] = {
+    "basic": "基础题（期末送分大题的难度）",
+    "medium": "中档题（期末常规大题的难度）",
+    "hard": "提高题（期末压轴或考研大题的难度）",
+}
+_DIFFICULTY_CYCLE: Final[tuple[str, ...]] = ("medium", "basic", "medium", "hard")
+#: 统计覆盖面时回看的本人最近题数。
+_COVERAGE_LOOKBACK: Final[int] = 60
+#: 候选正文页的扫描上限（只取标题与路径，不取正文）。
+_CANDIDATE_LIMIT: Final[int] = 600
+#: 题型参考（书里的习题页）占的预算。
+_STYLE_BUDGET: Final[int] = 300
+#: 作业 / 试卷题源的预算（比书内资料大：原题要完整转写）。
+_SOURCE_BUDGET: Final[int] = 2400
+
+
+@dataclass(frozen=True, slots=True)
+class SourceMaterial:
+    """v4.5.0：学生自己的作业或试卷作题源.
+
+    Attributes:
+        origin: ``original`` 照原题转写；``variant`` 出同类新题。
+        text: 题源全文（自建库里的一页，或学生粘贴的题目）。
+        pick: 学生指定的题号或描述（如「第 3 题」），可空。
+        node_id: 来自哪一页；粘贴的为 None。
+    """
+
+    origin: str
+    text: str
+    pick: str = ""
+    node_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialPlan:
+    """v4.5.0：一次出题用的资料、考点与命题要求.
+
+    Attributes:
+        material: ``(标题, 正文)`` 采样列表（书内资料）。
+        node_ids: 用到的正文页，记进题目 meta 以统计覆盖面。
+        style_reference: 书里习题页的一段，作题型与难度参考；可空。
+        problem_type: PROBLEM_TYPES 的键。
+        difficulty: DIFFICULTIES 的键。
+        recent_titles: 本人在本书最近出过的题，提示模型别重复。
+    """
+
+    material: list[tuple[str, str]]
+    node_ids: list[str]
+    style_reference: str
+    problem_type: str
+    difficulty: str
+    recent_titles: list[str]
+
+
+async def _recent_ai_meta(
+    session: AsyncSession, *, space_id: uuid.UUID, user_id: uuid.UUID
+) -> list[tuple[str, dict[str, Any]]]:
+    """本人在本书最近的 AI 题：``(标题, meta)``，新的在前."""
+    rows = (
+        await session.execute(
+            select(SolveProblem.title, SolveProblem.meta)
+            .where(
+                SolveProblem.space_id == space_id,
+                SolveProblem.source == "ai",
+                SolveProblem.created_by == user_id,
+            )
+            .order_by(SolveProblem.created_at.desc(), SolveProblem.id.desc())
+            .limit(_COVERAGE_LOOKBACK)
+        )
+    ).all()
+    return [(str(title), meta if isinstance(meta, dict) else {}) for title, meta in rows]
+
+
+def _least_used(keys: Sequence[str], counts: dict[str, int], rng: random.Random) -> str:
+    """用得最少的一个，并列时随机."""
+    low = min(counts.get(key, 0) for key in keys)
+    return rng.choice([key for key in keys if counts.get(key, 0) == low])
+
+
+def pick_type_and_difficulty(
+    recent: Sequence[dict[str, Any]],
+    *,
+    problem_type: str | None = None,
+    difficulty: str | None = None,
+    rng: random.Random | None = None,
+) -> tuple[str, str]:
+    """学生指定的优先；否则题型取最近用得最少的，难度按中档为主的节奏轮换."""
+    rng = rng or random.Random()  # noqa: S311 - 只用于轮换出题，不涉及安全
+    if problem_type not in PROBLEM_TYPES:
+        counts: dict[str, int] = {}
+        for meta in recent[:12]:
+            key = meta.get("problem_type")
+            if isinstance(key, str):
+                counts[key] = counts.get(key, 0) + 1
+        problem_type = _least_used(list(PROBLEM_TYPES), counts, rng)
+    if difficulty not in DIFFICULTIES:
+        difficulty = _DIFFICULTY_CYCLE[len(recent) % len(_DIFFICULTY_CYCLE)]
+    return cast(str, problem_type), cast(str, difficulty)
+
+
+async def plan_book_material(
+    session: AsyncSession,
+    *,
+    scope: ContentScope,
+    space_id: uuid.UUID,
+    user_id: uuid.UUID,
+    problem_type: str | None = None,
+    difficulty: str | None = None,
+    budget: int = _MATERIAL_BUDGET,
+    rng: random.Random | None = None,
+) -> MaterialPlan | None:
+    """v4.5.0：按覆盖面挑考点，整本书轮着出.
+
+    旧做法按路径取前 24 页里的前 4 页，同一本书永远从开头几章出题。现在：
+
+    * 扫描整本书的可读正文页，取本人最近出题**用得最少**的一页作主考点（并列随机）；
+    * 再配一页：综合题取离得远的一页，其余取前一页（通常是前置知识）；
+    * 书里有习题页时取一段作题型参考（只参考题型与难度，不照抄）；
+    * 题型轮换、难度按节奏轮换，学生也可以自己指定。
+
+    Returns:
+        MaterialPlan | None: 本书没有可用正文时为 None。
+    """
+    rng = rng or random.Random()  # noqa: S311 - 只用于轮换出题，不涉及安全
+    stmt = (
+        select(Node)
+        .where(
+            Node.space_id == space_id,
+            Node.kind == NodeKind.MD,
+            Node.published_status == PublishStatus.PUBLISHED,
+        )
+        .order_by(Node.path)
+        .limit(_CANDIDATE_LIMIT)
+    )
+    stmt = apply_node_scope(stmt, scope)
+    nodes = [
+        node
+        for node in (await session.execute(stmt)).scalars().all()
+        if node_visible_to_user(node, scope)
+    ]
+    body_nodes = [n for n in nodes if _is_body_page(str(n.title), str(n.path or ""))]
+    if not body_nodes:
+        return None
+    exercise_nodes = [
+        n
+        for n in nodes
+        if _EXERCISE_RE.search(str(n.title)) or _EXERCISE_RE.search(str(n.path or ""))
+    ]
+    recent = await _recent_ai_meta(session, space_id=space_id, user_id=user_id)
+    metas = [meta for _title, meta in recent]
+    chosen_type, chosen_difficulty = pick_type_and_difficulty(
+        metas, problem_type=problem_type, difficulty=difficulty, rng=rng
+    )
+    # 只按「作过主考点」计数：配角页不算，保证每页都轮得到当主考点。
+    usage: dict[str, int] = {}
+    for meta in metas:
+        ids_used = meta.get("source_node_ids") or []
+        if ids_used:
+            usage[str(ids_used[0])] = usage.get(str(ids_used[0]), 0) + 1
+    ids = [str(n.id) for n in body_nodes]
+    main_id = _least_used(ids, usage, rng)
+    main_index = ids.index(main_id)
+    picked = [main_index]
+    if len(ids) > 1:
+        if chosen_type == "synthesis":
+            far = [i for i in range(len(ids)) if abs(i - main_index) >= max(2, len(ids) // 3)]
+            picked.append(rng.choice(far) if far else (main_index + 1) % len(ids))
+        else:
+            picked.append(main_index - 1 if main_index > 0 else 1)
+    chosen_nodes = [body_nodes[i] for i in picked]
+    style_node = rng.choice(exercise_nodes) if exercise_nodes else None
+    want = [n.id for n in chosen_nodes] + ([style_node.id] if style_node is not None else [])
+    bodies = dict(
+        (
+            await session.execute(
+                select(NodeContent.node_id, NodeContent.body).where(NodeContent.node_id.in_(want))
+            )
+        ).all()
+    )
+    shares = (0.7, 0.3) if len(chosen_nodes) > 1 else (1.0,)
+    material: list[tuple[str, str]] = []
+    used_ids: list[str] = []
+    for node, share in zip(chosen_nodes, shares, strict=False):
+        text = _FRONTMATTER_RE.sub("", str(bodies.get(node.id) or ""), count=1).strip()
+        if text:
+            material.append((str(node.title), _clip(text, max(40, int(budget * share)))))
+            used_ids.append(str(node.id))
+    if not material:
+        return None
+    style = ""
+    if style_node is not None:
+        raw = _FRONTMATTER_RE.sub("", str(bodies.get(style_node.id) or ""), count=1).strip()
+        style = _clip(raw, _STYLE_BUDGET) if raw else ""
+    return MaterialPlan(
+        material=material,
+        node_ids=used_ids,
+        style_reference=style,
+        problem_type=chosen_type,
+        difficulty=chosen_difficulty,
+        recent_titles=[title for title, _meta in recent[:6]],
+    )
+
+
+def requirements_text(plan: MaterialPlan) -> str:
+    """【本次命题要求】段落."""
+    focus = "、".join(f"《{title}》" for title, _ in plan.material[:1])
+    lines = [
+        f"题型：{PROBLEM_TYPES[plan.problem_type]}",
+        f"难度：{DIFFICULTIES[plan.difficulty]}",
+        f"考点聚焦：{focus}的核心内容",
+    ]
+    if plan.recent_titles:
+        lines.append(
+            "最近已经出过（换一个考点或问法，不要重复）："
+            + "；".join(plan.recent_titles)
+        )
+    return "\n".join(lines)
+
+
 async def sample_book_material(
     session: AsyncSession,
     *,
@@ -450,6 +682,9 @@ def assemble_ai_problem_messages(
     material: Sequence[tuple[str, str]],
     budget: int = _MATERIAL_BUDGET,
     system_prompt: str | None = None,
+    requirements: str = "",
+    style_reference: str = "",
+    source: SourceMaterial | None = None,
 ) -> list[dict[str, str]]:
     """Assemble the one-shot problem-generation request.
 
@@ -461,6 +696,9 @@ def assemble_ai_problem_messages(
         budget: 资料块 token 预算。
         system_prompt: V2.0.3 后台自定义角色段（solve_system_prompt）。非空时
             替代内置角色段，但输出契约段仍由代码强制拼接，运营无法破坏解析。
+        requirements: v4.5.0【本次命题要求】段（题型、难度、考点、最近出过的题）。
+        style_reference: v4.5.0 书里习题页的一段，作题型参考。
+        source: v4.5.0 学生自己的作业 / 试卷题源；给了就不用书内资料。
 
     Returns:
         list[dict[str, str]]: messages for ``gateway.stream``.
@@ -479,7 +717,31 @@ def assemble_ai_problem_messages(
         clipped = _clip(text, page_room)
         lines.append(prefix + clipped)
         used += estimate_tokens(prefix) + estimate_tokens(clipped) + 1
-    user = "请依据下列书内资料命制一道知识应用大题。\n\n【书内资料】\n" + "\n".join(lines)
+    if source is not None:
+        # v4.5.0：作业 / 试卷题源。原题照转写，变式题只换条件或数据。
+        pick = f"（学生指定：{source.pick}）" if source.pick else ""
+        if source.origin == "original":
+            ask = (
+                f"下面【题源】是学生自己的作业或试卷。从中选一道适合分步作答的大题{pick}，"
+                "题面照原题完整转写，只修正明显的排版或识别错误，不改条件与数据；"
+                "原题有几个小问时，选最能体现考点的一个小问，把它需要的前面结论写成已知条件，"
+                "转写成只有一个最终问的题。然后自解并分步。"
+            )
+        else:
+            ask = (
+                f"下面【题源】是学生自己的作业或试卷。参照其中一道大题{pick}，"
+                "命制一道考点、题型、难度都相同，但条件或数据不同的新题，不要照抄原题。"
+            )
+        user = ask + "\n\n【题源】\n" + _clip(source.text, _SOURCE_BUDGET)
+    else:
+        user = "请依据下列书内资料命制一道知识应用大题。"
+        if requirements:
+            user += "\n\n【本次命题要求】\n" + requirements
+        user += "\n\n【书内资料】\n" + "\n".join(lines)
+        if style_reference:
+            user += (
+                "\n\n【题型参考】（书里的习题，只参考题型与难度，不要照抄）\n" + style_reference
+            )
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
@@ -492,12 +754,12 @@ def assemble_ai_problem_messages(
 
 
 def _double_invalid_escapes(body: str) -> str:
-    r"""v2.1.3：把不属于合法 JSON 转义的单反斜杠双写（\frac、\mathrm 等）。"""
+    r"""v2.1.3：把不属于合法 JSON 转义的单反斜杠双写（\frac、\mathrm 等）."""
     return re.sub(r'\\(?![\\"/bfnrtu])', r"\\\\", body)
 
 
 def _has_control_damage(value: Any) -> bool:
-    r"""v2.1.3：检测 \f、\b 被当成合法转义解析成控制字符的损伤。
+    r"""v2.1.3：检测 \f、\b 被当成合法转义解析成控制字符的损伤.
 
     \frac 的 \f 是合法 JSON 转义（换页符），json.loads 不报错但内容
     已被破坏；合法 JSON 的换行/制表符是正常排版，不算损伤。
@@ -512,7 +774,7 @@ def _has_control_damage(value: Any) -> bool:
 
 
 def _repair_latex_escapes(body: str) -> str:
-    r"""v2.1.3：把「反斜杠+字母」的 LaTeX 命令一律双写。
+    r"""v2.1.3：把「反斜杠+字母」的 LaTeX 命令一律双写.
 
     仅在确认字符串值出现控制字符损伤后使用：此时模型写的是单反斜杠
     LaTeX，\n/\t 等大概率也是 LaTeX 而非排版换行，统一双写保真。
@@ -849,8 +1111,14 @@ async def generate_ai_problem(
     scope: ContentScope,
     space_id: uuid.UUID,
     quota_mode: str = "practice",
+    problem_type: str | None = None,
+    difficulty: str | None = None,
+    source: SourceMaterial | None = None,
 ) -> SolveProblem:
     """Compose and persist one AI application problem for this book.
+
+    v4.5.0：书内资料按覆盖面轮着取（``plan_book_material``），题型与难度轮换或由学生指定；
+    给了 ``source`` 时改用学生自己的作业 / 试卷作题源。
 
     额度闸口（默认 practice 口径；改错兜底传 correction）→ 书内采样 →
     ensure_available → bump_ai_usage → 攒整段 JSON（失败带原因重试一次）→
@@ -864,6 +1132,9 @@ async def generate_ai_problem(
         scope: the caller's read scope.
         space_id: the book.
         quota_mode: which lifetime quota gates this call (practice/correction).
+        problem_type: v4.5.0 学生指定的题型（PROBLEM_TYPES 的键），None 为轮换。
+        difficulty: v4.5.0 学生指定的难度（DIFFICULTIES 的键），None 为轮换。
+        source: v4.5.0 作业 / 试卷题源，None 为按书出题。
 
     Returns:
         SolveProblem: the persisted, published AI problem.
@@ -879,9 +1150,20 @@ async def generate_ai_problem(
     from app.services.solve_service import enforce_solve_trial_quota
 
     await enforce_solve_trial_quota(session, user, mode=quota_mode)
-    material = await sample_book_material(session, scope=scope, space_id=space_id)
-    if not material:
-        raise NotFound("本书暂无可用于命制的正文资料")
+    plan: MaterialPlan | None = None
+    if source is None:
+        plan = await plan_book_material(
+            session,
+            scope=scope,
+            space_id=space_id,
+            user_id=user.id,
+            problem_type=problem_type,
+            difficulty=difficulty,
+        )
+        if plan is None:
+            raise NotFound("本书暂无可用于命制的正文资料")
+    elif not source.text.strip():
+        raise NotFound("题源里没有可用的文字")
     channel_id, models = await solve_routing_prefs(session)
     # 仅非 None 才传偏好 kwarg：既有测试替身的 ensure_available 只认 mode 单参。
     prefs: dict[str, Any] = {}
@@ -897,7 +1179,13 @@ async def generate_ai_problem(
 
     raw_prompt = await get_config(session, "solve_system_prompt", default="")
     system_prompt = raw_prompt if isinstance(raw_prompt, str) else ""
-    messages = assemble_ai_problem_messages(material=material, system_prompt=system_prompt)
+    messages = assemble_ai_problem_messages(
+        material=plan.material if plan is not None else [],
+        system_prompt=system_prompt,
+        requirements=requirements_text(plan) if plan is not None else "",
+        style_reference=plan.style_reference if plan is not None else "",
+        source=source,
+    )
     request_id = uuid.uuid4().hex
     payload: AiProblemPayload | None = None
     attempt_messages = messages
@@ -950,6 +1238,7 @@ async def generate_ai_problem(
         user_id=user.id,
         payload=payload,
         quota_mode=quota_mode,
+        extra_meta=_plan_meta(plan, source),
     )
     # 台账（观测面，best-effort）：用户请求 + 模型产物全文（含服务端解答）。
     from app.services.ai_content_service import record_ai_reply, record_user_input
@@ -965,6 +1254,44 @@ async def generate_ai_problem(
     return problem
 
 
+def _plan_meta(plan: MaterialPlan | None, source: SourceMaterial | None) -> dict[str, Any]:
+    """记进题目 meta：考点页、题型、难度、题源（统计覆盖面与题源用，不进学生投影）."""
+    if source is not None:
+        return {
+            "origin": source.origin,
+            "source_node_ids": [source.node_id] if source.node_id else [],
+            "source_pick": source.pick,
+        }
+    if plan is None:
+        return {}
+    return {
+        "origin": "book",
+        "source_node_ids": plan.node_ids,
+        "problem_type": plan.problem_type,
+        "difficulty": plan.difficulty,
+    }
+
+
+async def load_source_page(
+    session: AsyncSession,
+    *,
+    scope: ContentScope,
+    space_id: uuid.UUID,
+    node_id: uuid.UUID,
+) -> str:
+    """v4.5.0：读本书里学生选的一页（作业、试卷）作题源；看不到就当不存在."""
+    stmt = (
+        select(Node, NodeContent.body)
+        .join(NodeContent, NodeContent.node_id == Node.id)
+        .where(Node.id == node_id, Node.space_id == space_id, Node.kind == NodeKind.MD)
+    )
+    stmt = apply_node_scope(stmt, scope)
+    row = (await session.execute(stmt)).first()
+    if row is None or not node_visible_to_user(row[0], scope):
+        raise NotFound("找不到这一页")
+    return _FRONTMATTER_RE.sub("", str(row[1] or ""), count=1).strip()
+
+
 async def _persist_ai_problem(
     session: AsyncSession,
     *,
@@ -972,6 +1299,7 @@ async def _persist_ai_problem(
     user_id: uuid.UUID,
     payload: AiProblemPayload,
     quota_mode: str = "practice",
+    extra_meta: dict[str, Any] | None = None,
 ) -> SolveProblem:
     """Insert the AI problem + reference steps with a space-wide ai ordinal.
 
@@ -988,6 +1316,7 @@ async def _persist_ai_problem(
         user_id: the composer (account isolation).
         payload: the validated problem.
         quota_mode: which trial quota this generated problem belongs to.
+        extra_meta: v4.5.0 考点页、题型、难度、题源等附加 meta。
 
     Returns:
         SolveProblem: the persisted problem (steps flushed).
@@ -1021,6 +1350,7 @@ async def _persist_ai_problem(
                         "quota_mode": quota_mode,
                         "solution_md": payload.solution_md,
                         "alternative_hints": payload.alternative_hints,
+                        **(extra_meta or {}),
                     },
                 )
                 session.add(problem)
@@ -1048,7 +1378,17 @@ async def _persist_ai_problem(
 
 def compose_error_steps(
     steps: Sequence[dict[str, Any]],
+    prefer: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[int], list[str]]:
+    """见 :func:`compose_error_steps_with_rule`（不带规则名的旧形状）."""
+    snapshot, indices, reasons, _rule = compose_error_steps_with_rule(steps, prefer=prefer)
+    return snapshot, indices, reasons
+
+
+def compose_error_steps_with_rule(
+    steps: Sequence[dict[str, Any]],
+    prefer: str | None = None,
+) -> tuple[list[dict[str, Any]], list[int], list[str], str | None]:
     """Inject exactly one conceptual error into a step list (display snapshot).
 
     复用 concept_perturb.perturb_step（确定性概念变异，只动 key 步、
@@ -1059,6 +1399,7 @@ def compose_error_steps(
 
     Args:
         steps: ``[{ordinal, kind, step_md}]`` 参考步骤（ordinal 连续）。
+        prefer: v4.5.0 想练的那类错（规则名），能造就优先造。
 
     Returns:
         tuple: ``(展示快照 [{ordinal, latex, verdict, lead_md}], 错步
@@ -1066,12 +1407,22 @@ def compose_error_steps(
         为剥离公式后的推理文字（学生端只读）。
     """
     mutations: dict[int, tuple[str, str]] = {}
+    rule: str | None = None
+    # v4.5.0：有想练的那类错时，先找能造出这一类错的步骤。
+    if prefer:
+        for index, step in enumerate(steps):
+            mutation = perturb_step(step["step_md"], kind=step["kind"], prefer=prefer)
+            if mutation is not None and mutation.rule == prefer:
+                mutations[index] = (mutation.wrong_latex, mutation.reason)
+                rule = mutation.rule
+                break
     for index, step in enumerate(steps):
         if len(mutations) >= _MAX_ERROR_STEPS:
             break
         mutation = perturb_step(step["step_md"], kind=step["kind"])
         if mutation is not None:
             mutations[index] = (mutation.wrong_latex, mutation.reason)
+            rule = mutation.rule
     snapshot: list[dict[str, Any]] = []
     error_indices: list[int] = []
     reasons: list[str] = []
@@ -1091,7 +1442,7 @@ def compose_error_steps(
                 "lead_md": step_prose_from_md(step["step_md"]),
             }
         )
-    return snapshot, error_indices, reasons
+    return snapshot, error_indices, reasons, rule
 
 
 async def create_ai_error_item(
@@ -1101,8 +1452,11 @@ async def create_ai_error_item(
     space_id: uuid.UUID,
     problem: SolveProblem,
     steps: Sequence[dict[str, Any]],
+    prefer: str | None = None,
 ) -> SolveErrorItem:
     """Persist one auto correction item for an AI problem (caller commits).
+
+    v4.5.0：``prefer`` 是想练的那类错（学生自己常犯的），能造就优先造。
 
     Args:
         session: database session.
@@ -1110,11 +1464,12 @@ async def create_ai_error_item(
         space_id: the book.
         problem: the freshly generated AI problem.
         steps: its reference steps.
+        prefer: v4.5.0 想练的那类错（规则名）。
 
     Returns:
         SolveErrorItem: the created item (source='auto', attempt_id=None).
     """
-    snapshot, error_indices, reasons = compose_error_steps(steps)
+    snapshot, error_indices, reasons, rule = compose_error_steps_with_rule(steps, prefer=prefer)
     if not error_indices:
         # V2.2.0：无典型概念错误可注入 → 不出题（不对调、不乱改）。
         raise NotFound("本书暂无可自动命制的题目")
@@ -1128,6 +1483,7 @@ async def create_ai_error_item(
         first_error_idx=error_indices[0] if error_indices else None,
         standard_reason="\n".join(reasons),
         stage=SolveErrorStage.NONE,
+        error_rule=rule,
     )
     return cast(SolveErrorItem, await repo.get(item_id))
 

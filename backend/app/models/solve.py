@@ -26,7 +26,17 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPkMixin
@@ -235,6 +245,7 @@ class SolveErrorItem(UUIDPkMixin, TimestampMixin, Base):
             "space_id",
             "created_at",
         ),
+        Index("ix_solve_error_items_user_due", "user_id", "review_due_at"),
         {"comment": "V2 改错题（用户态）；首错下标与标准错因不出学生端"},
     )
 
@@ -277,5 +288,19 @@ class SolveErrorItem(UUIDPkMixin, TimestampMixin, Base):
     #: 「进一步解释」按 len+1 递增（封顶 3）；投影只出层数不出历史原文。
     explain_history: Mapped[list[Any]] = mapped_column(
         JsonDict, nullable=False, default=list, server_default=text("'[]'")
+    )
+    #: v4.5.0（0058）：概念错类别（concept_perturb 规则名），对不上为 None。
+    error_rule: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    #: v4.5.0：陪写时写错又当场改对的那一步。
+    self_fixed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    #: v4.5.0：已按时重做的轮数；满 REVIEW_ROUNDS 轮算掌握。
+    review_round: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    #: v4.5.0：下一次该重做的时间；None = 还没订正完或已掌握。
+    review_due_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

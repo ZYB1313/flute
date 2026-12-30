@@ -25,11 +25,15 @@ import {
   type InkPoint as Point,
 } from "@/composables/inkGroups";
 import { renderTex } from "@/composables/tex";
+import { emitTrace } from "@/composables/writingTrace";
 
 const props = withDefaults(defineProps<{
   /** 允许一次写多个式子；关闭时整块板当一个式子。 */
   multi?: boolean;
-}>(), { multi: false });
+  /** v4.5.0 整页手写：画布占满一页，用完的按钮文案改成「用这些行」。 */
+  page?: boolean;
+  useLabel?: string;
+}>(), { multi: false, page: false, useLabel: "" });
 const emit = defineEmits<{ use: [latex: string]; close: [] }>();
 
 interface Read {
@@ -291,14 +295,23 @@ function onUp(event: PointerEvent): void {
   } else if (event.type !== "pointercancel") {
     // 系统手势抢走触点时，这一笔不算数。
     setStrokes([...strokes.value, points], [...ids.value, (serial += 1)], points);
+    // v4.5.0：书写过程（停顿、擦改）随这一步交上去，用来看掌握程度。
+    emitTrace(canvas.value, { type: "stroke" });
   }
   redraw();
 }
 
 function undo(): void {
+  if (strokes.value.length) emitTrace(canvas.value, { type: "erase", count: 1 });
   touched();
   setStrokes(strokes.value.slice(0, -1), ids.value.slice(0, -1));
   redraw();
+}
+
+/** 学生点「清空」：擦掉的笔画都算擦改。用完结果后的清空不算。 */
+function wipe(): void {
+  if (strokes.value.length) emitTrace(canvas.value, { type: "erase", count: strokes.value.length });
+  clear();
 }
 
 function clear(): void {
@@ -360,7 +373,11 @@ onBeforeUnmount(() => {
     <canvas
       ref="canvas"
       class="ink__canvas"
-      :class="{ 'ink__canvas--read': latex && !stale, 'ink__canvas--grouping': grouping }"
+      :class="{
+        'ink__canvas--read': latex && !stale,
+        'ink__canvas--grouping': grouping,
+        'ink__canvas--page': page,
+      }"
       data-test="ink-canvas"
       @pointerdown="onDown"
       @pointermove="onMove"
@@ -469,12 +486,12 @@ onBeforeUnmount(() => {
         data-test="ink-use"
         @click="use"
       >
-        {{ reads.length > 1 ? `用这 ${reads.length} 个式子` : "用这个式子" }}
+        {{ useLabel || (reads.length > 1 ? `用这 ${reads.length} 个式子` : "用这个式子") }}
       </button>
       <button type="button" class="ink__btn" :disabled="!strokes.length" data-test="ink-undo" @click="undo">
         撤销一笔
       </button>
-      <button type="button" class="ink__btn" :disabled="!strokes.length" data-test="ink-clear" @click="clear">
+      <button type="button" class="ink__btn" :disabled="!strokes.length" data-test="ink-clear" @click="wipe">
         清空
       </button>
       <button type="button" class="ink__btn" data-test="ink-close" @click="emit('close')">收起</button>
@@ -504,6 +521,10 @@ onBeforeUnmount(() => {
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   box-shadow: var(--nm-raised);
+}
+
+.ink__canvas--page {
+  height: clamp(360px, 62vh, 900px);
 }
 
 .ink__canvas--grouping {

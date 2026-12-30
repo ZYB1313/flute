@@ -22,7 +22,25 @@ import re
 from collections.abc import Callable
 from typing import Final
 
-__all__ = ["Perturbation", "perturb_step"]
+__all__ = ["RULE_LABELS", "Perturbation", "classify_own_error", "perturb_step"]
+
+#: v4.5.0：每条规则对应的错因名（学生看得懂的叫法）。学生自己的错能对上某条规则时，
+#: 改错题就优先造同一类错，两种改错互相串起来。
+RULE_LABELS: Final[dict[str, str]] = {
+    "inequality_flip": "不等号方向",
+    "fraction_add": "分式相加",
+    "fraction_swap": "分子分母颠倒",
+    "exponent_sign_flip": "指数正负号",
+    "sqrt_sum_split": "根号拆和",
+    "sqrt_drop": "漏掉根号",
+    "equiv_infinitesimal_in_sum": "等价无穷小用错地方",
+    "trig_sum_split": "三角函数拆和",
+    "trig_swap": "正弦余弦混淆",
+    "log_sum_split": "对数拆和",
+    "power_of_power": "幂的乘方",
+    "chem_coefficient_drop": "化学计量数",
+    "move_term_no_sign_flip": "移项不变号",
+}
 
 #: Same ceiling as solve_service.step_latex_from_md (whitelist input cap).
 _STEP_LATEX_MAX: Final[int] = 2000
@@ -385,12 +403,13 @@ _RULES: Final[tuple[Callable[[str], Perturbation | None], ...]] = (
 )
 
 
-def perturb_step(step_md: str, *, kind: str) -> Perturbation | None:
+def perturb_step(step_md: str, *, kind: str, prefer: str | None = None) -> Perturbation | None:
     """Try to turn one reference step into a conceptual error.
 
     Args:
         step_md: the reference step markdown.
         kind: the step classification; only ``key`` steps are eligible.
+        prefer: v4.5.0 优先试的规则（学生自己常犯的那类错）；用不上就按固定顺序。
 
     Returns:
         Perturbation | None: the mutation, or None when no rule applies
@@ -402,7 +421,40 @@ def perturb_step(step_md: str, *, kind: str) -> Perturbation | None:
     if not expr or _NUMERIC_ONLY_RE.match(expr):
         return None
     for rule in _RULES:
+        if prefer is None:
+            break
+        result = rule(expr)
+        if result is not None and result.rule == prefer and result.wrong_latex != expr:
+            return result
+    for rule in _RULES:
         result = rule(expr)
         if result is not None and result.wrong_latex != expr:
             return result
+    return None
+
+
+def _squash(expr: str) -> str:
+    r"""比较用：去空白和 \left/\right、统一 \le/\leq 写法."""
+    text = re.sub(r"\\(left|right)(?![a-zA-Z])", "", expr)
+    text = re.sub(r"\\leq(?![a-zA-Z])", r"\\le", text)
+    text = re.sub(r"\\geq(?![a-zA-Z])", r"\\ge", text)
+    return re.sub(r"\s+", "", text)
+
+
+def classify_own_error(wrong_latex: str, ref_step_md: str) -> str | None:
+    """v4.5.0：学生自己写错的式子属于哪一类概念错.
+
+    把参考式按每条规则变一遍，和学生写的一致就是这一类。零模型调用；对不上返回 None，
+    宁可说不出类别，也不乱贴标签。
+    """
+    wrong = _squash(wrong_latex)
+    if not wrong:
+        return None
+    expr = _first_math_expression(ref_step_md)
+    if not expr or _squash(expr) == wrong:
+        return None
+    for rule in _RULES:
+        result = rule(expr)
+        if result is not None and _squash(result.wrong_latex) == wrong:
+            return result.rule
     return None

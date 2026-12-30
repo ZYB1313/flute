@@ -76,11 +76,13 @@ from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import NoChannelAvailable, RoutingMode
 from app.services.config_service import get_config
 from app.services.isolation import UserScopedRepository
-from app.services.solve import ai_problem, billing, earned
+from app.services.solve import ai_problem, billing, earned, review, writing
 from app.services.solve.ink import MAX_IMAGE_BYTES, decode_ink, recognize_ink
 from app.services.solve.ink_billing import charge_ink, ink_credentials, ink_quote, reserve_ink
 from app.services.solve.moves import MAX_MOVE_TEXT, interpret_move
+from app.services.solve.page import MAX_PAGE_LINES, judge_page
 from app.services.solve.symbolic import check_expressions
+from app.services.solve.writing import StepTrace
 from app.services.solve_service import (
     OPENING_FALLBACK,
     SOLVE_TRIAL_LIMIT,
@@ -118,6 +120,8 @@ _MAX_STEPS_PER_ATTEMPT = 60
 _MAX_LATEX_LEN = 2000
 #: 一步里最多几个式子：符号核对逐个起子进程，太多会拖慢提交。
 _MAX_PARTS = 8
+#: v4.5.0：学生粘贴的作业 / 试卷题目上限。
+_MAX_SOURCE_TEXT = 6000
 
 #: step2 explanation prompt. Compressed (D1): role + discipline only.
 #: v2.1.1（需求13）：开头固定「这道题的错因是」（对题不对人），支持分级递进。
@@ -225,6 +229,19 @@ class StepSubmitRequest(BaseModel):
     parts: list[Annotated[str, Field(min_length=1, max_length=_MAX_LATEX_LEN)]] = Field(
         default_factory=list, max_length=_MAX_PARTS
     )
+    #: v4.5.0：这一步的书写过程（停顿、擦改），用来看掌握程度，不影响对错。
+    trace: StepTrace | None = None
+
+
+class PageSubmitRequest(BaseModel):
+    """v4.5.0 整页手写：整道题的解答，一行一个式子或一句话."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lines: list[Annotated[str, Field(min_length=1, max_length=_MAX_LATEX_LEN)]] = Field(
+        min_length=1, max_length=MAX_PAGE_LINES
+    )
+    trace: StepTrace | None = None
 
 
 class ErrorStep1Request(BaseModel):
@@ -241,14 +258,45 @@ class ErrorStep3Request(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     corrected_latex: str = Field(min_length=1, max_length=_MAX_LATEX_LEN)
+    #: v4.5.0：订正框里的式子是「AI 填写」给的。复习轮次只认自己写对的。
+    assisted: bool = False
+
+
+class CorrectionGenerateRequest(BaseModel):
+    """v4.5.0：找茬题的出题选项（全部可缺省，缺省与旧调用一致）.
+
+    ``target_rule`` 指定想练的那类错；缺省时取学生自己在本书最常犯、还没掌握的那类。
+    给了题型、难度或题源时直接由 AI 出新题再造错。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    problem_type: Literal["auto", "calc", "proof", "synthesis", "application"] = "auto"
+    difficulty: Literal["auto", "basic", "medium", "hard"] = "auto"
+    origin: Literal["book", "original", "variant"] = "book"
+    source_node_id: str | None = Field(default=None, max_length=64)
+    source_text: str = Field(default="", max_length=_MAX_SOURCE_TEXT)
+    source_pick: str = Field(default="", max_length=40)
+    target_rule: str | None = Field(default=None, max_length=40)
 
 
 class GenerateRequest(BaseModel):
-    """V2.0.1: ask the AI to compose one application problem of this book."""
+    """V2.0.1: ask the AI to compose one application problem of this book.
+
+    v4.5.0：可指定题型、难度；``origin`` 为 original / variant 时用学生自己的作业或试卷作题源——
+    本书里的一页（``source_node_id``，自建库导入的 PDF / Word 也是页），
+    或粘贴的题目（``source_text``）。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["solve", "correct"]
+    problem_type: Literal["auto", "calc", "proof", "synthesis", "application"] = "auto"
+    difficulty: Literal["auto", "basic", "medium", "hard"] = "auto"
+    origin: Literal["book", "original", "variant"] = "book"
+    source_node_id: str | None = Field(default=None, max_length=64)
+    source_text: str = Field(default="", max_length=_MAX_SOURCE_TEXT)
+    source_pick: str = Field(default="", max_length=40)
 
 
 class HintRequest(BaseModel):
@@ -768,6 +816,33 @@ async def create_attempt(
 # ---------------------------------------------------------------------------
 
 
+async def _generation_source(
+    session: Any,
+    *,
+    scope: Any,
+    space: Any,
+    body: GenerateRequest | CorrectionGenerateRequest,
+) -> ai_problem.SourceMaterial | None:
+    """v4.5.0：把请求里的题源变成 SourceMaterial；扣费之前校验，题源不对不扣钱."""
+    if body.origin == "book":
+        return None
+    pick = body.source_pick.strip()
+    if body.source_node_id:
+        node_id = parse_uuid_param(body.source_node_id, what="source_node_id")
+        text = await ai_problem.load_source_page(
+            session, scope=scope, space_id=space.space_id, node_id=node_id
+        )
+        if not text:
+            raise BadRequest("这一页没有文字，换一页试试")
+        return ai_problem.SourceMaterial(
+            origin=body.origin, text=text, pick=pick, node_id=str(node_id)
+        )
+    text = body.source_text.strip()
+    if len(text) < 8:
+        raise BadRequest("先把题目贴进来，或者选一页作业 / 试卷")
+    return ai_problem.SourceMaterial(origin=body.origin, text=text, pick=pick)
+
+
 @router.post("/spaces/{slug}/generate")
 async def generate_problem(
     current: CurrentUser,
@@ -786,6 +861,12 @@ async def generate_problem(
     试用第 6 道 40313（额度闸口与陪写/改错同口径）。
     """
     await require_solve_enabled(session)
+    source = await _generation_source(session, scope=scope, space=space, body=body)
+    options: dict[str, Any] = {
+        "problem_type": None if body.problem_type == "auto" else body.problem_type,
+        "difficulty": None if body.difficulty == "auto" else body.difficulty,
+        "source": source,
+    }
     charge_mode = "practice" if body.mode == "solve" else "correction"
     charged = await billing.charge_generation(
         session, user=current.user, mode=charge_mode
@@ -800,6 +881,7 @@ async def generate_problem(
                     user=current.user,
                     scope=scope,
                     space_id=space.space_id,
+                    **options,
                 ),
                 timeout=gen_timeout,
             )
@@ -830,6 +912,7 @@ async def generate_problem(
                     scope=scope,
                     space_id=space.space_id,
                     quota_mode="correction",
+                    **options,
                 ),
                 timeout=gen_timeout,
             )
@@ -1761,6 +1844,7 @@ async def submit_step(
         reference = (
             earned.result_latex(ref.step_md) if drill else step_latex_from_md(ref.step_md)
         )
+    level = writing.fluency(body.trace)
     # V3.6.0：一步写了多个式子时逐个判定，在拿到模型池之后处理。
     several = len(body.parts) > 1
     part_verdicts: list[str] = []
@@ -1864,12 +1948,15 @@ async def submit_step(
             "reason": reason,
             "feedback_md": feedback_md,
             **({"part_verdicts": part_verdicts} if part_verdicts else {}),
+            # v4.5.0：写错的原式留底，当场改对之后也能进错题本（判定行会被原地覆盖）。
+            **({"latex": body.latex} if verdict == "incorrect" else {}),
+            **({"trace": body.trace.model_dump(), "fluency": level} if body.trace else {}),
         },
     )
     practice: dict[str, Any] | None = None
     if verdict == "correct" and ref is not None:
         practice = await earned.record_correct(
-            session, state, attempt=attempt, refs=refs, ref=ref
+            session, state, attempt=attempt, refs=refs, ref=ref, steady=level != "struggled"
         )
     await session.commit()
     return ok(
@@ -1879,11 +1966,169 @@ async def submit_step(
             "reason": reason,
             "feedback_md": feedback_md,
             "part_verdicts": part_verdicts,
+            # v4.5.0：书写过程看出来的熟练程度（不影响对错）。
+            "fluency": level,
+            "trace_note": writing.trace_note(body.trace) if verdict == "correct" else "",
             # V3.8.0：练习步带回进度；写对了就补上之前没下发的参考写法。
             **({"practice": practice} if practice is not None else {}),
             **({"step_md": ref.step_md} if drill and ref and verdict == "correct" else {}),
         }
     )
+
+
+#: v4.5.0：一道题最多整页批改几次（每次一整次模型调用，已含在题价里）。
+_MAX_PAGE_SUBMITS = 8
+
+
+@router.post("/attempts/{attempt_id}/page")
+async def submit_page(
+    attempt_id: str,
+    current: CurrentUser,
+    body: PageSubmitRequest,
+    gateway: Gateway,
+    session: DbSession,
+) -> dict[str, Any]:
+    """v4.5.0 整页手写批改：整道题写在一页上，一次交上来.
+
+    逐行判定、找出第一处错，并把关键步（和还没学会的常规步）的结论写回各步，
+    之后的补写、会了才省、交卷汇总与逐步提交完全一致。写对过的步骤不会被改判为错。
+    """
+    await require_solve_enabled(session)
+    aid = parse_uuid_param(attempt_id, what="attempt_id")
+    attempt = await load_owned_attempt(session, user_id=current.user.id, attempt_id=aid)
+    if not attempt_is_active(attempt):
+        raise Conflict("该作答已结束")
+    problem = await session.get(SolveProblem, attempt.problem_id)
+    if problem is None or problem.status != SolveProblemStatus.PUBLISHED:
+        raise NotFound("题目不存在或未发布")
+    used = await session.scalar(
+        select(func.count()).where(
+            SolveEvent.attempt_id == attempt.id, SolveEvent.kind == "page_submitted"
+        )
+    )
+    if int(used or 0) >= _MAX_PAGE_SUBMITS:
+        raise TooManyRequests("这道题整页批改的次数用完了，可以逐步提交")
+    refs = await _ref_steps(session, problem.id)
+    state = await earned.load_state(session, current.user.id)
+    gated = state.gated(refs)
+    targets = sorted({ref.ordinal for ref in refs if ref.kind == "key"} | set(gated))
+    lines = [line.strip() for line in body.lines if line.strip()]
+    if not lines:
+        raise BadRequest("这一页还没有内容")
+    _gen_timeout, hint_timeout = await _solve_timeouts(session)
+    channel_id, models = await ai_problem.solve_routing_prefs(session)
+    result = await judge_page(
+        gateway,
+        session,
+        problem=problem,
+        refs=refs,
+        targets=targets,
+        lines=lines,
+        request_id=uuid.uuid4().hex,
+        timeout=max(hint_timeout, 45),
+        preferred_channel_id=channel_id,
+        preferred_models=models,
+    )
+    if result is None:
+        raise ServiceUnavailable("整页批改暂时不可用，可以先逐步提交")
+    level = writing.fluency(body.trace)
+    existing = {
+        step.ordinal: step
+        for step in (
+            await session.execute(select(SolveStep).where(SolveStep.attempt_id == attempt.id))
+        )
+        .scalars()
+        .all()
+    }
+    by_ordinal = {ref.ordinal: ref for ref in refs}
+    keys_out: list[dict[str, Any]] = []
+    for ordinal in targets:
+        verdict, line_no = result.keys.get(ordinal, ("missing", None))
+        keys_out.append({"ordinal": ordinal, "verdict": verdict, "line": line_no})
+        if verdict == "missing" or line_no is None:
+            continue
+        latex = lines[line_no - 1]
+        row = existing.get(ordinal)
+        if row is not None and row.verdict == SolveVerdict.CORRECT:
+            continue
+        if row is None:
+            session.add(
+                SolveStep(
+                    attempt_id=attempt.id,
+                    ordinal=ordinal,
+                    latex=latex,
+                    verdict=SolveVerdict(verdict),
+                )
+            )
+        else:
+            row.latex = latex
+            row.verdict = SolveVerdict(verdict)
+        await _append_event(
+            session,
+            attempt_id=attempt.id,
+            kind="step_submitted",
+            payload={
+                "ordinal": ordinal,
+                "verdict": verdict,
+                "reason": "page",
+                "feedback_md": "",
+                **({"latex": latex} if verdict == "incorrect" else {}),
+                **({"trace": body.trace.model_dump(), "fluency": level} if body.trace else {}),
+            },
+        )
+        if verdict == "correct":
+            ref = by_ordinal[ordinal]
+            await earned.record_correct(
+                session, state, attempt=attempt, refs=refs, ref=ref, steady=level != "struggled"
+            )
+    await _append_event(
+        session,
+        attempt_id=attempt.id,
+        kind="page_submitted",
+        payload={
+            "lines": len(lines),
+            "line_verdicts": result.lines,
+            "keys": keys_out,
+            "first_error": result.first_error,
+            **({"trace": body.trace.model_dump(), "fluency": level} if body.trace else {}),
+        },
+    )
+    await session.commit()
+    return ok(
+        {
+            "lines": [
+                {"n": i, "latex": line, "verdict": verdict}
+                for i, (line, verdict) in enumerate(zip(lines, result.lines, strict=True), start=1)
+            ],
+            "keys": keys_out,
+            "first_error": result.first_error,
+            "comment_md": result.comment,
+            "fluency": level,
+            "trace_note": writing.trace_note(body.trace),
+            "left": _MAX_PAGE_SUBMITS - int(used or 0) - 1,
+        }
+    )
+
+
+@router.get("/mastery")
+async def get_mastery(
+    current: CurrentUser,
+    session: DbSession,
+    space: str | None = None,
+) -> dict[str, Any]:
+    """v4.5.0 掌握度：按知识点、步骤类型汇总最近的作答（含书写过程里的犹豫与擦改）.
+
+    ``space`` 是书的 slug，缺省统计全部。只统计本人，书按 slug 找不到时按全部统计。
+    """
+    await require_solve_enabled(session)
+    space_id = None
+    if space:
+        space_id = await session.scalar(select(Space.id).where(Space.slug == space))
+    data = await writing.mastery(session, user_id=current.user.id, space_id=space_id)
+    data["review"] = await review.review_summary(
+        session, user_id=current.user.id, space_id=space_id
+    )
+    return ok(data)
 
 
 @router.post("/attempts/{attempt_id}/complete")
@@ -2003,6 +2248,7 @@ async def generate_correction(
     session: DbSession,
     scope: RequestScope,
     space: ResolvedSpaceDep,
+    body: CorrectionGenerateRequest | None = None,
 ) -> dict[str, Any]:
     """Auto-compose one conceptual-error correction problem of this book.
 
@@ -2014,28 +2260,54 @@ async def generate_correction(
     (idempotent).
     """
     await require_solve_enabled(session)
-    pairs = await visible_published_problems(session, scope=scope, space_id=space.space_id)
-    repo = UserScopedRepository(session, SolveErrorItem, user_id=current.user.id)
-    used_problem_ids = {
-        item.problem_id for item in await repo.list(space_id=space.space_id, source="auto")
+    opts = body or CorrectionGenerateRequest()
+    source = await _generation_source(session, scope=scope, space=space, body=opts)
+    # v4.5.0：想练的那类错——学生指定的，或他自己在本书最常犯、还没掌握的那类。
+    prefer = opts.target_rule
+    if prefer is None:
+        weak = await review.weak_rules(session, user_id=current.user.id, space_id=space.space_id)
+        prefer = weak[0][0] if weak else None
+    custom = source is not None or opts.problem_type != "auto" or opts.difficulty != "auto"
+    options: dict[str, Any] = {
+        "problem_type": None if opts.problem_type == "auto" else opts.problem_type,
+        "difficulty": None if opts.difficulty == "auto" else opts.difficulty,
+        "source": source,
     }
-    # 优先没命制过的题；都命制过则按页序回到第一题（幂等返回既有项）。
-    ordered = [pair for pair in pairs if pair[0].id not in used_problem_ids] + [
-        pair for pair in pairs if pair[0].id in used_problem_ids
-    ]
+    pairs = (
+        []
+        if custom
+        else await visible_published_problems(session, scope=scope, space_id=space.space_id)
+    )
+    repo = UserScopedRepository(session, SolveErrorItem, user_id=current.user.id)
+    auto_items = await repo.list(space_id=space.space_id, source="auto")
+    used_problem_ids = {item.problem_id for item in auto_items}
+    unfinished = {
+        item.problem_id for item in auto_items if item.stage != SolveErrorStage.CORRECTED
+    }
+    # 优先没命制过的题；都命制过时，还没做完的那道原样返回（防连点、不重复扣费）。
+    # v4.5.0：都做完了就由 AI 出新题，不再一直返回同一道旧题；有想练的那类错时，
+    # 先找能造出这类错的题。
+    ordered = [pair for pair in pairs if pair[0].id not in used_problem_ids]
     from app.services.solve.concept_perturb import perturb_step
 
     chosen: tuple[SolveProblem, list[SolveRefStep]] | None = None
-    for problem, _node in ordered:
-        if problem.id in used_problem_ids:
-            # 既有自动项直接幂等返回，不再要求可变异。
-            refs = await _ref_steps(session, problem.id)
-            chosen = (problem, refs)
-            break
+    fallback: tuple[SolveProblem, list[SolveRefStep]] | None = None
+    if not custom and not ordered:
+        for problem, _node in pairs:
+            if problem.id in unfinished:
+                chosen = (problem, await _ref_steps(session, problem.id))
+                break
+    for problem, _node in ([] if chosen else ordered):
         refs = await _ref_steps(session, problem.id)
-        if any(perturb_step(step.step_md, kind=step.kind) is not None for step in refs):
+        hits = [perturb_step(step.step_md, kind=step.kind, prefer=prefer) for step in refs]
+        if not any(hit is not None for hit in hits):
+            continue
+        if prefer is None or any(hit is not None and hit.rule == prefer for hit in hits):
             chosen = (problem, refs)
             break
+        if fallback is None:
+            fallback = (problem, refs)
+    chosen = chosen or fallback
     if chosen is None:
         # V2.0.1：无可用抽取题 → AI 命制一道再注入错步（correction 额度闸口）。
         # V2.0.6：与陪写生成同口径包总预算墙钟（后台 solve_gen_timeout_seconds）。
@@ -2052,6 +2324,7 @@ async def generate_correction(
                     scope=scope,
                     space_id=space.space_id,
                     quota_mode="correction",
+                    **options,
                 ),
                 timeout=gen_timeout,
             )
@@ -2067,6 +2340,7 @@ async def generate_correction(
                 {"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md}
                 for ref in ai_refs
             ],
+            prefer=prefer,
         )
         await session.commit()
         return ok(
@@ -2095,6 +2369,7 @@ async def generate_correction(
         space_id=space.space_id,
         problem=problem,
         ref_steps=refs,
+        prefer=prefer,
     )
     if item is None:
         raise NotFound("本书暂无可自动命制的题目")
@@ -2150,16 +2425,22 @@ async def list_error_items(
             titles[problem.id] = problem.title
             statements[problem.id] = problem.statement_md
     visible_items = [item for item in items if item.problem_id in titles]
+    # v4.5.0：今天该重做的排最前，其余按时间倒序。
+    projected = [
+        error_item_student_projection(
+            item,
+            title=titles.get(item.problem_id, ""),
+            statement_md=statements.get(item.problem_id, ""),
+        )
+        for item in visible_items
+    ]
+    projected.sort(key=lambda row: not row.get("review_due"))
     return ok(
         {
-            "items": [
-                error_item_student_projection(
-                    item,
-                    title=titles.get(item.problem_id, ""),
-                    statement_md=statements.get(item.problem_id, ""),
-                )
-                for item in visible_items
-            ]
+            "items": projected,
+            "review": await review.review_summary(
+                session, user_id=current.user.id, space_id=space.space_id
+            ),
         }
     )
 
@@ -2408,11 +2689,9 @@ async def error_step3(
     # V3.5.0：找对错行即可当场订正，错因解释改为可选。
     if item.stage == SolveErrorStage.NONE:
         raise BadRequest("请先找出出错的步骤", code=ErrorCode.BAD_REQUEST)
-    expected = item.first_error_idx
     refs = await _ref_steps(session, item.problem_id)
-    ref = next(
-        (step for step in refs if expected is not None and step.ordinal == expected + 1), None
-    )
+    wanted = _error_ordinal(item)
+    ref = next((step for step in refs if wanted is not None and step.ordinal == wanted), None)
     if ref is None:
         verdict, reason = "uncertain", "no_reference"
     else:
@@ -2440,10 +2719,30 @@ async def error_step3(
                 reason = "model_judged"
     item.corrected_latex = body.corrected_latex
     if verdict == "correct":
+        already = item.stage == SolveErrorStage.CORRECTED
         item.stage = SolveErrorStage.CORRECTED
+        if not already:
+            review.on_corrected(item, assisted=body.assisted)
     await session.flush()
     await session.commit()
     return ok({"verdict": verdict, "reason": reason})
+
+
+def _error_ordinal(item: SolveErrorItem) -> int | None:
+    """错步对应的参考步序号.
+
+    v4.5.0 修正：学生自己作答的快照只含他写的那几步（序号不一定从 1 连续），
+    旧写法按「下标 + 1」找参考步会对错步；改为读快照里那一步自己的序号。
+    """
+    index = item.first_error_idx
+    if index is None:
+        return None
+    snapshot = item.wrong_steps or []
+    if 0 <= index < len(snapshot) and isinstance(snapshot[index], dict):
+        ordinal = snapshot[index].get("ordinal")
+        if isinstance(ordinal, int):
+            return ordinal
+    return index + 1
 
 
 @router.post("/error-items/{item_id}/correct-assist")
@@ -2452,7 +2751,7 @@ async def error_correct_assist(
     current: CurrentUser,
     session: DbSession,
 ) -> dict[str, Any]:
-    """V2.2.1（需求③）：台阶三「AI 填写」——零模型返回参考步原式。
+    """V2.2.1（需求③）：台阶三「AI 填写」——零模型返回参考步原式.
 
     学生定位并理解错因后，可让 AI 直接把正确的表达式填进订正框。
     取法与 step3 判定同源（first_error_idx 对应的参考步原式），绝不
@@ -2464,11 +2763,9 @@ async def error_correct_assist(
     item = await load_owned_error_item(session, user_id=current.user.id, item_id=iid)
     if item.stage not in (SolveErrorStage.EXPLAINED, SolveErrorStage.CORRECTED):
         raise BadRequest("请先完成前两步", code=ErrorCode.BAD_REQUEST)
-    expected = item.first_error_idx
     refs = await _ref_steps(session, item.problem_id)
-    ref = next(
-        (step for step in refs if expected is not None and step.ordinal == expected + 1), None
-    )
+    wanted = _error_ordinal(item)
+    ref = next((step for step in refs if wanted is not None and step.ordinal == wanted), None)
     if ref is None:
         raise NotFound("这道题暂无可填写的参考步骤")
     return ok({"corrected_latex": step_latex_from_md(ref.step_md)})

@@ -14,6 +14,7 @@
 
 import { fetchSseWithRefresh } from "./aiStream";
 import { ApiError, apiGet, apiPost, BASE_URL } from "./client";
+import type { StepTrace } from "@/composables/writingTrace";
 
 /**
  * 单步判定四态（与后端 SolveVerdict 的 wire 值一致）。
@@ -109,6 +110,17 @@ export interface SolveErrorItem {
   /** V2.1.1（契约1）：最近列表跨书投影附带的书籍归属（书内列表不带）。 */
   space_slug?: string;
   space_name?: string;
+  /** v4.5.0：错因类别（找茬题注入的那类错，或学生自己的错对上的那类）。 */
+  error_rule?: string | null;
+  error_label?: string | null;
+  /** v4.5.0：陪写时写错又当场改对的那一步。 */
+  self_fixed?: boolean;
+  /** v4.5.0：按时重做（1 天、3 天、7 天），满 review_rounds 轮算掌握。 */
+  review_round?: number;
+  review_rounds?: number;
+  review_due_at?: string | null;
+  review_due?: boolean;
+  mastered?: boolean;
 }
 
 /**
@@ -159,6 +171,25 @@ export interface SolveGenStep {
 }
 
 /** POST /solve/spaces/{slug}/generate 的响应（跨组契约，V2.0.1）。 */
+/**
+ * v4.5.0 出题选项：题型、难度，或用学生自己的作业 / 试卷作题源。
+ * 全部缺省时与旧调用一致（按知识点、自动轮换）。
+ */
+export interface SolveGenerateOptions {
+  problem_type?: "auto" | "calc" | "proof" | "synthesis" | "application";
+  difficulty?: "auto" | "basic" | "medium" | "hard";
+  /** original 照原题转写；variant 出同类新题。 */
+  origin?: "book" | "original" | "variant";
+  /** 本书里的一页（自建库导入的作业、试卷）。 */
+  source_node_id?: string;
+  /** 学生粘贴的题目文字。 */
+  source_text?: string;
+  /** 题号，如「第 3 题」。 */
+  source_pick?: string;
+  /** 改错题：优先造这一类错（来自学生自己常犯的错）。 */
+  target_rule?: string;
+}
+
 export interface SolveGenerateResult {
   problem_id: string;
   title: string;
@@ -206,12 +237,13 @@ export interface SolveRevealedStep {
 export function generateSolveProblem(
   slug: string,
   mode: "solve" | "correct",
+  options?: SolveGenerateOptions,
 ): Promise<SolveGenerateResult> {
   // V2.0.3：服务端生成预算最长 180s（后台可配），全局 30s 会把慢而正常的
   // 生成误报成「请求超时」。190s > 180s 服务端上限，且 < nginx 200s。
   return apiPost<SolveGenerateResult>(
     `/solve/spaces/${encodeURIComponent(slug)}/generate`,
-    { mode },
+    { mode, ...options },
     { timeout: 190_000 },
   );
 }
@@ -387,6 +419,8 @@ export function submitSolveStep(
   latex: string,
   /** 这一步写了多个式子时逐个传，逐个判定。 */
   parts: string[] = [],
+  /** v4.5.0：这一步的书写过程（停顿、擦改），不影响对错。 */
+  trace?: StepTrace,
 ): Promise<{
   ordinal: number;
   verdict: SolveVerdict;
@@ -395,6 +429,8 @@ export function submitSolveStep(
   part_verdicts?: SolveVerdict[];
   practice?: SolvePractice & { counted: boolean };
   step_md?: string;
+  fluency?: SolveFluency | null;
+  trace_note?: string;
 }> {
   // V2.0.3：判定后可能追加一次短反馈生成（服务端 ≤60s），70s 覆盖它。
   return apiPost<{
@@ -407,9 +443,69 @@ export function submitSolveStep(
     feedback_md?: string;
   }>(
     `/solve/attempts/${encodeURIComponent(attemptId)}/steps`,
-    parts.length > 1 ? { ordinal, latex, parts } : { ordinal, latex },
+    {
+      ordinal,
+      latex,
+      ...(parts.length > 1 ? { parts } : {}),
+      ...(trace ? { trace } : {}),
+    },
     { timeout: 70_000 },
   );
+}
+
+/** v4.5.0 书写过程看出来的熟练程度。 */
+export type SolveFluency = "fluent" | "hesitant" | "struggled";
+
+/** v4.5.0 整页手写批改的结果。 */
+export interface SolvePageResult {
+  lines: { n: number; latex: string; verdict: SolveVerdict }[];
+  keys: { ordinal: number; verdict: "correct" | "incorrect" | "missing"; line: number | null }[];
+  first_error: number | null;
+  comment_md: string;
+  fluency: SolveFluency | null;
+  trace_note: string;
+  left: number;
+}
+
+/** v4.5.0 整页手写：整道题的解答一次交上来批改（判定计入题价，不另收费）。 */
+export function submitSolvePage(
+  attemptId: string,
+  lines: string[],
+  trace?: StepTrace,
+): Promise<SolvePageResult> {
+  return apiPost<SolvePageResult>(
+    `/solve/attempts/${encodeURIComponent(attemptId)}/page`,
+    trace ? { lines, trace } : { lines },
+    { timeout: 90_000 },
+  );
+}
+
+/** v4.5.0 掌握度：按知识点、步骤类型汇总（含书写过程里的犹豫与擦改）。 */
+export interface SolveMasteryRow {
+  name: string;
+  score: number;
+  level: "solid" | "shaky" | "weak";
+  level_label: string;
+  evidence: number;
+}
+
+export interface SolveReviewSummary {
+  due: number;
+  mastered: number;
+  own_total: number;
+  weak: { rule: string; label: string; count: number }[];
+}
+
+export interface SolveMastery {
+  topics: SolveMasteryRow[];
+  skills: SolveMasteryRow[];
+  fluency: Record<string, number>;
+  evidence: number;
+  review: SolveReviewSummary;
+}
+
+export function fetchSolveMastery(space?: string): Promise<SolveMastery> {
+  return apiGet<SolveMastery>("/solve/mastery", space ? { space } : undefined);
 }
 
 /** 收尾：一条学习汇总 + 错题入队（幂等）。 */
@@ -420,8 +516,10 @@ export function completeSolveAttempt(attemptId: string): Promise<SolveCompleteSu
 }
 
 /** 本书的改错队列（V-F3 投影）。 */
-export function fetchSolveErrorItems(slug: string): Promise<{ items: SolveErrorItem[] }> {
-  return apiGet<{ items: SolveErrorItem[] }>(
+export function fetchSolveErrorItems(
+  slug: string,
+): Promise<{ items: SolveErrorItem[]; review?: SolveReviewSummary }> {
+  return apiGet<{ items: SolveErrorItem[]; review?: SolveReviewSummary }>(
     `/solve/spaces/${encodeURIComponent(slug)}/error-items`,
   );
 }
@@ -439,13 +537,14 @@ export function fetchSolveTrialQuota(): Promise<SolveTrialQuota> {
  */
 export function generateSolveCorrection(
   slug: string,
+  options?: SolveGenerateOptions,
 ): Promise<{ item: SolveErrorItem; credits_charged?: number }> {
   // V2.0.6：改错命制走 AI 兜底时与陪写同预算（服务端最长 180s）。
   // 全局 30s 会把慢而正常的生成误报成「请求超时」，而后台仍会落库
   // ——这正是「报超时但刷新后题目出现」的根因。190s > 180s 且 < nginx 200s。
   return apiPost<{ item: SolveErrorItem; credits_charged?: number }>(
     `/solve/spaces/${encodeURIComponent(slug)}/corrections/generate`,
-    undefined,
+    options ? { ...options } : undefined,
     { timeout: 190_000 },
   );
 }
@@ -480,10 +579,12 @@ export function solveErrorStep1(
 export function solveErrorStep3(
   itemId: string,
   correctedLatex: string,
+  /** v4.5.0：订正式来自「AI 填写」时为 true，这一轮复习不算数。 */
+  assisted?: boolean,
 ): Promise<SolveCheckResult> {
   return apiPost<SolveCheckResult>(
     `/solve/error-items/${encodeURIComponent(itemId)}/step3`,
-    { corrected_latex: correctedLatex },
+    assisted ? { corrected_latex: correctedLatex, assisted: true } : { corrected_latex: correctedLatex },
   );
 }
 

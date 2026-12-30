@@ -258,8 +258,11 @@ async def record_correct(
     attempt: SolveAttempt,
     refs: Sequence[SolveRefStep],
     ref: SolveRefStep,
+    steady: bool = True,
 ) -> dict[str, Any] | None:
     """Settle a gated step the student just got right.
+
+    v4.5.0：``steady`` 为 False（书写过程显示「很吃力」）时，这次写对不算学会。
 
     Returns:
         dict[str, Any] | None: the skill's progress plus whether this one counted;
@@ -268,7 +271,7 @@ async def record_correct(
     skill = state.gated(refs).get(ref.ordinal)
     if skill is None:
         return None
-    alone = not await _events_at(session, attempt.id, ref.ordinal)
+    alone = steady and not await _events_at(session, attempt.id, ref.ordinal)
     _add(session, attempt, EARNED if alone else SHOWN, ref, skill)
     state.settled.add((str(ref.problem_id), ref.ordinal))
     if alone:
