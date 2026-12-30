@@ -109,15 +109,15 @@ function toggleTheme(): void {
 
 /* ---- 局部深色覆盖（值与 tokens.css html[data-theme="dark"] 一致） ---- */
 .ai-continue[data-solve-theme="dark"] {
-  --c-bg-elev: #1d2025;
-  --c-bg-sunken: #121417;
-  --c-bg-hover: #24272d;
-  --c-border: #2c3037;
-  --c-border-strong: #3d424b;
-  --c-text: #e6e8eb;
-  --c-text-muted: #a2a9b4;
-  --c-text-faint: #7b838e;
-  --c-accent: #6ea1ff;
+  --c-bg-elev: #15181d;
+  --c-bg-sunken: #08090b;
+  --c-bg-hover: #222831;
+  --c-border: #3b424d;
+  --c-border-strong: #5f6976;
+  --c-text: #f5f7fa;
+  --c-text-muted: #c4cbd5;
+  --c-text-faint: #949dab;
+  --c-accent: #7fb2ff;
   --c-accent-hover: #8ab4ff;
   --c-accent-soft: #1e2a41;
   --c-success: #4cc38a;
@@ -141,7 +141,13 @@ function toggleTheme(): void {
   --co-neutral-edge: #7b838e;
   --co-neutral-bg: #22252b;
   --co-neutral-title: #b3bac4;
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-1: none;
+  --nm-edge: var(--c-border-strong);
+  --nm-raised-sm: none;
+  --nm-raised: none;
+  --nm-inset-sm: none;
+  --nm-inset: none;
+  --r-lg: 8px;
 }
 
 /* ---- 局部浅色覆盖（值与 tokens.css :root 一致） ---- */

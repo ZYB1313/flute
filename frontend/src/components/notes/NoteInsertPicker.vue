@@ -194,7 +194,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey, true));
 .nip {
   position: fixed;
   inset: 0;
-  z-index: calc(var(--z-overlay) + 10);
+  /* 盖过右边缘的计算器把手（z 77），否则它会浮在侧栏上、看着像被点亮。 */
+  z-index: calc(var(--z-overlay) + 30);
   display: flex;
   justify-content: flex-end;
 }
@@ -218,8 +219,10 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey, true));
   width: min(480px, 100%);
   height: 100%;
   padding: var(--sp-4);
+  border-left: 1px solid var(--c-border);
   background: var(--c-bg-elev);
-  box-shadow: var(--shadow-3);
+  /* 只要一束落在左边的暗影：新拟态的高光束压在遮罩上会变成一圈白光。 */
+  box-shadow: -10px 0 28px rgb(10 14 20 / 16%);
   color: var(--c-text);
   font-size: var(--fs-sm);
   animation: nip-in 300ms var(--ease-out-soft) both;
@@ -322,7 +325,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey, true));
   text-align: left;
   cursor: pointer;
   transition: border-color var(--t-fast), background-color var(--t-fast);
-  box-shadow: var(--nm-raised);
+  border-color: var(--c-border);
 }
 
 .nip__note:hover,
@@ -345,10 +348,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey, true));
 
 .nip__doc {
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid transparent;
+  border: 1px solid var(--c-border);
   border-radius: 12px;
   background: var(--c-bg-sunken);
-  box-shadow: var(--nm-inset-sm);
 }
 
 /* 位置条：整条都能点，高 36px，手指不用对准。 */
@@ -438,6 +440,67 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey, true));
 .nip__done {
   display: grid;
   gap: var(--sp-3);
+}
+
+/* 平板：不再占满半屏，改成右下角一张浮起的小卡片，字和间距都收一档，
+   遮罩也淡一些，背后的笔记仍看得清。 */
+@media (min-width: 621px) and (max-width: 1180px), (min-width: 621px) and (max-width: 1400px) and (pointer: coarse) {
+  .nip {
+    align-items: flex-end;
+    padding: var(--sp-4);
+    padding-bottom: max(var(--sp-4), env(safe-area-inset-bottom));
+  }
+
+  .nip__veil {
+    background: rgb(10 14 20 / 20%);
+  }
+
+  .nip__sheet {
+    gap: var(--sp-2);
+    width: min(380px, 100%);
+    height: auto;
+    max-height: min(62vh, 560px);
+    padding: var(--sp-3);
+    border: 1px solid var(--c-border);
+    border-radius: 16px;
+    box-shadow: 0 12px 36px rgb(10 14 20 / 20%);
+    font-size: var(--fs-xs);
+  }
+
+  .nip__head b {
+    font-size: var(--fs-sm);
+  }
+
+  .nip__what {
+    padding: var(--sp-1) var(--sp-2);
+  }
+
+  .nip__search {
+    min-height: 40px;
+  }
+
+  .nip__note {
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  .nip__note span {
+    -webkit-line-clamp: 1;
+  }
+
+  .nip__slot {
+    min-height: 32px;
+  }
+
+  .nip__block {
+    padding: var(--sp-1) var(--sp-2);
+    line-height: 1.5;
+    -webkit-line-clamp: 2;
+  }
+
+  .nip__foot .note-btn {
+    min-width: 96px;
+    min-height: 40px;
+  }
 }
 
 /* 手机：从下面升起，留出上面一截看得到原页面。 */

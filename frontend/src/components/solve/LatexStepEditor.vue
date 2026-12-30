@@ -922,6 +922,9 @@ function onKeydown(event: KeyboardEvent): void {
   padding: 0;
   border: 0;
   background: transparent;
+  /* 外框已经是凹槽，里面的输入不再自己凹一层，否则看着像框里套框。 */
+  border-radius: 0;
+  box-shadow: none;
   font-family: inherit;
   /* 小于 16px 时 iOS 聚焦会整页放大。 */
   font-size: 1rem;
@@ -967,6 +970,7 @@ function onKeydown(event: KeyboardEvent): void {
 .solve-editor--tidy .solve-editor__panel-toggle {
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
 }
 
 .solve-editor--tidy .solve-editor__panel-toggle:hover:not(:disabled),

@@ -137,6 +137,18 @@ html[data-theme="dark"] .ai-md {
   border-color: transparent;
 }
 
+/* v4.4.1：大题陪写的深色面板不用凹槽，输入框改回清楚的描边。 */
+[data-solve-theme="dark"] .n-input:not(.n-input--disabled),
+[data-solve-theme="dark"] .n-base-selection:not(.n-base-selection--disabled) {
+  --n-border: 1px solid var(--c-border-strong) !important;
+  --n-border-hover: 1px solid var(--c-accent) !important;
+}
+
+[data-solve-theme="dark"] .n-input .n-input__border,
+[data-solve-theme="dark"] .n-base-selection .n-base-selection__border {
+  border-color: var(--c-border-strong);
+}
+
 /* --------------------------------------------------- 卡片与浮层：凸起 */
 
 .n-card {

@@ -2495,25 +2495,27 @@ onMounted(async () => {
    默认继承全局令牌（html[data-theme]）；点右上角按钮后在面板根重定义
    整套颜色令牌，面板内所有卡片/输入/气泡/公式随动，不影响面板外页面。
    值与 styles/tokens.css 的 :root / html[data-theme="dark"] 逐字一致。 */
+/* v4.4.1：深色不用新拟态——客户反馈深色下凹凸投影发虚、难读。改成
+   高对比、硬边：更深的底、更亮的字、清楚的 1px 线，投影全部去掉。 */
 .solve-panel[data-solve-theme="dark"] {
-  --c-paper-bg: #17191d;
-  --c-paper-dot: #2b2f36;
-  --c-paper-rule: #3d434d;
+  --c-paper-bg: #0c0e11;
+  --c-paper-dot: #20242b;
+  --c-paper-rule: #4a525e;
   --c-project: #3ec9b0;
   --c-project-soft: #12312b;
-  --c-bg: #16181c;
-  --c-bg-elev: #1d2025;
-  --c-bg-sunken: #121417;
-  --c-bg-hover: #24272d;
-  --c-border: #2c3037;
-  --c-border-strong: #3d424b;
-  --c-text: #e6e8eb;
-  --c-text-muted: #a2a9b4;
-  --c-text-faint: #7b838e;
-  --c-text-inverse: #16181c;
-  --c-accent: #6ea1ff;
-  --c-accent-hover: #8ab4ff;
-  --c-accent-soft: #1e2a41;
+  --c-bg: #0c0e11;
+  --c-bg-elev: #15181d;
+  --c-bg-sunken: #08090b;
+  --c-bg-hover: #222831;
+  --c-border: #3b424d;
+  --c-border-strong: #5f6976;
+  --c-text: #f5f7fa;
+  --c-text-muted: #c4cbd5;
+  --c-text-faint: #949dab;
+  --c-text-inverse: #0c0e11;
+  --c-accent: #7fb2ff;
+  --c-accent-hover: #a3c7ff;
+  --c-accent-soft: #16243d;
   --c-mark: #6b5a12;
   --c-success: #4cc38a;
   --c-warning: #e0b356;
@@ -2536,9 +2538,20 @@ onMounted(async () => {
   --co-neutral-edge: #7b838e;
   --co-neutral-bg: #22252b;
   --co-neutral-title: #b3bac4;
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 40%);
-  --shadow-2: 0 3px 10px rgb(0 0 0 / 45%);
-  --shadow-3: 0 12px 32px rgb(0 0 0 / 55%);
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-3: 0 0 0 1px var(--c-border-strong);
+  --nm-edge: var(--c-border);
+  --nm-raised-sm: none;
+  --nm-raised: none;
+  --nm-raised-lg: none;
+  --nm-inset-sm: none;
+  --nm-inset: none;
+  --nm-accent-raised: none;
+  --nm-accent-pressed: none;
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
 }
 
 .solve-panel[data-solve-theme="light"] {
@@ -2585,6 +2598,54 @@ onMounted(async () => {
   --shadow-1: 0 1px 2px rgb(16 22 26 / 7%);
   --shadow-2: 0 3px 10px rgb(16 22 26 / 10%);
   --shadow-3: 0 12px 32px rgb(16 22 26 / 14%);
+  --nm-dark: rgb(163 174 192 / 62%);
+  --nm-light: rgb(255 255 255 / 92%);
+  --nm-edge: rgb(255 255 255 / 55%);
+  --nm-raised-sm: 3px 3px 7px var(--nm-dark), -3px -3px 7px var(--nm-light);
+  --nm-raised: 6px 6px 14px var(--nm-dark), -6px -6px 14px var(--nm-light);
+  --nm-raised-lg: 12px 12px 28px var(--nm-dark), -10px -10px 26px var(--nm-light);
+  --nm-inset-sm: inset 2px 2px 5px var(--nm-dark), inset -2px -2px 5px var(--nm-light);
+  --nm-inset: inset 4px 4px 9px var(--nm-dark), inset -4px -4px 9px var(--nm-light);
+  --nm-accent-raised: 4px 4px 10px var(--nm-dark), -4px -4px 10px var(--nm-light), inset 1px 1px 0 rgb(255 255 255 / 22%);
+  --nm-accent-pressed: inset 3px 3px 7px rgb(0 0 0 / 28%), inset -2px -2px 6px rgb(255 255 255 / 18%);
+}
+
+/* v4.4.1 深色硬边：卡片、输入、气泡都用清楚的线，不靠投影成形。 */
+.solve-panel[data-solve-theme="dark"] .solve__statement,
+.solve-panel[data-solve-theme="dark"] .solve__mode-card,
+.solve-panel[data-solve-theme="dark"] .solve__opening,
+.solve-panel[data-solve-theme="dark"] .solve-panel__theme,
+.solve-panel[data-solve-theme="dark"] .solve-panel__restart {
+  border-color: var(--c-border-strong);
+}
+
+.solve-panel[data-solve-theme="dark"] .solve__statement,
+.solve-panel[data-solve-theme="dark"] .solve__mode-card {
+  border-radius: var(--r-lg);
+}
+
+.solve-panel[data-solve-theme="dark"] :deep(.solve-editor--tidy) {
+  border-color: var(--c-border-strong);
+}
+
+.solve-panel[data-solve-theme="dark"] :deep(.solve-editor--tidy:focus-within),
+.solve-panel[data-solve-theme="dark"] :deep(.solve-editor__input:focus) {
+  border-color: var(--c-accent);
+}
+
+.solve-panel[data-solve-theme="dark"] :deep(.solve-editor__input),
+.solve-panel[data-solve-theme="dark"] :deep(.solve-editor__panel),
+.solve-panel[data-solve-theme="dark"] :deep(.solve-editor__symbol),
+.solve-panel[data-solve-theme="dark"] :deep(.solve-editor__preview) {
+  border-color: var(--c-border);
+}
+
+.solve-panel[data-solve-theme="dark"] :deep(.solve-editor--tidy .solve-editor__input) {
+  border-color: transparent;
+}
+
+.solve-panel[data-solve-theme="dark"] :deep(.solve-editor__panel-toggle) {
+  border-color: var(--c-border);
 }
 
 /* 面板内卡片：圆角 14-16px、细边框；步骤输入块浅色纸底/深色玻璃底随主题。 */
@@ -2616,6 +2677,12 @@ onMounted(async () => {
 .solve-panel .solve__step :deep(.solve-editor__input) {
   background: var(--c-bg-sunken);
   box-shadow: var(--nm-inset-sm);
+}
+
+/* 合并框里的输入：外框已经是凹槽，这里再凹一层就成了「框里套框」。 */
+.solve-panel .solve__step :deep(.solve-editor--tidy .solve-editor__input) {
+  background: transparent;
+  box-shadow: none;
 }
 
 .solve-panel .solve__routine {

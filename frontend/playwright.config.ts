@@ -17,6 +17,9 @@ import { defineConfig, devices } from "@playwright/test";
  * regression end to end — e.g. the "sign in, nothing happens until I reload" bug
  * this batch fixed, which was invisible to any single-component test.
  */
+// Windows 有时把 5171–5270 划进保留端口（Hyper-V），这时用 PW_PORT 换一个。
+const PORT = Number(process.env.PW_PORT ?? 5173);
+
 export default defineConfig({
   testDir: "./e2e",
   testMatch: "**/*.spec.ts",
@@ -30,7 +33,7 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   reporter: [["list"]],
   use: {
-    baseURL: "http://127.0.0.1:5173",
+    baseURL: `http://127.0.0.1:${PORT}`,
     trace: "on-first-retry",
     // Fail fast on a real browser console error: an unhandled rejection in a
     // guard or store would otherwise pass silently.
@@ -66,8 +69,8 @@ export default defineConfig({
       : []),
   ],
   webServer: {
-    command: "npm run dev",
-    url: "http://127.0.0.1:5173",
+    command: `npm run dev -- --port ${PORT} --strictPort`,
+    url: `http://127.0.0.1:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
     stdout: "ignore",
