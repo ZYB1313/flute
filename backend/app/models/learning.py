@@ -149,11 +149,15 @@ class LearningEntry(UUIDPkMixin, Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
-    space_id: Mapped[uuid.UUID] = mapped_column(
+    #: v4.7.0：删书不再连带删除学习记录——置空并记 ``origin_space_id``，挂回新库后恢复。
+    space_id: Mapped[uuid.UUID | None] = mapped_column(
         Guid,
-        ForeignKey("spaces.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("spaces.id", ondelete="SET NULL"),
+        nullable=True,
     )
+    #: v4.7.0（0059）：所在知识库被删除时，``space_id`` 置空、这里记下原库 id（无外键），
+    #: 供新库匹配时认领；``space_id`` 非空时恒为 NULL。
+    origin_space_id: Mapped[uuid.UUID | None] = mapped_column(Guid, nullable=True, index=True)
     chapter: Mapped[str | None] = mapped_column(String(500), nullable=True)
     entry_type: Mapped[EntryType] = mapped_column(
         str_enum(EntryType, length=16),

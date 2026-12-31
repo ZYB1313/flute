@@ -97,13 +97,20 @@ class SolveProblem(UUIDPkMixin, TimestampMixin, Base):
         {"comment": "V2 抽取/AI 大题（内容态，审核后可见）；不进检索/图谱/缓存/版本"},
     )
 
-    space_id: Mapped[uuid.UUID] = mapped_column(
-        Guid, ForeignKey("spaces.id", ondelete="CASCADE"), nullable=False
+    #: v4.7.0：删书时，学生做过的题不随书删除——置空 space_id/node_id 当作题目快照，
+    #: 作答与错题仍指向它；没人做过的题照旧删除。
+    space_id: Mapped[uuid.UUID | None] = mapped_column(
+        Guid, ForeignKey("spaces.id", ondelete="SET NULL"), nullable=True
     )
     # V2.0.1：AI 生成题 node_id 为 NULL（不来自任何练习页）；抽取题仍非空。
     node_id: Mapped[uuid.UUID | None] = mapped_column(
         Guid, ForeignKey("nodes.id", ondelete="CASCADE"), nullable=True
     )
+    #: v4.7.0（0059）：所在知识库被删除时，``space_id`` 置空、这里记下原库 id（无外键），
+    #: 供新库匹配时认领；``space_id`` 非空时恒为 NULL。
+    origin_space_id: Mapped[uuid.UUID | None] = mapped_column(Guid, nullable=True, index=True)
+    #: 解绑时的来源练习页 id（无外键），映射到新库条目后按题号/题面找对应题。
+    origin_node_id: Mapped[uuid.UUID | None] = mapped_column(Guid, nullable=True)
     # 来源：'extract'=练习页抽取；'ai'=统一网关自动命制。普通 VARCHAR 不加 CHECK
     # （与 solve_ref_steps.kind 同一理由：取值来自服务层，集合外值只降级不炸请求）。
     source: Mapped[str] = mapped_column(
@@ -168,9 +175,12 @@ class SolveAttempt(UUIDPkMixin, TimestampMixin, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         Guid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    space_id: Mapped[uuid.UUID] = mapped_column(
-        Guid, ForeignKey("spaces.id", ondelete="CASCADE"), nullable=False
+    space_id: Mapped[uuid.UUID | None] = mapped_column(
+        Guid, ForeignKey("spaces.id", ondelete="SET NULL"), nullable=True
     )
+    #: v4.7.0（0059）：所在知识库被删除时，``space_id`` 置空、这里记下原库 id（无外键），
+    #: 供新库匹配时认领；``space_id`` 非空时恒为 NULL。
+    origin_space_id: Mapped[uuid.UUID | None] = mapped_column(Guid, nullable=True, index=True)
     problem_id: Mapped[uuid.UUID] = mapped_column(
         Guid, ForeignKey("solve_problems.id", ondelete="CASCADE"), nullable=False
     )
@@ -252,9 +262,12 @@ class SolveErrorItem(UUIDPkMixin, TimestampMixin, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         Guid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    space_id: Mapped[uuid.UUID] = mapped_column(
-        Guid, ForeignKey("spaces.id", ondelete="CASCADE"), nullable=False
+    space_id: Mapped[uuid.UUID | None] = mapped_column(
+        Guid, ForeignKey("spaces.id", ondelete="SET NULL"), nullable=True
     )
+    #: v4.7.0（0059）：所在知识库被删除时，``space_id`` 置空、这里记下原库 id（无外键），
+    #: 供新库匹配时认领；``space_id`` 非空时恒为 NULL。
+    origin_space_id: Mapped[uuid.UUID | None] = mapped_column(Guid, nullable=True, index=True)
     problem_id: Mapped[uuid.UUID] = mapped_column(
         Guid, ForeignKey("solve_problems.id", ondelete="CASCADE"), nullable=False
     )

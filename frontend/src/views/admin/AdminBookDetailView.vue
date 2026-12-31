@@ -24,6 +24,7 @@ import {
   getSpace,
   getSpaceTree,
   listVersions,
+  renameSpace,
   replaceNode,
   restoreNode,
   retryBatch,
@@ -119,6 +120,43 @@ async function loadFailures(): Promise<void> {
     report.value = (await getImportReport(activeBatchId.value)) as unknown as Record<string, unknown>;
   } catch (err) {
     message.error(toApiError(err).message);
+  }
+}
+
+/** v4.7.0：书名改名（slug 不变）。前端只拦空名和超长，其余由服务端判。 */
+const renameOpen = ref(false);
+const renameDraft = ref("");
+const renaming = ref(false);
+const renameError = ref<string | null>(null);
+
+function startRename(): void {
+  renameDraft.value = detail.value?.name ?? "";
+  renameError.value = null;
+  renameOpen.value = true;
+}
+
+async function saveRename(): Promise<void> {
+  if (renaming.value) return;
+  const name = renameDraft.value.trim();
+  if (!name) {
+    renameError.value = "名称不能为空";
+    return;
+  }
+  if (name.length > 200) {
+    renameError.value = "名称最多 200 个字";
+    return;
+  }
+  renaming.value = true;
+  renameError.value = null;
+  try {
+    const out = await renameSpace(props.spaceId, renameDraft.value);
+    if (detail.value) detail.value = { ...detail.value, name: out.name };
+    renameOpen.value = false;
+    message.success(out.changed ? `已改名为「${out.name}」` : "名称没有变化");
+  } catch (err) {
+    renameError.value = toApiError(err).message;
+  } finally {
+    renaming.value = false;
   }
 }
 
@@ -280,7 +318,26 @@ function fmtDate(iso: string | null): string {
   <div class="bd-view">
     <header class="bd-head">
       <div>
-        <h1 class="bd-title">{{ detail?.name ?? "书籍详情" }}</h1>
+        <form v-if="renameOpen" class="bd-rename" data-test="bd-rename-form" @submit.prevent="saveRename">
+          <input
+            v-model="renameDraft"
+            class="bd-rename__input"
+            type="text"
+            aria-label="新书名"
+            maxlength="220"
+            data-test="bd-rename-input"
+            @input="renameError = null"
+          />
+          <NButton size="small" type="primary" attr-type="submit" :loading="renaming" data-test="bd-rename-save">
+            保存
+          </NButton>
+          <NButton size="small" :disabled="renaming" @click="renameOpen = false">取消</NButton>
+          <p v-if="renameError" class="bd-rename__err" role="alert" data-test="bd-rename-error">{{ renameError }}</p>
+        </form>
+        <h1 v-else class="bd-title">
+          {{ detail?.name ?? "书籍详情" }}
+          <NButton v-if="detail" size="tiny" quaternary data-test="bd-rename" @click="startRename">改名</NButton>
+        </h1>
         <p v-if="detail" class="bd-sub">
           文档 {{ detail.documents }} · 标签 {{ detail.tags }} · 图谱节点 {{ detail.graph_nodes }}
         </p>
@@ -405,7 +462,10 @@ function fmtDate(iso: string | null): string {
 <style scoped>
 .bd-view { padding: var(--sp-5); overflow-y: auto; height: 100%; }
 .bd-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--sp-3); padding-bottom: var(--sp-3); border-bottom: 1px solid var(--c-border); }
-.bd-title { margin: 0; font-size: var(--fs-xl); }
+.bd-title { margin: 0; font-size: var(--fs-xl); display: flex; align-items: center; gap: var(--sp-2); }
+.bd-rename { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.bd-rename__input { min-width: 260px; min-height: 34px; padding: 0 var(--sp-2); border: 1px solid var(--c-border); border-radius: var(--r-md); background: var(--c-bg); color: var(--c-text); font: inherit; font-size: var(--fs-lg); }
+.bd-rename__err { flex-basis: 100%; margin: 0; font-size: var(--fs-sm); color: var(--c-danger); }
 .bd-sub { margin: var(--sp-1) 0 0; font-size: var(--fs-sm); color: var(--c-text-muted); }
 .bd-head__actions { display: flex; gap: var(--sp-2); }
 .bd-section { margin: var(--sp-5) 0 var(--sp-2); font-size: var(--fs-lg); }

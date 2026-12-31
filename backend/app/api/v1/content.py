@@ -54,8 +54,8 @@ from app.services.content import (
     spaces_to_out,
 )
 from app.services.isolation import scoped_graph
-from app.services.scope import apply_node_scope, node_visible_to_user, scope_from_context
 from app.services.notes_service import is_notes_space
+from app.services.scope import apply_node_scope, node_visible_to_user, scope_from_context
 from app.services.space_delete import purge_space
 
 __all__ = ["router"]
@@ -168,6 +168,146 @@ async def spaces_manage_delete(
     return ok({"deleted": deleted, "count": len(deleted)})
 
 
+class SpaceRenameIn(BaseModel):
+    """Body of the owner-side rename (v4.7.0).
+
+    Attributes:
+        name: the new display name; validated by
+            :func:`app.services.space_rename.validate_space_name`.
+    """
+
+    name: str = Field(max_length=400)
+
+
+@router.patch("/spaces/{space_id}", summary="管理知识库：给我的自建库改名")
+async def spaces_manage_rename(
+    space_id: str,
+    payload: SpaceRenameIn,
+    request: Request,
+    session: DbSession,
+    current: CurrentUser,
+) -> dict[str, Any]:
+    """Rename one of the caller's OWN self-built libraries (v4.7.0).
+
+    Same gate as the manage-mode delete: only a private library the caller
+    owns; anything else answers 404 with the missing-id wording (F2).
+
+    Args:
+        space_id: the library id.
+        payload: the new name.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: the authenticated principal.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with ``id``, ``slug``, ``name``, ``changed``.
+
+    Raises:
+        NotFound: unknown or not owned by the caller.
+        BadRequest: invalid name, a clash, or the notes library.
+    """
+    from app.models.enums import SpaceVisibility
+    from app.services.space_rename import rename_space
+
+    sid = parse_uuid_param(space_id, what="space_id")
+    space = await session.get(Space, sid)
+    if (
+        space is None
+        or space.owner_id is None
+        or space.owner_id != current.user.id
+        or space.visibility is not SpaceVisibility.PRIVATE
+    ):
+        raise NotFound("知识库不存在或已被删除", code=ErrorCode.NOT_FOUND)
+    out = await rename_space(
+        session,
+        space,
+        payload.name,
+        actor_user_id=current.user.id,
+        ip=request_ip(request),
+        via="owner",
+    )
+    await session.commit()
+    return ok(out)
+
+
+@router.get("/spaces/detached", summary="我的未归属学习数据（库已删除）")
+async def detached_list(session: DbSession, current: CurrentUser) -> dict[str, Any]:
+    """The caller's data left behind by deleted libraries (v4.7.0).
+
+    Only the caller's own rows are counted or listed; snapshots with nothing
+    pending for this user are omitted.
+
+    Args:
+        session: request-scoped database session.
+        current: the authenticated principal.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with a list of deleted libraries.
+    """
+    from app.services.space_rebind import list_detached_for_user
+
+    return ok(await list_detached_for_user(session, user_id=current.user.id))
+
+
+class DetachedAssignIn(BaseModel):
+    """Body of the manual assignment.
+
+    Attributes:
+        space_id: a library the caller may open.
+    """
+
+    space_id: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/spaces/detached/{detached_id}/assign", summary="把未归属数据指定到某本库")
+async def detached_assign(
+    detached_id: str,
+    payload: DetachedAssignIn,
+    session: DbSession,
+    current: CurrentUser,
+) -> dict[str, Any]:
+    """Move the caller's pending rows of one deleted library into a library (v4.7.0).
+
+    Learning entries and feynman sessions always move; highlights and solve
+    rows move where their document / problem is found in the target (the
+    rest stay listed as pending). Only the caller's rows are touched.
+
+    Args:
+        detached_id: the snapshot id from :func:`detached_list`.
+        payload: target library.
+        session: request-scoped database session.
+        current: the authenticated principal.
+
+    Returns:
+        dict[str, Any]: ``ok`` envelope with the moved counts.
+
+    Raises:
+        NotFound: unknown snapshot, nothing pending for the caller, or a
+            target the caller may not open (same wording, F2).
+        BadRequest: the target is the caller's notes library.
+    """
+    from app.models.detached_space import DetachedSpace
+    from app.services.space_rebind import assign_detached, has_pending
+
+    did = parse_uuid_param(detached_id, what="detached_id")
+    target_id = parse_uuid_param(payload.space_id, what="space_id")
+    detached = await session.get(DetachedSpace, did)
+    if detached is None or not await has_pending(
+        session, detached.origin_space_id, current.user.id
+    ):
+        raise NotFound("没有找到这批未归属数据", code=ErrorCode.NOT_FOUND)
+    scope = scope_from_context(current)
+    visible = await list_visible_spaces(session, scope)
+    space = next((s for s in visible if s.id == target_id), None)
+    if space is None:
+        raise NotFound("知识库不存在或无权访问", code=ErrorCode.SPACE_FORBIDDEN)
+    if is_notes_space(space):
+        raise BadRequest("不能指定到「我的笔记」", code=ErrorCode.BAD_REQUEST)
+    result = await assign_detached(session, detached, space, user_id=current.user.id)
+    await session.commit()
+    return ok(result.as_dict())
+
+
 @router.get("/spaces/{slug}/tree", summary="知识库文档树")
 async def space_tree(
     slug: str,
@@ -195,6 +335,12 @@ async def space_tree(
     space = next((s for s in visible if s.slug == slug), None)
     if space is None:
         raise NotFound("知识库不存在或无权访问", code=ErrorCode.SPACE_FORBIDDEN)
+    # v4.7.0：删掉的旧库里留下的学生数据，如果这本库内容对得上就挂过来。
+    # 有可认领的快照、且这本库自上次比对后有变化时才真正比对；失败只记日志。
+    from app.services.space_rebind import safe_rebind_for_space
+
+    if await safe_rebind_for_space(session, space.id):
+        await session.commit()
     nodes = await list_nodes(session, scope, space_id=space.id)
     # 1.2: give every asset a reusable signed URL so the renderer can put it
     # straight into an <img src> (no Authorization header). Bound to this user.

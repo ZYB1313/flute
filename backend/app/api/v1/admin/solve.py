@@ -64,8 +64,11 @@ async def list_problems(
         raise BadRequest("status 不正确", code=ErrorCode.BAD_REQUEST)
     space_uuid = parse_uuid_param(space_id, what="space_id") if space_id else None
 
-    stmt = select(SolveProblem)
-    count_stmt = select(func.count()).select_from(SolveProblem)
+    # v4.7.0：删书后为学生保留的题目快照（space_id 为空）不进审核队列。
+    stmt = select(SolveProblem).where(SolveProblem.space_id.is_not(None))
+    count_stmt = (
+        select(func.count()).select_from(SolveProblem).where(SolveProblem.space_id.is_not(None))
+    )
     if status is not None:
         stmt = stmt.where(SolveProblem.status == status)
         count_stmt = count_stmt.where(SolveProblem.status == status)

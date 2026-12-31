@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/api/content", () => ({
   listSpaces: vi.fn(),
   deleteManagedSpaces: vi.fn(),
+  renameManagedSpace: vi.fn(),
   getSpaceTree: vi.fn(),
   getNode: vi.fn(),
   getBacklinks: vi.fn(),
@@ -216,6 +217,78 @@ describe("v4.1.1 管理知识库：iOS 式抖动与删除", () => {
     await flushPromises();
     expect(inBody('[data-test="home-manage-error"]')).not.toBeNull();
     expect(useReaderStore().spaces).toHaveLength(3);
+    wrapper.unmount();
+  });
+});
+
+describe("v4.7.0 管理知识库：改名", () => {
+  afterEach(() => document.body.replaceChildren());
+
+  it("只有自建私有库出现改名笔；删除确认说明学习数据会保留", async () => {
+    const wrapper = mountHome();
+    await enterManage(wrapper);
+    const pens = wrapper.findAll('[data-test="home-rename"]');
+    expect(pens).toHaveLength(2);
+    expect(pens[0]!.attributes("aria-label")).toBe("改名 我的自建库");
+    await wrapper.find('[data-test="home-minus"]').trigger("click");
+    await flushPromises();
+    const text = inBody('[data-test="home-manage-confirm"]')?.textContent ?? "";
+    expect(text).toContain("会保留");
+    expect(text).toContain("我的学习");
+    wrapper.unmount();
+  });
+
+  it("改名成功：调接口、卡片换成服务端返回的名字，不整表重载", async () => {
+    vi.mocked(contentApi.renameManagedSpace).mockResolvedValue({
+      id: "s-mine",
+      slug: "my-abc",
+      name: "高数错题本",
+      changed: true,
+    });
+    const wrapper = mountHome();
+    await enterManage(wrapper);
+    await wrapper.find('[data-test="home-rename"]').trigger("click");
+    await flushPromises();
+    const input = inBody('[data-test="home-rename-input"]') as HTMLInputElement;
+    expect(input.value).toBe("我的自建库");
+    expect(document.activeElement).toBe(input);
+    input.value = "  高数错题本 ";
+    input.dispatchEvent(new Event("input"));
+    inBody('[data-test="home-rename-save"]')!.click();
+    await flushPromises();
+    expect(contentApi.renameManagedSpace).toHaveBeenCalledWith("s-mine", "  高数错题本 ");
+    expect(useReaderStore().spaces.find((s) => s.id === "s-mine")?.name).toBe("高数错题本");
+    expect(contentApi.listSpaces).not.toHaveBeenCalled();
+    expect(inBody('[data-test="home-rename-dialog"]')).toBeNull();
+    expect(wrapper.find('[data-test="home-manage-hint"]').text()).toContain("高数错题本");
+    wrapper.unmount();
+  });
+
+  it("空名、和自己的库重名在前端就拦住；服务端拒绝时显示原因", async () => {
+    const wrapper = mountHome();
+    await enterManage(wrapper);
+    await wrapper.find('[data-test="home-rename"]').trigger("click");
+    await flushPromises();
+    const input = inBody('[data-test="home-rename-input"]') as HTMLInputElement;
+    for (const bad of ["   ", "另一本自建", "我的笔记"]) {
+      input.value = bad;
+      input.dispatchEvent(new Event("input"));
+      inBody('[data-test="home-rename-save"]')!.click();
+      await flushPromises();
+      expect(inBody('[data-test="home-rename-error"]')).not.toBeNull();
+    }
+    expect(contentApi.renameManagedSpace).not.toHaveBeenCalled();
+
+    vi.mocked(contentApi.renameManagedSpace).mockRejectedValue(new Error("名称最多 200 个字"));
+    input.value = "合法的新名字";
+    input.dispatchEvent(new Event("input"));
+    inBody('[data-test="home-rename-save"]')!.click();
+    await flushPromises();
+    expect(inBody('[data-test="home-rename-error"]')?.textContent).toBeTruthy();
+    expect(useReaderStore().spaces.find((s) => s.id === "s-mine")?.name).toBe("我的自建库");
+    inBody('[data-test="home-rename-cancel"]')!.click();
+    await flushPromises();
+    expect(inBody('[data-test="home-rename-dialog"]')).toBeNull();
     wrapper.unmount();
   });
 });

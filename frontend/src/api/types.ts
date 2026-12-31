@@ -227,6 +227,46 @@ export interface SpaceOut {
   is_owner?: boolean;
 }
 
+/** v4.7.0：一本已删除知识库留下的、本人的未归属数据。 */
+export interface DetachedSpaceOut {
+  id: string;
+  name: string;
+  deleted_at: string | null;
+  /** 已被哪本新库自动认领（剩下的是那本库里对不上的部分）；null = 还没认领。 */
+  matched_space: { id: string; slug: string; name: string } | null;
+  counts: {
+    highlights: number;
+    learning: number;
+    feynman: number;
+    attempts: number;
+    errors: number;
+  };
+  /** 最近的若干条未归属划线（原文、章节、批注）。 */
+  highlights: {
+    id: string;
+    text: string;
+    chapter: string;
+    annotation: string | null;
+    color: string;
+  }[];
+}
+
+/** v4.7.0：手动指定后实际搬过去的数量。 */
+export interface DetachedAssignResult {
+  detached_id: string;
+  name: string;
+  space_id: string;
+  claimed: boolean;
+  highlights: number;
+  highlights_mismatch: number;
+  learning: number;
+  feynman: number;
+  attempts: number;
+  errors: number;
+  problems_moved: number;
+  nodes_matched: Record<string, number>;
+}
+
 /** The tree route returns the space plus a FLAT node list (B1). */
 export interface SpaceTree {
   space: SpaceOut;

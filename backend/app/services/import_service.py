@@ -650,6 +650,11 @@ async def import_from_directory(
     from app.services.node_lifecycle import recount_space
 
     await recount_space(session, space_id=space_id)
+    # v4.7.0：导入完成后，看看已删旧库留下的学生数据能不能挂到这本库上。
+    # 在保存点里做，出错只记日志、不影响导入结果。
+    from app.services.space_rebind import safe_rebind_for_space
+
+    await safe_rebind_for_space(session, space_id)
     return report
 
 

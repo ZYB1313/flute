@@ -33,6 +33,13 @@ vi.mock("@/api/feynman", async (load) => ({
   fetchAnswerHistory: vi.fn(),
 }));
 
+// v4.7.0：「未归属学习数据」面板挂载即拉列表；不 mock 会打真实 HTTP。
+vi.mock("@/api/content", async (load) => ({
+  ...(await load<object>()),
+  listDetachedSpaces: vi.fn(async () => []),
+  assignDetachedSpace: vi.fn(),
+}));
+
 vi.mock("naive-ui", () => ({
   NButton: {
     name: "NButton",

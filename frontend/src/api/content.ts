@@ -7,9 +7,11 @@
  * is a UX decision, not a control.
  */
 
-import { apiGet, apiPost } from "./client";
+import { apiGet, apiPatch, apiPost } from "./client";
 import type {
   BacklinkOut,
+  DetachedAssignResult,
+  DetachedSpaceOut,
   GraphOut,
   NodeDetail,
   NodeOut,
@@ -45,6 +47,52 @@ export function deleteManagedSpaces(
   spaceIds: string[],
 ): Promise<{ deleted: { id: string; slug: string; name: string }[]; count: number }> {
   return apiPost("/spaces/manage/delete", { space_ids: spaceIds });
+}
+
+/**
+ * v4.7.0：给「我自己的」自建库改名（slug 不变，书签不受影响）。
+ *
+ * 服务端校验：去首尾空白、不能为空、最多 200 字、不含换行、不和自己的其它库重名、
+ * 「我的笔记」不能改也不能被占用。别人的库、站长的书一律 404。
+ *
+ * Args:
+ *   spaceId: 知识库 id。
+ *   name: 新名称。
+ *
+ * Returns:
+ *   Promise<{id, slug, name, changed}>: 服务端规范化后的名称。
+ */
+export function renameManagedSpace(
+  spaceId: string,
+  name: string,
+): Promise<{ id: string; slug: string; name: string; changed: boolean }> {
+  return apiPatch(`/spaces/${encodeURIComponent(spaceId)}`, { name });
+}
+
+/**
+ * v4.7.0：已删除知识库留下的「未归属」学习数据（只含本人的）。
+ *
+ * Returns:
+ *   Promise<DetachedSpaceOut[]>: 按删除时间倒序；没有待归属数据的库不出现。
+ */
+export function listDetachedSpaces(): Promise<DetachedSpaceOut[]> {
+  return apiGet<DetachedSpaceOut[]>("/spaces/detached");
+}
+
+/**
+ * v4.7.0：把一批未归属数据手动指定到某本可见的知识库。
+ *
+ * 学习记录、费曼会话整体搬过去；画线和题目只在新库里找到对应条目 / 题目时才搬，
+ * 其余继续留在未归属里。
+ */
+export function assignDetachedSpace(
+  detachedId: string,
+  spaceId: string,
+): Promise<DetachedAssignResult> {
+  return apiPost<DetachedAssignResult>(
+    `/spaces/detached/${encodeURIComponent(detachedId)}/assign`,
+    { space_id: spaceId },
+  );
 }
 
 /**

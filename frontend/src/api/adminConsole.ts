@@ -60,8 +60,18 @@ export function getSpace(spaceId: string): Promise<SpaceDetail> {
 }
 
 /** v1.6 需求9：删除整本知识库（级联，不可恢复；UI 需二次确认）。 */
-export function deleteSpace(spaceId: string): Promise<{ deleted: boolean; slug: string; name: string }> {
-  return adminDelete<{ deleted: boolean; slug: string; name: string }>(`/admin/spaces/${spaceId}`);
+/** v4.7.0：书籍改名（slug 不变）。站长的书在站长的书里唯一。 */
+export function renameSpace(
+  spaceId: string,
+  name: string,
+): Promise<{ id: string; slug: string; name: string; changed: boolean }> {
+  return adminPatch(`/admin/spaces/${spaceId}`, { name });
+}
+
+export function deleteSpace(
+  spaceId: string,
+): Promise<{ deleted: boolean; slug: string; name: string; kept_student_data?: boolean }> {
+  return adminDelete<{ deleted: boolean; slug: string; name: string; kept_student_data?: boolean }>(`/admin/spaces/${spaceId}`);
 }
 
 /** v1.6 需求11：把任意用户余额调整到指定值（可加可减，写审计）。 */

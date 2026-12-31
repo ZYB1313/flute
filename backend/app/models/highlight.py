@@ -140,16 +140,23 @@ class Highlight(UUIDPkMixin, Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
-    space_id: Mapped[uuid.UUID] = mapped_column(
+    #: v4.7.0：删库时置空（画线保留为「未归属」），外键 SET NULL 兜底。
+    space_id: Mapped[uuid.UUID | None] = mapped_column(
         Guid,
-        ForeignKey("spaces.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("spaces.id", ondelete="SET NULL"),
+        nullable=True,
     )
-    node_id: Mapped[uuid.UUID] = mapped_column(
+    #: 单篇文档被物理删除仍按 I13 级联删画线；只有整库删除会先把它解绑置空。
+    node_id: Mapped[uuid.UUID | None] = mapped_column(
         Guid,
         ForeignKey("nodes.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
+    #: v4.7.0（0059）：所在知识库被删除时，``space_id`` 置空、这里记下原库 id（无外键），
+    #: 供新库匹配时认领；``space_id`` 非空时恒为 NULL。
+    origin_space_id: Mapped[uuid.UUID | None] = mapped_column(Guid, nullable=True, index=True)
+    #: 解绑时的原条目 id（无外键），按删库快照里的条目指纹映射到新库条目。
+    origin_node_id: Mapped[uuid.UUID | None] = mapped_column(Guid, nullable=True)
     chapter_path: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     anchor_text: Mapped[str] = mapped_column(Text, nullable=False)
     context_before: Mapped[str] = mapped_column(

@@ -27,6 +27,7 @@ import {
 } from "@/api/feynman";
 import FeynmanTalk from "@/components/ai/FeynmanTalk.vue";
 import FeynmanTree from "@/components/ai/FeynmanTree.vue";
+import DetachedDataPanel from "@/components/common/DetachedDataPanel.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import { useReaderStore } from "@/stores/reader";
 import { useViewport } from "@/composables/useViewport";
@@ -318,6 +319,12 @@ async function doPurge(): Promise<void> {
   }
 }
 
+/** 手动指定后，当前书的看板和跨书总数都可能变了。 */
+async function onDetachedAssigned(): Promise<void> {
+  await load();
+  await loadOverall();
+}
+
 onMounted(async () => {
   if (store.spaces.length === 0) {
     await store.loadSpaces();
@@ -365,6 +372,9 @@ onMounted(async () => {
         </NButton>
       </div>
     </header>
+
+    <!-- v4.7.0：已删除知识库留下的学习数据；没有就不显示。 -->
+    <DetachedDataPanel :spaces="store.spaces" @assigned="onDetachedAssigned" />
 
     <!-- 答题历史弹层：过去答过的题、自己的答案、对错与来源书名，分页可翻。 -->
     <div v-if="historyOpen" class="learning__history" role="dialog" aria-label="答题历史">

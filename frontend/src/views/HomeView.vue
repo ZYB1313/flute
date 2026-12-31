@@ -11,7 +11,7 @@ import { NSpin } from "naive-ui";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
-import { deleteManagedSpaces } from "@/api/content";
+import { deleteManagedSpaces, renameManagedSpace } from "@/api/content";
 import { fetchMyPbl, type MyPbl } from "@/api/pbl";
 import { toApiError } from "@/api/client";
 import EmptyState from "@/components/common/EmptyState.vue";
@@ -182,6 +182,14 @@ const manageError = ref<string | null>(null);
 const manageHint = ref("");
 const gridRef = ref<HTMLElement | null>(null);
 const cancelBtn = ref<HTMLButtonElement | null>(null);
+/** v4.7.0：等待改名的知识库；null 表示改名框关着。 */
+const pendingRename = ref<Space | null>(null);
+const renameDraft = ref("");
+const renaming = ref(false);
+const renameError = ref<string | null>(null);
+const renameInput = ref<HTMLInputElement | null>(null);
+/** 与服务端同口径：最多 200 字。 */
+const NAME_MAX = 200;
 
 /** 只有自己建的私有库能删。is_owner 由服务端按访问者计算，后端删除时会再校验。 */
 function canDelete(space: Space): boolean {
@@ -190,9 +198,62 @@ function canDelete(space: Space): boolean {
 
 const defaultHint = computed(() =>
   books.value.some(canDelete)
-    ? "点左上角的减号删除自建知识库"
-    : "你还没有自建知识库，公共知识库不能删除",
+    ? "点左上角的减号删除自建知识库，点右上角的笔改名"
+    : "你还没有自建知识库，公共知识库不能删除或改名",
 );
+
+/** 前端先拦一遍明显的问题（空、超长、换行、和自己的库重名）；服务端还会再校验。 */
+function renameProblem(space: Space, raw: string): string | null {
+  const name = raw.replace(/[ \t\u00a0\u3000]+/g, " ").trim();
+  if (!name) return "名称不能为空";
+  if (name.length > NAME_MAX) return `名称最多 ${NAME_MAX} 个字`;
+  if (/[\r\n]/.test(raw)) return "名称不能包含换行";
+  if (name === "我的笔记") return "「我的笔记」是笔记库专用的名称";
+  const lower = name.toLowerCase();
+  if (books.value.some((b) => b.id !== space.id && canDelete(b) && b.name.toLowerCase() === lower)) {
+    return `已经有叫「${name}」的知识库了，换个名字吧`;
+  }
+  return null;
+}
+
+function askRename(space: Space): void {
+  renameError.value = null;
+  renameDraft.value = space.name;
+  pendingRename.value = space;
+}
+
+function cancelRename(): void {
+  if (!renaming.value) pendingRename.value = null;
+}
+
+watch(pendingRename, async (space) => {
+  if (!space) return;
+  await nextTick();
+  renameInput.value?.focus();
+  renameInput.value?.select();
+});
+
+async function confirmRename(): Promise<void> {
+  const space = pendingRename.value;
+  if (!space || renaming.value) return;
+  const problem = renameProblem(space, renameDraft.value);
+  if (problem) {
+    renameError.value = problem;
+    return;
+  }
+  renaming.value = true;
+  renameError.value = null;
+  try {
+    const out = await renameManagedSpace(space.id, renameDraft.value);
+    store.spaces = store.spaces.map((s) => (s.id === space.id ? { ...s, name: out.name } : s));
+    pendingRename.value = null;
+    manageHint.value = out.changed ? `已改名为「${out.name}」` : "名称没有变化";
+  } catch (err) {
+    renameError.value = toApiError(err).message;
+  } finally {
+    renaming.value = false;
+  }
+}
 
 function toggleManage(): void {
   manageMode.value = !manageMode.value;
@@ -610,6 +671,27 @@ function openSelfBuild(): void {
               <span aria-hidden="true" />
             </button>
           </Transition>
+          <Transition name="minus-pop">
+            <button
+              v-if="manageMode && canDelete(space)"
+              class="home__rename"
+              type="button"
+              :aria-label="`改名 ${space.name}`"
+              data-test="home-rename"
+              @click="askRename(space)"
+            >
+              <span aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                  <path
+                    d="M10.5 2.5l3 3L6 13H3v-3l7.5-7.5z"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </span>
+            </button>
+          </Transition>
           </div>
         </li>
       </ul>
@@ -640,7 +722,9 @@ function openSelfBuild(): void {
             aria-describedby="del-alert-text"
           >
             <h2 id="del-alert-title">删除「{{ pendingDelete.name }}」？</h2>
-            <p id="del-alert-text">库里的内容、划线和学习记录会一起删除，无法恢复。</p>
+            <p id="del-alert-text">
+              库里的内容会删除，无法恢复。你的划线、学习记录和做题记录会保留：以后导入内容相近的库会自动接上，也可以在「我的学习」里手动指定。
+            </p>
             <p v-if="manageError" class="del-alert__error" role="alert" data-test="home-manage-error">
               {{ manageError }}
             </p>
@@ -665,6 +749,58 @@ function openSelfBuild(): void {
               </button>
             </div>
           </div>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <!-- v4.7.0：改名。 -->
+    <Teleport to="body">
+      <Transition name="del-alert">
+        <div
+          v-if="pendingRename"
+          class="del-alert"
+          data-test="home-rename-dialog"
+          @click.self="cancelRename"
+          @keydown.esc="cancelRename"
+        >
+          <form
+            class="del-alert__box"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rename-title"
+            @submit.prevent="confirmRename"
+          >
+            <h2 id="rename-title">给「{{ pendingRename.name }}」改名</h2>
+            <label class="rename__label" for="rename-input">新名称</label>
+            <input
+              id="rename-input"
+              ref="renameInput"
+              v-model="renameDraft"
+              class="rename__input"
+              type="text"
+              :maxlength="NAME_MAX + 20"
+              autocomplete="off"
+              data-test="home-rename-input"
+              @input="renameError = null"
+            />
+            <p class="rename__count">{{ renameDraft.trim().length }} / {{ NAME_MAX }}</p>
+            <p v-if="renameError" class="del-alert__error" role="alert" data-test="home-rename-error">
+              {{ renameError }}
+            </p>
+            <div class="del-alert__actions">
+              <button type="button" :disabled="renaming" data-test="home-rename-cancel" @click="cancelRename">
+                取消
+              </button>
+              <button
+                class="del-alert__primary"
+                type="submit"
+                :disabled="renaming"
+                data-test="home-rename-save"
+              >
+                {{ renaming ? "正在保存" : "保存" }}
+              </button>
+            </div>
+          </form>
         </div>
       </Transition>
     </Teleport>
@@ -1061,6 +1197,80 @@ function openSelfBuild(): void {
   border-radius: 50%;
 }
 
+/* 改名笔：右上角，与减号对称。 */
+.home__rename {
+  position: absolute;
+  top: -20px;
+  right: -20px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #fff;
+  cursor: pointer;
+}
+
+.home__rename span {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--c-accent);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.28);
+  transition: scale 200ms cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.home__rename:hover span {
+  scale: 1.15;
+}
+
+.home__rename:active span {
+  scale: 0.88;
+}
+
+.home__rename:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: -6px;
+  border-radius: 50%;
+}
+
+.rename__label {
+  display: block;
+  margin-top: var(--sp-3);
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  text-align: left;
+}
+
+.rename__input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  margin-top: var(--sp-1);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  background: var(--c-bg);
+  color: var(--c-text);
+  font: inherit;
+}
+
+.rename__input:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 1px;
+}
+
+.del-alert__box .rename__count {
+  margin-top: var(--sp-1);
+  font-size: var(--fs-xs, 12px);
+  text-align: right;
+}
+
 .minus-pop-enter-active {
   transition: scale 340ms cubic-bezier(0.3, 1.7, 0.5, 1);
 }
@@ -1129,6 +1339,11 @@ function openSelfBuild(): void {
   font-weight: 600;
   cursor: pointer;
   box-shadow: var(--nm-inset-sm);
+}
+
+.del-alert__actions .del-alert__primary {
+  background: var(--c-accent);
+  color: #fff;
 }
 
 .del-alert__actions .del-alert__danger {

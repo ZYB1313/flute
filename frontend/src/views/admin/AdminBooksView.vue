@@ -75,7 +75,7 @@ function openDetail(row: SpaceRow): void {
   void router.push({ name: "admin-book-detail", params: { spaceId: row.id } });
 }
 
-/** v1.6 需求9：删除整本书。硬删级联、不可恢复，必须二次确认。 */
+/** v1.6 需求9：删除整本书。正文不可恢复，必须二次确认；v4.7.0 起学生数据保留为未归属。 */
 const deleting = ref<SpaceRow | null>(null);
 const deleteBusy = ref(false);
 
@@ -174,7 +174,7 @@ function fmtDate(iso: string | null): string {
       preset="dialog"
       type="error"
       title="删除知识库"
-      :content="`将永久删除「${deleting?.name ?? ''}」及其全部文档、画线与学习记录，不可恢复。确定继续？`"
+      :content="`将永久删除「${deleting?.name ?? ''}」及其全部文档，不可恢复。学生的画线、学习记录和做题记录会保留为「未归属」，以后导入内容相近的书会自动接上。确定继续？`"
       positive-text="永久删除"
       negative-text="取消"
       :positive-button-props="{ loading: deleteBusy, type: 'error' }"

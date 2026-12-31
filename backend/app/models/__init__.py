@@ -17,14 +17,15 @@ from app.models.afdian import AfdianOrder
 from app.models.ai_channel import ChannelUsage, ModelChannel
 from app.models.ai_chart import AiChart
 from app.models.ai_message import AiUserMessage
-from app.models.note_ai import NoteAiResult
 from app.models.credit import CreditAccount, CreditTransaction
+from app.models.detached_space import DetachedSpace
 from app.models.feynman_tree import FeynmanNode, FeynmanSession
 from app.models.highlight import Highlight
 from app.models.learning import LearningEntry
 from app.models.link import Link
 from app.models.log import AccessLog, AuditLog
 from app.models.node import Frontmatter, Node, NodeContent, NodeVersion
+from app.models.note_ai import NoteAiResult
 from app.models.payment import PaymentCallback, PaymentOrder
 from app.models.payment_cancel import PaymentCancelUsage
 from app.models.pbl import (
@@ -42,9 +43,9 @@ from app.models.pbl import (
     PblSession,
     PblTakedown,
 )
+from app.models.project_workspace import ProjectWorkspace
 from app.models.prompt_template import PromptTemplate
 from app.models.property_index import PropertyIndex, PropertyValue
-from app.models.project_workspace import ProjectWorkspace
 from app.models.self_build import MinerUToken, ParseJob, ParseQuota
 from app.models.session import LoginSession, VerificationCode
 from app.models.share import ShareLink
@@ -77,6 +78,7 @@ __all__ = [
     "VerificationCode",
     # content
     "Space",
+    "DetachedSpace",
     "Node",
     "NodeContent",
     "NodeVersion",

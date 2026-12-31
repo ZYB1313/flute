@@ -49,9 +49,12 @@ class FeynmanSession(UUIDPkMixin, TimestampMixin, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         Guid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    space_id: Mapped[uuid.UUID] = mapped_column(
-        Guid, ForeignKey("spaces.id", ondelete="CASCADE"), nullable=False
+    space_id: Mapped[uuid.UUID | None] = mapped_column(
+        Guid, ForeignKey("spaces.id", ondelete="SET NULL"), nullable=True
     )
+    #: v4.7.0（0059）：所在知识库被删除时，``space_id`` 置空、这里记下原库 id（无外键），
+    #: 供新库匹配时认领；``space_id`` 非空时恒为 NULL。
+    origin_space_id: Mapped[uuid.UUID | None] = mapped_column(Guid, nullable=True, index=True)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     chapters: Mapped[list[Any]] = mapped_column(
         JsonDict, nullable=False, default=list, server_default=text("'[]'")

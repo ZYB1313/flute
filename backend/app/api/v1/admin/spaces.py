@@ -264,6 +264,56 @@ async def create_space(
     return ok(payload)
 
 
+class SpaceRenameIn(BaseModel):
+    """Rename a book (v4.7.0)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=400)
+
+
+@router.patch("/spaces/{space_id}", summary="书籍改名")
+async def rename_space_admin(
+    space_id: str,
+    body: SpaceRenameIn,
+    request: Request,
+    session: DbSession,
+    current: CurrentAdmin,
+) -> dict[str, Any]:
+    """Rename any book; slug stays so links and bookmarks keep working (v4.7.0).
+
+    Args:
+        space_id: the book UUID.
+        body: the new name.
+        request: incoming request, for the audit IP.
+        session: request-scoped database session.
+        current: authenticated admin.
+
+    Returns:
+        dict[str, Any]: ``id``, ``slug``, ``name``, ``changed``.
+
+    Raises:
+        NotFound: no such book.
+        BadRequest: invalid name, a clash, or a notes library.
+    """
+    from app.services.space_rename import rename_space
+
+    sid = parse_uuid_param(space_id, what="space_id")
+    space = await session.get(Space, sid)
+    if space is None:
+        raise NotFound("书籍不存在", code=ErrorCode.NOT_FOUND)
+    out = await rename_space(
+        session,
+        space,
+        body.name,
+        actor_user_id=current.user.id,
+        ip=request_ip(request),
+        via="admin",
+    )
+    await session.commit()
+    return ok(out)
+
+
 @router.get("/spaces/{space_id}", summary="书籍详情")
 async def space_detail(
     space_id: str, session: DbSession, current: CurrentAdmin
@@ -493,9 +543,10 @@ async def delete_space(
 ) -> dict[str, Any]:
     """Delete a whole library (v1.6 需求9).
 
-    硬删：nodes/画线/学习记录/上传批次等外键均 CASCADE（模型既有设计），
-    parse_jobs.space_id 为 SET NULL 保留任务审计。删除前记审计（谁删了哪本书），
-    失败不静默：不存在即 404 人话。
+    正文、条目、上传批次等照删；v4.7.0 起学生的画线、学习记录、费曼、做题与错题
+    **不删**，先解绑成「未归属」并留下条目指纹，内容相近的新库导入后自动挂回
+    （见 :mod:`app.services.space_rebind`）。和作者删自建库走同一个
+    :func:`app.services.space_delete.purge_space`。不存在即 404 人话。
 
     Args:
         space_id: the book UUID.
@@ -504,92 +555,27 @@ async def delete_space(
         current: authenticated admin.
 
     Returns:
-        dict[str, Any]: ``{"deleted": true, "slug": ..., "name": ...}``。
+        dict[str, Any]: ``{"deleted": true, "slug", "name", "kept_student_data"}``。
     """
-    from sqlalchemy import delete as sa_delete
-
-    from app.models.activation import ActivationCode
-    from app.models.credit import CreditAccount  # noqa: F401  (保持导入对称)
-    from app.models.highlight import Highlight
-    from app.models.learning import LearningEntry
-    from app.models.link import Link
-    from app.models.node import Frontmatter, NodeContent, NodeVersion
-    from app.models.property_index import PropertyIndex, PropertyValue
-    from app.models.self_build import ParseJob
-    from app.models.share import ShareLink
-    from app.models.user import UserStar
-    from app.models.user_activation import UserActivation
-    from app.models.view import View
+    from app.services.space_delete import purge_space
 
     sid = parse_uuid_param(space_id, what="space_id")
     space = await session.get(Space, sid)
     if space is None:
         raise NotFound("知识库不存在或已被删除", code=ErrorCode.NOT_FOUND)
     slug, name = space.slug, space.name
-
-    # ORM 的 session.delete 默认把已加载子行的外键置空（nodes.space_id 为
-    # NOT NULL 会直接违约），所以这里按依赖顺序显式 DELETE，语义与数据库
-    # CASCADE 一致且可审计。node 子表先清，再清 node，最后清书级表。
-    node_ids = select(Node.id).where(Node.space_id == sid)
-    space_models: tuple[type[PropertyValue] | type[PropertyIndex], ...] = (
-        PropertyValue,
-        PropertyIndex,
-    )
-    for model in space_models:
-        await session.execute(sa_delete(model).where(model.space_id == sid))
-    node_models: tuple[
-        type[NodeTag] | type[Frontmatter] | type[NodeVersion] | type[NodeContent]
-        | type[Highlight] | type[UserStar],
-        ...,
-    ] = (
-        NodeTag,
-        Frontmatter,
-        NodeVersion,
-        NodeContent,
-        Highlight,
-        UserStar,
-    )
-    for model in node_models:
-        await session.execute(sa_delete(model).where(model.node_id.in_(node_ids)))
-    await session.execute(
-        sa_delete(Link).where(
-            Link.src_id.in_(node_ids) | Link.dst_id.in_(node_ids)
-        )
-    )
-    await session.execute(sa_delete(ShareLink).where(ShareLink.node_id.in_(node_ids)))
-    await session.execute(sa_delete(Node).where(Node.space_id == sid))
-    book_models: tuple[
-        type[LearningEntry] | type[UploadBatch] | type[View]
-        | type[UserActivation] | type[ActivationCode],
-        ...,
-    ] = (
-        LearningEntry,
-        UploadBatch,
-        View,
-        UserActivation,
-        ActivationCode,
-    )
-    for model in book_models:
-        await session.execute(sa_delete(model).where(model.space_id == sid))
-    # 解析任务保留审计：space_id 置空（模型即 SET NULL）。
-    from sqlalchemy import update as sa_update
-
-    await session.execute(
-        sa_update(ParseJob).where(ParseJob.space_id == sid).values(space_id=None)
-    )
-    await session.delete(space)
-    await session.flush()
-    await write_audit(
-        session,
-        action=AuditAction.SPACE_DELETE,
-        actor_user_id=current.user.id,
-        target_type="space",
-        target_id=str(sid),
-        ip=request_ip(request),
-        detail={"slug": slug, "name": name},
+    outcome = await purge_space(
+        session, space, actor_user_id=current.user.id, ip=request_ip(request), via="admin"
     )
     await session.commit()
-    return ok({"deleted": True, "slug": slug, "name": name})
+    return ok(
+        {
+            "deleted": True,
+            "slug": slug,
+            "name": name,
+            "kept_student_data": bool(outcome["kept_rows"]),
+        }
+    )
 
 
 @router.delete("/spaces/{space_id}/tags/{tag_name}", summary="删除标签")
