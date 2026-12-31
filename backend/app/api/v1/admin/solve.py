@@ -273,6 +273,17 @@ async def solve_ink_status(session: DbSession, current: CurrentAdmin) -> dict[st
     return ok(await ink_status(session))
 
 
+@router.get("/solve/economics", summary="大题陪写商业化看板：定价明细与最近 30 天利润率")
+async def solve_economics(session: DbSession, current: CurrentAdmin) -> dict[str, Any]:
+    """v4.6.0：每道题成本、按目标利润率算出的价格、通行证报价与最近 30 天利润率.
+
+    成本有估计与实测两种口径；30 天利润率含免费题与通行证。只读。
+    """
+    from app.services.solve.billing import economics
+
+    return ok(await economics(session))
+
+
 @router.post("/solve/apk-check", summary="手动检查并镜像最新 APK 安装包")
 async def apk_check(
     request: Request,

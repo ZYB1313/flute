@@ -168,6 +168,8 @@ const ERROR_ITEM = {
 };
 
 beforeEach(() => {
+  // v4.6.0：本文件钉的是「专项训练」（原来的挖空陪写）；默认作答方式已改为骨架作答。
+  localStorage.setItem("kbsite.solve.answerMode", "drill");
   setActivePinia(createPinia());
   vi.clearAllMocks();
   const reader = useReaderStore();

@@ -24,6 +24,15 @@ from tests.test_solve_core_v2 import (  # noqa: F401 - fixtures used by name
 from tests.test_solve_ink_v350 import _png
 from tests.test_solve_v221 import _auth_context, _grant_licence, _make_user
 
+
+@pytest.fixture(autouse=True)
+async def _legacy_billing(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    """v4.6.0：本文件钉的是手动定价下的旧扣费路径（见 tests/_legacy_billing.py）."""
+    from tests._legacy_billing import use_legacy_billing
+
+    await use_legacy_billing(session_factory)
+
+
 _BODY = {"image": base64.b64encode(_png()).decode()}
 
 

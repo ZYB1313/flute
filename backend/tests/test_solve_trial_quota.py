@@ -76,6 +76,15 @@ _WIPED_TABLES = (
 )
 
 
+
+@pytest.fixture(autouse=True)
+async def _legacy_billing(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    """v4.6.0：本文件钉的是手动定价下的旧扣费路径（见 tests/_legacy_billing.py）."""
+    from tests._legacy_billing import use_legacy_billing
+
+    await use_legacy_billing(session_factory)
+
+
 @pytest.fixture(scope="module")
 def migrated_url() -> AsyncIterator[str]:
     admin, name, url = build_migrated_url(_PREFIX)

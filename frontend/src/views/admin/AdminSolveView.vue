@@ -22,12 +22,14 @@ import { computed, onMounted, ref } from "vue";
 
 import { getAllConfig, putConfig } from "@/api/adminApi";
 import {
+  getSolveEconomics,
   getSolveInkStatus,
   getSolvePoolStatus,
   listChannels,
   listSolvePoolProbes,
   probeSolvePool,
 } from "@/api/adminConsole";
+import type { SolveEconomics } from "@/api/adminConsole";
 import type { ChannelRow, SolvePoolProbeRow, SolvePoolStatusEntry } from "@/api/adminConsoleTypes";
 import { toApiError } from "@/api/client";
 
@@ -62,6 +64,26 @@ interface SolveConfig {
   solve_ink_price_credits: number | null;
   solve_earn_enabled: boolean;
   solve_earn_times: number | null;
+  /** v4.6.0 商业化：按利润率自动定价 / 手动价。 */
+  solve_pricing_mode: "auto" | "manual";
+  /** 表单里用百分数（30 = 30%），保存时换成 0.30。 */
+  solve_target_margin_pct: number | null;
+  solve_cost_safety: number | null;
+  solve_amortize_free: boolean;
+  solve_expected_calls: number | null;
+  solve_input_cost_per_m: number | null;
+  solve_output_cost_per_m: number | null;
+  solve_daily_free: number | null;
+  solve_daily_free_global_cap: number | null;
+  solve_ink_included: number | null;
+  solve_ink_unit_cost: number | null;
+  solve_ink_expected: number | null;
+  solve_pass_enabled: boolean;
+  solve_pass_days: number | null;
+  solve_pass_daily_cap: number | null;
+  /** 百分数。 */
+  solve_pass_expected_ratio_pct: number | null;
+  solve_pass_price_credits: number | null;
 }
 
 function emptyConfig(): SolveConfig {
@@ -78,7 +100,46 @@ function emptyConfig(): SolveConfig {
     solve_ink_price_credits: 45,
     solve_earn_enabled: true,
     solve_earn_times: 2,
+    solve_pricing_mode: "auto",
+    solve_target_margin_pct: 30,
+    solve_cost_safety: 1.2,
+    solve_amortize_free: true,
+    solve_expected_calls: 8,
+    solve_input_cost_per_m: 2,
+    solve_output_cost_per_m: 8,
+    solve_daily_free: 2,
+    solve_daily_free_global_cap: 1000,
+    solve_ink_included: 5,
+    solve_ink_unit_cost: 0.04,
+    solve_ink_expected: 1.5,
+    solve_pass_enabled: true,
+    solve_pass_days: 14,
+    solve_pass_daily_cap: 20,
+    solve_pass_expected_ratio_pct: 35,
+    solve_pass_price_credits: 9900,
   };
+}
+
+/** v4.6.0：配置里按数字存的商业化键（表单字段同名）。 */
+const NUMBER_KEYS = [
+  "solve_cost_safety",
+  "solve_expected_calls",
+  "solve_input_cost_per_m",
+  "solve_output_cost_per_m",
+  "solve_daily_free",
+  "solve_daily_free_global_cap",
+  "solve_ink_included",
+  "solve_ink_unit_cost",
+  "solve_ink_expected",
+  "solve_pass_days",
+  "solve_pass_daily_cap",
+  "solve_pass_price_credits",
+] as const;
+type NumberKey = (typeof NUMBER_KEYS)[number];
+
+function clamp(value: number | null, low: number, high: number, fallback: number): number {
+  const n = typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  return Math.max(low, Math.min(high, n));
 }
 
 const cfg = ref<SolveConfig>(emptyConfig());
@@ -163,6 +224,25 @@ function applyConfig(items: { key: string; value: unknown }[]): void {
       case "solve_ink_price_credits":
         if (typeof item.value === "number") next.solve_ink_price_credits = item.value;
         break;
+      case "solve_pricing_mode":
+        next.solve_pricing_mode = item.value === "manual" ? "manual" : "auto";
+        break;
+      case "solve_target_margin":
+        if (typeof item.value === "number") next.solve_target_margin_pct = Math.round(item.value * 1000) / 10;
+        break;
+      case "solve_pass_expected_ratio":
+        if (typeof item.value === "number") next.solve_pass_expected_ratio_pct = Math.round(item.value * 1000) / 10;
+        break;
+      case "solve_amortize_free":
+        next.solve_amortize_free = Boolean(item.value);
+        break;
+      case "solve_pass_enabled":
+        next.solve_pass_enabled = Boolean(item.value);
+        break;
+      default:
+        if ((NUMBER_KEYS as readonly string[]).includes(item.key) && typeof item.value === "number") {
+          next[item.key as NumberKey] = item.value;
+        }
     }
   }
   cfg.value = next;
@@ -171,6 +251,17 @@ function applyConfig(items: { key: string; value: unknown }[]): void {
 /** SimpleTex 凭据只入不出：留空表示保持不变，保存后立即清空输入框。 */
 const inkAppId = ref("");
 const inkAppSecret = ref("");
+
+/** v4.6.0 商业化看板（只读）：定价明细与最近 30 天利润率。 */
+const economics = ref<SolveEconomics | null>(null);
+
+function pct(value: number | null | undefined): string {
+  return typeof value === "number" ? `${(value * 100).toFixed(1)}%` : "—";
+}
+
+function yuan(value: number | null | undefined): string {
+  return typeof value === "number" ? `${value.toFixed(value < 1 ? 4 : 2)} 元` : "—";
+}
 
 /** 手写识别可用状态：只知道服务器读没读到密钥，不回显密钥。 */
 const inkStatus = ref<{ switched_on: boolean; has_credentials: boolean } | null>(null);
@@ -191,6 +282,11 @@ async function refresh(): Promise<void> {
     inkStatus.value = await getSolveInkStatus();
   } catch {
     inkStatus.value = null;
+  }
+  try {
+    economics.value = await getSolveEconomics();
+  } catch {
+    economics.value = null;
   }
   // 繁忙度是顺带展示：失败只清空状态行，不让整页报错。
   try {
@@ -283,6 +379,24 @@ async function save(): Promise<void> {
         1,
         Math.min(100000, Math.round(c.solve_ink_price_credits ?? 45)),
       ),
+      // v4.6.0 商业化。
+      solve_pricing_mode: c.solve_pricing_mode,
+      solve_target_margin: clamp(c.solve_target_margin_pct, 10, 80, 30) / 100,
+      solve_cost_safety: clamp(c.solve_cost_safety, 1, 3, 1.2),
+      solve_amortize_free: c.solve_amortize_free,
+      solve_expected_calls: clamp(c.solve_expected_calls, 0, 60, 8),
+      solve_input_cost_per_m: clamp(c.solve_input_cost_per_m, 0.000001, 1000, 2),
+      solve_output_cost_per_m: clamp(c.solve_output_cost_per_m, 0.000001, 1000, 8),
+      solve_daily_free: Math.round(clamp(c.solve_daily_free, 0, 20, 2)),
+      solve_daily_free_global_cap: Math.round(clamp(c.solve_daily_free_global_cap, 0, 1000000, 1000)),
+      solve_ink_included: Math.round(clamp(c.solve_ink_included, 0, 50, 5)),
+      solve_ink_unit_cost: clamp(c.solve_ink_unit_cost, 0, 10, 0.04),
+      solve_ink_expected: clamp(c.solve_ink_expected, 0, 50, 1.5),
+      solve_pass_enabled: c.solve_pass_enabled,
+      solve_pass_days: Math.round(clamp(c.solve_pass_days, 1, 120, 14)),
+      solve_pass_daily_cap: Math.round(clamp(c.solve_pass_daily_cap, 1, 200, 20)),
+      solve_pass_expected_ratio: clamp(c.solve_pass_expected_ratio_pct, 5, 100, 35) / 100,
+      solve_pass_price_credits: Math.round(clamp(c.solve_pass_price_credits, 1, 10000000, 9900)),
     });
     inkAppId.value = "";
     inkAppSecret.value = "";
@@ -504,14 +618,125 @@ onMounted(() => {
         </div>
       </section>
 
-      <section class="asv__block" data-test="solve-group-pricing">
-        <h2 class="asv__block-title">Credits 定价</h2>
+      <section class="asv__block" data-test="solve-group-economics">
+        <h2 class="asv__block-title">商业化：收「记住你」的钱，不收「每判一次」的钱</h2>
         <p class="asv__hint">
-          每次成功新建一道题扣一次，失败不扣；低于 40% 毛利保本线时后端会拒绝生成。
-          建议 170 / 130：已含判定、提示、补写和「说动作」的模型费用。
-          手写识别单独收费，不含在题价里：成功识别才扣，点选修改不扣；试用账号同价、
-          累计 3 次。轻量模型每次约 0.01–0.04 元，按 40% 毛利建议 45，月用量稳定超过
-          5000 次后可降到 12 左右。
+          一道题的价格已经含了判定、提示、补过程、考场标准、整页批改和前几次手写识别，题里不再按次收钱。
+          自动定价：题价 = 每道题成本 × 安全系数 ÷ 每 Credit 收入 ÷ (1 − 目标利润率)。成本先用估计值，
+          最近 30 天攒够 30 道题后改用实测；打开「免费成本摊进付费价」时，每日免费题的成本按实测比例摊进付费价，
+          保证整体不亏。手动定价低于成本（利润率 &lt; 0）时后端拒绝出题。
+        </p>
+        <div v-if="economics" class="asv__econ" data-test="solve-economics">
+          <div class="asv__econ-card">
+            <strong>大题陪写 · {{ economics.practice.price }} Credits / 道</strong>
+            <span>成本 {{ yuan(economics.practice.estimated_cost_cny) }}（{{ economics.practice.cost_source === "measured" ? `实测 ${economics.practice.samples} 道` : "估计" }}）</span>
+            <span>利润率 {{ pct(economics.practice.margin) }} · 目标 {{ pct(economics.practice.target_margin) }}</span>
+            <span v-if="economics.practice.below_cost" class="asv__warn">低于成本，已暂停出题</span>
+          </div>
+          <div class="asv__econ-card">
+            <strong>改错题 · {{ economics.correction.price }} Credits / 道</strong>
+            <span>利润率 {{ pct(economics.correction.margin) }}</span>
+            <span>额外手写识别 {{ economics.ink_extra_price }} Credits / 次</span>
+          </div>
+          <div class="asv__econ-card">
+            <strong>通行证 · {{ economics.pass.price }} Credits</strong>
+            <span>{{ economics.pass.days }} 天 × 每天 {{ economics.pass.daily_cap }} 道，预计用 {{ pct(economics.pass.expected_ratio) }}（{{ economics.pass.ratio_source === "measured" ? "实测" : "估计" }}）</span>
+            <span>预计利润率 {{ pct(economics.pass.margin) }} · 用满时 {{ pct(economics.pass.worst_margin) }}</span>
+          </div>
+          <div class="asv__econ-card" :class="{ 'asv__econ-card--warn': economics.last_30_days.below_target }">
+            <strong>最近 30 天 · 利润率 {{ pct(economics.last_30_days.margin) }}</strong>
+            <span>付费 {{ economics.last_30_days.paid_problems }} · 免费 {{ economics.last_30_days.free_problems }} · 通行证 {{ economics.last_30_days.pass_problems }} 道，卖出通行证 {{ economics.last_30_days.passes_sold }} 张</span>
+            <span>收入 {{ yuan(economics.last_30_days.revenue_cny) }} · 成本 {{ yuan(economics.last_30_days.cost_cny) }}（成本为估算）</span>
+            <span v-if="economics.last_30_days.below_target" class="asv__warn">低于目标利润率：可以调高利润率、减少每日免费题或打开免费成本摊入。</span>
+          </div>
+        </div>
+        <div class="asv__form">
+          <label class="asv__field">
+            <span>定价方式</span>
+            <NSelect
+              v-model:value="cfg.solve_pricing_mode"
+              :options="[
+                { value: 'auto', label: '按目标利润率自动定价（推荐）' },
+                { value: 'manual', label: '手动定价（用下面的手动价）' },
+              ]"
+              data-test="solve-pricing-mode"
+            />
+          </label>
+          <label class="asv__field">
+            <span>目标利润率（%，10–80）</span>
+            <NInputNumber v-model:value="cfg.solve_target_margin_pct" :min="10" :max="80" :step="1" data-test="solve-target-margin" />
+          </label>
+          <label class="asv__field">
+            <span>成本安全系数（1–3）</span>
+            <NInputNumber v-model:value="cfg.solve_cost_safety" :min="1" :max="3" :step="0.1" data-test="solve-cost-safety" />
+          </label>
+          <label class="asv__field">
+            <span>免费成本摊进付费价</span>
+            <NSwitch v-model:value="cfg.solve_amortize_free" data-test="solve-amortize-free" />
+          </label>
+          <label class="asv__field">
+            <span>每人每天免费题（0–20）</span>
+            <NInputNumber v-model:value="cfg.solve_daily_free" :min="0" :max="20" data-test="solve-daily-free" />
+          </label>
+          <label class="asv__field">
+            <span>全站每天免费题上限</span>
+            <NInputNumber v-model:value="cfg.solve_daily_free_global_cap" :min="0" :max="1000000" :step="100" data-test="solve-daily-free-cap" />
+          </label>
+          <label class="asv__field">
+            <span>每道题含几次手写识别</span>
+            <NInputNumber v-model:value="cfg.solve_ink_included" :min="0" :max="50" data-test="solve-ink-included" />
+          </label>
+          <label class="asv__field">
+            <span>出题外每题预计调用模型几次</span>
+            <NInputNumber v-model:value="cfg.solve_expected_calls" :min="0" :max="60" data-test="solve-expected-calls" />
+          </label>
+          <label class="asv__field">
+            <span>输入单价（元 / 百万 tokens）</span>
+            <NInputNumber v-model:value="cfg.solve_input_cost_per_m" :min="0" :max="1000" :step="0.1" data-test="solve-input-cost" />
+          </label>
+          <label class="asv__field">
+            <span>输出单价（元 / 百万 tokens）</span>
+            <NInputNumber v-model:value="cfg.solve_output_cost_per_m" :min="0" :max="1000" :step="0.1" data-test="solve-output-cost" />
+          </label>
+          <label class="asv__field">
+            <span>手写识别每次成本（元）</span>
+            <NInputNumber v-model:value="cfg.solve_ink_unit_cost" :min="0" :max="10" :step="0.01" data-test="solve-ink-unit-cost" />
+          </label>
+          <label class="asv__field">
+            <span>每题预计手写识别次数</span>
+            <NInputNumber v-model:value="cfg.solve_ink_expected" :min="0" :max="50" :step="0.5" data-test="solve-ink-expected" />
+          </label>
+        </div>
+        <h3 class="asv__block-title">考试季通行证</h3>
+        <div class="asv__form">
+          <label class="asv__field">
+            <span>开放通行证</span>
+            <NSwitch v-model:value="cfg.solve_pass_enabled" data-test="solve-pass-enabled" />
+          </label>
+          <label class="asv__field">
+            <span>天数</span>
+            <NInputNumber v-model:value="cfg.solve_pass_days" :min="1" :max="120" data-test="solve-pass-days" />
+          </label>
+          <label class="asv__field">
+            <span>每天最多几道</span>
+            <NInputNumber v-model:value="cfg.solve_pass_daily_cap" :min="1" :max="200" data-test="solve-pass-cap" />
+          </label>
+          <label class="asv__field">
+            <span>预计使用率（%，定价用；攒够 5 张后改用实测）</span>
+            <NInputNumber v-model:value="cfg.solve_pass_expected_ratio_pct" :min="5" :max="100" data-test="solve-pass-ratio" />
+          </label>
+          <label class="asv__field">
+            <span>手动价（Credits，仅手动定价时生效）</span>
+            <NInputNumber v-model:value="cfg.solve_pass_price_credits" :min="1" :max="10000000" :step="100" data-test="solve-pass-price" />
+          </label>
+        </div>
+      </section>
+
+      <section class="asv__block" data-test="solve-group-pricing">
+        <h2 class="asv__block-title">手动价与手写识别</h2>
+        <p class="asv__hint">
+          下面三个价格只在「手动定价」时生效；自动定价时按上面的利润率计算。手写识别：每道题前几次含在题价里，
+          超出的和不在做题时的识别按次收，成功才扣，点选修改不扣。
         </p>
         <div class="asv__form">
           <label class="asv__field">
@@ -599,6 +824,36 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.asv__econ {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+
+.asv__econ-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
+.asv__econ-card strong {
+  color: var(--c-text);
+}
+
+.asv__econ-card--warn {
+  border-color: var(--c-warning);
+}
+
+.asv__warn {
+  color: var(--c-danger);
+}
+
 .asv {
   display: flex;
   flex-direction: column;

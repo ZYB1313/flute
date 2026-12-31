@@ -39,6 +39,7 @@ from app.api.v1 import (
     share,
     shop,
     solve,
+    solve_skeleton,
     sponsor,
     views,
     welfare,
@@ -116,6 +117,8 @@ api_router.include_router(feynman_tree.router)
 # V2.0.0 大题刷题与改错题（V-A1）：判定是确定性符号检查（V-D4 零模型调用），
 # 只有改错第二步的解释走 SSE 小模型。与问答/命题/费曼是第四套独立状态机（D8）。
 api_router.include_router(solve.router)
+# v4.6.0「你写骨架，AI 补间隙」与新计费（每日免费、考试季通行证）。
+api_router.include_router(solve_skeleton.router)
 
 # V2.3.0 Micro PBL：从真实问题里学一两个知识点的三幕微项目。判定以确定性为主，
 # 教练是唯一的自由问答入口（SSE）；内容不归属任何一本书，故不走 H1 按书隔离。

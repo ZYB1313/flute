@@ -131,11 +131,11 @@ def _bind_factory(
 
     monkeypatch.setattr(db_session, "_session_factory", session_factory)
 
-    async def _free(*_args: Any, **_kwargs: Any) -> int:
-        return 0
+    async def _free(*_args: Any, **kwargs: Any) -> billing.Charge:
+        return billing.Charge(kind="paid", credits=0, mode=str(kwargs.get("mode", "practice")))
 
     # 出题扣费另有用例覆盖；这里只看出题内容，免得余额不够打断轮换。
-    monkeypatch.setattr(billing, "charge_generation", _free)
+    monkeypatch.setattr(billing, "charge_problem", _free)
 
 
 def _problem(title: str, *, key: str = "由公式得 $a \\leq b$") -> dict[str, Any]:

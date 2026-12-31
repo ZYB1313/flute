@@ -301,11 +301,32 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         # SimpleTex 应用凭据：后台填写优先于 .env；两项都掩码，落库前加密。
         "simpletex_app_id",
         "simpletex_app_secret",
-        # 最坏成本护栏：输入/输出每百万 tokens 单价、目标毛利率（下限 40%）。
+        # 成本：输入/输出每百万 tokens 单价、目标利润率（v4.6.0 默认 30%，可调 10%–80%）。
         # 调用次数与输入/输出上限是代码常量，和实际生成/计费路径共用。
         "solve_input_cost_per_m",
         "solve_output_cost_per_m",
         "solve_target_margin",
+        # ---------- V4.6.0 商业化：收「记住你」的钱，不收「每判一次」的钱 ----------
+        # 定价方式 auto（按目标利润率自动算，默认）/ manual（用上面两个手动价，低于成本拒绝出题）。
+        "solve_pricing_mode",
+        # 成本安全系数（1–3，默认 1.2）、免费题成本摊进付费价开关（默认开）、
+        # 出题之外每道题预计还要调用几次模型（默认 8）。
+        "solve_cost_safety",
+        "solve_amortize_free",
+        "solve_expected_calls",
+        # 每人每天免费题数（0–20，默认 2）与全站每天免费总数上限。
+        "solve_daily_free",
+        "solve_daily_free_global_cap",
+        # 每道题赠送的手写识别次数（默认 5）、每次识别成本（元）、每题预计识别次数。
+        "solve_ink_included",
+        "solve_ink_unit_cost",
+        "solve_ink_expected",
+        # 考试季通行证：开关、天数、每天上限、预计使用率、手动价。
+        "solve_pass_enabled",
+        "solve_pass_days",
+        "solve_pass_daily_cap",
+        "solve_pass_expected_ratio",
+        "solve_pass_price_credits",
         # ---------- V3.2.2 发福利 ----------
         # 管理员在「发福利」页设置；用户首次打开站点弹窗领取，每轮每人一次。
         "welfare_enabled",

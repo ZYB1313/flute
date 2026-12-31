@@ -34,12 +34,14 @@ import StepComposer from "@/components/solve/StepComposer.vue";
 import GeneratePicker from "@/components/solve/GeneratePicker.vue";
 import MasteryCard from "@/components/solve/MasteryCard.vue";
 import PageInkSheet from "@/components/solve/PageInkSheet.vue";
+import SkeletonSheet from "@/components/solve/SkeletonSheet.vue";
+import { setInkAttempt } from "@/composables/inkAllowance";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
 import SolveQuotaModal from "@/components/solve/SolveQuotaModal.vue";
 import { useReaderStore } from "@/stores/reader";
 import { useSolveStore } from "@/stores/solve";
 import { useUiStore } from "@/stores/ui";
-import type { SolveGenerateOptions, SolvePractice, SolveVerdict } from "@/api/solve";
+import type { SkeletonFinishResult, SolveGenerateOptions, SolvePractice, SolveVerdict } from "@/api/solve";
 import type { StepTrace } from "@/composables/writingTrace";
 
 const store = useSolveStore();
@@ -63,21 +65,32 @@ function togglePanelTheme(): void {
 
 const slug = ref<string | null>(null);
 
-/** v3.2.0：页面与后端同源的 Credits 定价说明（试用额度内仍免费）。 */
+/**
+ * v3.2.0：页面与后端同源的 Credits 定价说明。
+ * v4.6.0：先说今天还剩几道免费、通行证还剩几道，再说之后的价格。
+ */
 const solvePriceText = computed(() => {
+  const b = store.billing;
   const pricing = store.quota?.pricing;
-  if (!pricing) return "";
+  const price = b?.prices.practice ?? pricing?.practice;
+  if (!price) return "";
+  if (b?.pass && b.pass.left_today > 0) return `通行证生效中：今天还能做 ${b.pass.left_today} 道，不扣 Credits`;
+  if (b && b.free_left > 0) {
+    const after = b.trial ? "之后用试用额度" : `之后 ${price} Credits / 道`;
+    return `今天还能免费做 ${b.free_left} 道 · ${after} · 生成失败不扣`;
+  }
   return store.quota?.trial
-    ? `试用额度内免费 · 激活后 ${pricing.practice} Credits / 道`
-    : `AI 命制 1 道：${pricing.practice} Credits · 生成失败不扣`;
+    ? `试用额度内免费 · 激活后 ${price} Credits / 道`
+    : `AI 命制 1 道：${price} Credits · 题里的判定、提示、补过程都不再另收 · 生成失败不扣`;
 });
 
-/** 手写识别不含在题价里，进题前就说清楚（电脑和平板都能手写）。 */
+/** v4.6.0：每道题前几次手写识别含在题价里，超出才按次收。 */
 const inkNote = computed(() => {
-  const price = store.quota?.pricing?.ink;
+  const price = store.billing?.prices.ink ?? store.quota?.pricing?.ink;
   if (!price) return "";
-  const trial = store.quota?.trial ? "试用期共 3 次，同样扣费。" : "";
-  return `每次成功识别 ${price} Credits，没认出来不扣；认出后点选修改不再收费。${trial}键盘、口述和「点哪改哪」都免费。`;
+  const included = store.billing?.ink_included ?? 0;
+  const head = included > 0 ? `手写识别：每道题前 ${included} 次含在题价里，之后每次 ` : "手写识别：每次成功 ";
+  return `${head}${price} Credits，没认出来不扣。键盘、口述和「点哪改哪」都免费。`;
 });
 
 const spaceOptions = computed(() =>
@@ -366,6 +379,66 @@ async function onSubmitStep(ordinal: number, trace?: StepTrace): Promise<void> {
 /** v4.5.0 整页手写的弹层。 */
 const pageOpen = ref(false);
 
+/**
+ * v4.6.0 作答方式：默认「骨架作答」——学生用自己的方法写，写下的就是关键步，AI 补间隙；
+ * 「专项训练」是原来的 AI 挖空、学生填关键步。接着做一道已经按挖空写过的题时，默认回到专项训练。
+ */
+type AnswerMode = "skeleton" | "drill";
+const MODE_KEY = "kbsite.solve.answerMode";
+const answerMode = ref<AnswerMode>("skeleton");
+
+/** 学生上次选的作答方式（没选过就是骨架作答）。 */
+function preferredMode(): AnswerMode {
+  try {
+    return globalThis.localStorage?.getItem(MODE_KEY) === "drill" ? "drill" : "skeleton";
+  } catch {
+    return "skeleton";
+  }
+}
+
+function chooseMode(mode: AnswerMode): void {
+  answerMode.value = mode;
+  try {
+    globalThis.localStorage?.setItem(MODE_KEY, mode);
+  } catch {
+    /* 隐私模式写不进去也不要紧 */
+  }
+}
+
+watch(
+  () => store.attemptId,
+  (id) => {
+    const list = store.solvingProblem ? store.solvingSteps : store.steps;
+    answerMode.value = list.some((s) => s.verdict !== null || s.revealed) ? "drill" : preferredMode();
+    // 手写识别带上这道题：每道题前几次识别含在题价里。
+    setInkAttempt(id ?? null);
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => setInkAttempt(null));
+
+function onSkeletonFinished(result: SkeletonFinishResult): void {
+  store.applySkeletonFinish(result.complete);
+}
+
+/** v4.6.0 考试季通行证。 */
+const passConfirmOpen = ref(false);
+const passOfferText = computed(() => {
+  const b = store.billing;
+  if (!b || b.trial || !b.pass_offer.enabled) return "";
+  return `考试季通行证：${b.pass_offer.days} 天每天 ${b.pass_offer.daily_cap} 道，${b.pass_offer.price} Credits`;
+});
+const passUntil = computed(() => {
+  const iso = store.billing?.pass?.expires_at;
+  if (!iso) return "";
+  const d = new Date(iso);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+});
+
+async function onBuyPass(): Promise<void> {
+  if (await store.buyPass()) passConfirmOpen.value = false;
+}
+
 /** v4.5.0：轮到的那一步（第一个还没写对 / 跳过的），「动笔前想了多久」从这时算起。 */
 const currentOrdinal = computed(() => {
   const list = store.solvingProblem ? store.solvingSteps : store.steps;
@@ -600,7 +673,23 @@ onMounted(async () => {
           {{ solvePriceText }}
         </span>
         <span class="solve__generate-hint">
-          点击后在弹窗里选一本书，AI 结合该书知识出题；你只写关键步骤，其余 AI 补写。
+          点击后在弹窗里选一本书，AI 结合该书知识出题；你用自己的方法写骨架，省掉的过程 AI 补。
+        </span>
+        <!-- v4.6.0 考试季通行证：期末前高频刷题，买一张就不用每道题想钱。 -->
+        <span
+          v-if="passOfferText"
+          class="solve__pass"
+          data-test="solve-pass"
+        >
+          <template v-if="store.billing?.pass">
+            通行证到 {{ passUntil }} · 每天 {{ store.billing.pass.daily_cap }} 道
+          </template>
+          <template v-else>
+            {{ passOfferText }}
+            <button type="button" class="solve__pass-buy" data-test="solve-pass-buy" @click="passConfirmOpen = true">
+              了解
+            </button>
+          </template>
         </span>
         <!-- V2.1.1（契约14）：超时自愈文案走米色 paper toast，不再用红错误条。 -->
         <p
@@ -798,12 +887,19 @@ onMounted(async () => {
         <!-- 模式说明卡：进入做题界面先讲清玩法 -->
         <div class="solve__mode-card" data-test="solve-mode-card">
           <h3 class="solve__mode-card-title">大题陪写怎么玩</h3>
-          <ul class="solve__mode-card-list">
+          <ul v-if="answerMode === 'skeleton'" class="solve__mode-card-list" data-test="skeleton-howto">
+            <li><strong>用你自己的方法写</strong>，想跳步就跳：你写下的就是关键步，跳过的部分 AI 可以替你补。</li>
+            <li>每写一行，行首亮一个点：<strong>绿</strong>是成立，<strong>红</strong>是推不出来，<strong>黄</strong>是我没把握（不算错）。</li>
+            <li>红点先给提示让你自己改；实在不会再看示范。觉得判错了，点「我觉得我是对的」，复核改判就退这道题的钱。</li>
+            <li>打开<strong>「考场标准」</strong>：按期末阅卷标准，标出哪些省掉的过程考试必须写、不写约扣几分。</li>
+            <li v-if="inkNote" data-test="ink-note">{{ inkNote }}</li>
+          </ul>
+          <ul v-else class="solve__mode-card-list">
             <li>你只写 <strong>{{ store.keyOrdinals.length }} 个关键步骤</strong>，<strong>每个关键步骤只写一个式子或一句话</strong>；其余常规变形由 AI 补写。</li>
             <li v-if="hasPractice" data-test="earn-note"><strong>会了才省：</strong>标着「自己写」的常规步，同一类独立做对几次之后，AI 才替你写。卡住可以看提示，但看过提示的那次不计数。</li>
             <li>一个框，三种写法：直接写式子；用中文说式子；<strong>说这一步做什么</strong>（如「两边对 x 求导」），再点「写成式子」。不会写也可以只写思路，提交本步时 AI 会理解并判定。</li>
             <li>写错会指出问题，等价写法也算对；卡住就点「提示」，一次比一次直白。</li>
-            <li v-if="inkNote" data-test="ink-note"><strong>手写识别单独收费：</strong>{{ inkNote }}</li>
+            <li v-if="inkNote" data-test="ink-note">{{ inkNote }}</li>
           </ul>
         </div>
 
@@ -814,6 +910,37 @@ onMounted(async () => {
           data-test="solve-statement"
         />
 
+        <!-- v4.6.0 作答方式：骨架作答（默认）/ 专项训练（原来的挖空陪写）。 -->
+        <div v-if="store.attemptId" class="solve__answer-mode" role="radiogroup" aria-label="作答方式" data-test="answer-mode">
+          <button
+            type="button"
+            role="radio"
+            class="solve__answer-mode-btn"
+            :class="{ 'solve__answer-mode-btn--on': answerMode === 'skeleton' }"
+            :aria-checked="answerMode === 'skeleton'"
+            data-test="answer-mode-skeleton"
+            @click="chooseMode('skeleton')"
+          >
+            骨架作答<span class="solve__answer-mode-sub">你写骨架，AI 补间隙</span>
+          </button>
+          <button
+            type="button"
+            role="radio"
+            class="solve__answer-mode-btn"
+            :class="{ 'solve__answer-mode-btn--on': answerMode === 'drill' }"
+            :aria-checked="answerMode === 'drill'"
+            data-test="answer-mode-drill"
+            @click="chooseMode('drill')"
+          >
+            专项训练<span class="solve__answer-mode-sub">AI 挖空，只填关键步</span>
+          </button>
+        </div>
+        <SkeletonSheet
+          v-if="store.attemptId && answerMode === 'skeleton'"
+          :attempt-id="store.attemptId"
+          @finished="onSkeletonFinished"
+        />
+        <template v-if="answerMode === 'drill'">
         <!-- 开头引导只给到第一个关键步之前，放在题干之后。 -->
         <div
           v-if="store.attemptId && store.openingMd"
@@ -1076,6 +1203,7 @@ onMounted(async () => {
             </li>
           </ol>
         </details>
+        </template>
       </template>
 
       <!-- 列表题作答区（全步骤） -->
@@ -1090,6 +1218,37 @@ onMounted(async () => {
           v-html="statementHtml(store.currentProblem.statement_md)"
         />
 
+        <!-- v4.6.0 作答方式：骨架作答（默认）/ 专项训练（原来的挖空陪写）。 -->
+        <div v-if="store.attemptId" class="solve__answer-mode" role="radiogroup" aria-label="作答方式" data-test="answer-mode-list">
+          <button
+            type="button"
+            role="radio"
+            class="solve__answer-mode-btn"
+            :class="{ 'solve__answer-mode-btn--on': answerMode === 'skeleton' }"
+            :aria-checked="answerMode === 'skeleton'"
+            data-test="answer-mode-skeleton"
+            @click="chooseMode('skeleton')"
+          >
+            骨架作答<span class="solve__answer-mode-sub">你写骨架，AI 补间隙</span>
+          </button>
+          <button
+            type="button"
+            role="radio"
+            class="solve__answer-mode-btn"
+            :class="{ 'solve__answer-mode-btn--on': answerMode === 'drill' }"
+            :aria-checked="answerMode === 'drill'"
+            data-test="answer-mode-drill"
+            @click="chooseMode('drill')"
+          >
+            专项训练<span class="solve__answer-mode-sub">AI 挖空，只填关键步</span>
+          </button>
+        </div>
+        <SkeletonSheet
+          v-if="store.attemptId && answerMode === 'skeleton'"
+          :attempt-id="store.attemptId"
+          @finished="onSkeletonFinished"
+        />
+        <template v-if="answerMode === 'drill'">
         <div
           v-if="store.attemptId && store.openingMd"
           class="solve__opening"
@@ -1328,6 +1487,7 @@ onMounted(async () => {
             </li>
           </ol>
         </details>
+        </template>
       </template>
           </div>
         </div>
@@ -1470,6 +1630,27 @@ onMounted(async () => {
           <div class="solve-pick__actions">
             <NButton size="small" secondary data-test="solve-pick-cancel" @click="onPickCancel">
               取消
+            </NButton>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- v4.6.0 考试季通行证购买确认。 -->
+    <Transition name="solve-panel">
+      <div v-if="passConfirmOpen" class="solve-leave-confirm" role="dialog" aria-modal="true" aria-label="考试季通行证" data-test="solve-pass-confirm">
+        <div class="solve-leave-confirm__backdrop" @click="passConfirmOpen = false" />
+        <div class="solve-leave-confirm__card">
+          <h3 class="solve-leave-confirm__title">考试季通行证</h3>
+          <p class="solve-leave-confirm__desc">
+            {{ store.billing?.pass_offer.days }} 天内，每天 {{ store.billing?.pass_offer.daily_cap }} 道大题陪写或改错题不再扣 Credits（每天的免费题照常先用）。
+            价格 {{ store.billing?.pass_offer.price }} Credits，现在余额 {{ store.billing?.balance }}。已有通行证的话从到期那天接着算。
+          </p>
+          <p v-if="store.passError" class="solve__error" role="alert">{{ store.passError }}</p>
+          <div class="solve-leave-confirm__actions">
+            <NButton size="small" secondary @click="passConfirmOpen = false">再想想</NButton>
+            <NButton size="small" type="primary" :loading="store.passBuying" data-test="solve-pass-confirm-buy" @click="onBuyPass">
+              买一张
             </NButton>
           </div>
         </div>
@@ -1954,6 +2135,64 @@ onMounted(async () => {
   font-weight: 650;
   color: var(--c-accent);
   white-space: nowrap;
+}
+
+/* v4.6.0 作答方式切换：骨架作答（默认）/ 专项训练。 */
+.solve__answer-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-2);
+  margin: var(--sp-3) 0 0;
+}
+
+.solve__answer-mode-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-height: 52px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--c-text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.solve__answer-mode-btn--on {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.solve__answer-mode-sub {
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs, 12px);
+  font-weight: 400;
+}
+
+/* v4.6.0 考试季通行证。 */
+.solve__pass {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.solve__pass-buy {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--c-accent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-accent);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
 }
 
 .solve__generate-bar .solve__error {

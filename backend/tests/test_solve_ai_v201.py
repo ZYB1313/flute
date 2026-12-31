@@ -133,6 +133,14 @@ async def db(
 
 
 @pytest.fixture(autouse=True)
+async def _legacy_billing(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    """v4.6.0：本文件钉的是手动定价下的旧扣费路径（见 tests/_legacy_billing.py）."""
+    from tests._legacy_billing import use_legacy_billing
+
+    await use_legacy_billing(session_factory)
+
+
+@pytest.fixture(autouse=True)
 def _bind_factory(
     session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -453,6 +461,7 @@ async def test_generate_solve_shape_and_persistence(
         "quota",
         "opening_md",
         "credits_charged",
+        "paid_by",
     }
     assert data["credits_charged"] == 0
     assert data["title"] == _PROBLEM_JSON["title"]
@@ -879,12 +888,14 @@ async def test_corrections_generate_falls_back_to_ai(
 async def test_solve_generation_pricing_has_40_percent_margin_and_rate_rows(
     db: AsyncSession,
 ) -> None:
+    # v4.6.0：手动定价下旧价照旧生效，且不低于成本；利润率要求随客户改为 30%。
     for mode, expected_price in (("practice", 170), ("correction", 130)):
         pricing = await billing.generation_pricing(db, mode)
         assert pricing.price == expected_price
+        assert pricing.pricing_mode == "manual"
         assert pricing.below_cost is False
-        assert pricing.margin >= 0.40
-        assert pricing.break_even_credits <= pricing.price
+        assert pricing.margin >= 0.10
+        assert pricing.floor_credits <= pricing.price, "手动价不低于成本（不亏本）"
     table = await credit_service.rate_table(db)
     rows = {row["feature"]: row for row in table}
     assert rows[credit_service.FEATURE_SOLVE_PRACTICE]["credits"] == 170

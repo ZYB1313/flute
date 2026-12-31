@@ -76,9 +76,15 @@ from app.services.ai_gateway.gateway import GatewayEventKind
 from app.services.ai_gateway.routing import NoChannelAvailable, RoutingMode
 from app.services.config_service import get_config
 from app.services.isolation import UserScopedRepository
-from app.services.solve import ai_problem, billing, earned, review, writing
+from app.services.solve import ai_problem, billing, cost_meter, earned, review, writing
 from app.services.solve.ink import MAX_IMAGE_BYTES, decode_ink, recognize_ink
-from app.services.solve.ink_billing import charge_ink, ink_credentials, ink_quote, reserve_ink
+from app.services.solve.ink_billing import (
+    charge_ink,
+    ink_credentials,
+    ink_quote,
+    ink_status,
+    reserve_ink,
+)
 from app.services.solve.moves import MAX_MOVE_TEXT, interpret_move
 from app.services.solve.page import MAX_PAGE_LINES, judge_page
 from app.services.solve.symbolic import check_expressions
@@ -109,7 +115,35 @@ __all__ = ["router"]
 
 logger = logging.getLogger("kbsite.api.solve")
 
-router = APIRouter(prefix="/solve", tags=["solve"])
+async def attempt_cost_scope(request: Request, session: DbSession) -> AsyncIterator[None]:
+    """v4.6.0 路由级依赖：作答请求结束后把题内花的钱记成 ``ai_cost`` 事件.
+
+    只处理路径里带 ``attempt_id`` 的请求。
+
+    提示、判定反馈、补写、整页批改、骨架作答因此都自动计入「每道题实测成本」，定价跟着真实成本走。
+    请求失败（抛异常）时不记；出题自己另记（嵌套计数器不会重复算）。记账失败不影响学生。
+    """
+    attempt_id = request.path_params.get("attempt_id")
+    with cost_meter.metering() as meter:
+        yield
+    if not attempt_id or (meter.calls <= 0 and meter.ink <= 0):
+        return
+    try:
+        aid = uuid.UUID(str(attempt_id))
+        owned = await session.scalar(select(SolveAttempt.id).where(SolveAttempt.id == aid))
+        if owned is None:
+            return
+        await cost_meter.record_attempt_cost(
+            session, aid, meter, what=request.url.path.rsplit("/", 1)[-1]
+        )
+        await session.commit()
+    except Exception:  # pragma: no cover - 记账失败不影响学生
+        logger.warning("记题内成本失败 attempt=%s", attempt_id, exc_info=True)
+
+
+router = APIRouter(
+    prefix="/solve", tags=["solve"], dependencies=[Depends(attempt_cost_scope)]
+)
 
 #: H1 space resolution, bound at module level so tests can override it.
 resolve_space_from_slug = space_isolation(param="slug")
@@ -376,6 +410,8 @@ class InkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     image: str = Field(min_length=16, max_length=MAX_IMAGE_BYTES * 4 // 3 + 64)
+    #: v4.6.0：正在做的那道题；每道题前几次识别含在题价里，不另扣。
+    attempt_id: str | None = Field(default=None, max_length=64)
 
 
 class ExplainRequest(BaseModel):
@@ -843,6 +879,16 @@ async def _generation_source(
     return ai_problem.SourceMaterial(origin=body.origin, text=text, pick=pick)
 
 
+async def _tag_problem(
+    session: Any, problem: SolveProblem, charge: billing.Charge, meter: cost_meter.CostMeter
+) -> None:
+    """v4.6.0：题目 meta 记下这道题怎么付的、出题花了多少（定价用实测成本）."""
+    meta = dict(problem.meta) if isinstance(problem.meta, dict) else {}
+    meta["billing"] = charge.as_meta()
+    meta["cost"] = await cost_meter.meter_payload(session, meter)
+    problem.meta = meta
+
+
 @router.post("/spaces/{slug}/generate")
 async def generate_problem(
     current: CurrentUser,
@@ -868,25 +914,27 @@ async def generate_problem(
         "source": source,
     }
     charge_mode = "practice" if body.mode == "solve" else "correction"
-    charged = await billing.charge_generation(
-        session, user=current.user, mode=charge_mode
-    )
+    charge = await billing.charge_problem(session, user=current.user, mode=charge_mode)
+    charged = charge.credits
+    options["skip_trial_gate"] = charge.skips_trial_gate
     gen_timeout, _hint_timeout = await _solve_timeouts(session)
     if body.mode == "solve":
         try:
-            problem = await asyncio.wait_for(
-                ai_problem.generate_ai_problem(
-                    session,
-                    gateway=gateway,
-                    user=current.user,
-                    scope=scope,
-                    space_id=space.space_id,
-                    **options,
-                ),
-                timeout=gen_timeout,
-            )
+            with cost_meter.metering() as meter:
+                problem = await asyncio.wait_for(
+                    ai_problem.generate_ai_problem(
+                        session,
+                        gateway=gateway,
+                        user=current.user,
+                        scope=scope,
+                        space_id=space.space_id,
+                        **options,
+                    ),
+                    timeout=gen_timeout,
+                )
         except TimeoutError as exc:
             raise ServiceUnavailable("生成超时，请稍后重试") from exc
+        await _tag_problem(session, problem, charge, meter)
         refs = await _ref_steps(session, problem.id)
         steps: list[dict[str, Any]] = [
             {"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md} for ref in refs
@@ -904,20 +952,22 @@ async def generate_problem(
         }
     else:
         try:
-            problem = await asyncio.wait_for(
-                ai_problem.generate_ai_problem(
-                    session,
-                    gateway=gateway,
-                    user=current.user,
-                    scope=scope,
-                    space_id=space.space_id,
-                    quota_mode="correction",
-                    **options,
-                ),
-                timeout=gen_timeout,
-            )
+            with cost_meter.metering() as meter:
+                problem = await asyncio.wait_for(
+                    ai_problem.generate_ai_problem(
+                        session,
+                        gateway=gateway,
+                        user=current.user,
+                        scope=scope,
+                        space_id=space.space_id,
+                        quota_mode="correction",
+                        **options,
+                    ),
+                    timeout=gen_timeout,
+                )
         except TimeoutError as exc:
             raise ServiceUnavailable("生成超时，请稍后重试") from exc
+        await _tag_problem(session, problem, charge, meter)
         refs = await _ref_steps(session, problem.id)
         steps = [
             {"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md} for ref in refs
@@ -941,6 +991,7 @@ async def generate_problem(
         }
     payload["quota"] = await _quota_payload(session, current.user)
     payload["credits_charged"] = charged
+    payload["paid_by"] = charge.kind
     await session.commit()
     return ok(payload)
 
@@ -1152,7 +1203,13 @@ async def ink(
     """
     await check_rate("solve_ink", request, "rate_limit_solve_ink", identifier=str(current.user.id))
     image = decode_ink(body.image)
-    price = await reserve_ink(session, current.user)
+    attempt, included_left = await _ink_included_left(session, current.user.id, body.attempt_id)
+    if included_left > 0:
+        if not all((await ink_status(session)).values()):
+            raise NotFound("手写识别尚未开通")
+        price = 0
+    else:
+        price = await reserve_ink(session, current.user)
     settings = get_settings()
     from app.services.access_service import bump_daily_count
 
@@ -1160,7 +1217,17 @@ async def ink(
         raise TooManyRequests("今天的手写识别次数已用完，可以继续用键盘或口述输入")
     result = await recognize_ink(image, *await ink_credentials(session))
     if result.latex:
-        await charge_ink(session, current.user, price)
+        if price > 0:
+            await charge_ink(session, current.user, price)
+        if attempt is not None:
+            await _append_event(
+                session,
+                attempt_id=attempt.id,
+                kind="ink_included" if price == 0 else "ink_paid",
+                payload={"charged": price},
+            )
+            meter = cost_meter.CostMeter(ink=1)
+            await cost_meter.record_attempt_cost(session, attempt.id, meter, what="ink")
     quote = await ink_quote(session, current.user)
     await session.commit()
     return ok(
@@ -1169,9 +1236,28 @@ async def ink(
             "confidence": result.confidence,
             "doubtful": result.doubtful,
             "charged": price if result.latex else 0,
+            "included_left": max(0, included_left - (1 if result.latex and price == 0 else 0)),
             "quote": quote.as_dict(),
         }
     )
+
+
+async def _ink_included_left(
+    session: Any, user_id: uuid.UUID, attempt_id: str | None
+) -> tuple[SolveAttempt | None, int]:
+    """v4.6.0：这道题还剩几次含在题价里的手写识别（没给题或题已结束为 0）."""
+    if not attempt_id:
+        return None, 0
+    aid = parse_uuid_param(attempt_id, what="attempt_id")
+    attempt = await load_owned_attempt(session, user_id=user_id, attempt_id=aid)
+    if not attempt_is_active(attempt):
+        return attempt, 0
+    used = await session.scalar(
+        select(func.count()).where(
+            SolveEvent.attempt_id == attempt.id, SolveEvent.kind == "ink_included"
+        )
+    )
+    return attempt, max(0, await billing.ink_included(session) - int(used or 0))
 
 
 @router.post("/attempts/{attempt_id}/move")
@@ -2031,7 +2117,63 @@ async def submit_page(
     )
     if result is None:
         raise ServiceUnavailable("整页批改暂时不可用，可以先逐步提交")
-    level = writing.fluency(body.trace)
+    keys_out, level = await apply_page_result(
+        session,
+        attempt=attempt,
+        user_id=current.user.id,
+        refs=refs,
+        targets=targets,
+        lines=lines,
+        result=result,
+        trace=body.trace,
+        state=state,
+    )
+    await _append_event(
+        session,
+        attempt_id=attempt.id,
+        kind="page_submitted",
+        payload={
+            "lines": len(lines),
+            "line_verdicts": result.lines,
+            "keys": keys_out,
+            "first_error": result.first_error,
+            **({"trace": body.trace.model_dump(), "fluency": level} if body.trace else {}),
+        },
+    )
+    await session.commit()
+    return ok(
+        {
+            "lines": [
+                {"n": i, "latex": line, "verdict": verdict}
+                for i, (line, verdict) in enumerate(zip(lines, result.lines, strict=True), start=1)
+            ],
+            "keys": keys_out,
+            "first_error": result.first_error,
+            "comment_md": result.comment,
+            "fluency": level,
+            "trace_note": writing.trace_note(body.trace),
+            "left": _MAX_PAGE_SUBMITS - int(used or 0) - 1,
+        }
+    )
+
+
+async def apply_page_result(
+    session: Any,
+    *,
+    attempt: SolveAttempt,
+    user_id: uuid.UUID,
+    refs: list[SolveRefStep],
+    targets: list[int],
+    lines: list[str],
+    result: Any,
+    trace: StepTrace | None,
+    state: Any,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """把整页批改里「关键步写在哪一行、对不对」写回各步（整页手写与 v4.6.0 骨架交卷共用）.
+
+    写对过的步骤不改判；写对的记进「会了才省」。返回每个关键步的结论和书写流畅度。
+    """
+    level = writing.fluency(trace)
     existing = {
         step.ordinal: step
         for step in (
@@ -2073,7 +2215,7 @@ async def submit_page(
                 "reason": "page",
                 "feedback_md": "",
                 **({"latex": latex} if verdict == "incorrect" else {}),
-                **({"trace": body.trace.model_dump(), "fluency": level} if body.trace else {}),
+                **({"trace": trace.model_dump(), "fluency": level} if trace else {}),
             },
         )
         if verdict == "correct":
@@ -2081,33 +2223,7 @@ async def submit_page(
             await earned.record_correct(
                 session, state, attempt=attempt, refs=refs, ref=ref, steady=level != "struggled"
             )
-    await _append_event(
-        session,
-        attempt_id=attempt.id,
-        kind="page_submitted",
-        payload={
-            "lines": len(lines),
-            "line_verdicts": result.lines,
-            "keys": keys_out,
-            "first_error": result.first_error,
-            **({"trace": body.trace.model_dump(), "fluency": level} if body.trace else {}),
-        },
-    )
-    await session.commit()
-    return ok(
-        {
-            "lines": [
-                {"n": i, "latex": line, "verdict": verdict}
-                for i, (line, verdict) in enumerate(zip(lines, result.lines, strict=True), start=1)
-            ],
-            "keys": keys_out,
-            "first_error": result.first_error,
-            "comment_md": result.comment,
-            "fluency": level,
-            "trace_note": writing.trace_note(body.trace),
-            "left": _MAX_PAGE_SUBMITS - int(used or 0) - 1,
-        }
-    )
+    return keys_out, level
 
 
 @router.get("/mastery")
@@ -2311,25 +2427,27 @@ async def generate_correction(
     if chosen is None:
         # V2.0.1：无可用抽取题 → AI 命制一道再注入错步（correction 额度闸口）。
         # V2.0.6：与陪写生成同口径包总预算墙钟（后台 solve_gen_timeout_seconds）。
-        charged = await billing.charge_generation(
-            session, user=current.user, mode="correction"
-        )
+        charge = await billing.charge_problem(session, user=current.user, mode="correction")
+        charged = charge.credits
         gen_timeout, _hint_timeout = await _solve_timeouts(session)
         try:
-            ai_generated = await asyncio.wait_for(
-                ai_problem.generate_ai_problem(
-                    session,
-                    gateway=gateway,
-                    user=current.user,
-                    scope=scope,
-                    space_id=space.space_id,
-                    quota_mode="correction",
-                    **options,
-                ),
-                timeout=gen_timeout,
-            )
+            with cost_meter.metering() as meter:
+                ai_generated = await asyncio.wait_for(
+                    ai_problem.generate_ai_problem(
+                        session,
+                        gateway=gateway,
+                        user=current.user,
+                        scope=scope,
+                        space_id=space.space_id,
+                        quota_mode="correction",
+                        skip_trial_gate=charge.skips_trial_gate,
+                        **options,
+                    ),
+                    timeout=gen_timeout,
+                )
         except TimeoutError as exc:
             raise ServiceUnavailable("生成超时，请稍后重试") from exc
+        await _tag_problem(session, ai_generated, charge, meter)
         ai_refs = await _ref_steps(session, ai_generated.id)
         ai_item = await ai_problem.create_ai_error_item(
             session,

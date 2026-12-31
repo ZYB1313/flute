@@ -58,12 +58,14 @@ class InkQuote:
 
 
 async def ink_price(session: AsyncSession) -> int:
-    """Credits per successful recognition (never below 1: the ledger counts uses)."""
-    raw = await get_config(session, "solve_ink_price_credits", default=DEFAULT_INK_PRICE)
-    try:
-        return max(1, min(100_000, int(raw)))
-    except (TypeError, ValueError):
-        return DEFAULT_INK_PRICE
+    """一次额外手写识别的价格（never below 1: the ledger counts uses）.
+
+    v4.6.0：每道题前几次识别已含在题价里；超出的按次收，价格和题价同一利润率自动算，
+    手动定价模式下用后台填的 ``solve_ink_price_credits``。
+    """
+    from app.services.solve.billing import ink_extra_price
+
+    return await ink_extra_price(session)
 
 
 async def ink_credentials(session: AsyncSession) -> tuple[str, str]:

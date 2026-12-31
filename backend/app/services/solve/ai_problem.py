@@ -981,7 +981,7 @@ async def _collect_stream(
     return "".join(chunks), failed
 
 
-async def _pooled_call(
+async def _pooled_call_inner(
     session: AsyncSession | None,
     gateway: Any,
     *,
@@ -1103,6 +1103,37 @@ async def _pooled_call(
     return raw, False
 
 
+async def _pooled_call(
+    session: AsyncSession | None,
+    gateway: Any,
+    *,
+    messages: list[dict[str, str]],
+    request_id: str,
+    timeout: float | None = None,
+    preferred_channel_id: str | None = None,
+    preferred_models: tuple[str, ...] | None = None,
+    max_tokens: int | None = None,
+) -> tuple[str, bool]:
+    """大题模型池调用（见 :func:`_pooled_call_inner`），v4.6.0 起顺带记进成本计."""
+    from app.services.solve import cost_meter
+
+    raw, failed = "", True
+    try:
+        raw, failed = await _pooled_call_inner(
+            session,
+            gateway,
+            messages=messages,
+            request_id=request_id,
+            timeout=timeout,
+            preferred_channel_id=preferred_channel_id,
+            preferred_models=preferred_models,
+            max_tokens=max_tokens,
+        )
+        return raw, failed
+    finally:
+        cost_meter.add_call(messages, raw)
+
+
 async def generate_ai_problem(
     session: AsyncSession,
     *,
@@ -1114,6 +1145,7 @@ async def generate_ai_problem(
     problem_type: str | None = None,
     difficulty: str | None = None,
     source: SourceMaterial | None = None,
+    skip_trial_gate: bool = False,
 ) -> SolveProblem:
     """Compose and persist one AI application problem for this book.
 
@@ -1135,6 +1167,7 @@ async def generate_ai_problem(
         problem_type: v4.5.0 学生指定的题型（PROBLEM_TYPES 的键），None 为轮换。
         difficulty: v4.5.0 学生指定的难度（DIFFICULTIES 的键），None 为轮换。
         source: v4.5.0 作业 / 试卷题源，None 为按书出题。
+        skip_trial_gate: v4.6.0 每日免费 / 通行证题不受试用终身额度限制。
 
     Returns:
         SolveProblem: the persisted, published AI problem.
@@ -1149,7 +1182,9 @@ async def generate_ai_problem(
     from app.services.config_service import get_config
     from app.services.solve_service import enforce_solve_trial_quota
 
-    await enforce_solve_trial_quota(session, user, mode=quota_mode)
+    # v4.6.0：每日免费题、通行证题不受试用终身额度限制（skip_trial_gate）。
+    if not skip_trial_gate:
+        await enforce_solve_trial_quota(session, user, mode=quota_mode)
     plan: MaterialPlan | None = None
     if source is None:
         plan = await plan_book_material(

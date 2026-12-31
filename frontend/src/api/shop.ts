@@ -151,6 +151,10 @@ export const TX_LABELS: Record<string, string> = {
   solve_practice_spend: "大题陪写 · AI 出题",
   solve_correction_spend: "改错题 · AI 命制",
   solve_ink_spend: "手写公式识别",
+  solve_free_use: "大题陪写 · 今日免费题",
+  solve_pass_use: "大题陪写 · 通行证用题",
+  solve_pass_spend: "考试季通行证",
+  solve_appeal_refund: "申诉成功退回",
   welfare_grant: "站点福利领取",
 };
 

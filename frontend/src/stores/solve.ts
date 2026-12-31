@@ -23,6 +23,7 @@ import { computed, ref } from "vue";
 
 import { ErrCode, toApiError } from "@/api/client";
 import {
+  buySolvePass,
   checkSolveExpressions,
   completeSolveAttempt,
   createSolveAttempt,
@@ -32,6 +33,7 @@ import {
   fetchSolveHint,
   fetchSolveProblems,
   fetchSolveRecent,
+  fetchSolveBilling,
   fetchSolveTrialQuota,
   generateSolveCorrection,
   generateSolveProblem,
@@ -47,6 +49,7 @@ import {
   submitSolveStep,
   submitSolvePage,
   type SolvePageResult,
+  type SolveBilling,
   type SolveCompleteSummary,
   type SolveErrorItem,
   type SolveErrorStage,
@@ -534,6 +537,7 @@ export const useSolveStore = defineStore("solve", () => {
       // generate 直接带回最新额度；失败静默兜底。
       if (out.quota) quota.value = out.quota;
       else void loadQuota();
+      void loadBilling();
       if ((out.credits_charged ?? 0) > 0) notifyCreditsChanged();
     } catch (err) {
       const api = toApiError(err);
@@ -1095,11 +1099,49 @@ export const useSolveStore = defineStore("solve", () => {
 
   /** 拉试用额度（失败静默：额度条只是表现层，真正的锁在后端 40313）。 */
   async function loadQuota(): Promise<void> {
+    void loadBilling();
     try {
       quota.value = await fetchSolveTrialQuota();
     } catch {
       quota.value = null;
     }
+  }
+
+  /** v4.6.0：今天还剩几道免费、通行证、题价（失败静默，扣费以后端为准）。 */
+  const billing = ref<SolveBilling | null>(null);
+  const passBuying = ref(false);
+  const passError = ref<string | null>(null);
+
+  async function loadBilling(): Promise<void> {
+    try {
+      billing.value = await fetchSolveBilling();
+    } catch {
+      billing.value = null;
+    }
+  }
+
+  /** v4.6.0：用 Credits 买一张考试季通行证（已有就顺延）。 */
+  async function buyPass(): Promise<boolean> {
+    if (passBuying.value) return false;
+    passBuying.value = true;
+    passError.value = null;
+    try {
+      const out = await buySolvePass();
+      billing.value = out.billing;
+      notifyCreditsChanged();
+      return true;
+    } catch (err) {
+      passError.value = toApiError(err).message;
+      return false;
+    } finally {
+      passBuying.value = false;
+    }
+  }
+
+  /** v4.6.0 骨架作答交卷后，作答已在后端结束：记下汇总、刷新错题本。 */
+  function applySkeletonFinish(result: SolveCompleteSummary): void {
+    summary.value = result;
+    if (slug.value) void loadErrorItems(slug.value);
   }
 
   /**
@@ -1371,6 +1413,12 @@ export const useSolveStore = defineStore("solve", () => {
     starting,
     completing,
     summary,
+    billing,
+    passBuying,
+    passError,
+    loadBilling,
+    buyPass,
+    applySkeletonFinish,
     attemptError,
     stepCounts,
     errorItems,

@@ -13,7 +13,8 @@
  */
 
 import { fetchSseWithRefresh } from "./aiStream";
-import { ApiError, apiGet, apiPost, BASE_URL } from "./client";
+import { ApiError, apiGet, apiPost, apiPut, BASE_URL } from "./client";
+import { inkAttemptId, inkIncludedLeft } from "@/composables/inkAllowance";
 import type { StepTrace } from "@/composables/writingTrace";
 
 /**
@@ -200,6 +201,8 @@ export interface SolveGenerateResult {
   credits_charged?: number;
   /** V2.2.0：第一个关键步之前的答案开头引导（不含关键步本身）。旧后端可缺省。 */
   opening_md?: string;
+  /** v4.6.0：这道题怎么付的——free 每日免费 / pass 通行证 / paid 扣 Credits / trial 试用额度。 */
+  paid_by?: "free" | "pass" | "paid" | "trial";
 }
 
 /**
@@ -355,6 +358,8 @@ export interface SolveInkResult {
   confidence: number;
   doubtful: boolean;
   charged: number;
+  /** v4.6.0：这道题还剩几次含在题价里的识别（不带题目时为 0）。 */
+  included_left?: number;
   quote: SolveInkQuote;
 }
 
@@ -363,9 +368,17 @@ export function fetchSolveInkQuote(): Promise<SolveInkQuote> {
 }
 
 /** 平板手写识别：image 为 PNG data URL；成功识别才扣 Credits。 */
-export function recognizeSolveInk(image: string): Promise<SolveInkResult> {
+export async function recognizeSolveInk(image: string): Promise<SolveInkResult> {
   // 服务端排队 ≤10s、限流重试 ≤2.2s、单次识别 ≤12s。
-  return apiPost<SolveInkResult>("/solve/ink", { image }, { timeout: 45_000 });
+  // v4.6.0：带上正在做的那道题，前几次识别含在题价里不另扣。
+  const attemptId = inkAttemptId.value;
+  const out = await apiPost<SolveInkResult>(
+    "/solve/ink",
+    attemptId ? { image, attempt_id: attemptId } : { image },
+    { timeout: 45_000 },
+  );
+  if (attemptId && typeof out.included_left === "number") inkIncludedLeft.value = out.included_left;
+  return out;
 }
 
 /** 说这一步做什么，系统写出式子；只代笔，不判分、不落步骤。 */
@@ -799,4 +812,158 @@ export async function* streamSolveExplanation(
   } finally {
     reader.releaseLock();
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// v4.6.0「你写骨架，AI 补间隙」
+// ---------------------------------------------------------------------------
+
+/** 一行的判定：ok 绿点、wrong 红点、unsure 黄点（没把握，不算错）、pending 还没批。 */
+export type SkeletonVerdict = "ok" | "wrong" | "unsure" | "pending";
+
+export interface SkeletonLine {
+  latex: string;
+  verdict: SkeletonVerdict;
+  /** symbolic 符号确认 / model 模型批 / ai AI 补写 / appeal 申诉改判 / limit 次数用完。 */
+  by: string;
+  /** 错行的三级提示：位置、错因类型、自己能做的检验。 */
+  hints: string[];
+  /** 和上一行之间省掉了过程。 */
+  skipped: boolean;
+  /** 期末阅卷会因为没写这段过程扣分。 */
+  exam_required: boolean;
+  note: string;
+  points: number;
+  /** AI 补写的行。 */
+  ai: boolean;
+  /** 这一行错过（之后改对了就是自己改对）。 */
+  was_wrong: boolean;
+  /** 看过示范。 */
+  shown: boolean;
+  appealed: boolean;
+}
+
+export interface SkeletonState {
+  lines: SkeletonLine[];
+  checks: number;
+  assists: number;
+  appeals: number;
+  refunded: boolean;
+  finished: boolean;
+  checks_left: number;
+  assists_left: number;
+  appeals_left: number;
+  /** PUT 时这次重批了哪些行（0 起）。 */
+  checked?: number[];
+}
+
+export interface SkeletonAssistResult {
+  action: "expand" | "fix" | "direction";
+  inserted?: number;
+  latex?: string;
+  why?: string;
+  text?: string;
+  state: SkeletonState;
+}
+
+export interface SkeletonAppealResult {
+  overturned: boolean;
+  reason: string;
+  refunded: number;
+  state: SkeletonState;
+}
+
+export interface SkeletonFinishSummary {
+  own_lines: number;
+  ai_lines: number;
+  self_fixed: number;
+  wrong_left: number;
+  exam_notes: { line: number; note: string; points: number }[];
+  keys: { ordinal: number; verdict: string; line: number | null }[];
+  comment_md: string;
+  graded: boolean;
+}
+
+export interface SkeletonFinishResult {
+  summary: SkeletonFinishSummary;
+  complete: SolveCompleteSummary;
+}
+
+const skeletonBase = (attemptId: string): string =>
+  `/solve/attempts/${encodeURIComponent(attemptId)}/skeleton`;
+
+export function fetchSkeleton(attemptId: string): Promise<SkeletonState> {
+  return apiGet<SkeletonState>(skeletonBase(attemptId));
+}
+
+/** 交上整份解答（一行一项）；后端只重批变了的行。 */
+export function saveSkeleton(attemptId: string, lines: string[]): Promise<SkeletonState> {
+  return apiPut<SkeletonState>(skeletonBase(attemptId), { lines }, { timeout: 90_000 });
+}
+
+export function skeletonAssist(
+  attemptId: string,
+  action: "expand" | "fix" | "direction",
+  index = 0,
+): Promise<SkeletonAssistResult> {
+  return apiPost<SkeletonAssistResult>(
+    `${skeletonBase(attemptId)}/assist`,
+    { action, index },
+    { timeout: 60_000 },
+  );
+}
+
+export function skeletonAppeal(
+  attemptId: string,
+  index: number,
+  reason: string,
+): Promise<SkeletonAppealResult> {
+  return apiPost<SkeletonAppealResult>(
+    `${skeletonBase(attemptId)}/appeal`,
+    { index, reason },
+    { timeout: 60_000 },
+  );
+}
+
+export function finishSkeleton(attemptId: string, trace?: StepTrace): Promise<SkeletonFinishResult> {
+  return apiPost<SkeletonFinishResult>(
+    `${skeletonBase(attemptId)}/finish`,
+    trace ? { trace } : {},
+    { timeout: 90_000 },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// v4.6.0 计费：每日免费、考试季通行证
+// ---------------------------------------------------------------------------
+
+export interface SolvePassStatus {
+  expires_at: string;
+  daily_cap: number;
+  days: number;
+  used_today: number;
+  left_today: number;
+}
+
+export interface SolveBilling {
+  trial: boolean;
+  daily_free: number;
+  free_left: number;
+  prices: { practice: number; correction: number; ink: number };
+  ink_included: number;
+  balance: number;
+  pass: SolvePassStatus | null;
+  pass_offer: { enabled: boolean; days: number; daily_cap: number; price: number };
+}
+
+export function fetchSolveBilling(): Promise<SolveBilling> {
+  return apiGet<SolveBilling>("/solve/billing");
+}
+
+export function buySolvePass(): Promise<{
+  bought: { expires_at: string; days: number; daily_cap: number; credits: number };
+  billing: SolveBilling;
+}> {
+  return apiPost("/solve/pass", {});
 }

@@ -44,6 +44,8 @@ async function write(store: ReturnType<typeof useSolveStore>, ordinal: number, p
 
 describe("会了才省", () => {
   beforeEach(() => {
+    // v4.6.0：「会了才省」属于专项训练（挖空陪写）。
+    localStorage.setItem("kbsite.solve.answerMode", "drill");
     setActivePinia(createPinia());
     vi.clearAllMocks();
   });

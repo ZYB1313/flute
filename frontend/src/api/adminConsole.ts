@@ -267,6 +267,65 @@ export function getSolveInkStatus(): Promise<{ switched_on: boolean; has_credent
   return adminGet<{ switched_on: boolean; has_credentials: boolean }>("/admin/solve/ink-status");
 }
 
+/** v4.6.0 大题陪写商业化看板：一种题的定价明细。 */
+export interface SolvePricingView {
+  mode: string;
+  price: number;
+  pricing_mode: "auto" | "manual";
+  estimated_cost_cny: number;
+  break_even_credits: number;
+  floor_credits: number;
+  target_margin: number;
+  margin: number;
+  below_cost: boolean;
+  cost_source: "measured" | "estimated";
+  estimated_raw_cny: number | null;
+  measured_raw_cny: number | null;
+  samples: number;
+  amortize_factor: number;
+}
+
+export interface SolveEconomics {
+  settings: {
+    pricing_mode: "auto" | "manual";
+    target_margin: number;
+    cost_safety: number;
+    amortize_free: boolean;
+    daily_free: number;
+    ink_included: number;
+  };
+  yuan_per_credit: number;
+  practice: SolvePricingView;
+  correction: SolvePricingView;
+  ink_extra_price: number;
+  pass: {
+    enabled: boolean;
+    days: number;
+    daily_cap: number;
+    price: number;
+    expected_ratio: number;
+    ratio_source: "measured" | "estimated";
+    margin: number;
+    worst_margin: number;
+  };
+  last_30_days: {
+    paid_problems: number;
+    free_problems: number;
+    pass_problems: number;
+    passes_sold: number;
+    problems: number;
+    revenue_credits: number;
+    revenue_cny: number;
+    cost_cny: number;
+    margin: number | null;
+    below_target: boolean;
+  };
+}
+
+export function getSolveEconomics(): Promise<SolveEconomics> {
+  return adminGet<SolveEconomics>("/admin/solve/economics");
+}
+
 export function checkSolveApkUpdate(): Promise<ApkCheckOut> {
   return adminPost<ApkCheckOut>("/admin/solve/apk-check", {});
 }

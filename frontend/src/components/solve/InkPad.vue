@@ -13,6 +13,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { toApiError } from "@/api/client";
 import { fetchSolveInkQuote, recognizeSolveInk, type SolveInkQuote } from "@/api/solve";
 import TapFormulaEditor from "@/components/solve/TapFormulaEditor.vue";
+import { inkAttemptId, inkIncludedLeft } from "@/composables/inkAllowance";
 import { formulaRows } from "@/composables/formulaLines";
 import { parseFormulaTree, renderFormulaTree } from "@/composables/formulaTree";
 import {
@@ -80,12 +81,15 @@ const pending = computed(() =>
   formulas.value.filter((items) => !reads.value.some((r) => r.from === keyOf(items))),
 );
 
+/** v4.6.0：这道题还有含在题价里的识别次数（试用用完 3 次也能用）。 */
+const includedLeft = computed(() => (inkAttemptId.value ? (inkIncludedLeft.value ?? null) : 0));
+
 const canRecognize = computed(
   () =>
     pending.value.length > 0 &&
     !busy.value &&
     !grouping.value &&
-    quote.value?.trial_left !== 0 &&
+    (quote.value?.trial_left !== 0 || (includedLeft.value ?? 0) > 0) &&
     quote.value?.enabled !== false,
 );
 
@@ -93,6 +97,13 @@ const priceText = computed(() => {
   const q = quote.value;
   if (!q) return "";
   if (!q.enabled) return "手写识别尚未开通，可以先用键盘或口述输入。";
+  const left = includedLeft.value;
+  if (left !== null && left > 0) {
+    return `这道题还有 ${left} 次手写识别含在题价里，不另扣；之后每次 ${q.price} Credits，没认出来不扣。`;
+  }
+  if (left === null && inkAttemptId.value) {
+    return `每道题前几次手写识别含在题价里，不另扣；之后每次 ${q.price} Credits，没认出来不扣。`;
+  }
   if (q.trial_left === 0) return "试用期的 3 次手写识别已用完，激活后可继续使用。";
   const trial = q.trial_left === null ? "" : `，试用还可用 ${q.trial_left} 次`;
   if (q.trial_left !== null && pending.value.length > q.trial_left) {
@@ -219,7 +230,7 @@ async function recognize(): Promise<void> {
   message.value = null;
   try {
     for (const { items, from } of todo) {
-      if (quote.value?.trial_left === 0) break;
+      if (quote.value?.trial_left === 0 && (includedLeft.value ?? 0) <= 0) break;
       const image = snapshot(items);
       if (!image) continue;
       const out = await recognizeSolveInk(image);
