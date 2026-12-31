@@ -881,6 +881,19 @@ export const useSolveStore = defineStore("solve", () => {
             drill && s.ordinal === ordinal ? { ...s, kind: "key" } : s,
           ),
         );
+        // v4.5.1：大题陪写里最高级提示只补写本步之后的常规步，本步自己没写出来，
+        // 两关键步之间没有常规步时界面上什么都看不到。本步还没写对/跳过时，
+        // 走「AI 帮我写」同一通路把本步解答填进本步的框。
+        const own = solvingSteps.value.find((s) => s.ordinal === ordinal);
+        if (
+          solvingProblem.value &&
+          !drill &&
+          own &&
+          own.verdict !== "correct" &&
+          own.verdict !== "skipped"
+        ) {
+          await assistKeyStep(ordinal);
+        }
       }
     } catch (err) {
       entry.error = toApiError(err).message;

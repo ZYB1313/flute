@@ -107,6 +107,7 @@ vi.mock("naive-ui", () => ({
 
 import {
   createSolveAttempt,
+  fetchSolveHint,
   fetchSolveProblems,
   fetchSolveRecent,
   fetchSolveTrialQuota,
@@ -239,6 +240,22 @@ describe("SolveView：V2.2.1 复杂关键步气泡（需求④）", () => {
   it("点「AI 帮我写」：reveal 带 include_anchor=true，代写填进本步自己的框", async () => {
     const wrapper = await mountAndGenerate();
     await wrapper.find('[data-test="solve-complex-assist-1"]').trigger("click");
+    await flushPromises();
+    expect(mockedReveal).toHaveBeenCalledWith("a1", 1, true);
+    expect(useSolveStore().solvingSteps[0]!.latex).toContain("代写出的完整极限推导");
+    wrapper.unmount();
+  });
+
+  it("v4.5.1 最高级提示「AI 帮我写到下一关键步前」：本步解答也填进本步的框", async () => {
+    const wrapper = await mountAndGenerate();
+    vi.mocked(fetchSolveHint).mockResolvedValue({
+      level: 3,
+      max_level: 3,
+      hint_md: "已为你写到下一个关键步骤前，请接着写。",
+      revealed: true,
+      steps: [],
+    } as never);
+    await useSolveStore().requestHint(1);
     await flushPromises();
     expect(mockedReveal).toHaveBeenCalledWith("a1", 1, true);
     expect(useSolveStore().solvingSteps[0]!.latex).toContain("代写出的完整极限推导");
