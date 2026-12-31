@@ -405,9 +405,24 @@ function chooseMode(mode: AnswerMode): void {
   }
 }
 
+/** 「怎么玩」第一次做题时展开，之后默认收起成一行，想看再点开。 */
+const HOWTO_KEY = "kbsite.solve.howtoSeen";
+const howtoOpen = ref(true);
+
+function takeHowtoSeen(): boolean {
+  try {
+    const seen = globalThis.localStorage?.getItem(HOWTO_KEY) === "1";
+    globalThis.localStorage?.setItem(HOWTO_KEY, "1");
+    return seen;
+  } catch {
+    return false;
+  }
+}
+
 watch(
   () => store.attemptId,
   (id) => {
+    if (id) howtoOpen.value = !takeHowtoSeen();
     const list = store.solvingProblem ? store.solvingSteps : store.steps;
     answerMode.value = list.some((s) => s.verdict !== null || s.revealed) ? "drill" : preferredMode();
     // 手写识别带上这道题：每道题前几次识别含在题价里。
@@ -421,13 +436,41 @@ function onSkeletonFinished(result: SkeletonFinishResult): void {
   store.applySkeletonFinish(result.complete);
 }
 
+/** 交卷后「再来一道」：回到题目页并直接打开选书出题。这道题已经交了，不用再确认离开。 */
+function onSkeletonNext(): void {
+  store.leaveProblem();
+  onGenerate();
+}
+
 /** v4.6.0 考试季通行证。 */
 const passConfirmOpen = ref(false);
+/**
+ * 通行证按「做满多少道就回本」来说，不先甩一个大数字：期末冲刺的学生一眼知道值不值。
+ * 价格、余额在「了解」里写清楚再买。
+ */
+const passBreakEven = computed(() => {
+  const b = store.billing;
+  const per = b?.prices.practice ?? 0;
+  if (!b || per <= 0 || b.pass_offer.days <= 0) return null;
+  const count = Math.ceil(b.pass_offer.price / per);
+  return { count, perDay: Math.max(1, Math.ceil(count / b.pass_offer.days)) };
+});
 const passOfferText = computed(() => {
   const b = store.billing;
   if (!b || b.trial || !b.pass_offer.enabled) return "";
-  return `考试季通行证：${b.pass_offer.days} 天每天 ${b.pass_offer.daily_cap} 道，${b.pass_offer.price} Credits`;
+  const head = `期末冲刺用考试季通行证：${b.pass_offer.days} 天每天最多 ${b.pass_offer.daily_cap} 道不扣费`;
+  return passBreakEven.value ? `${head}，平均每天做 ${passBreakEven.value.perDay} 道以上就比单买划算` : head;
 });
+const passShortfall = computed(() => {
+  const b = store.billing;
+  if (!b) return 0;
+  return Math.max(0, b.pass_offer.price - b.balance);
+});
+
+function goTopUp(): void {
+  passConfirmOpen.value = false;
+  void router.push({ name: "subscription" });
+}
 const passUntil = computed(() => {
   const iso = store.billing?.pass?.expires_at;
   if (!iso) return "";
@@ -647,8 +690,13 @@ onMounted(async () => {
 
       <SolveModeTabs />
 
-      <p class="solve__intro">
-        <strong>你只写关键步骤</strong>，常规计算由 AI 补写。
+      <p class="solve__intro" data-test="solve-intro">
+        <template v-if="answerMode === 'skeleton'">
+          <strong>用你自己的方法写</strong>，跳过的过程 AI 补；写错先给提示，让你自己改对。
+        </template>
+        <template v-else>
+          <strong>你只写关键步骤</strong>，常规计算由 AI 补写。
+        </template>
       </p>
 
       <!-- 陪写入口：AI 生成一道知识应用大题（独立于下方互斥链，列表照常显示） -->
@@ -673,7 +721,7 @@ onMounted(async () => {
           {{ solvePriceText }}
         </span>
         <span class="solve__generate-hint">
-          点击后在弹窗里选一本书，AI 结合该书知识出题；你用自己的方法写骨架，省掉的过程 AI 补。
+          点击后在弹窗里选一本书，AI 结合该书知识出题。
         </span>
         <!-- v4.6.0 考试季通行证：期末前高频刷题，买一张就不用每道题想钱。 -->
         <span
@@ -885,16 +933,27 @@ onMounted(async () => {
         <h2 class="solve__attempt-title">{{ store.solvingProblem.title }}</h2>
 
         <!-- 模式说明卡：进入做题界面先讲清玩法 -->
-        <div class="solve__mode-card" data-test="solve-mode-card">
-          <h3 class="solve__mode-card-title">大题陪写怎么玩</h3>
-          <ul v-if="answerMode === 'skeleton'" class="solve__mode-card-list" data-test="skeleton-howto">
+        <div class="solve__mode-card" :class="{ 'solve__mode-card--closed': !howtoOpen }" data-test="solve-mode-card">
+          <div class="solve__mode-card-head">
+            <h3 class="solve__mode-card-title">大题陪写怎么玩</h3>
+            <button
+              type="button"
+              class="solve__mode-card-toggle"
+              :aria-expanded="howtoOpen"
+              data-test="solve-mode-card-toggle"
+              @click="howtoOpen = !howtoOpen"
+            >
+              {{ howtoOpen ? "收起" : "展开" }}
+            </button>
+          </div>
+          <ul v-if="answerMode === 'skeleton'" v-show="howtoOpen" class="solve__mode-card-list" data-test="skeleton-howto">
             <li><strong>用你自己的方法写</strong>，想跳步就跳：你写下的就是关键步，跳过的部分 AI 可以替你补。</li>
             <li>每写一行，行首亮一个点：<strong>绿</strong>是成立，<strong>红</strong>是推不出来，<strong>黄</strong>是我没把握（不算错）。</li>
             <li>红点先给提示让你自己改；实在不会再看示范。觉得判错了，点「我觉得我是对的」，复核改判就退这道题的钱。</li>
             <li>打开<strong>「考场标准」</strong>：按期末阅卷标准，标出哪些省掉的过程考试必须写、不写约扣几分。</li>
             <li v-if="inkNote" data-test="ink-note">{{ inkNote }}</li>
           </ul>
-          <ul v-else class="solve__mode-card-list">
+          <ul v-else v-show="howtoOpen" class="solve__mode-card-list">
             <li>你只写 <strong>{{ store.keyOrdinals.length }} 个关键步骤</strong>，<strong>每个关键步骤只写一个式子或一句话</strong>；其余常规变形由 AI 补写。</li>
             <li v-if="hasPractice" data-test="earn-note"><strong>会了才省：</strong>标着「自己写」的常规步，同一类独立做对几次之后，AI 才替你写。卡住可以看提示，但看过提示的那次不计数。</li>
             <li>一个框，三种写法：直接写式子；用中文说式子；<strong>说这一步做什么</strong>（如「两边对 x 求导」），再点「写成式子」。不会写也可以只写思路，提交本步时 AI 会理解并判定。</li>
@@ -939,6 +998,8 @@ onMounted(async () => {
           v-if="store.attemptId && answerMode === 'skeleton'"
           :attempt-id="store.attemptId"
           @finished="onSkeletonFinished"
+          @next="onSkeletonNext"
+          @correct="goCorrect"
         />
         <template v-if="answerMode === 'drill'">
         <!-- 开头引导只给到第一个关键步之前，放在题干之后。 -->
@@ -1247,6 +1308,8 @@ onMounted(async () => {
           v-if="store.attemptId && answerMode === 'skeleton'"
           :attempt-id="store.attemptId"
           @finished="onSkeletonFinished"
+          @next="onSkeletonNext"
+          @correct="goCorrect"
         />
         <template v-if="answerMode === 'drill'">
         <div
@@ -1643,13 +1706,22 @@ onMounted(async () => {
         <div class="solve-leave-confirm__card">
           <h3 class="solve-leave-confirm__title">考试季通行证</h3>
           <p class="solve-leave-confirm__desc">
-            {{ store.billing?.pass_offer.days }} 天内，每天 {{ store.billing?.pass_offer.daily_cap }} 道大题陪写或改错题不再扣 Credits（每天的免费题照常先用）。
-            价格 {{ store.billing?.pass_offer.price }} Credits，现在余额 {{ store.billing?.balance }}。已有通行证的话从到期那天接着算。
+            {{ store.billing?.pass_offer.days }} 天内，每天 {{ store.billing?.pass_offer.daily_cap }} 道大题陪写或改错题不再扣 Credits（每天的免费题照常先用）。已有通行证的话从到期那天接着算。
           </p>
+          <ul class="solve__pass-facts" data-test="solve-pass-facts">
+            <li>价格 <strong>{{ store.billing?.pass_offer.price }}</strong> Credits</li>
+            <li v-if="passBreakEven">
+              单买每道 {{ store.billing?.prices.practice }} Credits，做满约 {{ passBreakEven.count }} 道（平均每天 {{ passBreakEven.perDay }} 道）就回本，做得越多越划算
+            </li>
+            <li>现在余额 {{ store.billing?.balance }} Credits<template v-if="passShortfall">，还差 {{ passShortfall }}</template></li>
+          </ul>
           <p v-if="store.passError" class="solve__error" role="alert">{{ store.passError }}</p>
           <div class="solve-leave-confirm__actions">
-            <NButton size="small" secondary @click="passConfirmOpen = false">再想想</NButton>
-            <NButton size="small" type="primary" :loading="store.passBuying" data-test="solve-pass-confirm-buy" @click="onBuyPass">
+            <NButton secondary @click="passConfirmOpen = false">再想想</NButton>
+            <NButton v-if="passShortfall" type="primary" data-test="solve-pass-topup" @click="goTopUp">
+              去充值
+            </NButton>
+            <NButton v-else type="primary" :loading="store.passBuying" data-test="solve-pass-confirm-buy" @click="onBuyPass">
               买一张
             </NButton>
           </div>
@@ -2184,8 +2256,8 @@ onMounted(async () => {
 }
 
 .solve__pass-buy {
-  min-height: 32px;
-  padding: 0 10px;
+  min-height: 40px;
+  padding: 0 14px;
   border: 1px solid var(--c-accent);
   border-radius: 999px;
   background: transparent;
@@ -2193,6 +2265,14 @@ onMounted(async () => {
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
+}
+
+.solve__pass-facts {
+  margin: 0 0 var(--sp-3);
+  padding-left: 1.2em;
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
 }
 
 .solve__generate-bar .solve__error {
@@ -2206,8 +2286,37 @@ onMounted(async () => {
   background: var(--c-accent-soft);
 }
 
+.solve__mode-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+
+.solve__mode-card--closed .solve__mode-card-head {
+  margin-bottom: 0;
+}
+
+.solve__mode-card--closed {
+  padding-block: var(--sp-1, 4px);
+}
+
+.solve__mode-card-toggle {
+  min-width: 56px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-accent);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
 .solve__mode-card-title {
-  margin: 0 0 var(--sp-2);
+  margin: 0;
   font-size: var(--fs-base);
   font-weight: 650;
   /* V2.2.0（需求④）：显式取面板令牌，深浅色切换后文字可读。 */

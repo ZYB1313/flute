@@ -31,7 +31,13 @@ import StepComposer from "@/components/solve/StepComposer.vue";
 import { renderTex } from "@/composables/tex";
 
 const props = defineProps<{ attemptId: string }>();
-const emit = defineEmits<{ finished: [result: SkeletonFinishResult] }>();
+const emit = defineEmits<{
+  finished: [result: SkeletonFinishResult];
+  /** 交卷后「再来一道」。 */
+  next: [];
+  /** 交卷后还有没改对的行：「去改错题」。 */
+  correct: [];
+}>();
 
 const EXAM_KEY = "kbsite.solve.examMode";
 const MAX_LINES = 40;
@@ -78,6 +84,7 @@ const fixedCount = computed(
   () => lines.value.filter((l) => !l.ai && l.was_wrong && l.verdict === "ok" && !l.shown).length,
 );
 const examCount = computed(() => lines.value.filter((line) => line.exam_required).length);
+const wrongCount = computed(() => lines.value.filter((line) => !line.ai && line.verdict === "wrong").length);
 const finished = computed(() => !!finishResult.value || !!state.value?.finished);
 
 const submitLabel = computed(() => {
@@ -113,6 +120,7 @@ watch(
 async function save(next: string[], message?: string): Promise<void> {
   busy.value = true;
   error.value = null;
+  notice.value = null;
   try {
     state.value = await saveSkeleton(props.attemptId, next.slice(0, MAX_LINES));
     if (message) notice.value = message;
@@ -141,12 +149,18 @@ async function onSubmit(): Promise<void> {
   else next.push(...added);
   direction.value = null;
   const target = editIndex.value;
+  const fixingWrong = target !== null && lines.value[target]?.verdict === "wrong";
   resetComposer();
   if (target !== null) {
     delete fixes.value[target];
     delete hintLevel.value[target];
   }
   await save(next);
+  // 自己把红点改绿：这是这件事最想让学生感到的一刻，明确说出来。
+  const now = target !== null ? lines.value[target] : undefined;
+  if (fixingWrong && added.length === 1 && now?.verdict === "ok" && !now.shown) {
+    notice.value = "改对了！这一处记作你自己改对的。";
+  }
 }
 
 function onEdit(index: number): void {
@@ -175,6 +189,7 @@ function onHint(index: number): void {
 async function assist(action: "expand" | "fix" | "direction", index = 0): Promise<void> {
   busy.value = true;
   error.value = null;
+  notice.value = null;
   try {
     const out = await skeletonAssist(props.attemptId, action, index);
     state.value = out.state;
@@ -213,6 +228,7 @@ async function sendAppeal(): Promise<void> {
   if (index === null) return;
   busy.value = true;
   error.value = null;
+  notice.value = null;
   try {
     const out = await skeletonAppeal(props.attemptId, index, appealReason.value.trim());
     state.value = out.state;
@@ -246,10 +262,31 @@ async function onFinish(): Promise<void> {
 }
 
 const CJK = /[\u4e00-\u9fff]/;
+const TEXT_GROUP = /\\(?:text|mbox|textbf|textrm|mathrm|operatorname)\s*\{[^{}]*\}/g;
+const TEX_OPTIONS = { displayMode: false, throwOnError: false, output: "html", strict: false, trust: false } as const;
 
-function lineHtml(latex: string): string | null {
-  if (CJK.test(latex)) return null;
-  return renderTex(latex, { displayMode: false, throwOnError: false, output: "html", strict: false, trust: false });
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+}
+
+/**
+ * 一行解答的显示.
+ *
+ * * 式子（中文只出现在 \text{} 里也算）：按行间公式的大小排，分式不再缩成一小团，平板上看得清。
+ * * 一句话（中文在 \text{} 外面）：当文字显示，里面 $…$ 的部分照样排成公式，不会露出 LaTeX 源码。
+ */
+function lineHtml(latex: string): string {
+  if (!CJK.test(latex.replace(TEXT_GROUP, ""))) {
+    return renderTex(`\\displaystyle ${latex}`, TEX_OPTIONS);
+  }
+  return latex
+    .split(/(\$[^$]+\$)/)
+    .map((part) =>
+      part.length > 2 && part.startsWith("$") && part.endsWith("$")
+        ? renderTex(part.slice(1, -1), TEX_OPTIONS)
+        : escapeHtml(part),
+    )
+    .join("");
 }
 
 const DOT_LABEL: Record<string, string> = {
@@ -267,11 +304,11 @@ function showExamBand(line: SkeletonLine): boolean {
 <template>
   <section class="skel" data-test="skeleton-sheet" aria-label="骨架作答">
     <header class="skel__bar">
-      <span class="skel__count" data-test="skeleton-count">
+      <span v-if="lines.length" class="skel__count" data-test="skeleton-count">
         自己写 {{ ownCount }} 行 · AI 补 {{ aiCount }} 行<template v-if="fixedCount"> · 自己改对 {{ fixedCount }} 处</template>
       </span>
       <label class="skel__exam" data-test="skeleton-exam-toggle">
-        <input v-model="examMode" type="checkbox" />
+        <input v-model="examMode" class="skel__exam-input" type="checkbox" role="switch" />
         <span>考场标准</span>
         <span v-if="examMode && examCount" class="skel__exam-badge">{{ examCount }} 处要补</span>
       </label>
@@ -282,7 +319,7 @@ function showExamBand(line: SkeletonLine): boolean {
     <p v-if="notice" class="skel__notice" data-test="skeleton-notice" @click="notice = null">{{ notice }}</p>
 
     <p v-if="!loading && !lines.length && !finished" class="skel__empty" data-test="skeleton-empty">
-      用你自己的方法写，想跳步就跳。每写一行，行首会亮一个点：绿色是成立，红色是推不出来，黄色是我没把握（不算错）。
+      用你自己的方法写，从想到的第一步写起，想跳步就跳；写完一行点「写下第一行」，马上知道这一步对不对。
     </p>
 
     <ol class="skel__lines" data-test="skeleton-lines">
@@ -292,8 +329,8 @@ function showExamBand(line: SkeletonLine): boolean {
             考试要写：{{ line.note || "这里省掉的过程" }}<template v-if="line.points">（不写约扣 {{ line.points }} 分）</template>
           </span>
           <span v-if="!finished" class="skel__band-actions">
-            <button type="button" class="skel__link" :disabled="busy" @click="assist('expand', i)">让 AI 补上</button>
-            <button type="button" class="skel__link" :disabled="busy" @click="onInsertHere(i)">我自己补</button>
+            <button type="button" class="skel__pill" :disabled="busy" @click="assist('expand', i)">让 AI 补上</button>
+            <button type="button" class="skel__pill" :disabled="busy" @click="onInsertHere(i)">我自己补</button>
           </span>
         </li>
         <li
@@ -311,8 +348,9 @@ function showExamBand(line: SkeletonLine): boolean {
           <span class="skel__no">{{ i + 1 }}</span>
           <div class="skel__body">
             <span v-if="line.ai" class="skel__tag">AI 补写</span>
-            <span v-if="lineHtml(line.latex) !== null" class="skel__tex" v-html="lineHtml(line.latex)" />
-            <span v-else class="skel__text">{{ line.latex }}</span>
+            <span class="skel__tex" v-html="lineHtml(line.latex)" />
+            <span v-if="line.verdict === 'wrong'" class="skel__status skel__status--wrong">推不出来</span>
+            <span v-else-if="line.verdict === 'unsure'" class="skel__status skel__status--unsure">我没把握，先不算错</span>
             <p v-if="line.verdict === 'unsure' && line.note" class="skel__muted">{{ line.note }}</p>
 
             <div v-if="line.verdict === 'wrong' && !finished" class="skel__help" :data-test="`skeleton-help-${i}`">
@@ -323,7 +361,7 @@ function showExamBand(line: SkeletonLine): boolean {
                 <button
                   v-if="(hintLevel[i] ?? 0) < line.hints.length"
                   type="button"
-                  class="skel__link"
+                  class="skel__pill skel__pill--primary"
                   :data-test="`skeleton-hint-${i}`"
                   @click="onHint(i)"
                 >
@@ -332,18 +370,18 @@ function showExamBand(line: SkeletonLine): boolean {
                 <button
                   v-else-if="!fixes[i]"
                   type="button"
-                  class="skel__link"
+                  class="skel__pill"
                   :disabled="busy"
                   :data-test="`skeleton-fix-${i}`"
                   @click="assist('fix', i)"
                 >
                   看示范（这一处不算自己改对）
                 </button>
-                <button type="button" class="skel__link" :data-test="`skeleton-edit-${i}`" @click="onEdit(i)">自己改</button>
+                <button type="button" class="skel__pill" :data-test="`skeleton-edit-${i}`" @click="onEdit(i)">自己改</button>
                 <button
                   v-if="(state?.appeals_left ?? 0) > 0"
                   type="button"
-                  class="skel__link skel__link--quiet"
+                  class="skel__pill skel__pill--quiet"
                   :data-test="`skeleton-appeal-${i}`"
                   @click="openAppeal(i)"
                 >
@@ -351,9 +389,9 @@ function showExamBand(line: SkeletonLine): boolean {
                 </button>
               </div>
               <div v-if="fixes[i]" class="skel__fix" :data-test="`skeleton-fixed-${i}`">
-                <span class="skel__tex" v-html="lineHtml(fixes[i]!.latex) ?? fixes[i]!.latex" />
+                <span class="skel__tex" v-html="lineHtml(fixes[i]!.latex)" />
                 <p v-if="fixes[i]!.why" class="skel__muted">{{ fixes[i]!.why }}</p>
-                <button type="button" class="skel__link" :disabled="busy" @click="useFix(i)">用这个写法</button>
+                <button type="button" class="skel__pill skel__pill--primary" :disabled="busy" @click="useFix(i)">用这个写法</button>
               </div>
             </div>
 
@@ -367,7 +405,7 @@ function showExamBand(line: SkeletonLine): boolean {
               />
               <span class="skel__help-actions">
                 <NButton size="small" type="primary" :loading="busy" data-test="skeleton-appeal-send" @click="sendAppeal">请老师复核</NButton>
-                <button type="button" class="skel__link skel__link--quiet" @click="appealing = null">算了</button>
+                <button type="button" class="skel__pill skel__pill--quiet" @click="appealing = null">算了</button>
               </span>
             </div>
           </div>
@@ -381,7 +419,7 @@ function showExamBand(line: SkeletonLine): boolean {
               :data-test="`skeleton-expand-${i}`"
               @click="assist('expand', i)"
             >
-              展开
+              补过程
             </button>
             <button
               v-if="line.verdict !== 'wrong' && !line.ai"
@@ -399,14 +437,14 @@ function showExamBand(line: SkeletonLine): boolean {
               :data-test="`skeleton-remove-${i}`"
               @click="onRemove(i)"
             >
-              ✕
+              <span aria-hidden="true">✕</span>
             </button>
           </span>
         </li>
       </template>
     </ol>
 
-    <p v-if="direction" class="skel__direction" data-test="skeleton-direction">{{ direction }}</p>
+    <p v-if="direction && !finished" class="skel__direction" data-test="skeleton-direction">{{ direction }}</p>
 
     <div v-if="!finished" class="skel__composer">
       <p v-if="editIndex !== null || insertAt !== null" class="skel__muted">
@@ -436,7 +474,10 @@ function showExamBand(line: SkeletonLine): boolean {
         >
           交卷
         </NButton>
-        <span class="skel__muted">交卷后整份解答再批一次，错的进错题本，按时提醒重做。</span>
+        <span v-if="wrongCount" class="skel__muted skel__finish-warn" data-test="skeleton-finish-warn">
+          还有 {{ wrongCount }} 行红点没改对，交卷后会进错题本，按时提醒重做。
+        </span>
+        <span v-else class="skel__muted">交卷后整份解答再批一次，错的进错题本，按时提醒重做。</span>
       </div>
     </div>
 
@@ -460,6 +501,23 @@ function showExamBand(line: SkeletonLine): boolean {
       </div>
       <AiMarkdown v-if="finishResult.summary.comment_md" :text="finishResult.summary.comment_md" />
       <p v-if="!finishResult.summary.graded" class="skel__muted">整体批改暂时没成功，逐行的判定已经保存。</p>
+      <div class="skel__summary-actions">
+        <NButton type="primary" data-test="skeleton-next" @click="emit('next')">再来一道</NButton>
+        <NButton v-if="finishResult.summary.wrong_left" secondary data-test="skeleton-go-correct" @click="emit('correct')">
+          去改错题
+        </NButton>
+      </div>
+    </div>
+    <!-- 重新打开一道交过卷的题：汇总不再重算，只说清楚状态，给下一步。 -->
+    <div v-else-if="finished" class="skel__summary" data-test="skeleton-finished">
+      <h3 class="skel__summary-title">这道题已经交卷了</h3>
+      <p>
+        你自己写了 <strong>{{ ownCount }}</strong> 行，AI 补了 {{ aiCount }} 行<template v-if="fixedCount">，自己改对了 <strong>{{ fixedCount }}</strong> 处</template>。
+      </p>
+      <div class="skel__summary-actions">
+        <NButton type="primary" data-test="skeleton-next" @click="emit('next')">再来一道</NButton>
+        <NButton v-if="wrongCount" secondary data-test="skeleton-go-correct" @click="emit('correct')">去改错题</NButton>
+      </div>
     </div>
   </section>
 </template>
@@ -485,10 +543,52 @@ function showExamBand(line: SkeletonLine): boolean {
 .skel__exam {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-height: 44px;
+  margin-left: auto;
+  padding: 0 4px;
   cursor: pointer;
   color: var(--c-text);
+}
+
+/* 开关样式：平板上手指好点，状态一眼看得出。 */
+.skel__exam-input {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--c-border-strong);
+  appearance: none;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.skel__exam-input::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+  content: "";
+  transition: transform 0.15s ease;
+}
+
+.skel__exam-input:checked {
+  background: var(--c-accent);
+}
+
+.skel__exam-input:checked::after {
+  transform: translateX(16px);
+}
+
+.skel__exam-input:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
 }
 
 .skel__exam-badge {
@@ -534,7 +634,7 @@ function showExamBand(line: SkeletonLine): boolean {
   grid-template-columns: 14px 22px 1fr auto;
   align-items: start;
   gap: var(--sp-2);
-  padding: 10px var(--sp-2);
+  padding: 8px var(--sp-2);
   border: 1px solid transparent;
   border-radius: 10px;
 }
@@ -554,7 +654,7 @@ function showExamBand(line: SkeletonLine): boolean {
 .skel__dot {
   width: 12px;
   height: 12px;
-  margin-top: 6px;
+  margin-top: 14px;
   border-radius: 50%;
   background: var(--c-border-strong);
 }
@@ -590,13 +690,12 @@ function showExamBand(line: SkeletonLine): boolean {
 .skel__no {
   color: var(--c-text-faint);
   font-size: var(--fs-sm);
-  line-height: 24px;
+  line-height: 40px;
   text-align: right;
 }
 
 .skel__body {
   min-width: 0;
-  overflow-x: auto;
 }
 
 .skel__tag {
@@ -608,20 +707,48 @@ function showExamBand(line: SkeletonLine): boolean {
   font-size: var(--fs-xs, 12px);
 }
 
-.skel__tex,
-.skel__text {
-  line-height: 24px;
+/* 公式按行间大小排；太长的横向滚动，竖向不裁切（之前分式会被切掉一截）。 */
+.skel__tex {
+  display: block;
+  min-height: 40px;
+  padding: 6px 0;
+  overflow: auto hidden;
+  font-size: 1.08em;
+  line-height: 1.6;
+}
+
+.skel__tag + .skel__tex {
+  margin-top: 4px;
+}
+
+.skel__status {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--fs-xs, 12px);
+}
+
+.skel__status--wrong {
+  background: color-mix(in srgb, var(--c-danger) 14%, transparent);
+  color: var(--c-danger);
+}
+
+.skel__status--unsure {
+  background: color-mix(in srgb, var(--c-warning) 18%, transparent);
+  color: var(--c-text);
 }
 
 .skel__line-actions {
   display: inline-flex;
-  gap: 4px;
+  gap: 6px;
+  padding-top: 2px;
 }
 
 .skel__mini {
-  min-width: 36px;
-  min-height: 32px;
-  padding: 0 8px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 10px;
   border: 1px solid var(--c-border);
   border-radius: 999px;
   background: transparent;
@@ -645,7 +772,40 @@ function showExamBand(line: SkeletonLine): boolean {
 .skel__help-actions {
   display: inline-flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--sp-2);
+}
+
+/* 红点下的「哪里不对 / 自己改 / 我觉得我是对的」：平板上要能一指点中。 */
+.skel__pill {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: var(--c-bg-elev);
+  color: var(--c-text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.skel__pill--primary {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+}
+
+.skel__pill--quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--c-text-muted);
+}
+
+@media (pointer: coarse) {
+  .skel__pill,
+  .skel__mini {
+    min-height: 44px;
+  }
 }
 
 .skel__link {
@@ -664,6 +824,7 @@ function showExamBand(line: SkeletonLine): boolean {
 }
 
 .skel__link:disabled,
+.skel__pill:disabled,
 .skel__mini:disabled {
   opacity: 0.5;
   cursor: default;
@@ -721,6 +882,10 @@ function showExamBand(line: SkeletonLine): boolean {
   gap: var(--sp-2);
 }
 
+.skel__finish-warn {
+  color: var(--c-danger);
+}
+
 .skel__finish {
   display: flex;
   flex-wrap: wrap;
@@ -742,6 +907,13 @@ function showExamBand(line: SkeletonLine): boolean {
 
 .skel__summary-warn {
   color: var(--c-danger);
+}
+
+.skel__summary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
 }
 
 .skel__summary-exam ul {

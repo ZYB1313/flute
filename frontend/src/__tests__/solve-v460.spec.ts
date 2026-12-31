@@ -258,6 +258,56 @@ describe("SkeletonSheet", () => {
     expect(summary).toContain("写出求导过程");
     expect(wrapper.emitted("finished")).toHaveLength(1);
     expect(wrapper.find("[data-test='composer-stub']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='skeleton-direction']").exists()).toBe(false);
+    await wrapper.find("[data-test='skeleton-next']").trigger("click");
+    expect(wrapper.emitted("next")).toHaveLength(1);
+    expect(wrapper.find("[data-test='skeleton-go-correct']").exists()).toBe(false);
+  });
+
+  it("中文只在 \\text{} 里的行按公式排；整句中文当文字，$…$ 照样排成公式，不露 LaTeX 源码", async () => {
+    vi.mocked(apiGet).mockResolvedValueOnce(
+      state([
+        line("\\text{仍是 } \\tfrac{0}{0} \\text{ 型}", { ai: true, by: "ai" }),
+        line("两边对 $x$ 求导"),
+      ]),
+    );
+    const wrapper = mountSheet();
+    await flushPromises();
+    const first = wrapper.find("[data-test='skeleton-line-0'] .skel__tex");
+    expect(first.html()).toContain("katex");
+    expect(first.text()).not.toContain("\\text");
+    const second = wrapper.find("[data-test='skeleton-line-1'] .skel__tex");
+    expect(second.text()).toContain("两边对");
+    expect(second.html()).toContain("katex");
+    expect(second.text()).not.toContain("$");
+  });
+
+  it("自己把红点改绿：明确告诉学生「改对了」", async () => {
+    vi.mocked(apiGet).mockResolvedValueOnce(state([WRONG]));
+    vi.mocked(apiPut).mockResolvedValueOnce(state([line("x = 3", { was_wrong: true })]));
+    const wrapper = mountSheet();
+    await flushPromises();
+    expect(wrapper.find("[data-test='skeleton-line-0']").text()).toContain("推不出来");
+    expect(wrapper.find("[data-test='skeleton-finish-warn']").text()).toContain("还有 1 行红点");
+    await wrapper.find("[data-test='skeleton-edit-0']").trigger("click");
+    await wrapper.find("[data-test='composer-write']").trigger("click");
+    await wrapper.find("[data-test='composer-submit']").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test='skeleton-notice']").text()).toContain("改对了");
+    expect(wrapper.find("[data-test='skeleton-count']").text()).toContain("自己改对 1 处");
+    expect(wrapper.find("[data-test='skeleton-finish-warn']").exists()).toBe(false);
+  });
+
+  it("重新打开交过卷的题：说清楚已经交卷，给「再来一道」和「去改错题」", async () => {
+    vi.mocked(apiGet).mockResolvedValueOnce(state([line("a"), WRONG], { finished: true }));
+    const wrapper = mountSheet();
+    await flushPromises();
+    expect(wrapper.find("[data-test='skeleton-finished']").text()).toContain("已经交卷");
+    expect(wrapper.find("[data-test='composer-stub']").exists()).toBe(false);
+    await wrapper.find("[data-test='skeleton-next']").trigger("click");
+    await wrapper.find("[data-test='skeleton-go-correct']").trigger("click");
+    expect(wrapper.emitted("next")).toHaveLength(1);
+    expect(wrapper.emitted("correct")).toHaveLength(1);
   });
 });
 

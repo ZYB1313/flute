@@ -641,7 +641,10 @@ onMounted(() => {
           <div class="asv__econ-card">
             <strong>通行证 · {{ economics.pass.price }} Credits</strong>
             <span>{{ economics.pass.days }} 天 × 每天 {{ economics.pass.daily_cap }} 道，预计用 {{ pct(economics.pass.expected_ratio) }}（{{ economics.pass.ratio_source === "measured" ? "实测" : "估计" }}）</span>
-            <span>预计利润率 {{ pct(economics.pass.margin) }} · 用满时 {{ pct(economics.pass.worst_margin) }}</span>
+            <span>预计利润率 {{ pct(economics.pass.margin) }}</span>
+            <span class="asv__muted" data-test="solve-pass-worst">
+              个别学生每天都做满 {{ economics.pass.daily_cap }} 道时，这一张的利润率是 {{ pct(economics.pass.worst_margin) }}；整体看预计利润率，攒够 5 张到期后按实测使用率自动调价。想压住单张风险，就调低每天上限或调高预计使用率。
+            </span>
           </div>
           <div class="asv__econ-card" :class="{ 'asv__econ-card--warn': economics.last_30_days.below_target }">
             <strong>最近 30 天 · 利润率 {{ pct(economics.last_30_days.margin) }}</strong>
@@ -852,6 +855,12 @@ onMounted(() => {
 
 .asv__warn {
   color: var(--c-danger);
+}
+
+.asv__muted {
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs, 12px);
+  line-height: 1.5;
 }
 
 .asv {

@@ -213,7 +213,7 @@ async function write(words = props.modelValue): Promise<void> {
           type="button"
           class="composer__hint solve__hint-orb"
           :disabled="hintBusy || hintMaxed"
-          :aria-label="hintMaxed ? '提示已给完' : '获取提示'"
+          :aria-label="hintMaxed ? '提示已给完' : hintLabel"
           :data-test="`solve-hint-${ordinal}`"
           @click="emit('hint')"
         >

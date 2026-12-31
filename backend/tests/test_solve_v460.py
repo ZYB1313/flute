@@ -470,6 +470,7 @@ def test_merge_marks_changed_line_and_the_one_below() -> None:
     assert skeleton.merge_lines(state, ["a", "b2", "c"]) == [1, 2]
     assert state.lines[0]["verdict"] == "ok", "没变的行保留判定"
     assert state.lines[1]["was_wrong"] is True, "改过的错行记得自己错过"
+    assert state.lines[1]["edited_from_wrong"] is True
 
 
 def test_student_cannot_fake_an_ai_line() -> None:
@@ -551,6 +552,7 @@ async def test_skeleton_check_assist_appeal_and_finish(
         assert body["overturned"] is True and body["refunded"] == price
         assert body["state"]["lines"][1]["verdict"] == "ok"
         assert body["state"]["refunded"] is True
+        assert body["state"]["lines"][1]["was_wrong"] is False, "改判的行本来就对，不算自己改对"
 
         expand = await client.post(base + "/assist", json={"action": "expand", "index": 1})
         assert expand.status_code == 200, expand.text
@@ -562,6 +564,7 @@ async def test_skeleton_check_assist_appeal_and_finish(
         assert finish.status_code == 200, finish.text
         summary = finish.json()["data"]["summary"]
     assert summary["own_lines"] == 3 and summary["ai_lines"] == 2
+    assert summary["self_fixed"] == 0
     assert summary["graded"] is True
     assert summary["keys"][0]["ordinal"] == 2 and summary["keys"][0]["verdict"] == "correct"
     reasons = await _reasons(session_factory, user)

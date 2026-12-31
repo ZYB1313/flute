@@ -125,7 +125,7 @@ class SkeletonState:
 
     Attributes:
         lines: 每行 ``{latex, verdict, by, hints, skipped, exam_required, note, points,
-            ai, was_wrong, shown, appealed}``。
+            ai, was_wrong, edited_from_wrong, shown, appealed}``。
         checks: 已经批过几次（模型）。
         assists: 已经用了几次补间隙 / 示范 / 方向。
         appeals: 已经申诉几次。
@@ -173,6 +173,7 @@ def _blank_line(latex: str, *, ai: bool = False) -> dict[str, Any]:
         "points": 0,
         "ai": ai,
         "was_wrong": False,
+        "edited_from_wrong": False,
         "shown": False,
         "appealed": False,
     }
@@ -227,10 +228,10 @@ def merge_lines(state: SkeletonState, new_lines: Sequence[str]) -> list[int]:
             merged.append(dict(moved))
         else:
             line = _blank_line(latex)
-            if i < len(old) and old[i].get("verdict") == "wrong":
+            # 由一行错过的旧行改来：之后这一版成立，才算「自己改对」。
+            if i < len(old) and (old[i].get("verdict") == "wrong" or old[i].get("was_wrong")):
                 line["was_wrong"] = True
-            if i < len(old) and old[i].get("was_wrong"):
-                line["was_wrong"] = True
+                line["edited_from_wrong"] = True
             # 用了示范改的那一行不算「自己改对」。
             if i < len(old) and old[i].get("shown"):
                 line["shown"] = True
@@ -503,5 +504,11 @@ async def appeal_line(
     overturned = verdict == "ok"
     lines[index]["appealed"] = True
     if overturned:
-        lines[index].update(verdict="ok", by="appeal", hints=[])
+        # 改判说明这一版本来就对：不是「错了又自己改对」。只有它本身是由错行改来的才保留。
+        lines[index].update(
+            verdict="ok",
+            by="appeal",
+            hints=[],
+            was_wrong=bool(lines[index].get("edited_from_wrong")),
+        )
     return {"overturned": overturned, "reason": _clean_text(parsed.get("reason"), 500)}
