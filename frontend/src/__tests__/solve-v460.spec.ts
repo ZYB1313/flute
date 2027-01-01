@@ -98,7 +98,7 @@ describe("SkeletonSheet", () => {
     localStorage.removeItem("kbsite.solve.examMode");
   });
 
-  it("每行一个点：绿成立、红推不出来、黄没把握；空解答先讲怎么写", async () => {
+  it("每行一个点：绿成立、红推不出来、黄没看明白；空解答先讲怎么写", async () => {
     vi.mocked(apiGet).mockResolvedValueOnce(state([]));
     const empty = mountSheet();
     await flushPromises();
@@ -113,7 +113,32 @@ describe("SkeletonSheet", () => {
     expect(vi.mocked(apiGet)).toHaveBeenLastCalledWith("/solve/attempts/att-1/skeleton");
     const dots = wrapper.findAll(".skel__dot").map((d) => d.classes().find((c) => c.startsWith("skel__dot--")));
     expect(dots).toEqual(["skel__dot--ok", "skel__dot--wrong", "skel__dot--unsure"]);
-    expect(wrapper.find("[data-test='skeleton-line-2']").text()).toContain("先不算错");
+    expect(wrapper.find("[data-test='skeleton-line-2']").text()).toContain("不算错");
+  });
+
+  it("v4.8.0 思路行：空心点、标「思路」、AI 回一句；不亮黄点、不给「补过程」", async () => {
+    vi.mocked(apiGet).mockResolvedValueOnce(
+      state([
+        line("f(x)=2-\\frac{3}{x+2}"),
+        line("然后判断单调性", { verdict: "idea", reply: "方向对。可以求导，也可以直接看分式怎么随 x 变。" }),
+        line("求导吗？", { verdict: "idea", reply: "不求导也行：x 变大时，3/(x+2) 会怎样？" }),
+        line("变小，会让整个分式变大", { exam_required: true, note: "考试要写清：x 增大时 x+2 增大，3/(x+2) 减小" }),
+        line("看不懂的一行", { verdict: "unsure", reply: "这里我没看明白。可以写清楚是谁在变、怎么变，我再看。" }),
+      ]),
+    );
+    const wrapper = mountSheet();
+    await flushPromises();
+    const dots = wrapper.findAll(".skel__dot").map((d) => d.classes().find((c) => c.startsWith("skel__dot--")));
+    expect(dots).toEqual(["skel__dot--ok", "skel__dot--idea", "skel__dot--idea", "skel__dot--ok", "skel__dot--unsure"]);
+    const idea = wrapper.find("[data-test='skeleton-line-2']");
+    expect(idea.text()).toContain("思路");
+    expect(idea.text()).not.toContain("不算错");
+    expect(wrapper.find("[data-test='skeleton-reply-2']").text()).toContain("3/(x+2) 会怎样");
+    expect(wrapper.find("[data-test='skeleton-expand-1']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='skeleton-expand-2']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='skeleton-expand-3']").exists()).toBe(true); // 推导行往上跳过思路行找到第 1 行
+    expect(wrapper.find("[data-test='skeleton-reply-3']").exists()).toBe(false); // 成立的行不啰嗦
+    expect(wrapper.find("[data-test='skeleton-reply-4']").text()).toContain("没看明白");
   });
 
   it("红点先给三级提示，看完才能看示范；用示范的写法替换这一行", async () => {

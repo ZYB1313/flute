@@ -820,7 +820,8 @@ export async function* streamSolveExplanation(
 // ---------------------------------------------------------------------------
 
 /** 一行的判定：ok 绿点、wrong 红点、unsure 黄点（没把握，不算错）、pending 还没批。 */
-export type SkeletonVerdict = "ok" | "wrong" | "unsure" | "pending";
+/** idea：边想边写的打算、提问（v4.8.0），不判对错。 */
+export type SkeletonVerdict = "ok" | "wrong" | "unsure" | "idea" | "pending";
 
 export interface SkeletonLine {
   latex: string;
@@ -833,7 +834,10 @@ export interface SkeletonLine {
   skipped: boolean;
   /** 期末阅卷会因为没写这段过程扣分。 */
   exam_required: boolean;
+  /** 考场要补写什么（只在 exam_required 时有）。 */
   note: string;
+  /** AI 对学生说的一句话：思路行的回应、没看明白时怎么改写（v4.8.0，旧数据没有）。 */
+  reply?: string;
   points: number;
   /** AI 补写的行。 */
   ai: boolean;

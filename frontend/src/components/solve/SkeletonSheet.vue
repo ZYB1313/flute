@@ -3,7 +3,9 @@
  * v4.6.0「你写骨架，AI 补间隙」：学生用自己的方法、自己的步子写，AI 跟着他的路线走.
  *
  * * 不预先挖空。学生写下的每一行就是关键步，跳过的就是间隙。
- * * 每写一行，行首亮一个点：绿＝成立，红＝推不出来，黄＝我没把握（不算错），灰＝正在批。
+ * * 每写一行，行首亮一个点：绿＝成立，红＝推不出来，黄＝没看明白（不算错，AI 说怎么改写），灰＝正在批。
+ * * v4.8.0 边想边写的打算、提问（「然后判断单调性」「求导吗？」）是「思路」：空心点、不判对错，
+ *   AI 在下面回一句（肯定方向或用反问回应提问）。
  * * 红点先给三级提示（位置 → 错因类型 → 自己能做的检验），都看过还想看才给示范；用了示范那次不算自己改对。
  * * 想省掉的过程：点「展开」，AI 把上一行到这一行之间补出来（标着 AI 补写）。
  * * 打开「考场标准」：期末阅卷会因为没写而扣分的跳步，标出要补什么、约扣几分；可以让 AI 补，也可以自己补。
@@ -292,9 +294,21 @@ function lineHtml(latex: string): string {
 const DOT_LABEL: Record<string, string> = {
   ok: "这一行成立",
   wrong: "这一行推不出来",
-  unsure: "这一行我没把握，先不算错",
+  unsure: "这一行没看明白，不算错",
+  idea: "这是你的思路，不判对错",
   pending: "正在批",
 };
+
+/** AI 对这一行说的话：思路行的回应、没看明白时怎么改写；旧数据里次数用完的说明也在这里显示。 */
+function replyOf(line: SkeletonLine): string {
+  if (line.reply) return line.reply;
+  return line.verdict === "unsure" && line.by === "limit" ? line.note : "";
+}
+
+/** 往上有没有一行推导（思路行不算），有才谈得上「补过程」。 */
+function hasStepBefore(index: number): boolean {
+  return lines.value.slice(0, index).some((line) => line.verdict !== "idea");
+}
 
 function showExamBand(line: SkeletonLine): boolean {
   return examMode.value && line.exam_required && !line.ai;
@@ -320,6 +334,7 @@ function showExamBand(line: SkeletonLine): boolean {
 
     <p v-if="!loading && !lines.length && !finished" class="skel__empty" data-test="skeleton-empty">
       用你自己的方法写，从想到的第一步写起，想跳步就跳；写完一行点「写下第一行」，马上知道这一步对不对。
+      想到哪写到哪也行：写一句打算、问一句「求导吗？」，AI 会回你，不算对错。
     </p>
 
     <ol class="skel__lines" data-test="skeleton-lines">
@@ -350,8 +365,11 @@ function showExamBand(line: SkeletonLine): boolean {
             <span v-if="line.ai" class="skel__tag">AI 补写</span>
             <span class="skel__tex" v-html="lineHtml(line.latex)" />
             <span v-if="line.verdict === 'wrong'" class="skel__status skel__status--wrong">推不出来</span>
-            <span v-else-if="line.verdict === 'unsure'" class="skel__status skel__status--unsure">我没把握，先不算错</span>
-            <p v-if="line.verdict === 'unsure' && line.note" class="skel__muted">{{ line.note }}</p>
+            <span v-else-if="line.verdict === 'unsure'" class="skel__status skel__status--unsure">没看明白，不算错</span>
+            <span v-else-if="line.verdict === 'idea'" class="skel__status skel__status--idea">思路</span>
+            <p v-if="replyOf(line)" class="skel__reply" :data-test="`skeleton-reply-${i}`">
+              <span class="skel__reply-who">AI</span>{{ replyOf(line) }}
+            </p>
 
             <div v-if="line.verdict === 'wrong' && !finished" class="skel__help" :data-test="`skeleton-help-${i}`">
               <ol v-if="hintLevel[i]" class="skel__hints">
@@ -411,7 +429,7 @@ function showExamBand(line: SkeletonLine): boolean {
           </div>
           <span v-if="!finished" class="skel__line-actions">
             <button
-              v-if="i > 0 && !line.ai && line.verdict !== 'wrong'"
+              v-if="!line.ai && (line.verdict === 'ok' || line.verdict === 'unsure') && hasStepBefore(i)"
               type="button"
               class="skel__mini"
               :disabled="busy"
@@ -671,6 +689,12 @@ function showExamBand(line: SkeletonLine): boolean {
   background: var(--c-warning);
 }
 
+/* 思路行不判对错：空心点，和红绿黄一眼分开。 */
+.skel__dot--idea {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--c-accent);
+}
+
 .skel__dot--pending {
   animation: skel-pulse 1.2s ease-in-out infinite;
 }
@@ -737,6 +761,39 @@ function showExamBand(line: SkeletonLine): boolean {
 .skel__status--unsure {
   background: color-mix(in srgb, var(--c-warning) 18%, transparent);
   color: var(--c-text);
+}
+
+.skel__status--idea {
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+}
+
+.skel__line--idea .skel__tex {
+  color: var(--c-text-muted);
+}
+
+/* AI 的一句话：像老师在旁边说，不是一段批改报告。 */
+.skel__reply {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 6px 0 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+
+.skel__reply-who {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font-size: var(--fs-xs, 12px);
+  font-weight: 600;
 }
 
 .skel__line-actions {

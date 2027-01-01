@@ -948,7 +948,7 @@ onMounted(async () => {
           </div>
           <ul v-if="answerMode === 'skeleton'" v-show="howtoOpen" class="solve__mode-card-list" data-test="skeleton-howto">
             <li><strong>用你自己的方法写</strong>，想跳步就跳：你写下的就是关键步，跳过的部分 AI 可以替你补。</li>
-            <li>每写一行，行首亮一个点：<strong>绿</strong>是成立，<strong>红</strong>是推不出来，<strong>黄</strong>是我没把握（不算错）。</li>
+            <li>每写一行，行首亮一个点：<strong>绿</strong>是成立，<strong>红</strong>是推不出来，<strong>黄</strong>是没看明白（不算错，会告诉你怎么写清楚）；写一句打算或问一句「求导吗？」是<strong>思路</strong>，不判对错，AI 会回你。</li>
             <li>红点先给提示让你自己改；实在不会再看示范。觉得判错了，点「我觉得我是对的」，复核改判就退这道题的钱。</li>
             <li>打开<strong>「考场标准」</strong>：按期末阅卷标准，标出哪些省掉的过程考试必须写、不写约扣几分。</li>
             <li v-if="inkNote" data-test="ink-note">{{ inkNote }}</li>
