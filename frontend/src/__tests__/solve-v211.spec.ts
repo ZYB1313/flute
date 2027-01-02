@@ -21,6 +21,8 @@ import { fileURLToPath } from "node:url";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+// v4.9.0：产品上只留骨架作答；这些用例覆盖仍保留的专项训练代码，显式打开切换。
+vi.mock("@/constants/solveModes", () => ({ SKELETON_ONLY: false }));
 import { createMemoryHistory, createRouter } from "vue-router";
 
 /** 源码契约读取（与 home-manage/v18-ui 同范式：顶层静态 import）。 */

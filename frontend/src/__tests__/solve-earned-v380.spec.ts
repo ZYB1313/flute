@@ -1,6 +1,8 @@
 /** V3.8.0 会了才省：练习步的槽位、进度与学会之后的接管。 */
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+// v4.9.0：产品上只留骨架作答；这些用例覆盖仍保留的专项训练代码，显式打开切换。
+vi.mock("@/constants/solveModes", () => ({ SKELETON_ONLY: false }));
 
 vi.mock("@/api/solve", () => ({
   fetchSolveProblems: vi.fn(), checkSolveExpressions: vi.fn(), createSolveAttempt: vi.fn(),

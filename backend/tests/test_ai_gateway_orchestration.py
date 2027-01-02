@@ -869,3 +869,87 @@ async def test_the_decrypted_key_is_what_reaches_the_upstream() -> None:
     await _drain(gateway.stream(mode=RoutingMode.CHAT, messages=_MESSAGES))
 
     assert seen == ["Bearer plain-secret"]
+
+
+# ---------------------------------------------------------------------------
+# v4.9.0：独占通道池（PBL 专属通道池）
+# ---------------------------------------------------------------------------
+
+
+def _reserve(h: Harness, channel: ModelChannel) -> None:
+    """把一条通道标成被 PBL 独占（生产里由 loader 读 pbl_model_pool 标注）。"""
+    for index, snap in enumerate(h.snapshots):
+        if snap.channel.id == channel.id:
+            h.snapshots[index] = ChannelSnapshot(
+                channel=snap.channel, api_key=snap.api_key, reserved_for="pbl"
+            )
+
+
+async def test_pool_call_only_uses_pool_channels(harness) -> None:
+    """带 only_channel_ids 的调用只在池里选，哪怕池外有排序更靠前的通道。"""
+    public = _channel(model=MODEL_FLASH_250414, name="public")
+    pbl = _channel(model=MODEL_FLASH_47, name="pbl")
+    h = harness([public, pbl])
+    _reserve(h, pbl)
+
+    events = await _drain(
+        h.gateway.stream(mode=RoutingMode.CHAT, messages=_MESSAGES, only_channel_ids=(str(pbl.id),))
+    )
+
+    assert _text_of(events) == "好"
+    assert h.upstreams["pbl"].requests == 1
+    assert h.upstreams["public"].requests == 0
+
+
+async def test_pool_call_never_falls_back_to_public_channels(harness) -> None:
+    """池里的通道失败时报错，而不是落到公共通道和别的功能混着排队。"""
+    public = _channel(model=MODEL_FLASH_250414, name="public")
+    pbl = _channel(model=MODEL_FLASH_47, name="pbl")
+    h = harness(
+        [public, pbl],
+        upstreams={
+            "public": FakeUpstream(script=(sse_delta("好"), sse_done())),
+            "pbl": FakeUpstream(status=503),
+        },
+    )
+    _reserve(h, pbl)
+
+    events = await _drain(
+        h.gateway.stream(mode=RoutingMode.SOLVE, messages=_MESSAGES, only_channel_ids=(str(pbl.id),))
+    )
+
+    assert any(e.kind is GatewayEventKind.ERROR for e in events)
+    assert h.upstreams["public"].requests == 0
+
+
+async def test_pool_with_no_usable_channel_refuses(harness) -> None:
+    public = _channel(model=MODEL_FLASH_250414, name="public")
+    h = harness([public])
+    with pytest.raises(NoChannelAvailable):
+        await h.gateway.ensure_available(RoutingMode.SOLVE, only_channel_ids=(str(uuid.uuid4()),))
+
+
+async def test_other_features_skip_reserved_channels(harness) -> None:
+    """别的功能不占用 PBL 独占的通道，即使它在偏好表里排第一。"""
+    reserved = _channel(model=MODEL_FLASH_250414, name="reserved")
+    other = _channel(model=MODEL_FLASH_47, name="other")
+    h = harness([reserved, other])
+    _reserve(h, reserved)
+
+    events = await _drain(h.gateway.stream(mode=RoutingMode.CHAT, messages=_MESSAGES))
+
+    assert _text_of(events) == "好"
+    assert h.upstreams["other"].requests == 1
+    assert h.upstreams["reserved"].requests == 0
+
+
+async def test_reserved_channels_are_borrowed_when_nothing_else_is_left(harness) -> None:
+    """后台把通道全划给 PBL 时，其他功能借用而不是直接拒答。"""
+    reserved = _channel(model=MODEL_FLASH_250414, name="reserved")
+    h = harness([reserved])
+    _reserve(h, reserved)
+
+    events = await _drain(h.gateway.stream(mode=RoutingMode.CHAT, messages=_MESSAGES))
+
+    assert _text_of(events) == "好"
+    assert h.upstreams["reserved"].requests == 1

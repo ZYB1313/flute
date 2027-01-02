@@ -24,6 +24,7 @@ import {
   saveSkeleton,
   skeletonAppeal,
   skeletonAssist,
+  type SkeletonAnswerStep,
   type SkeletonFinishResult,
   type SkeletonLine,
   type SkeletonState,
@@ -31,6 +32,7 @@ import {
 import AiMarkdown from "@/components/ai/AiMarkdown.vue";
 import StepComposer from "@/components/solve/StepComposer.vue";
 import { renderTex } from "@/composables/tex";
+import { renderAiText } from "@/composables/useAiMarkdown";
 
 const props = defineProps<{ attemptId: string }>();
 const emit = defineEmits<{
@@ -45,6 +47,9 @@ const EXAM_KEY = "kbsite.solve.examMode";
 const MAX_LINES = 40;
 
 const state = ref<SkeletonState | null>(null);
+/** v4.9.0 参考答案：只在 GET 时给，默认折叠在页面最底部；展开前不渲染。 */
+const answer = ref<SkeletonAnswerStep[]>([]);
+const answerOpen = ref(false);
 const loading = ref(true);
 const busy = ref(false);
 const error = ref<string | null>(null);
@@ -99,7 +104,9 @@ async function load(): Promise<void> {
   loading.value = true;
   error.value = null;
   try {
-    state.value = await fetchSkeleton(props.attemptId);
+    const loaded = await fetchSkeleton(props.attemptId);
+    answer.value = loaded.answer ?? [];
+    state.value = loaded;
   } catch (err) {
     error.value = toApiError(err).message;
   } finally {
@@ -267,28 +274,25 @@ const CJK = /[\u4e00-\u9fff]/;
 const TEXT_GROUP = /\\(?:text|mbox|textbf|textrm|mathrm|operatorname)\s*\{[^{}]*\}/g;
 const TEX_OPTIONS = { displayMode: false, throwOnError: false, output: "html", strict: false, trust: false } as const;
 
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
-}
-
 /**
  * 一行解答的显示.
  *
  * * 式子（中文只出现在 \text{} 里也算）：按行间公式的大小排，分式不再缩成一小团，平板上看得清。
- * * 一句话（中文在 \text{} 外面）：当文字显示，里面 $…$ 的部分照样排成公式，不会露出 LaTeX 源码。
+ * * 一句话（中文在 \text{} 外面，或带 $…$、**加粗** 等）：按 AI 回复的 Markdown 管线显示，公式照样排版。
  */
 function lineHtml(latex: string): string {
-  if (!CJK.test(latex.replace(TEXT_GROUP, ""))) {
-    return renderTex(`\\displaystyle ${latex}`, TEX_OPTIONS);
-  }
-  return latex
-    .split(/(\$[^$]+\$)/)
-    .map((part) =>
-      part.length > 2 && part.startsWith("$") && part.endsWith("$")
-        ? renderTex(part.slice(1, -1), TEX_OPTIONS)
-        : escapeHtml(part),
-    )
-    .join("");
+  const raw = latex.trim();
+  // 整行就是一个 $…$ / $$…$$ / \(…\) / \[…\]：剥掉定界符按式子排。
+  const wrapped = /^(?:\$\$([\s\S]+)\$\$|\$([^$]+)\$|\\\(([\s\S]+)\\\)|\\\[([\s\S]+)\\\])$/.exec(raw);
+  const body = wrapped ? (wrapped[1] ?? wrapped[2] ?? wrapped[3] ?? wrapped[4] ?? "").trim() : raw;
+  const prose =
+    CJK.test(body.replace(TEXT_GROUP, "")) || /\$|\\\(|\\\[|\*\*|`/.test(body);
+  if (!prose) return renderTex(`\\displaystyle ${body}`, TEX_OPTIONS);
+  // v4.9.0：一句话（AI 补的过程常带 **加粗**、\(…\)、$$…$$）走和 AI 回复同一条 Markdown 管线，
+  // 不再只认 $…$、把其余语法原样露出来。单段落时去掉外层 <p>，保持行内排版。
+  const html = renderAiText(raw).trim();
+  const single = /^<p>([\s\S]*)<\/p>$/.exec(html);
+  return single && !single[1]!.includes("<p>") ? single[1]! : html;
 }
 
 const DOT_LABEL: Record<string, string> = {
@@ -537,10 +541,61 @@ function showExamBand(line: SkeletonLine): boolean {
         <NButton v-if="wrongCount" secondary data-test="skeleton-go-correct" @click="emit('correct')">去改错题</NButton>
       </div>
     </div>
+
+    <!-- v4.9.0：参考答案放在最底部，默认折叠；展开前不进 DOM，免得一眼扫到。 -->
+    <details
+      v-if="answer.length"
+      class="skel__answer"
+      data-test="skeleton-answer"
+      :open="answerOpen"
+      @toggle="answerOpen = ($event.target as HTMLDetailsElement).open"
+    >
+      <summary class="skel__answer-summary" data-test="skeleton-answer-toggle">
+        查看参考答案（{{ answer.length }} 步）<span class="skel__muted">　先自己写，卡住再看</span>
+      </summary>
+      <ol v-if="answerOpen" class="skel__answer-list">
+        <li v-for="step in answer" :key="step.ordinal" class="skel__answer-step">
+          <span class="skel__answer-no">步骤 {{ step.ordinal }}</span>
+          <AiMarkdown :text="step.step_md" />
+        </li>
+      </ol>
+    </details>
   </section>
 </template>
 
 <style scoped>
+.skel__answer {
+  margin-top: var(--sp-4);
+  border: 1px solid var(--c-border, rgb(127 127 127 / 25%));
+  border-radius: var(--radius-md, 10px);
+  background: var(--c-bg-soft, transparent);
+}
+
+.skel__answer-summary {
+  padding: var(--sp-3) var(--sp-4);
+  cursor: pointer;
+  font-weight: 600;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.skel__answer-list {
+  margin: 0;
+  padding: 0 var(--sp-4) var(--sp-3) calc(var(--sp-4) + 1.2em);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.skel__answer-no {
+  display: block;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+}
+
 .skel {
   display: flex;
   flex-direction: column;

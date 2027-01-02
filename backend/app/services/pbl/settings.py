@@ -28,6 +28,8 @@ __all__ = [
     "FEATURE_EVENTS",
     "access_rules",
     "ai_channel_id",
+    "model_pool",
+    "route_prefs",
     "ensure_feature_access",
     "ensure_module_access",
     "trial_enabled",
@@ -97,6 +99,36 @@ async def ai_channel_id(session: AsyncSession) -> str | None:
     raw = await get_config(session, "pbl_ai_channel_id", default="")
     value = raw.strip() if isinstance(raw, str) else ""
     return value or None
+
+
+def clean_pool(raw: Any, legacy: Any = "") -> list[str]:
+    """Normalise the stored PBL pool: unique channel ids, old single channel as fallback."""
+    ids: list[str] = []
+    for item in raw if isinstance(raw, list) else []:
+        value = str(item or "").strip()
+        if value and value not in ids:
+            ids.append(value)
+    if not ids and isinstance(legacy, str) and legacy.strip():
+        ids.append(legacy.strip())
+    return ids[:32]
+
+
+async def model_pool(session: AsyncSession) -> list[str]:
+    """v4.9.0：PBL 专属通道池（通道 id）。空列表 = 跟随默认路由。
+
+    旧版只有一条「优先通道」（pbl_ai_channel_id），失败后会落到公共通道、和别的功能混着排队；
+    长内容在公共通道上排队、被挤掉是「全文没有生成出来」的常见原因。现在池子是独占的：
+    PBL 只走池里的通道，别的功能也不占用它们（见 ai_gateway 的 only_channel_ids / reserved）。
+    """
+    raw = await get_config(session, "pbl_model_pool", default=[])
+    legacy = await get_config(session, "pbl_ai_channel_id", default="")
+    return clean_pool(raw, legacy)
+
+
+async def route_prefs(session: AsyncSession) -> dict[str, Any]:
+    """Keyword arguments for ``gateway.ensure_available`` / ``gateway.stream``."""
+    pool = await model_pool(session)
+    return {"only_channel_ids": tuple(pool)} if pool else {}
 
 
 async def trial_enabled(session: AsyncSession) -> bool:

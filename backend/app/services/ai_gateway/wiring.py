@@ -85,6 +85,24 @@ ZHIPU_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
+async def _reserved_ids(session: AsyncSession) -> set[str]:
+    """v4.9.0：被 PBL 独占的通道 id（读失败时当作没有独占，绝不拖垮装载）。"""
+    from app.models.site_config import SiteConfig
+    from app.services.pbl.settings import clean_pool
+
+    try:
+        rows = (
+            await session.execute(
+                select(SiteConfig).where(SiteConfig.key.in_(("pbl_model_pool", "pbl_ai_channel_id")))
+            )
+        ).scalars().all()
+    except Exception:  # noqa: BLE001 - 配置表读不出来不能让全站 AI 不可用
+        logger.warning("读取 PBL 专属通道池失败，按无独占处理", exc_info=True)
+        return set()
+    values = {row.key: row.value for row in rows}
+    return set(clean_pool(values.get("pbl_model_pool"), values.get("pbl_ai_channel_id", "")))
+
+
 def build_channel_loader(session_factory: SessionFactory) -> ChannelLoader:
     """造一个「查库 + 解密 Key + 过滤」的通道装载器。
 
@@ -111,6 +129,7 @@ def build_channel_loader(session_factory: SessionFactory) -> ChannelLoader:
                     select(ModelChannel).where(ModelChannel.enabled.is_(True))
                 )
             ).scalars().all()
+            reserved = await _reserved_ids(session)
 
         snapshots: list[ChannelSnapshot] = []
         for channel in rows:
@@ -148,7 +167,13 @@ def build_channel_loader(session_factory: SessionFactory) -> ChannelLoader:
                     exc.__class__.__name__,
                 )
                 continue
-            snapshots.append(ChannelSnapshot(channel=channel, api_key=plaintext))
+            snapshots.append(
+                ChannelSnapshot(
+                    channel=channel,
+                    api_key=plaintext,
+                    reserved_for="pbl" if str(channel.id) in reserved else None,
+                )
+            )
         return snapshots
 
     return _load

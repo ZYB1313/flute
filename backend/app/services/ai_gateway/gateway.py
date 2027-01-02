@@ -72,6 +72,7 @@ from app.services.ai_gateway.metrics import (
 from app.services.ai_gateway.routing import (
     NoChannelAvailable,
     RoutingMode,
+    channel_is_configured,
     preferred_models_for,
     rank_candidates,
 )
@@ -162,6 +163,9 @@ class ChannelSnapshot:
 
     channel: ModelChannel
     api_key: str
+    #: v4.9.0：这条通道被某个功能独占时填功能名（目前只有 "pbl"）。别的功能排序时跳过它，
+    #: 只在自己没有任何可用通道时才借用，免得后台把通道全划给 PBL 后其他功能直接拒答。
+    reserved_for: str | None = None
 
 
 #: loader 的类型：返回一组通道快照。
@@ -343,6 +347,7 @@ class AIGateway:
         *,
         preferred_channel_id: str | None = None,
         preferred_models: Sequence[str] | None = None,
+        only_channel_ids: Sequence[str] | None = None,
     ) -> RankedChannels:
         """装载通道、算槽位与在途、按 A11 排序。
 
@@ -357,11 +362,20 @@ class AIGateway:
                 保住 A11「首选不可用可降级」的语义。
             preferred_models: V2.0.3 后台指定的模型池（按权重降序）。专属通道
                 未命中时用它覆盖偏好前缀。两者都 None 时行为与 A11 完全一致。
+            only_channel_ids: v4.9.0 独占通道池（PBL）。非空时**只**在这些通道里排序，
+                不落到公共通道；None 时跳过被独占的通道（别无可用时才借用）。
 
         Returns:
             RankedChannels: ``(排好序的候选, channel_id → 槽位, channel_id → 明文 Key)``。
         """
-        snapshots = await self._loader()
+        snapshots = list(await self._loader())
+        if only_channel_ids:
+            wanted = {str(cid) for cid in only_channel_ids}
+            snapshots = [snap for snap in snapshots if str(snap.channel.id) in wanted]
+        else:
+            shared = [snap for snap in snapshots if not snap.reserved_for]
+            if any(channel_is_configured(snap.channel) for snap in shared):
+                snapshots = shared
         channels = [snap.channel for snap in snapshots]
         keys = {snap.channel.id: snap.api_key for snap in snapshots}
 
@@ -400,6 +414,7 @@ class AIGateway:
         *,
         preferred_channel_id: str | None = None,
         preferred_models: Sequence[str] | None = None,
+        only_channel_ids: Sequence[str] | None = None,
     ) -> None:
         """**在开流之前**确认至少有一条可用通道，否则抛拒答（A11）。
 
@@ -426,6 +441,7 @@ class AIGateway:
             mode,
             preferred_channel_id=preferred_channel_id,
             preferred_models=preferred_models,
+            only_channel_ids=only_channel_ids,
         )
         if not ranked:
             raise NoChannelAvailable
@@ -441,6 +457,7 @@ class AIGateway:
         max_tokens: int | None = None,
         preferred_channel_id: str | None = None,
         preferred_models: Sequence[str] | None = None,
+        only_channel_ids: Sequence[str] | None = None,
     ) -> AsyncIterator[GatewayEvent]:
         """跑一个用户请求，产出事件流（A1）。
 
@@ -481,6 +498,7 @@ class AIGateway:
             mode,
             preferred_channel_id=preferred_channel_id,
             preferred_models=preferred_models,
+            only_channel_ids=only_channel_ids,
         )
         if not ranked:
             raise NoChannelAvailable

@@ -35,6 +35,7 @@ import GeneratePicker from "@/components/solve/GeneratePicker.vue";
 import MasteryCard from "@/components/solve/MasteryCard.vue";
 import PageInkSheet from "@/components/solve/PageInkSheet.vue";
 import SkeletonSheet from "@/components/solve/SkeletonSheet.vue";
+import { SKELETON_ONLY } from "@/constants/solveModes";
 import { setInkAttempt } from "@/composables/inkAllowance";
 import SolveModeTabs from "@/components/solve/SolveModeTabs.vue";
 import SolveQuotaModal from "@/components/solve/SolveQuotaModal.vue";
@@ -385,10 +386,12 @@ const pageOpen = ref(false);
  */
 type AnswerMode = "skeleton" | "drill";
 const MODE_KEY = "kbsite.solve.answerMode";
+// v4.9.0：大题只保留骨架作答，开关见 constants/solveModes.ts。
 const answerMode = ref<AnswerMode>("skeleton");
 
 /** 学生上次选的作答方式（没选过就是骨架作答）。 */
 function preferredMode(): AnswerMode {
+  if (SKELETON_ONLY) return "skeleton";
   try {
     return globalThis.localStorage?.getItem(MODE_KEY) === "drill" ? "drill" : "skeleton";
   } catch {
@@ -424,7 +427,8 @@ watch(
   (id) => {
     if (id) howtoOpen.value = !takeHowtoSeen();
     const list = store.solvingProblem ? store.solvingSteps : store.steps;
-    answerMode.value = list.some((s) => s.verdict !== null || s.revealed) ? "drill" : preferredMode();
+    answerMode.value =
+      !SKELETON_ONLY && list.some((s) => s.verdict !== null || s.revealed) ? "drill" : preferredMode();
     // 手写识别带上这道题：每道题前几次识别含在题价里。
     setInkAttempt(id ?? null);
   },
@@ -542,9 +546,9 @@ async function onRestartConfirm(): Promise<void> {
   await store.restartAttempt();
 }
 
-/** V2.2.1（需求⑤）参考栏统一默认展开（两模式一致）；折叠时参考 step_md
+/** V2.2.1（需求⑤）参考栏；v4.9.0 起默认折叠。折叠时参考 step_md
  *  完全不进 DOM（V-F3 不预渲染），学生手动折叠才退出渲染。 */
-const refsOpen = ref(true);
+const refsOpen = ref(false);
 
 function onRefsToggle(event: Event): void {
   refsOpen.value = (event.target as HTMLDetailsElement).open;
@@ -903,7 +907,7 @@ onMounted(async () => {
               <button
                 type="button"
                 class="solve-panel__restart"
-                title="清空已写步骤与提示，从第一个关键步重新写"
+                title="清空写过的每一行、判定、提示与 AI 补的过程，从空白重新写"
                 data-test="solve-restart"
                 @click="onRestartAsk"
               >
@@ -970,7 +974,7 @@ onMounted(async () => {
         />
 
         <!-- v4.6.0 作答方式：骨架作答（默认）/ 专项训练（原来的挖空陪写）。 -->
-        <div v-if="store.attemptId" class="solve__answer-mode" role="radiogroup" aria-label="作答方式" data-test="answer-mode">
+        <div v-if="store.attemptId && !SKELETON_ONLY" class="solve__answer-mode" role="radiogroup" aria-label="作答方式" data-test="answer-mode">
           <button
             type="button"
             role="radio"
@@ -996,6 +1000,7 @@ onMounted(async () => {
         </div>
         <SkeletonSheet
           v-if="store.attemptId && answerMode === 'skeleton'"
+          :key="`${store.attemptId}:${store.restartSeq}`"
           :attempt-id="store.attemptId"
           @finished="onSkeletonFinished"
           @next="onSkeletonNext"
@@ -1248,7 +1253,7 @@ onMounted(async () => {
 
         <!-- V2.2.1（需求⑤）：陪写参考步骤栏——统一默认展开；手动折叠时
              不渲染任何参考文本（V-F3 不预渲染）。 -->
-        <details class="solve__refs" data-test="solve-refs" open @toggle="onRefsToggle">
+        <details class="solve__refs" data-test="solve-refs" :open="refsOpen" @toggle="onRefsToggle">
           <summary class="solve__refs-summary">
             查看参考步骤（{{ store.solvingProblem.steps?.length ?? 0 }} 步）
           </summary>
@@ -1280,7 +1285,7 @@ onMounted(async () => {
         />
 
         <!-- v4.6.0 作答方式：骨架作答（默认）/ 专项训练（原来的挖空陪写）。 -->
-        <div v-if="store.attemptId" class="solve__answer-mode" role="radiogroup" aria-label="作答方式" data-test="answer-mode-list">
+        <div v-if="store.attemptId && !SKELETON_ONLY" class="solve__answer-mode" role="radiogroup" aria-label="作答方式" data-test="answer-mode-list">
           <button
             type="button"
             role="radio"
@@ -1306,6 +1311,7 @@ onMounted(async () => {
         </div>
         <SkeletonSheet
           v-if="store.attemptId && answerMode === 'skeleton'"
+          :key="`${store.attemptId}:${store.restartSeq}`"
           :attempt-id="store.attemptId"
           @finished="onSkeletonFinished"
           @next="onSkeletonNext"
@@ -1532,7 +1538,7 @@ onMounted(async () => {
           v-if="store.currentProblem"
           class="solve__refs"
           data-test="solve-refs"
-          open
+          :open="refsOpen"
           @toggle="onRefsToggle"
         >
           <summary class="solve__refs-summary">
@@ -1627,7 +1633,7 @@ onMounted(async () => {
         <div class="solve-leave-confirm__card">
           <h3 class="solve-leave-confirm__title">从头重做？</h3>
           <p class="solve-leave-confirm__desc">
-            已写的步骤、提示与 AI 补写会全部清空，从第一个关键步重新写；学习记录与改错队列保留。此操作不可撤销，确定吗？
+            写过的每一行、判定、提示和 AI 补的过程会全部清空，从空白重新写；学习记录与错题本保留。此操作不可撤销，确定吗？
           </p>
           <div class="solve-leave-confirm__actions">
             <NButton size="small" secondary data-test="solve-restart-cancel" @click="onRestartCancel">

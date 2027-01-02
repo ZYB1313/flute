@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
 import logging
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -63,8 +65,14 @@ _OUTPUT_LADDER: Final[tuple[int | None, ...]] = (16000, 8000, 4000, None)
 _ceiling: dict[str, int] = {"at": 0}
 #: 一次回答被截断后，最多接着写几次。
 _MAX_CONTINUES: Final[int] = 4
-#: 格式不对时带着纠正提示再问一次。
-_FORMAT_RETRIES: Final[int] = 1
+#: 格式不对时带着纠正提示再问（v4.9.0：1 → 2，长 JSON 偶发一次坏掉很常见）。
+_FORMAT_RETRIES: Final[int] = 2
+#: v4.9.0：框架或某一步整轮失败后，隔一会儿自动再来一轮的次数（上游抖动、排队被挤掉）。
+_PART_RETRIES: Final[int] = 1
+_PART_RETRY_PAUSE: Final[float] = 8.0
+#: v4.9.0：一次任务最多写这么久就把进度存好、重新排队接着写（worker 的软超时是 40 分钟，
+#: 慢模型写 6~8 步会被整个杀掉，表现成「全文没有生成出来」）。
+_JOB_BUDGET_SECONDS: Final[float] = 25 * 60
 #: 单独一步自检不过时，当场让 AI 重写这一步的次数（比整包修复又小又准）。
 _STEP_FIXES: Final[int] = 1
 #: busy 超过这么久说明 worker 中途被杀（重启、内存不足），不能让会话永远卡在「生成中」。
@@ -607,7 +615,7 @@ class _Reply:
 
 #: 失败原因 → 给运营看的一句话（不是程序员，要能照着去查）。
 _REASONS: Final[dict[str, str]] = {
-    "unavailable": "没有可用的模型通道：请到「模型通道」确认 PBL 通道已启用、余额充足",
+    "unavailable": "没有可用的模型通道：请到「PBL 设置 → 专属通道池」确认选中的通道已启用、余额充足",
     "timeout": "模型响应超时（内容较长时偶发）",
     "upstream": "模型服务返回了错误",
     "interrupted": "模型写到一半连接中断（已自动重试）",
@@ -638,8 +646,7 @@ async def _ask_once(
     from app.services.pbl.prompts import load_prompt
 
     system, _version = await load_prompt(db, prompt)
-    channel_id = await pbl_settings.ai_channel_id(db)
-    route: dict[str, Any] = {"preferred_channel_id": channel_id} if channel_id else {}
+    route: dict[str, Any] = await pbl_settings.route_prefs(db)
     prefs = dict(route)
     if max_tokens is not None:
         prefs["max_tokens"] = max_tokens
@@ -726,7 +733,8 @@ def _joins(head: str, tail: str) -> list[str]:
 
 
 async def _ask_json(
-    db: AsyncSession, gateway: Any, prompt: str, user: str, *, ok: Any, long: bool = False
+    db: AsyncSession, gateway: Any, prompt: str, user: str, *, ok: Any, long: bool = False,
+    shape: Any = None,
 ) -> tuple[dict[str, Any], int, str]:
     """Ask until ``ok(payload)``: a cut-off reply is continued, a malformed one is asked again.
 
@@ -734,14 +742,19 @@ async def _ask_json(
     """
     tokens = 0
     reason = ""
+
+    def _parse(raw: str) -> dict[str, Any]:
+        payload = _json(raw)
+        return shape(payload) if shape is not None else payload
+
     for attempt in range(_FORMAT_RETRIES + 1):
         ask = user + (_RETRY_HINT if attempt else "")
         reply = await _ask_reply(db, gateway, prompt, ask, long=long)
         tokens += reply.tokens
         if reply.reason == "unavailable":
             return {}, tokens, reply.reason
-        text = reply.text
-        payload = _json(text)
+        text = _strip_think(reply.text)
+        payload = _parse(text)
         if ok(payload):
             return payload, tokens, ""
         reason = reply.reason or "truncated"
@@ -755,7 +768,7 @@ async def _ask_json(
                 break
             joined = _joins(text, more.text)
             for candidate in joined:
-                payload = _json(candidate)
+                payload = _parse(candidate)
                 if ok(payload):
                     return payload, tokens, ""
             # 还没写完：重复 8 个字以上才当成重叠去掉，更短的多半是巧合。
@@ -794,10 +807,46 @@ def _cut_off(raw: str) -> bool:
     return True
 
 
+#: v4.9.0：模型常把外壳省掉，直接给出框架或步骤本身；认出来后补上外壳，不当成格式错误。
+_FRAME_FIELDS: Final[frozenset[str]] = frozenset({"scenario", "knowledge", "thread", "delivery", "source"})
+
+
+def _as_frame(payload: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(payload.get("pack"), dict) or not payload:
+        return payload
+    if _FRAME_FIELDS & payload.keys():
+        reply = payload.get("reply")
+        pack = {k: v for k, v in payload.items() if k != "reply"}
+        return {"pack": pack, **({"reply": reply} if reply else {})}
+    return payload
+
+
+def _as_step(payload: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(payload.get("step"), dict) or not payload:
+        return payload
+    steps = payload.get("steps")
+    if isinstance(steps, list) and len(steps) == 1 and isinstance(steps[0], dict):
+        return {"step": steps[0]}
+    if isinstance(payload.get("kind"), str):
+        return {"step": {k: v for k, v in payload.items() if k != "reply"}}
+    return payload
+
+
+def _strip_think(raw: str) -> str:
+    """Drop ``<think>…</think>`` that some models put in the content even with thinking off."""
+    import re
+
+    text = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL)
+    if "<think>" in text and "</think>" not in text and "{" not in text.split("<think>", 1)[0]:
+        return ""  # 还在想就被截断了：没有正文
+    return text
+
+
 def _json(raw: str) -> dict[str, Any]:
     """Parse a JSON reply; tolerant of code fences inside string values."""
     from app.services.pbl.coach import _json as parse
 
+    raw = _strip_think(raw)
     payload = parse(raw)
     if payload:
         return payload
@@ -927,7 +976,8 @@ async def _write_frame(
         f"{json.dumps(example, ensure_ascii=False)}"
     )
     payload, tokens, reason = await _ask_json(
-        db, gateway, "pbl_studio_frame", user, ok=lambda p: isinstance(p.get("pack"), dict), long=True
+        db, gateway, "pbl_studio_frame", user, ok=lambda p: isinstance(p.get("pack"), dict), long=True,
+        shape=_as_frame,
     )
     if not reason:
         _say(db, row, "assistant", str(payload.get("reply") or "情境、知识点和思路卡写好了。"), tokens=tokens)
@@ -952,7 +1002,8 @@ async def _write_step(
     note = ""
     for _ in range(_STEP_FIXES + 1):
         payload, tokens, reason = await _ask_json(
-            db, gateway, "pbl_studio_step", user + note, ok=lambda p: isinstance(p.get("step"), dict), long=True
+            db, gateway, "pbl_studio_step", user + note, ok=lambda p: isinstance(p.get("step"), dict), long=True,
+            shape=_as_step,
         )
         if reason:
             # 已经有一版能解析的就先用它，剩下的错误交给整包修复。
@@ -968,7 +1019,7 @@ async def _write_step(
     return best, ""
 
 
-async def _job_author(db: AsyncSession, gateway: Any, row: PblAuthoringSession) -> None:
+async def _job_author(db: AsyncSession, gateway: Any, row: PblAuthoringSession) -> str | None:
     """Write the lesson in parts: the frame first, then one step per call.
 
     整节课一次写完是一份几千到上万 token 的 JSON，超过很多模型的单次输出上限，重试多少次都会断在
@@ -988,23 +1039,43 @@ async def _job_author(db: AsyncSession, gateway: Any, row: PblAuthoringSession) 
         _say(db, row, "system", "大纲里至少要有 2 步（steps），补上后再点「确认大纲」。")
         row.status = "outline"
         return
+    started = time.monotonic()
+    wrote = False  # 这一段任务写成过东西才允许接力，保证每段都有进展
     if not frame:
         _progress(row, "author", "AI 正在写情境、知识点和思路卡…", done=0, total=total)
         await db.commit()
-        frame, reason = await _write_frame(db, gateway, row)
+        for attempt in range(_PART_RETRIES + 1):
+            if attempt:
+                _progress(row, "author", "情境和思路卡没写成，自动再试一次…", done=0, total=total)
+                await db.commit()
+                await asyncio.sleep(_PART_RETRY_PAUSE)
+            frame, reason = await _write_frame(db, gateway, row)
+            if not reason or reason == "unavailable":
+                break
         if reason:
             _say(db, row, "system", f"全文没有生成出来：{_why(reason)}。大纲已保留，可直接再点「确认大纲」重试。")
             row.status = "outline"
             return
+        wrote = True
         given = frame.pop("steps", None)
         if isinstance(given, list) and len(given) >= len(plans) and all(isinstance(g, dict) for g in given):
             steps = given  # 模型一口气把步骤也写了，直接用。
         _keep_draft(row, frame, steps)
     while len(steps) < len(plans):
         index = len(steps)
+        if wrote and time.monotonic() - started > _JOB_BUDGET_SECONDS:
+            _progress(row, "author", f"已写好 {index} 步，换一段接着写第 {index + 1} 步…", done=index + 1, total=total)
+            return "more"
         _progress(row, "author", f"AI 正在写第 {index + 1} 步，共 {len(plans)} 步…", done=index + 1, total=total)
         await db.commit()
-        step, reason = await _write_step(db, gateway, row, frame, steps, plans[index], len(plans))
+        for attempt in range(_PART_RETRIES + 1):
+            if attempt:
+                _progress(row, "author", f"第 {index + 1} 步没写成，自动再试一次…", done=index + 1, total=total)
+                await db.commit()
+                await asyncio.sleep(_PART_RETRY_PAUSE)
+            step, reason = await _write_step(db, gateway, row, frame, steps, plans[index], len(plans))
+            if step is not None or reason == "unavailable":
+                break
         if step is None:
             _say(db, row, "system",
                  f"写到第 {index + 1} 步时停下了：{_why(reason)}。前面写好的都已保存，"
@@ -1012,12 +1083,14 @@ async def _job_author(db: AsyncSession, gateway: Any, row: PblAuthoringSession) 
             row.status = "outline"
             return
         steps = [*steps, step]
+        wrote = True
         _keep_draft(row, frame, steps)
     revision = await _add_revision(db, row, pack={**frame, "steps": steps}, source="ai", note="按大纲生成")
     _drop_draft(row)
     _say(db, row, "assistant", f"第一版写好了，共 {len(steps)} 步。", n=revision.n)
     await _repair(db, gateway, row, revision)
     row.status = "ready"
+    return None
 
 
 async def _job_message(db: AsyncSession, gateway: Any, row: PblAuthoringSession, text: str) -> None:
@@ -1082,7 +1155,18 @@ async def run_job(db: AsyncSession, gateway: Any, session_id: uuid.UUID, job: st
         if job == "outline":
             await _job_outline(db, gateway, row)
         elif job == "author":
-            await _job_author(db, gateway, row)
+            if await _job_author(db, gateway, row) == "more":
+                # 写了很久还没写完：进度已存，保持 busy，重新排队接着写（每段任务都在 worker 超时之内）。
+                await db.commit()
+                from app.tasks import pbl_studio_tasks
+
+                try:
+                    pbl_studio_tasks.enqueue(row.id, "author")
+                    return
+                except Exception:
+                    logger.exception("studio 接力排队失败：%s", session_id)
+                    row.status = "outline"
+                    _say(db, row, "system", "写到一半暂停了，前面写好的都已保存；再点一次「确认大纲」会接着写。")
         elif job == "message":
             await _job_message(db, gateway, row, str((payload or {}).get("text") or ""))
         else:

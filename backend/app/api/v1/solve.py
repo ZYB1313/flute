@@ -2933,6 +2933,8 @@ _RESTART_CLEARED_EVENT_KINDS = (
     "hint_given",
     "steps_revealed",
     "idea_guided",
+    # v4.9.0：骨架作答的「说一句写成式子」回放也清掉，否则重做时旧代笔直接冒出来。
+    "move_written",
 )
 
 
@@ -2954,13 +2956,31 @@ async def attempt_restart(
     await require_solve_enabled(session)
     aid = parse_uuid_param(attempt_id, what="attempt_id")
     attempt = await load_owned_attempt(session, user_id=current.user.id, attempt_id=aid)
+    from app.services.solve import skeleton as skeleton_core
+
+    # v4.9.0：骨架作答的写过的行、判定、AI 补的过程、交卷状态都在 skeleton_state 里，
+    # 旧版重做没清它，重做后还是满屏旧过程。清空行与交卷状态；批改/补写/申诉的次数
+    # 是这道题的成本上限，照旧累计（不然反复重做就能无限调用模型）。
+    old_skeleton = await skeleton_core.load_state(session, attempt.id)
     await session.execute(delete(SolveStep).where(SolveStep.attempt_id == attempt.id))
     await session.execute(
         delete(SolveEvent).where(
             SolveEvent.attempt_id == attempt.id,
-            SolveEvent.kind.in_(_RESTART_CLEARED_EVENT_KINDS),
+            SolveEvent.kind.in_((*_RESTART_CLEARED_EVENT_KINDS, "skeleton_state")),
         )
     )
+    if old_skeleton is not None:
+        skeleton_core.save_state(
+            session,
+            attempt.id,
+            skeleton_core.SkeletonState(
+                lines=[],
+                checks=old_skeleton.checks,
+                assists=old_skeleton.assists,
+                appeals=old_skeleton.appeals,
+                refunded=old_skeleton.refunded,
+            ),
+        )
     attempt.status = SolveAttemptStatus.IN_PROGRESS
     await _append_event(session, attempt_id=attempt.id, kind="attempt_restarted", payload={})
     await session.commit()

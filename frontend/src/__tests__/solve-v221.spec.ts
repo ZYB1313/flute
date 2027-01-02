@@ -15,6 +15,8 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+// v4.9.0：产品上只留骨架作答；这些用例覆盖仍保留的专项训练代码，显式打开切换。
+vi.mock("@/constants/solveModes", () => ({ SKELETON_ONLY: false }));
 import { createMemoryHistory, createRouter } from "vue-router";
 
 vi.mock("@/api/solve", () => ({
@@ -327,39 +329,42 @@ describe("SolveView：开头引导位于题干之后，并说明关键步粒度"
   });
 });
 
-describe("SolveView：V2.2.1 参考栏统一默认展开（需求⑤）", () => {
-  it("陪写模式参考栏默认展开，参考步直接可见", async () => {
+describe("SolveView：参考栏默认折叠（v4.9.0，原 V2.2.1 默认展开）", () => {
+  it("陪写模式参考栏默认折叠，参考步不进 DOM；展开才看得到", async () => {
     const wrapper = await mountAndGenerate();
     const refs = wrapper.find('[data-test="solve-refs"]');
     expect(refs.exists()).toBe(true);
-    expect((refs.element as HTMLDetailsElement).open).toBe(true);
+    expect((refs.element as HTMLDetailsElement).open).toBe(false);
+    expect(wrapper.text()).not.toContain("秘密关键步参考一");
+    (refs.element as HTMLDetailsElement).open = true;
+    await refs.trigger("toggle");
+    await flushPromises();
     expect(wrapper.text()).toContain("秘密关键步参考一");
     expect(wrapper.text()).toContain("秘密关键步参考二");
     wrapper.unmount();
   });
 
-  it("列表题模式参考栏同样默认展开（两模式行为一致）", async () => {
+  it("列表题模式参考栏同样默认折叠（两模式行为一致）", async () => {
     const wrapper = await mountListProblem();
     const refs = wrapper.find('[data-test="solve-refs"]');
     expect(refs.exists()).toBe(true);
-    expect((refs.element as HTMLDetailsElement).open).toBe(true);
-    expect(wrapper.text()).toContain("公开参考步");
+    expect((refs.element as HTMLDetailsElement).open).toBe(false);
+    expect(wrapper.text()).not.toContain("公开参考步");
     wrapper.unmount();
   });
 
-  it("V-F3 不回归：手动折叠后参考文本退出 DOM（不预渲染）", async () => {
+  it("V-F3 不回归：展开后再折叠，参考文本退出 DOM（不预渲染）", async () => {
     const wrapper = await mountAndGenerate();
     const refs = wrapper.find('[data-test="solve-refs"]');
+    (refs.element as HTMLDetailsElement).open = true;
+    await refs.trigger("toggle");
+    await flushPromises();
+    expect(refs.findAll(".solve__ref-step").length).toBe(3);
     (refs.element as HTMLDetailsElement).open = false;
     await refs.trigger("toggle");
     await flushPromises();
     expect(wrapper.text()).not.toContain("秘密关键步参考一");
     expect(wrapper.text()).not.toContain("秘密关键步参考二");
-    // 再展开 → 全部参考步回来。
-    (refs.element as HTMLDetailsElement).open = true;
-    await refs.trigger("toggle");
-    await flushPromises();
-    expect(refs.findAll(".solve__ref-step").length).toBe(3);
     wrapper.unmount();
   });
 });

@@ -57,11 +57,11 @@ async def _collect(
     *,
     timeout: float,
     mode: RoutingMode = RoutingMode.CHAT,
-    channel_id: str | None = None,
+    route: dict[str, Any] | None = None,
 ) -> str:
-    """Buffer one reply through the configured PBL channel; empty on failure."""
+    """Buffer one reply through the configured PBL pool; empty on failure."""
     request_id = uuid.uuid4().hex
-    prefs: dict[str, Any] = {"preferred_channel_id": channel_id} if channel_id else {}
+    prefs: dict[str, Any] = dict(route or {})
 
     async def _run() -> str:
         await gateway.ensure_available(mode, **prefs)
@@ -142,7 +142,7 @@ async def judge_text(
     if use_model:
         from app.services.pbl import settings as pbl_settings
 
-        channel_id = await pbl_settings.ai_channel_id(session)
+        route = await pbl_settings.route_prefs(session)
         system, _version = await load_prompt(session, "pbl_judge_text")
         points = "；".join("/".join(group[:3]) for group in keywords) or "（无）"
         user = (
@@ -154,7 +154,7 @@ async def judge_text(
                 gateway,
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 timeout=_JUDGE_TIMEOUT,
-                channel_id=channel_id,
+                route=route,
             )
         )
         tier = reply.get("tier")
@@ -203,7 +203,7 @@ async def judge_formula(
     if use_model:
         from app.services.pbl import settings as pbl_settings
 
-        channel_id = await pbl_settings.ai_channel_id(session)
+        route = await pbl_settings.route_prefs(session)
         system, _version = await load_prompt(session, "pbl_judge_formula")
         user = (
             f"【这一步要求】{step['prompt_md'][:500]}\n"
@@ -214,7 +214,7 @@ async def judge_formula(
                 gateway,
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 timeout=_JUDGE_TIMEOUT,
-                channel_id=channel_id,
+                route=route,
             )
         )
         verdict = reply.get("verdict")
@@ -287,7 +287,7 @@ async def write_path_review(session: AsyncSession, gateway: Any, *, material: st
     """Long-form path review through the paid pool; empty string on failure."""
     from app.services.pbl import settings as pbl_settings
 
-    channel_id = await pbl_settings.ai_channel_id(session)
+    route = await pbl_settings.route_prefs(session)
     system, _version = await load_prompt(session, "pbl_path_review")
     try:
         raw = await _collect(
@@ -298,7 +298,7 @@ async def write_path_review(session: AsyncSession, gateway: Any, *, material: st
             ],
             timeout=_REVIEW_TIMEOUT,
             mode=RoutingMode.SOLVE,
-            channel_id=channel_id,
+            route=route,
         )
     except Exception:
         logger.warning("pbl 路径评审生成失败", exc_info=True)
@@ -332,7 +332,7 @@ async def draft_micros(
     """
     from app.services.pbl import settings as pbl_settings
 
-    channel_id = await pbl_settings.ai_channel_id(session)
+    route = await pbl_settings.route_prefs(session)
     engineering = domain == "engineering"
     name = "pbl_card_draft_eng" if engineering else "pbl_card_draft"
     system, _version = await load_prompt(session, name)
@@ -355,7 +355,7 @@ async def draft_micros(
             ],
             timeout=_DRAFT_TIMEOUT,
             mode=RoutingMode.SOLVE,
-            channel_id=channel_id,
+            route=route,
         )
     except Exception:
         logger.warning("pbl 草稿生成失败", exc_info=True)

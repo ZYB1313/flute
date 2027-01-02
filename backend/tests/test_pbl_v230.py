@@ -104,7 +104,7 @@ class Gateway:
         self.calls.append(list(messages))
         reply = self.replies.pop(0) if self.replies else None
         if reply is None:
-            yield GatewayEvent(kind=GatewayEventKind.ERROR, message="upstream")
+            yield GatewayEvent(kind=GatewayEventKind.ERROR, text="upstream")
             return
         yield GatewayEvent(kind=GatewayEventKind.DELTA, text=reply)
         yield GatewayEvent(kind=GatewayEventKind.DONE)
@@ -988,11 +988,11 @@ async def test_pbl_channel_is_passed_to_model_calls(factory: Any, ready: Any) ->
 
     class ChannelGateway(Gateway):
         async def ensure_available(self, mode: RoutingMode, **kwargs: Any) -> None:
-            seen.append(("ensure", kwargs.get("preferred_channel_id")))
+            seen.append(("ensure", kwargs.get("only_channel_ids")))
             await super().ensure_available(mode)
 
         async def stream(self, *, messages: Any, **kwargs: Any) -> AsyncIterator[GatewayEvent]:
-            seen.append(("stream", kwargs.get("preferred_channel_id")))
+            seen.append(("stream", kwargs.get("only_channel_ids")))
             async for event in super().stream(messages=messages, **kwargs):
                 yield event
 
@@ -1006,4 +1006,17 @@ async def test_pbl_channel_is_passed_to_model_calls(factory: Any, ready: Any) ->
             f"/api/v1/pbl/sessions/{run['id']}/coach", json={"question": "我不知道怎么开始"}
         )
         assert reply.status_code == 200, reply.text
-    assert seen == [("ensure", "pbl-channel-123"), ("stream", "pbl-channel-123")]
+    # v4.9.0：旧的单条通道并入专属通道池，且是独占的（only_channel_ids），不再只是「优先」。
+    assert seen == [("ensure", ("pbl-channel-123",)), ("stream", ("pbl-channel-123",))]
+
+    seen.clear()
+    async with factory() as session:
+        await set_config(session, "pbl_model_pool", ["pool-a", "pool-b"])
+        await session.commit()
+    async with client_for(factory, ready, gateway) as client:
+        run = await open_run(client, "risk-flag")
+        reply = await client.post(
+            f"/api/v1/pbl/sessions/{run['id']}/coach", json={"question": "再问一次"}
+        )
+        assert reply.status_code == 200, reply.text
+    assert seen[:2] == [("ensure", ("pool-a", "pool-b")), ("stream", ("pool-a", "pool-b"))]

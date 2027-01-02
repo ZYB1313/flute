@@ -279,3 +279,56 @@ async def test_restart_foreign_attempt_is_404(
     assert len(steps) == 2
     await db.refresh(attempt)
     assert attempt.status == SolveAttemptStatus.IN_PROGRESS
+
+
+@pytest.mark.asyncio
+async def test_restart_clears_skeleton_lines_but_keeps_cost_counters(
+    db: AsyncSession, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """v4.9.0：骨架作答的行、判定、AI 补的过程与交卷状态清空；次数上限照旧累计。"""
+    user, attempt = await _seed_attempt(
+        db, slug="ar-skel", email="ar-skel@example.com", with_process=False
+    )
+    db.add_all(
+        [
+            SolveEvent(
+                attempt_id=attempt.id,
+                kind="skeleton_state",
+                payload={
+                    "lines": [{"latex": "x=1", "verdict": "ok"}, {"latex": "AI 补的", "ai": True}],
+                    "checks": 7,
+                    "assists": 3,
+                    "appeals": 1,
+                    "refunded": False,
+                    "finished": True,
+                },
+            ),
+            SolveEvent(
+                attempt_id=attempt.id,
+                kind="move_written",
+                payload={"key": {"step_ordinal": 1, "text": "求导", "base_latex": ""}, "result": {}},
+            ),
+        ]
+    )
+    await db.commit()
+    app = _app(_FakeGateway(), session_factory, _auth_context(user))
+    async with _client(app) as client:
+        resp = await client.post(f"/api/v1/solve/attempts/{attempt.id}/restart")
+        assert resp.status_code == 200, resp.text
+    from app.services.solve import skeleton as skeleton_core
+
+    attempt_id = attempt.id
+    db.expire_all()
+    state = await skeleton_core.load_state(db, attempt_id)
+    assert state is not None
+    assert state.lines == []
+    assert state.finished is False
+    assert (state.checks, state.assists, state.appeals) == (7, 3, 1)
+    kinds = [
+        e.kind
+        for e in (
+            await db.execute(select(SolveEvent).where(SolveEvent.attempt_id == attempt_id))
+        ).scalars().all()
+    ]
+    assert "move_written" not in kinds
+    assert kinds.count("skeleton_state") == 1

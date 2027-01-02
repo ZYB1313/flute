@@ -47,7 +47,8 @@ const error = ref("");
 const saved = ref("");
 const enabled = ref(true);
 const trialEnabled = ref(true);
-const channelId = ref("");
+/** v4.9.0 PBL 专属通道池（通道 id）：空 = 跟随默认路由。 */
+const pool = ref<string[]>([]);
 const channels = ref<ChannelRow[]>([]);
 const rows = ref<SettingsRow[]>([]);
 /** 不在当前表单里、但已经存过的价格键（例如历史 card_draft）原样保留。 */
@@ -72,8 +73,14 @@ function applyConfig(items: { key: string; value: unknown }[]): void {
   const byKey = new Map(items.map((item) => [item.key, item.value]));
   enabled.value = byKey.get("pbl_enabled") !== false;
   trialEnabled.value = byKey.get("pbl_trial_enabled") !== false;
+  const rawPool = byKey.get("pbl_model_pool");
   const rawChannel = byKey.get("pbl_ai_channel_id");
-  channelId.value = typeof rawChannel === "string" ? rawChannel : "";
+  const ids = Array.isArray(rawPool)
+    ? rawPool.map((id) => String(id ?? "").trim()).filter(Boolean)
+    : [];
+  // 旧版只存一条「优先通道」：没有池子时把它当成池里唯一的一条。
+  if (!ids.length && typeof rawChannel === "string" && rawChannel.trim()) ids.push(rawChannel.trim());
+  pool.value = [...new Set(ids)];
 
   const storedPrices = asRecord(byKey.get("pbl_credit_prices"));
   const knownKeys = new Set(FEATURES.map((row) => row.key));
@@ -149,13 +156,15 @@ async function save(): Promise<void> {
     );
     await putConfig({
       pbl_enabled: enabled.value,
-      pbl_ai_channel_id: channelId.value.trim(),
+      pbl_model_pool: [...pool.value],
+      // 旧的单条通道并入池子后清空，免得清空池子时它又冒出来。
+      pbl_ai_channel_id: "",
       pbl_credit_prices: { ...extraPrices.value, ...nextPrices },
       pbl_trial_enabled: trialEnabled.value,
       pbl_access_rules: nextRules,
     });
     await load();
-    saved.value = "已保存。模型通道、计费与试用权限立即生效。";
+    saved.value = "已保存。专属通道池、计费与试用权限立即生效。";
   } catch (err) {
     error.value = toApiError(err).message;
   } finally {
@@ -200,22 +209,22 @@ onMounted(() => void load());
           <h3 id="pbl-settings-route-title">模型与入口</h3>
         </div>
         <div class="pblx-form-grid">
-          <label class="pblx-field">
-            <span class="pblx-field__label">PBL 模型通道</span>
-            <select
-              v-model="channelId"
-              class="pblx-select"
-              data-test="pbl-settings-channel"
-            >
-              <option value="">跟随默认路由（不指定专属通道）</option>
-              <option v-for="channel in channels" :key="channel.id" :value="channel.id">
-                {{ channel.name }}（{{ channel.model }} · {{ channel.tier === "free" ? "免费" : "付费" }}{{ channel.enabled ? "" : " · 已停用" }}）
-              </option>
-            </select>
+          <div class="pblx-field" data-test="pbl-settings-pool">
+            <span class="pblx-field__label">PBL 专属通道池</span>
+            <label v-for="channel in channels" :key="channel.id" class="pblx-check">
+              <input
+                v-model="pool"
+                type="checkbox"
+                :value="channel.id"
+                :data-test="`pbl-settings-pool-${channel.id}`"
+              />
+              {{ channel.name }}（{{ channel.model }} · {{ channel.tier === "free" ? "免费" : "付费" }}{{ channel.enabled ? "" : " · 已停用" }}）
+            </label>
+            <span v-if="!channels.length" class="pblx-muted">还没有模型通道，请先到「模型通道」添加。</span>
             <span class="pblx-field__help">
-              教练、判定、路径评审与后台草稿生成统一优先走这条通道；失败时仍会按网关规则降级，避免学习流程卡死。
+              {{ pool.length ? `已选 ${pool.length} 条：` : "一条都不选 = 跟随默认路由。" }}选中的通道只给 PBL（课程工作室写课、判定、教练、路径评审）用，PBL 也只走这些通道，不和其他功能混用排队；长内容更稳定。建议单独建一条长输出能力强的通道放进来。
             </span>
-          </label>
+          </div>
           <div class="pblx-field">
             <span class="pblx-field__label">入口与试用总开关</span>
             <label class="pblx-check">
@@ -309,7 +318,7 @@ onMounted(() => void load());
           {{ saving ? "正在保存…" : "保存 PBL 设置" }}
         </button>
         <span class="pblx-hint">
-          保存会写入 pbl_enabled、pbl_ai_channel_id、pbl_credit_prices、pbl_trial_enabled、pbl_access_rules。
+          保存会写入 pbl_enabled、pbl_model_pool、pbl_credit_prices、pbl_trial_enabled、pbl_access_rules。
         </span>
       </div>
       </template>

@@ -58,8 +58,11 @@ describe("PblSettingsPanel", () => {
   it("回填通道、逐项价格和试用规则", async () => {
     const wrapper = mount(PblSettingsPanel);
     await flushPromises();
-    expect((wrapper.find(T("pbl-settings-channel")).element as HTMLSelectElement).value).toBe(
-      "channel-a",
+    expect((wrapper.find(T("pbl-settings-pool-channel-a")).element as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect((wrapper.find(T("pbl-settings-pool-channel-b")).element as HTMLInputElement).checked).toBe(
+      false,
     );
     expect((wrapper.find(T("pbl-settings-price-step_answer")).element as HTMLInputElement).value).toBe(
       "2",
@@ -81,7 +84,7 @@ describe("PblSettingsPanel", () => {
   it("保存将五个 pbl_* 配置合并成一个批量请求", async () => {
     const wrapper = mount(PblSettingsPanel);
     await flushPromises();
-    await wrapper.find(T("pbl-settings-channel")).setValue("channel-b");
+    await wrapper.find(T("pbl-settings-pool-channel-b")).setValue(true);
     await wrapper.find(T("pbl-settings-price-step_answer")).setValue("6");
     await wrapper.find(T("pbl-settings-allowed-coach")).setValue(false);
     await wrapper.find(T("pbl-settings-limit-coach")).setValue("4");
@@ -93,7 +96,8 @@ describe("PblSettingsPanel", () => {
     const payload = api.putConfig.mock.calls[0]![0] as Record<string, unknown>;
     expect(payload.pbl_enabled).toBe(true);
     expect(payload.pbl_trial_enabled).toBe(false);
-    expect(payload.pbl_ai_channel_id).toBe("channel-b");
+    expect(payload.pbl_model_pool).toEqual(["channel-a", "channel-b"]);
+    expect(payload.pbl_ai_channel_id).toBe("");
     expect((payload.pbl_credit_prices as Record<string, number>).step_answer).toBe(6);
     expect((payload.pbl_credit_prices as Record<string, number>).card_draft).toBe(9);
     const rules = payload.pbl_access_rules as Record<string, { trial_allowed: boolean; trial_limit: number }>;

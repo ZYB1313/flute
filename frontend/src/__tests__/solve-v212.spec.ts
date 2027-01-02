@@ -19,6 +19,8 @@ import { fileURLToPath } from "node:url";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+// v4.9.0：产品上只留骨架作答；这些用例覆盖仍保留的专项训练代码，显式打开切换。
+vi.mock("@/constants/solveModes", () => ({ SKELETON_ONLY: false }));
 import { createMemoryHistory, createRouter } from "vue-router";
 
 /** 源码契约读取（与 solve-v211 同范式：顶层静态 import）。 */
@@ -365,14 +367,18 @@ describe("SolveView：V2.2.0 从头重做（需求④）", () => {
 });
 
 describe("SolveView：V2.2.0 参考步骤栏与开头引导（需求⑤⑬）", () => {
-  it("V2.2.1：参考栏统一默认展开；手动折叠时参考文本退出 DOM（V-F3）", async () => {
+  it("v4.9.0：参考栏默认折叠，展开可见；手动折叠时参考文本退出 DOM（V-F3）", async () => {
     const wrapper = await mountAndGenerate();
     const refs = wrapper.find('[data-test="solve-refs"]');
     expect(refs.exists()).toBe(true);
     expect(refs.text()).toContain("查看参考步骤");
     expect(refs.text()).toContain("3 步");
-    // V2.2.1（需求⑤）：默认展开，参考步直接可见。
-    expect((refs.element as HTMLDetailsElement).open).toBe(true);
+    // v4.9.0：默认折叠，参考步不进 DOM；展开后可见。
+    expect((refs.element as HTMLDetailsElement).open).toBe(false);
+    expect(wrapper.text()).not.toContain("秘密关键步参考一");
+    (refs.element as HTMLDetailsElement).open = true;
+    await refs.trigger("toggle");
+    await flushPromises();
     expect(wrapper.text()).toContain("秘密关键步参考一");
     expect(wrapper.text()).toContain("秘密关键步参考二");
     expect(refs.findAll(".solve__ref-step").length).toBe(3);

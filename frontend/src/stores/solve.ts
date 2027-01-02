@@ -252,6 +252,8 @@ export const useSolveStore = defineStore("solve", () => {
   const cheerSeq = ref(0);
   /** V2.1.3（需求一）：独立只读补写面板（一次一个，重开即中止旧流）。 */
   const continuePanel = ref<SolveContinuePanel | null>(null);
+  /** v4.9.0：每次「从头重做」成功 +1；骨架作答面板以它为 key 整个重建，本地的提示、示范、草稿一起清掉。 */
+  const restartSeq = ref(0);
   let continueAbort: AbortController | null = null;
 
   // ---- V2.1.1（契约1）：未选书时的最近聚合 -------------------------------
@@ -1046,7 +1048,11 @@ export const useSolveStore = defineStore("solve", () => {
       hints.value = {};
       ideas.value = {};
       summary.value = null;
+      pageResult.value = null;
+      pageError.value = null;
+      cheerText.value = "";
       dismissContinue();
+      restartSeq.value += 1;
     } catch (err) {
       attemptError.value = toApiError(err).message;
     }
@@ -1455,6 +1461,7 @@ export const useSolveStore = defineStore("solve", () => {
     completeAttempt,
     leaveProblem,
     restartAttempt,
+    restartSeq,
     solvingGenerating,
     solvingGenerateError,
     solvingProblem,

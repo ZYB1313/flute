@@ -168,7 +168,11 @@ function transformCallouts(body: string): string {
       `<div class="callout" data-callout-type="${escapeAttr(type)}" data-callout-tone="${tone}">`,
     );
     out.push(`<details${folded ? "" : " open"}>`);
-    out.push(`<summary class="callout__title">${escapeHtml(title)}</summary>`);
+    // v4.9.0：标题按行内 Markdown 渲染（加粗、公式、双链），并包在一个 span 里。
+    // summary 是 flex 容器，直接放文字 + 公式会让每段文字、每个公式各占一列（截图里的竖排乱序）。
+    out.push(
+      `<summary class="callout__title"><span class="callout__title-text">${renderCalloutTitle(title)}</span></summary>`,
+    );
     out.push("");
     out.push('<div class="callout__body" markdown="1">');
     out.push("");
@@ -180,6 +184,15 @@ function transformCallouts(body: string): string {
     out.push("");
   }
   return out.join("\n");
+}
+
+/** callout 标题的行内渲染；markdown-it 异常时退回纯文本，绝不让整页失败。 */
+function renderCalloutTitle(title: string): string {
+  try {
+    return md.renderInline(title).trim() || escapeHtml(title);
+  } catch {
+    return escapeHtml(title);
+  }
 }
 
 /**

@@ -860,6 +860,14 @@ export interface SkeletonState {
   appeals_left: number;
   /** PUT 时这次重批了哪些行（0 起）。 */
   checked?: number[];
+  /** v4.9.0：GET 时带上的完整参考答案（页面底部默认折叠）。 */
+  answer?: SkeletonAnswerStep[];
+}
+
+export interface SkeletonAnswerStep {
+  ordinal: number;
+  kind: string;
+  step_md: string;
 }
 
 export interface SkeletonAssistResult {

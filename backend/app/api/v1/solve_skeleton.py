@@ -99,9 +99,13 @@ async def _timeout(session: Any) -> float:
 async def get_skeleton(attempt_id: str, current: CurrentUser, session: DbSession) -> dict[str, Any]:
     """当前骨架状态；没用过骨架作答时返回空解答."""
     await require_solve_enabled(session)
-    attempt, _problem = await _load(session, current.user.id, attempt_id, active=False)
+    attempt, problem = await _load(session, current.user.id, attempt_id, active=False)
     state = await skeleton.load_state(session, attempt.id) or skeleton.SkeletonState(lines=[])
-    return ok(state.student_view())
+    # v4.9.0：骨架作答只保留这一种方式后，参考答案放在页面最底部（默认折叠），给完整的步骤：
+    # 「会了才省」的遮挡是挖空陪写的规则，骨架作答里没有解锁它的途径。
+    refs = await solve_api._ref_steps(session, problem.id)
+    answer = [{"ordinal": ref.ordinal, "kind": ref.kind, "step_md": ref.step_md} for ref in refs]
+    return ok({**state.student_view(), "answer": answer})
 
 
 @router.put("/attempts/{attempt_id}/skeleton")

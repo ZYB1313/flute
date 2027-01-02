@@ -354,6 +354,9 @@ CONFIG_KEYS: frozenset[str] = frozenset(
         "pbl_credit_prices",
         # PBL 专属模型通道 id；空串跟随默认路由。
         "pbl_ai_channel_id",
+        # v4.9.0 PBL 专属通道池：通道 id 列表。非空时 PBL（工作室、判定、教练）只走这些通道，
+        # 别的功能也不再占用它们；空列表时按旧的 pbl_ai_channel_id / 默认路由。
+        "pbl_model_pool",
         # 试用账号能否进入 PBL；false 时仅激活账号可用。
         "pbl_trial_enabled",
         # 各功能试用访问规则 JSON：{feature: {trial_allowed, trial_limit}}，

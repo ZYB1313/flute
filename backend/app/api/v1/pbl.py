@@ -793,8 +793,7 @@ async def ask_coach(
             headers=_SSE_HEADERS,
         )
     run_id, user_id = run.id, current.user.id
-    channel_id = await pbl_settings.ai_channel_id(session)
-    prefs: dict[str, Any] = {"preferred_channel_id": channel_id} if channel_id else {}
+    prefs: dict[str, Any] = await pbl_settings.route_prefs(session)
 
     try:
         await gateway.ensure_available(RoutingMode.CHAT, **prefs)

@@ -94,6 +94,7 @@ def test_simulated_student_never_sees_answers() -> None:
 def inline(monkeypatch: pytest.MonkeyPatch, factory: Any) -> dict[str, Any]:
     """Run queued jobs immediately with a scripted gateway set by the test."""
     box: dict[str, Any] = {"gateway": Gateway(available=False), "jobs": []}
+    monkeypatch.setattr(studio, "_PART_RETRY_PAUSE", 0.0)  # v4.9.0 自动再试不在测试里干等
 
     def enqueue(session_id: Any, job: str, payload: dict[str, Any] | None = None) -> None:
         box["jobs"].append((session_id, job, payload or {}))
@@ -356,9 +357,14 @@ async def test_a_killed_worker_does_not_lock_the_session(factory: Any, inline: d
         assert (await client.post(f"{url}/outline", json={})).status_code == 200
 
 
-async def test_full_text_failure_names_the_reason_and_keeps_the_outline(factory: Any, inline: dict[str, Any]) -> None:
+async def test_full_text_failure_names_the_reason_and_keeps_the_outline(
+    factory: Any, inline: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     admin = await new_user(factory, admin=True)
-    inline["gateway"] = Gateway(OUTLINE, "我先想想……", "还是没有 JSON")
+    monkeypatch.setattr(studio, "_PART_RETRY_PAUSE", 0.0)
+    # v4.9.0：格式重试 2 次 × 整段自动再试 1 次 = 6 次都拿不到 JSON 才放弃。
+    bad = ["我先想想……"] + ["还是没有 JSON"] * 5
+    inline["gateway"] = Gateway(OUTLINE, *bad)
     async with studio_client(factory, admin) as client:
         sid = (await client.post("/api/v1/admin/pbl/studio/sessions", json={"brief": "教大学生用阻尼比一次算出云台 PID 参数"})).json()["data"]["id"]
         await drain(factory, inline)
@@ -369,6 +375,34 @@ async def test_full_text_failure_names_the_reason_and_keeps_the_outline(factory:
         assert view["status"] == "outline" and view["outline"] and not view["busy"]
         last = view["messages"][-1]["content"]
         assert "全文没有生成出来" in last and "不完整或格式不对" in last
+        assert not inline["gateway"].replies  # 六次都用上了
+
+
+@pytest.mark.asyncio
+async def test_frame_failure_is_retried_once_automatically(
+    factory: Any, inline: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v4.9.0：框架整轮失败后自动再来一轮，第二轮写成了就接着写步骤，不用运营再点。"""
+    admin = await new_user(factory, admin=True)
+    monkeypatch.setattr(studio, "_PART_RETRY_PAUSE", 0.0)
+    calls: list[str] = []
+    real = studio._write_frame
+
+    async def flaky(db: Any, gateway: Any, row: Any) -> tuple[dict[str, Any], str]:
+        calls.append("frame")
+        if len(calls) == 1:
+            return {}, "truncated"
+        return await real(db, gateway, row)
+
+    monkeypatch.setattr(studio, "_write_frame", flaky)
+    inline["gateway"] = Gateway(OUTLINE, "没有 JSON")  # 第二轮起的回复用完后报错，只看框架是否被重试
+    async with studio_client(factory, admin) as client:
+        sid = (await client.post("/api/v1/admin/pbl/studio/sessions", json={"brief": "教大学生用阻尼比一次算出云台 PID 参数"})).json()["data"]["id"]
+        await drain(factory, inline)
+        view = (await client.get(f"/api/v1/admin/pbl/studio/sessions/{sid}")).json()["data"]
+        await client.post(f"/api/v1/admin/pbl/studio/sessions/{sid}/outline", json={"outline": view["outline"]})
+        await drain(factory, inline)
+    assert calls == ["frame", "frame"]
 
 
 def test_json_parse_tolerates_raw_newlines_latex_and_trailing_commas() -> None:
@@ -387,3 +421,29 @@ def test_studio_worker_uses_a_long_timeout_policy() -> None:
     policy = pbl_studio_tasks._studio_policy(None)
     assert policy.total >= 300 and policy.first_byte >= 60
     assert studio._TIMEOUT > policy.total
+
+
+async def test_long_author_job_relays_in_segments(
+    factory: Any, inline: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v4.9.0：写得太久时存好进度、重新排队接着写；每段至少写成一块，最后是完整的一版。"""
+    admin = await new_user(factory, admin=True)
+    monkeypatch.setattr(studio, "_JOB_BUDGET_SECONDS", -1.0)  # 每写成一块就接力一次
+    # 框架省掉了 pack 外壳：也要认得出来。
+    bare_frame = json.dumps({k: v for k, v in GOOD.items() if k != "steps"}, ensure_ascii=False)
+    inline["gateway"] = Gateway(OUTLINE, bare_frame, *step_replies(GOOD))
+    jobs: list[str] = []
+    async with studio_client(factory, admin) as client:
+        sid = (await client.post("/api/v1/admin/pbl/studio/sessions", json={"brief": "教大学生用阻尼比一次算出云台 PID 参数"})).json()["data"]["id"]
+        await drain(factory, inline)
+        view = (await client.get(f"/api/v1/admin/pbl/studio/sessions/{sid}")).json()["data"]
+        await client.post(f"/api/v1/admin/pbl/studio/sessions/{sid}/outline", json={"outline": view["outline"]})
+        while inline["jobs"]:
+            session_id, job, payload = inline["jobs"].pop(0)
+            jobs.append(job)
+            async with factory() as db:
+                await studio.run_job(db, inline["gateway"], session_id, job, payload)
+        view = (await client.get(f"/api/v1/admin/pbl/studio/sessions/{sid}")).json()["data"]
+    assert jobs == ["author"] * (len(GOOD["steps"]) + 1)  # 框架一段 + 每步一段
+    assert view["status"] == "ready" and not view["busy"]
+    assert len(view["pack"]["steps"]) == len(GOOD["steps"])
